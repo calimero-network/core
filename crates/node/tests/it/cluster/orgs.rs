@@ -59,9 +59,8 @@ async fn an_owner_opening_their_own_invite_leaves_it_for_the_invitee() {
 
 /// Member capabilities: a member who is not an admin creates apps in the
 /// organization only with `CREATE_APP` and invites only with `INVITE_MEMBERS`.
-/// Upgrading an org app is the organization's owner's and admins' alone
-/// (`Feature::OwnerApprovedUpgrades`): `MANAGE_APPLICATION` does not give it, nor
-/// does creating the app; an admin upgrades with their own passkey.
+/// Upgrading an org app is the organization's owner's and admins' alone:
+/// `MANAGE_APPLICATION` does not give it, nor does creating the app; an admin upgrades with their own passkey.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_member_needs_the_capability_to_create_apps_or_invite() {
     const CREATE_APP: u32 = 1 << 0;
@@ -268,6 +267,27 @@ async fn org_metadata_labels_and_deletion_work_like_v1() {
         .metadata(&org, json!({ "logo": "x" }))
         .await
         .is_err());
+    // Someone outside it is answered as for an organization that does not exist, so the
+    // refusal says nothing of it.
+    let (carol, _cpk) = signed_up(&c, 2, "carol").await;
+    let stranger = carol
+        .orgs()
+        .metadata(&org, json!({ "logo": "x" }))
+        .await
+        .unwrap_err()
+        .to_string();
+    let unknown = carol
+        .orgs()
+        .metadata("no-such-org", json!({ "logo": "x" }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(stranger.contains("no such organization"), "{stranger}");
+    assert_eq!(
+        stranger.replace(&org, "ID"),
+        unknown.replace("no-such-org", "ID"),
+        "a stranger's refusal reads as an unknown id's"
+    );
     let o = bob
         .orgs()
         .get(&org, None, None, None)

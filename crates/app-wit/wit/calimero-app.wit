@@ -1,4 +1,4 @@
-package calimero:app@0.7.0;
+package calimero:app@1.0.0;
 
 interface types {
   type account-id = string;
@@ -8,7 +8,7 @@ interface types {
   type action-id = string;
   record api-key-caller { key-id: string, account: account-id }
   // An anonymous visitor through one of the instance's public links: the link (its key) and
-  // the visitor's own Ed25519 public key (hex), which it proved it holds. 0.5.6.
+  // the visitor's own Ed25519 public key (hex), which it proved it holds.
   record visitor-caller { link: string, key: string }
   variant caller { account(account-id), api-key(api-key-caller), public, system, app(string) }
   enum org-role { owner, admin, member, guest }
@@ -31,7 +31,7 @@ interface storage {
   resource cursor { next: func(max: u32) -> list<tuple<list<u8>, list<u8>>>; }
   range: func(start: list<u8>, end: list<u8>, reverse: bool) -> cursor;
 
-  // 0.5.7: `put`, `delete` and `add` that answer a write past one of the run's limits as
+  // `put`, `delete` and `add` that answer a write past one of the run's limits as
   // an error the guest handles, where the three above trap. Nothing is written or counted
   // for a refused write; the answer depends only on the run's writes, so every node gives
   // the same one. Every other refusal (a view writing, a key over 1 KiB) still traps.
@@ -64,29 +64,29 @@ interface rebuild {
 interface context {
   use types.{caller as caller-t, account-id, org-id, team-id, org-role as org-role-t, org-membership, action-id};
   use types.{visitor-caller};
-  // A visitor through a public link is `public` here, so a component built before 0.5.6
+  // A visitor through a public link is `public` here, so a component that reads only `caller`
   // sees an anonymous caller; `visitor` names them.
   caller: func() -> caller-t;
   // The visitor a public link let in, when `caller` is `public` because of one; none for
-  // any other run. 0.5.6.
+  // any other run.
   visitor: func() -> option<visitor-caller>;
   // The app this call came through, when another app called as the person it serves (who
   // granted it this method; `caller` is that person): set by the node, never by an
-  // argument; none for any other run. 0.5.2.
+  // argument; none for any other run.
   via: func() -> option<string>;
   // The scope of the caller's grant on this instance: small opaque JSON the instance's managers
   // set on the person's grant (or the invite that made it), in the app's own terms, such as
   // `{"channel":"partners"}`; the node never reads it. None when the caller is no account, is
   // named with no scope, or reaches the instance another way, and in a compute run. The platform
-  // admits; the app scopes. 0.5.6.
+  // admits; the app scopes.
   grant-scope: func() -> option<string>;
   app-id: func() -> string;
   // The app this instance's release references under `name` (its signed manifest's `uses`):
   // a member its creation made, or an app its owner attached. None when nothing is linked
-  // under that name, and in a compute run. 0.5.3.
+  // under that name, and in a compute run.
   linked: func(name: string) -> option<string>;
   // The app whose unit this one is a member of: the instance whose release created it
-  // (`uses` with `mode: create`). None for any other app, and in a compute run. 0.5.5.
+  // (`uses` with `mode: create`). None for any other app, and in a compute run.
   unit-of: func() -> option<string>;
   app-owner: func() -> account-id;
   org: func() -> option<org-id>;
@@ -105,14 +105,14 @@ interface events {
   emit: func(e: event) -> result<_, string>;
 }
 
-// 0.5.10: HMAC-SHA256 under a key derived from the cluster key and the app's id, never shown to
+// HMAC-SHA256 under a key derived from the cluster key and the app's id, never shown to
 // the guest. `data` is at most 64 KiB; allowed in every run but a migration and a compute run.
 interface crypto {
   sign: func(data: list<u8>) -> result<list<u8>, string>;
   verify: func(data: list<u8>, tag: list<u8>) -> result<bool, string>;
 }
 
-// 0.5.11: the byte body of the call being run, as the ref of a file the app holds: `some` in a
+// the byte body of the call being run, as the ref of a file the app holds: `some` in a
 // call that carried a body, `none` in every other run. Never in the compute world.
 interface bytes {
   use types.{blob-id};
@@ -120,13 +120,13 @@ interface bytes {
   record byte-range { start: u64, end: u64 }   // start..end, end exclusive
   record stream-part { id: blob-id, range: option<byte-range> }
   body: func() -> option<blob-id>;
-  // 0.6.1: the refs another app sent with `xcall.send-with-bytes` in the xcall delivery being
+  // the refs another app sent with `xcall.send-with-bytes` in the xcall delivery being
   // run, in the order they were sent, in a `#[app::accepts_body]` method; empty in any other run.
   received: func() -> list<blob-id>;
-  // 0.5.12: files.open in a call, a view or a timer, of a file the app holds. A read is at most
+  // files.open in a call, a view or a timer, of a file the app holds. A read is at most
   // 1 MiB and a run reads at most 64 MiB; past either the read answers an error.
   open: func(id: blob-id) -> result<reader, string>;
-  // 0.5.12: answers a view with these byte ranges of files the app holds, sent to the caller
+  // answers a view with these byte ranges of files the app holds, sent to the caller
   // instead of the view's value. Views only, once; at most 1,024 non-empty ranges inside their files.
   answer-stream: func(parts: list<stream-part>) -> result<_, string>;
 }
@@ -154,8 +154,8 @@ interface files {
   }
   create: func() -> result<writer, string>;
   open: func(id: blob-id) -> result<reader, string>;
-  info: func(id: blob-id) -> option<blob-info>;       // mime is the file's content type ("" before 0.5.9's create-typed); size and sha256 are of its bytes
-  // 0.5.9: create with a content type (printable ASCII, at most 127 bytes), which the file keeps:
+  info: func(id: blob-id) -> option<blob-info>;       // mime is the file's content type ("" when created untyped); size and sha256 are of its bytes
+  // create with a content type (printable ASCII, at most 127 bytes), which the file keeps:
   // a file is named by its bytes, so the first record of them keeps its type.
   create-typed: func(content-type: string) -> result<writer, string>;
 }
@@ -188,9 +188,9 @@ interface xcall {
   enum request-kind { call, view }
   record request { kind: request-kind, app: string, method: string, args: list<u8> }
   // Runs every request at once and answers in order; each counts as one synchronous xcall
-  // and gets the same checks, key and replay as `call`/`view`. 0.5.4.
+  // and gets the same checks, key and replay as `call`/`view`.
   batch: func(requests: list<request>) -> list<result<list<u8>, string>>;
-  // 0.6.1: `send` with byte refs of the app, which the target receives as its own while the
+  // `send` with byte refs of the app, which the target receives as its own while the
   // bytes stay where they are. Logged writes only; the target is one the release's `uses` names.
   send-with-bytes: func(app: string, method: string, args: list<u8>, refs: list<blob-id>) -> result<_, string>;
 }
@@ -200,7 +200,7 @@ interface action {
   key: func() -> string;                                                    // this action run's idempotency key
   view: func(method: string, args: list<u8>) -> result<list<u8>, string>;
   call: func(method: string, args: list<u8>) -> result<list<u8>, string>;   // one log entry, key derived from key()
-  // 0.5.13: adds `amount` to the app's usage counter of `unit` ([a-z0-9_:./-], 1 to 128 bytes);
+  // adds `amount` to the app's usage counter of `unit` ([a-z0-9_:./-], 1 to 128 bytes);
   // at most 32 units per app, a further one is the error.
   usage: func(unit: string, amount: u64) -> result<_, string>;
 }

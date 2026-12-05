@@ -538,11 +538,10 @@ async fn an_install_names_no_stalled_publisher_of_a_package_its_installer_may_no
 /// A publisher binds its package's key with the key's signature; its approvals then
 /// decide which node releases hold its customers' instances. Upgrading a customer's
 /// instance of a `publisher` package is the customer organization's owner's and
-/// admins' (`Feature::OwnerApprovedUpgrades`), its key bound or not: the publisher's
+/// admins', its key bound or not: the publisher's
 /// run moves only the instances of organizations its starter is an owner or admin
 /// of, none of the customer's. A later release may give upgrades to owners, never
-/// back. Before the rule, entries replay as they applied
-/// (`system::tests::apps::only_an_organizations_owner_and_admins_approve_its_upgrades`).
+/// back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_publisher_package_is_upgraded_by_its_customers_owner_and_admins() {
     use calimero_bundle::UpgradeAuthority::{Owner, Publisher};

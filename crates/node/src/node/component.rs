@@ -356,6 +356,37 @@ pub(crate) fn body_hash(req: &CallRequest) -> Option<String> {
     req.body.as_ref().map(|b| hex::encode(&b.mark.sha256.0))
 }
 
+/// `409 IDEMPOTENCY_KEY_REUSED`: an idempotency key that was spent on another method or other
+/// arguments. Answering the earlier call's answer would tell the client its call ran when it
+/// never did.
+pub(crate) fn key_reused() -> ApiError {
+    ApiError::new(
+        409,
+        "IDEMPOTENCY_KEY_REUSED",
+        "this idempotency key was used for another call (another method or other arguments): send a new key",
+    )
+}
+
+/// Whether a retry may answer what `spent` recorded: the same byte body and the same call.
+pub(crate) fn may_replay(
+    spent: &crate::component::Spent,
+    body_hash: Option<&str>,
+    method: &str,
+    args: &Value,
+) -> Result<(), ApiError> {
+    if spent.body_hash.as_deref() != body_hash {
+        return Err(key_body_mismatch());
+    }
+    if spent
+        .call_hash
+        .as_deref()
+        .is_some_and(|h| h != crate::component::call_hash(method, args))
+    {
+        return Err(key_reused());
+    }
+    Ok(())
+}
+
 /// `409 KEY_BODY_MISMATCH`: an idempotency key that was spent on another body, or on none.
 pub(crate) fn key_body_mismatch() -> ApiError {
     ApiError::new(
@@ -1133,19 +1164,13 @@ impl Node {
                 if !outcome.compute_starts.is_empty() {
                     outcome.name_owner(&owner);
                 }
-                // An outbox row is replicated state: it names the person only once every
-                // replica keeps the field alike (`Feature::Delegation` logged).
-                if self.carries_person() {
-                    for x in &mut outcome.xcalls {
-                        x.on_behalf_of.clone_from(&forward);
-                    }
+                // An outbox row names the person its run served, and carries its chain's
+                // budget.
+                for x in &mut outcome.xcalls {
+                    x.on_behalf_of.clone_from(&forward);
                 }
-                // Likewise its budget, once every replica dead-letters a spent one alike
-                // (`Feature::XcallBudget` logged).
-                if self.shares_xcall_budget() {
-                    share_budget(incoming_budget, &mut outcome.xcalls);
-                }
-                outcome.keep_queue = self.keeps_xcall_queue(&outcome);
+                share_budget(incoming_budget, &mut outcome.xcalls);
+                outcome.keep_queue = !outcome.xcalls.is_empty();
                 Ran {
                     outcome,
                     blobs,
@@ -1628,7 +1653,7 @@ impl Node {
         if !collect.is_empty() {
             self.collect_component_blobs(g, collect).await;
         }
-        if !self.retains_files() || !self.sweep_check_due(g.id()) {
+        if !self.sweep_check_due(g.id()) {
             return;
         }
         let logged = g
@@ -1893,6 +1918,9 @@ impl Node {
             if !self.sys(|s| same_boundary(s, source, &req.app_id)) {
                 return Err(LocalError::Refused(app_refusal("Forbidden")));
             }
+            if let Some(why) = self.sys(|s| egress_refusal(s, source, &req.app_id)) {
+                return Err(LocalError::Refused(ApiError::forbidden(why)));
+            }
         }
         let kind = if source.is_some() {
             InvocationKind::XcallDeliver
@@ -1915,9 +1943,6 @@ impl Node {
         // index) runs the call again and burns fuel again, and does not give back what the run
         // before it burned, so every run is kept.
         let mut timed_out = Vec::new();
-        // Built before the calls ahead of it commit, once every replica refuses such a call on
-        // a state it did not run on (`CallEntry::base_digest`).
-        let pipelined = self.pipelines_calls();
         let egress_fenced = self.egress_fenced(&req.app_id, &bundle).await;
         let mut build = |stage: Stage<'_, AppMachine, LoggedRun>, basis: Basis| {
             let leadership = basis.leadership;
@@ -1986,7 +2011,11 @@ impl Node {
                     }
                     let ran = if starts_action {
                         // Started, not run here: logged as started, run by the action runner.
-                        let id = format!("a.{id_term}.{id_seq}.0");
+                        // Named as an action a run starts is (`HostCore::start_action`).
+                        let id = calimero_app_host::action_id(
+                            &crate::backup::app_mac_key(&self.cluster_key, &req.app_id),
+                            &format!("{id_term}.{id_seq}.0"),
+                        );
                         Ran {
                             outcome: Outcome {
                                 status: Status::Ok,
@@ -2116,7 +2145,7 @@ impl Node {
                         id_seq,
                         outcome,
                         xcall: req.xcall.clone(),
-                        base_digest: pipelined.then(|| hex::encode(basis.digest)),
+                        base_digest: Some(hex::encode(basis.digest)),
                         body,
                         received,
                         body_hash: body_hash(req),
@@ -2145,11 +2174,13 @@ impl Node {
             // A retry of a call that committed is its recorded answer, whatever
             // the bundle runs now: the replay comes before the ABI check.
             if let Some(key) = &req.idempotency_key {
-                if let Some((prev, spent_on)) = m.component_record(&req.caller, key) {
-                    if spent_on != body_hash(req) {
-                        refused = Some(key_body_mismatch());
+                if let Some(spent) = m.component_record(&req.caller, key) {
+                    let sent = body_hash(req);
+                    if let Err(e) = may_replay(&spent, sent.as_deref(), &req.method, &req.args) {
+                        refused = Some(e);
                         return Staged::Done(Proposal::Reply(Vec::new()));
                     }
+                    let prev = spent.applied;
                     return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
                         prev.index, &prev,
                     )));
@@ -2244,21 +2275,9 @@ impl Node {
                 }),
             })
         };
-        let proposed = if pipelined {
-            g.propose_pipelined(&mut build).await
-        } else {
-            g.propose_led_staged(|stage, leadership| {
-                build(
-                    stage,
-                    Basis {
-                        leadership,
-                        digest: [0; 32],
-                        ahead: false,
-                    },
-                )
-            })
-            .await
-        };
+        // Built before the calls ahead of it commit; every replica refuses such a call on a
+        // state it did not run on (`CallEntry::base_digest`).
+        let proposed = g.propose_pipelined(&mut build).await;
         for usage in timed_out {
             self.log_unlogged_run(g, &req.app_id, usage).await;
         }
@@ -2560,7 +2579,39 @@ impl Node {
             consented,
             from_action,
             false,
-        )
+        )?;
+        self.public_rate(&prepared, app, method, caller)
+    }
+
+    /// `429 TOO_MANY_CALLS` once a caller without an account (anonymous, or a visitor through
+    /// a public link) would pass the rate the method's release declares
+    /// (`#[app::public(rate)]`), counted on this node for all such callers together.
+    fn public_rate(
+        &self,
+        prepared: &Prepared,
+        app: &AppRecord,
+        method: &str,
+        caller: &Caller,
+    ) -> Result<(), ApiError> {
+        if !matches!(caller, Caller::Public | Caller::Visitor { .. }) {
+            return Ok(());
+        }
+        let Some(rate) = prepared.abi.methods.get(method).and_then(|m| m.rate) else {
+            return Ok(());
+        };
+        if self
+            .api_limits
+            .public_rates()
+            .take(&app.app_id, method, rate)
+        {
+            Ok(())
+        } else {
+            Err(ApiError::new(
+                429,
+                "TOO_MANY_CALLS",
+                "this public method's rate is spent: wait and ask again",
+            ))
+        }
     }
 
     /// [`Self::abi_gate`] for the view `req` names, with the public route's rule.
@@ -2580,7 +2631,8 @@ impl Node {
             false,
             from_action,
             req.public_view,
-        )
+        )?;
+        self.public_rate(&prepared, app, method, caller)
     }
 
     /// The bundle `app` runs: the app group's own record on this replica, else (this
@@ -3183,8 +3235,7 @@ impl Node {
             }
             (None, None) => (Some("method removed".to_owned()), false, None),
         };
-        // The end names its attempt and carries its usage once every replica reads them.
-        let metered = self.meters_runs();
+        // The end names its attempt and carries its usage.
         let id = record.id.clone();
         let ended = g
             .propose_led(|m, _, _| {
@@ -3197,8 +3248,8 @@ impl Node {
                     failed: failed.clone(),
                     retry,
                     ts_ms: self.stamp(m),
-                    attempt: metered.then_some(record.attempts),
-                    usage: used.filter(|_| metered),
+                    attempt: Some(record.attempts),
+                    usage: used,
                 }))
             })
             .await;
@@ -3278,9 +3329,7 @@ impl Node {
             ahead: None,
         });
         let meter = self.meter(app_id, &prepared.hash);
-        let units = self
-            .sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::ReportedUsage))
-            .then(|| self.usage.units(&meter.app, &meter.billed));
+        let units = self.usage.units(&meter.app, &meter.billed);
         // An action runs outside the machine's lock: the instance's own secrets as applied here.
         let own_secrets = self
             .hosted(app_id)
@@ -3327,10 +3376,7 @@ impl Node {
                     directory,
                 ) {
                     Ok(host) => {
-                        let host = match units {
-                            Some(units) => host.with_units(units),
-                            None => host,
-                        };
+                        let host = host.with_units(units);
                         let out = wasm.invoke(
                             &prepared,
                             host.with_deadline(deadline)
@@ -3354,7 +3400,7 @@ impl Node {
             Ok((mut out, run)) => {
                 self.usage.ran(&meter, run, out.peak_memory);
                 crate::metrics::wasm_run(InvocationKind::Action, run.wall);
-                out.keep_queue = self.keeps_xcall_queue(&out);
+                out.keep_queue = !out.xcalls.is_empty();
                 out
             }
             Err(e) => Outcome::trap(TrapKind::Fault, &e.to_string()),
@@ -3466,6 +3512,9 @@ impl Node {
         if !self.sys(|s| same_boundary(s, source, &target.app_id)) {
             return Ok(Some("the apps are not in the same organization".into()));
         }
+        if let Some(why) = self.sys(|s| egress_refusal(s, source, &target.app_id)) {
+            return Ok(Some(why.into()));
+        }
         if target.executor != Executor::Component {
             return Ok(Some("the target app is not a component".into()));
         }
@@ -3495,6 +3544,7 @@ impl Node {
             &target.app_id,
             &msg.method,
             msg.on_behalf_of.as_ref(),
+            true,
         );
         let req = CallRequest {
             idempotency_key: Some(format!(
@@ -3857,111 +3907,14 @@ fn forwarded(caller: &calimero_app_host::Caller) -> Option<Caller> {
 }
 
 impl Node {
-    /// Whether a message's outbox row names the person its run served: from the logged
-    /// cluster version that brings `Feature::Delegation` on, so every replica applies the
-    /// row alike. Judged on the logged version alone (no round to the nodes).
-    fn carries_person(&self) -> bool {
-        self.sys(|s| {
-            crate::system::cluster_version::check(
-                s.cluster_version.as_deref(),
-                &[crate::system::cluster_version::Feature::Delegation],
-            )
-            .is_ok()
-        })
-    }
-
-    /// Whether a run's xcalls carry their chain's budget (`share_budget`): from the logged
-    /// cluster version that brings `Feature::XcallBudget` on, so every replica dead-letters
-    /// a spent one alike.
-    fn shares_xcall_budget(&self) -> bool {
-        self.sys(|s| {
-            crate::system::cluster_version::check(
-                s.cluster_version.as_deref(),
-                &[crate::system::cluster_version::Feature::XcallBudget],
-            )
-            .is_ok()
-        })
-    }
-
-    /// Whether a pipeline run starting now gets a scope of its own: from the logged cluster
-    /// version that brings `Feature::RunScopedFiles` on.
-    pub(super) fn holds_run_scopes(&self) -> bool {
-        self.sys(|s| {
-            crate::system::cluster_version::check(
-                s.cluster_version.as_deref(),
-                &[crate::system::cluster_version::Feature::RunScopedFiles],
-            )
-            .is_ok()
-        })
-    }
-
-    /// Whether a leader's `timeout` final carries the wall-capped attempt's signed report: from
-    /// the logged cluster version that brings `Feature::SignedTimeouts` on.
-    pub(crate) fn signs_timeouts(&self) -> bool {
-        self.sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::SignedTimeouts))
-    }
-
-    /// Whether a pipeline run's caller may name its own upload a run also made as an output
-    /// (`PipelineStartEntry::own_uploads`): from the logged cluster version that brings
-    /// `Feature::OwnUploadsAsInputs` on.
-    pub(crate) fn names_own_uploads(&self) -> bool {
-        self.sys(|s| {
-            crate::system::cluster_version::check(
-                s.cluster_version.as_deref(),
-                &[crate::system::cluster_version::Feature::OwnUploadsAsInputs],
-            )
-            .is_ok()
-        })
-    }
-
-    /// Whether the leader logs `componentSweep` and a pipeline run follows the file retention
-    /// rules: from the logged cluster version that brings `Feature::FileRetention` on.
-    pub(super) fn retains_files(&self) -> bool {
-        self.sys(|s| {
-            crate::system::cluster_version::check(
-                s.cluster_version.as_deref(),
-                &[crate::system::cluster_version::Feature::FileRetention],
-            )
-            .is_ok()
-        })
-    }
-
-    /// Whether a call is built before the calls ahead of it commit
-    /// (`calimero_log::Group::propose_pipelined`): from the logged cluster version that
-    /// brings `Feature::PipelinedCalls` on, so every replica refuses such a call on a state it
-    /// did not run on (`CallEntry::base_digest`).
-    fn pipelines_calls(&self) -> bool {
-        self.sys(|s| {
-            crate::system::cluster_version::check(
-                s.cluster_version.as_deref(),
-                &[crate::system::cluster_version::Feature::PipelinedCalls],
-            )
-            .is_ok()
-        })
-    }
-
-    /// Whether the leader logs action attempts' usage and the usage of calls and ticks that
-    /// timed out (`ComponentCmd::ActionEnd::usage`, `ComponentCmd::UnloggedRun`): from the
-    /// logged cluster version that brings `Feature::MeteredRuns` on, so every replica adds them
-    /// to the same usage book.
-    fn meters_runs(&self) -> bool {
-        self.sys(|s| {
-            crate::system::cluster_version::check(
-                s.cluster_version.as_deref(),
-                &[crate::system::cluster_version::Feature::MeteredRuns],
-            )
-            .is_ok()
-        })
-    }
-
     /// Log what a call or tick that hit its wall-clock deadline used, as
     /// `componentUnloggedRun`, so the app's usage book, and with it the developer's daily fuel
     /// cap, counts it ([#4736](https://github.com/calimero-network/core/issues/4736)). Only
     /// this node ran it, so only this node logs it, once; nothing is logged for a run that
-    /// used nothing, before `Feature::MeteredRuns`, or when this node is no longer the leader
+    /// used nothing, or when this node is no longer the leader
     /// (the run's CPU and memory are in this node's counters either way).
     async fn log_unlogged_run(&self, g: &Group<AppMachine>, app_id: &str, usage: RunUsage) {
-        if usage == RunUsage::default() || !self.meters_runs() {
+        if usage == RunUsage::default() {
             return;
         }
         let logged = g
@@ -3977,51 +3930,9 @@ impl Node {
         }
     }
 
-    /// Whether a run's entry marks its xcalls to keep the outbox's queue when it is full
-    /// (`Outcome::keep_queue`): for a run that sent any, from the logged cluster version that
-    /// brings `Feature::XcallKeepsQueue` on, so every replica keeps it alike.
-    fn keeps_xcall_queue(&self, outcome: &Outcome) -> bool {
-        !outcome.xcalls.is_empty()
-            && self.sys(|s| {
-                crate::system::cluster_version::check(
-                    s.cluster_version.as_deref(),
-                    &[crate::system::cluster_version::Feature::XcallKeepsQueue],
-                )
-                .is_ok()
-            })
-    }
-
-    /// Whether a pipeline run starting now holds its inputs and intermediate files
-    /// (`PipelineStartEntry::final_steps`): from the logged cluster version that brings
-    /// `Feature::FinalOutputsOnly` on, so every replica applies the start alike.
-    pub(crate) fn holds_run_files(&self) -> bool {
-        self.sys(|s| {
-            crate::system::cluster_version::check(
-                s.cluster_version.as_deref(),
-                &[crate::system::cluster_version::Feature::FinalOutputsOnly],
-            )
-            .is_ok()
-        })
-    }
-
-    /// Whether a pipeline run may start under a usage budget (`PipelineStartEntry::usage`): from
-    /// the logged cluster version that brings `Feature::PipelineUsageBudget` on, so every replica
-    /// enforces it alike.
-    pub(crate) fn meters_usage(&self) -> bool {
-        self.sys(|s| {
-            crate::system::cluster_version::check(
-                s.cluster_version.as_deref(),
-                &[crate::system::cluster_version::Feature::PipelineUsageBudget],
-            )
-            .is_ok()
-        })
-    }
-
     /// Whom `source`'s call of `method` on `target` runs as: `person` (and `via` = `source`)
     /// where they granted `source` that method of `target` (`SystemState::delegates`) and
-    /// still reach `target`; else `source` itself, with no person named. A grant exists only
-    /// once every node runs a release that carries it (`Feature::Delegation`), so no older
-    /// node drops the person on the way. A method that needs the person's passkey confirmation
+    /// still reach `target`; else `source` itself, with no person named. A method that needs the person's passkey confirmation
     /// is refused at the target (`ConfirmRequired`), as for any call without one.
     fn caller_for(
         &self,
@@ -4029,6 +3940,7 @@ impl Node {
         target: &str,
         method: &str,
         person: Option<&Caller>,
+        write: bool,
     ) -> (Caller, Option<String>) {
         let as_app = || {
             (
@@ -4054,6 +3966,7 @@ impl Node {
                     .records
                     .get(target)
                     .is_some_and(|t| s.may_reach(t, Some(&account), org.as_ref()))
+                && key_reaches(s, person, target, method, write)
         });
         if granted {
             (person.clone(), Some(source.to_owned()))
@@ -4061,6 +3974,30 @@ impl Node {
             as_app()
         }
     }
+}
+
+/// Whether the person `person` names may be served at `target`'s `method` through a
+/// delegation: an account always; an API key only within its own scope (its apps, its
+/// methods, and no write from a read-only key), as `api::gate` holds a direct request, so
+/// a delegation never widens what the key reaches. A key no longer on record reaches
+/// nothing.
+fn key_reaches(
+    s: &crate::system::SystemState,
+    person: &Caller,
+    target: &str,
+    method: &str,
+    write: bool,
+) -> bool {
+    let Caller::ApiKey { key, account } = person else {
+        return true;
+    };
+    s.accounts
+        .api_keys
+        .values()
+        .find(|k| &k.key_id == key && &k.account == account)
+        .is_some_and(|k| {
+            crate::api::key_scoped_to(k, target) && k.calls(method) && !(write && k.read_only)
+        })
 }
 
 /// What a logged run takes from the applied state in a staged proposal's read step
@@ -4249,6 +4186,9 @@ impl NodeXcall {
             // One answer for missing, foreign and wasmer apps: nothing is revealed.
             return Err(xcall_failure("no such app in this organization"));
         }
+        if let Some(why) = self.node.sys(|s| egress_refusal(s, &self.source, &target)) {
+            return Err(xcall_failure(why));
+        }
         Ok(target)
     }
 
@@ -4274,7 +4214,7 @@ impl NodeXcall {
         }
         let (caller, via) =
             self.node
-                .caller_for(&self.source, &target, method, self.person.as_ref());
+                .caller_for(&self.source, &target, method, self.person.as_ref(), true);
         let req = CallRequest {
             idempotency_key: Some(key.to_owned()),
             sync_from: Some(self.source.clone()),
@@ -4301,7 +4241,7 @@ impl NodeXcall {
         }
         let (caller, via) =
             self.node
-                .caller_for(&self.source, &target, method, self.person.as_ref());
+                .caller_for(&self.source, &target, method, self.person.as_ref(), false);
         let req = ViewRequest {
             via,
             ..ViewRequest::new(target, method.to_owned(), args, caller)
@@ -4497,7 +4437,20 @@ pub(crate) fn xcall_bytes_refusal(
     if declares(b) && !declares(a) {
         return Some("the target declares bytes.egress and the sending release does not");
     }
-    None
+    egress_refusal(s, source, target)
+}
+
+/// Why an xcall from `source` may not reach `target` while `source`'s egress is off: what it
+/// hands over could leave through `target`, whose egress is on and whose release may send
+/// out ([`crate::system::SystemState::sends_out`]). None while `source`'s egress is on.
+fn egress_refusal(
+    s: &crate::system::SystemState,
+    source: &str,
+    target: &str,
+) -> Option<&'static str> {
+    let (a, b) = (s.apps.records.get(source)?, s.apps.records.get(target)?);
+    (s.egress_off(a).is_some() && s.sends_out(b))
+        .then_some("the sending app's egress is off and the target app may send data out")
 }
 
 /// Whether an xcall from `source` may reach `target`: both in one organization.

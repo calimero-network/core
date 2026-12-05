@@ -66,7 +66,7 @@ alone at 20,000 organizations).
   mirror stays.
 - mdma sends a client to a node that holds its organization where it can, so most requests
   need no hop.
-- Turned on by the cluster version (`TenantsOnReplicas`).
+- On from genesis in 1.0.0 (it shipped behind `TenantsOnReplicas` before the 1.0 cutover).
 
 ### 4. Accounts in their own placed groups
 

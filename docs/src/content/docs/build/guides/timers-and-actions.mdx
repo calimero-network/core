@@ -231,7 +231,8 @@ Three ways, each logged as a start in an entry, so an action is never lost to
 a leader change:
 
 - **From a call, a timer or a delivered xcall:** `env::start_action("enrich", &args)` returns the
-  action's key, `a.<term>.<seq>.<n>`.
+  action's key: `a.` and 32 hex characters derived under the app's own key from the
+  run that started it, so no one outside the app guesses it and no two apps share one.
   The start is kept only if the run succeeds: a call that fails starts nothing.
   A run may start at most 100 actions (`StartAction` error past that).
   An action a delivery starts runs as the delivery's caller: the sending app (or the person

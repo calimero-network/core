@@ -21,6 +21,7 @@ use crate::types::{
     TeamJoin, TeamRole,
 };
 
+pub mod account_log;
 mod accounts;
 mod approvals;
 mod apps;
@@ -134,8 +135,7 @@ pub struct Quotas {
     #[serde(with = "decimal_u64")]
     pub max_fuel_per_developer_per_day: u64,
     /// Teams one organization holds, app teams included
-    /// (`state_caps::MAX_TEAMS_PER_ORG`). Checked at apply from cluster version
-    /// [`cluster_version::Feature::StateCaps`]; a change is written only from that version.
+    /// (`state_caps::MAX_TEAMS_PER_ORG`), checked at apply.
     pub max_teams_per_org: u32,
     /// Metadata bytes one organization holds: its own, its members' and its teams'
     /// (`state_caps::MAX_METADATA_BYTES_PER_ORG`).
@@ -651,10 +651,7 @@ pub struct PackageVersion {
     pub secrets: BTreeMap<String, calimero_bundle::BundleSecret>,
     /// The apps the release references (`BundleManifest::uses`), by reference name: a
     /// deployment offering it may hold the secrets their releases declare
-    /// ([`SystemState::deployment_uses_declare`]). Recorded only once every node applies it
-    /// (`Feature::DeploymentUsedSecrets`); empty in a release recorded before, which an
-    /// install of the same release again fills in. Left out when empty, so such a record
-    /// reads and writes as it did.
+    /// ([`SystemState::deployment_uses_declare`]). Left out when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub uses: BTreeMap<String, ReleaseUse>,
     pub installed_by: AccountId,
@@ -670,13 +667,11 @@ pub struct PackageVersion {
     #[serde(default, skip_serializing_if = "UpgradeAuthority::is_owner")]
     pub upgrades: UpgradeAuthority,
     /// Where an instance of it may move, from its signed manifest
-    /// ([`calimero_bundle::Lineage`]); left out when `free`. A `pinned` release is installed
-    /// only from `Feature::PinnedLineage`.
+    /// ([`calimero_bundle::Lineage`]); left out when `free`.
     #[serde(default, skip_serializing_if = "calimero_bundle::Lineage::is_free")]
     pub lineage: calimero_bundle::Lineage,
     /// The origins its served page may also connect to, from its signed manifest
-    /// (`frontend.connect`); left out when empty. A release that declares any is installed
-    /// only from `Feature::FrontendConnect`, so every node's update check counts them.
+    /// (`frontend.connect`), so every node's update check counts them; left out when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frontend_connect: Vec<String>,
     /// Its signed manifest declares `bytes.egress`: its views may stream bytes to callers
@@ -691,27 +686,23 @@ pub struct PackageVersion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_runtime_version: Option<String>,
     /// Which organization an instance of it is created in, from its signed manifest
-    /// (`instanceOrg`, [`calimero_bundle::InstanceOrg`]). Recorded only once every node
-    /// keeps it (`Feature::OrdinaryOrgs`), and filled in by an install of the same release
-    /// after that; absent in a release recorded before, whose mode the API then reads from
-    /// its `.mpk` (`api::apps::instance_org_of`). Left out when absent, so such a record
-    /// reads and writes as it did.
+    /// (`instanceOrg`, [`calimero_bundle::InstanceOrg`]). Absent where the manifest names
+    /// none, whose mode the API then reads from its `.mpk` (`api::apps::instance_org_of`).
+    /// Left out when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_org: Option<calimero_bundle::InstanceOrg>,
     /// Whether an instance of it takes guests, from its signed manifest (`guests`,
-    /// [`calimero_bundle::GuestPolicy`]). Recorded only once every node keeps it
-    /// (`Feature::Guests`), filled in by an install of the same release after that; absent
-    /// in a release recorded before, whose switch the API reads from its `.mpk`
-    /// (`Node::release_guests`) and apply takes as `forbidden`. Left out when absent.
+    /// [`calimero_bundle::GuestPolicy`]). Absent where the manifest names none, whose
+    /// switch the API reads from its `.mpk` (`Node::release_guests`) and apply takes as
+    /// `forbidden`. Left out when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guests: Option<calimero_bundle::GuestPolicy>,
-    /// Public or private, as the registry served it (an upload is private). Recorded only
-    /// once every node keeps it (`Feature::PrivateReleases`); absent in a release recorded
-    /// before, which keeps the rule from before ([`SystemState::sees_release`]).
+    /// Public or private, as the registry served it (an upload is private); absent where
+    /// it was not said ([`SystemState::sees_release`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visibility: Option<Visibility>,
-    /// The organizations it was installed for, one more with each install for another
-    /// (`Feature::PrivateReleases`). Left out when empty.
+    /// The organizations it was installed for, one more with each install for another.
+    /// Left out when empty.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub orgs: BTreeSet<OrgId>,
 }
@@ -854,18 +845,6 @@ impl PackageRecord {
             .filter(|v| keep(v))
             .max_by(|a, b| compare_versions(&a.version, &b.version))
     }
-}
-
-/// The rows a `MoveApp` gives, by the flags its entry carries (an entry an
-/// earlier release logged leaves them out, and replays without those rows).
-#[derive(Clone, Copy, Debug)]
-struct MoveRows {
-    /// A new app team gives its members who get every app added later a row.
-    all_apps_rows: bool,
-    /// An instance only named people reach gives them a row on its closed app team.
-    accounts_in_app_team: bool,
-    /// The target's quotas are its override where it has one.
-    org_quotas: bool,
 }
 
 /// Semver order, falling back to the strings for a version that does not parse.
@@ -1041,7 +1020,7 @@ pub struct SystemState {
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub founding: TrackedMap<u64, Vec<u64>>,
     /// Root-owned: the voters each formed system-family group (a tenant or session group) has
-    /// now, as its leader last recorded them (`NoteGroupVoters`, from `TenantsOnReplicas` on),
+    /// now, as its leader last recorded them (`NoteGroupVoters`),
     /// so a node that holds no copy of a group knows whom to ask
     /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
     /// Dropped with its tenant's organization.
@@ -1060,43 +1039,12 @@ pub struct SystemState {
     /// once: a node cannot log a decision again after its maker reversed it.
     #[serde(default)]
     pub used_proofs: Rows<UsedProofRows>,
-    /// The log index from which sign-ups, sign-ins, refreshes, counters and
-    /// API key revocations carry their proofs ([`SystemCmd::is_session_command`]):
-    /// genesis's, or that of the [`SystemCmd::RequireSessionProofs`] the first
-    /// leader on a release that makes them wrote. Entries before it, logged by
-    /// releases that made none, apply as they did when a restart replays them.
-    /// `None` (state from before): none required yet. Left out when `None`,
-    /// so state from before reads and writes as it did.
-    #[serde(default, skip_serializing_if = "rows::skip::none")]
-    pub session_proofs_from: Tracked<Option<u64>>,
-    /// Whether an app's upgrades, publisher and release approvals are its
-    /// release's ([`SystemState::governing_release`]), and a package's WASM
-    /// ships in no other package: from the [`SystemCmd::AttributeByRelease`]
-    /// the first leader on a release that judges so wrote. Before it, logged
-    /// entries replay judging the release each bundle was first recorded
-    /// from, as the releases that logged them did. Left out when `false`.
-    #[serde(default, skip_serializing_if = "rows::skip::not")]
-    pub attributes_by_release: Tracked<bool>,
-    /// The log index from which every entry applies under this release's
-    /// rules ([`SystemCmd::hold_to_current_rules`]): the
-    /// [`SystemCmd::RequireCurrentRules`] the first system leader on a release
-    /// that makes it wrote. Entries before it, logged by releases whose
-    /// commands named an older rule with a flag left `false`, apply as they
-    /// did when a restart replays them. `None` (state from before): none
-    /// required yet. Left out when `None`, so state from before reads and
-    /// writes as it did.
-    #[serde(default, skip_serializing_if = "rows::skip::none")]
-    pub current_rules_from: Tracked<Option<u64>>,
-    /// Whether the sign-in proofs in [`Self::used_proofs`] expire: from the
-    /// [`SystemCmd::ExpireProofs`] the first system leader on a release that
-    /// makes it wrote. From then on a sign-in's or sign-up's proof is
-    /// recorded with the expiry of the session it opened, which its passkey
-    /// signed (the proof's value in [`Self::used_proofs`]), and forgotten once that expiry passes.
-    /// Before it, proofs are kept for good, as the releases that logged them
-    /// kept them. Left out when `false`, so state from before reads and
-    /// writes as it did.
-    #[serde(default, skip_serializing_if = "rows::skip::not")]
-    pub expires_proofs: Tracked<bool>,
+    /// Sign-ups, sign-ins, refreshes, counters and API key revocations carry
+    /// their proofs from genesis on, and a
+    /// sign-in's or sign-up's proof is recorded in [`Self::used_proofs`] with the
+    /// expiry of the session it opened, which its passkey signed, and forgotten
+    /// once that expiry passes.
+    ///
     /// The latest time (an entry's own `now`, never a clock) up to which
     /// expired proofs were forgotten: a sign-in whose session expires by
     /// then is refused, since its proof may have been forgotten. 0: none
@@ -1104,8 +1052,9 @@ pub struct SystemState {
     #[serde(default, skip_serializing_if = "rows::skip::zero")]
     pub proofs_forgotten_through: Tracked<u64>,
     /// The active cluster version ([`cluster_version`]): the newest core
-    /// release every node supports, logged by the system leader
-    /// (`SetClusterVersion`), only ever raised. `None` until the first.
+    /// release every node supports, logged at genesis
+    /// ([`cluster_version::GENESIS_CLUSTER_VERSION`]) and raised by the system
+    /// leader (`SetClusterVersion`), only ever raised. `None` before genesis.
     /// Left out when `None`, so state from before reads and writes as it did.
     #[serde(default, skip_serializing_if = "rows::skip::none")]
     pub cluster_version: Tracked<Option<String>>,
@@ -1145,11 +1094,12 @@ impl rows::Collection for UsedProofRows {
     }
 }
 
-/// [`Orgs::records`]'s layout: each organization's record at `("orgs", "m", org)`
+/// [`Orgs::records`]'s layout: each organization's record at `("orgs", "m", lead, org)`
 /// without its members, their capabilities and their metadata, which are maps of their own
-/// under the organization (`("orgMembers", "c", org, "m", account)`, and `orgCapabilities`,
-/// `orgMemberMetadata` alike), so a membership change writes the member's rows, not the
-/// organization's.
+/// under the organization (`("orgMembers", "c", lead, org, "m", account)`, and
+/// `orgCapabilities`, `orgMemberMetadata` alike), so a membership change writes the member's
+/// rows, not the organization's. `lead` is the organization's hash in the `orgs` family
+/// ([`rows::lead`]), so a range of the family is a contiguous range of each.
 pub struct OrgRows;
 
 /// The maps an organization's members are kept in, beside its record ([`OrgRows`]).
@@ -1157,12 +1107,13 @@ const ORG_MEMBERS: &str = "orgMembers";
 const ORG_CAPABILITIES: &str = "orgCapabilities";
 const ORG_MEMBER_METADATA: &str = "orgMemberMetadata";
 
-/// The path of `org`'s map in the map of maps `name`: `(name, "c", encode(org))`.
+/// The path of `org`'s map in the map of maps `name`: `(name, "c", lead, encode(org))`.
 fn org_map(name: &str, org: &str) -> Vec<KeyPart> {
     use calimero_collections::ToKey;
     vec![
         KeyPart::Str(name.into()),
         KeyPart::Str("c".into()),
+        rows::lead(shard::Family::Orgs, org),
         KeyPart::Bytes(calimero_collections::encoding::key::encode(&org.to_key())),
     ]
 }
@@ -1188,8 +1139,10 @@ fn write_changes<V: Serialize + PartialEq>(
 
 impl rows::Layout<OrgId, Org> for OrgRows {
     fn load(store: &rows::Store, name: &str) -> BTreeMap<OrgId, Org> {
-        let mut orgs: BTreeMap<OrgId, Org> =
+        let led: BTreeMap<(u64, OrgId), Org> =
             rows::load_map(store, &[KeyPart::Str(name.into())], name);
+        let mut orgs: BTreeMap<OrgId, Org> =
+            led.into_iter().map(|((_, id), org)| (id, org)).collect();
         for (id, org) in &mut orgs {
             org.members = rows::load_map(store, &org_map(ORG_MEMBERS, id), ORG_MEMBERS);
             org.capabilities =
@@ -1215,7 +1168,7 @@ impl rows::Layout<OrgId, Org> for OrgRows {
             store,
             &[KeyPart::Str(name.into())],
             name,
-            &[KeyPart::Str(k.clone())],
+            &rows::owned(shard::Family::Orgs, k),
             old_head.as_ref(),
             new_head.as_ref(),
         );
@@ -1251,10 +1204,6 @@ macro_rules! small_fields {
             next_tenant_group,
             root_through,
             governance,
-            session_proofs_from,
-            attributes_by_release,
-            current_rules_from,
-            expires_proofs,
             proofs_forgotten_through,
             cluster_version
         )
@@ -1341,6 +1290,9 @@ impl SystemState {
     /// map's and set's keys it changed, and each small field it took mutably whose bytes
     /// changed. A state with no store forgets which those were.
     pub fn flush(&mut self, tx: &mut dyn rows::RowWrites) {
+        if self.own_org.is_none() {
+            self.settle_waiting();
+        }
         let mut store = self.store.0.clone().unwrap_or_default();
         macro_rules! flush {
             ($($f:ident),*) => { $( self.$f.flush(stringify!($f), &mut store); )* };
@@ -1479,7 +1431,7 @@ pub struct SliceAccount {
     pub name: String,
     pub created_at: u64,
     pub passkeys: Vec<Credential>,
-    /// The account's [`Account::passkey_sites`] (`Feature::PasskeyScopes`). Absent: a slice
+    /// The account's [`Account::passkey_sites`]. Absent: a slice
     /// written before they were kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passkey_sites: Option<BTreeMap<String, String>>,
@@ -1566,12 +1518,6 @@ pub struct SignUpRedemption {
     /// Unix seconds, signed: the invite's expiry is judged against it.
     pub now: u64,
     pub signature: String,
-    /// An organization invite's `all_apps` grant stands only while its
-    /// creator is still an admin, as for `RedeemInvite { clamp_grants }`.
-    /// Absent (`false`) in an earlier release's entry, which replays
-    /// granting as minted.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub clamp_grants: bool,
 }
 
 /// How the sign-up policy let an account in ([`SystemState::admits`]).
@@ -1622,34 +1568,6 @@ pub const UNIT_NOT_AS_NAMED: &str = "the unit's members are not the ones the del
 
 pub const ONLY_ADMINS_INSTALL: &str =
     "only the organization's owner and admins install apps in it and change its app teams";
-/// The personal organization a sign-up makes ([`SystemCmd::CreateAccount`]).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PersonalOrgSeed {
-    /// Its id, the node's choice as the account's is.
-    pub org_id: OrgId,
-    /// The release of the node the account signed up through, approved to
-    /// hold its apps from the start.
-    #[serde(default)]
-    pub release: Option<String>,
-}
-
-/// A refusal: an app in a personal organization goes to its new owner's
-/// personal organization, and they have none yet (the API makes it first).
-pub const NO_PERSONAL_ORG: &str = "the new owner has no personal organization to take the app";
-/// A refusal: an account owns at most one personal organization
-/// ([`crate::types::Org::personal`]).
-pub const PERSONAL_ORG_EXISTS: Rejection = Rejection::new(
-    RejectionKind::PersonalOrgExists,
-    "the account has a personal organization already",
-);
-/// A refusal: from the cluster version that makes organizations ordinary
-/// ([`SystemState::ordinary_orgs`]) no personal organization is made; an account's own
-/// organization is an ordinary one it creates.
-pub const NO_PERSONAL_ORGS: Rejection = Rejection::new(
-    RejectionKind::PersonalOrgsEnded,
-    "personal organizations are no longer made: create an ordinary organization",
-);
 /// How far up a unit [`SystemState::guest_holder`] walks: a unit nests at most
 /// `api::apps::MAX_UNIT_DEPTH` deep, so this leaves room and bounds a cycle.
 pub const MAX_UNIT_LINKS_UP: usize = 8;
@@ -1699,7 +1617,7 @@ pub struct OrgSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_guests: Option<bool>,
     /// Whether its instances' public links admit visitors
-    /// ([`crate::types::Org::allow_public_links`], `Feature::PublicLinks`).
+    /// ([`crate::types::Org::allow_public_links`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_public_links: Option<bool>,
 }
@@ -1774,21 +1692,17 @@ pub const APP_INVITE_GONE: &str = "this invite was used up, revoked or never exi
 
 /// A refusal: an organization's app is handed only to a member of it.
 pub const NEW_OWNER_NOT_A_MEMBER: &str = "the new owner is not a member of the app's organization";
-/// The name a personal organization is made with when the request names
-/// none: never the account's name, which the deployment report would show.
-pub const PERSONAL_ORG_NAME: &str = "Personal";
 /// A refusal: a standing grant of every app added later ([`Org::all_apps`]),
 /// by invite or set on a member, is the owner's or an admin's.
 pub const ONLY_ADMINS_ALL_APPS: &str =
     "only the organization's owner and admins give someone every app added later";
 /// A refusal: below admin, a team's rows, capabilities and default are set
-/// only on a team the actor sees ([`cluster_version::Feature::HeldTeamGrants`]).
+/// only on a team the actor sees ([`team_grant_refusal`]).
 pub const TEAM_NOT_SEEN: Rejection = Rejection::new(
     RejectionKind::TeamNotSeen,
     "below admin, only a team you are in or lead has its rows, capabilities or default set",
 );
-/// A refusal: an organization invite whose creator could no longer make it
-/// ([`cluster_version::Feature::InviteCreatorStanding`]).
+/// A refusal: an organization invite whose creator could no longer make it.
 pub const INVITE_CREATOR_LACKS: Rejection = Rejection::new(
     RejectionKind::InviteCreatorLacks,
     "this invite's creator can no longer give what it grants; ask for a new invite",
@@ -2038,16 +1952,43 @@ pub fn deployment_id(nonce: &str) -> String {
     hex::encode(&digest[..16])
 }
 
+/// Whether `c` is a character a name or label must not hold: a control character, or one
+/// that is invisible or reorders the text around it (`General_Category=Cf`: bidi controls such
+/// as U+202E, zero-width characters, the soft hyphen, tag characters), so a name that reads as
+/// another's, or reverses what follows it, is refused.
+#[must_use]
+pub fn hidden_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{0600}'..='\u{0605}'
+                | '\u{061C}'
+                | '\u{06DD}'
+                | '\u{070F}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{110BD}'
+                | '\u{E0001}'
+                | '\u{E0020}'..='\u{E007F}'
+        )
+}
+
 /// A deployment's name: what customers see, one line of at most
 /// [`MAX_DEPLOYMENT_NAME_CHARS`] characters.
 ///
 /// # Errors
-/// Empty, too long, padded or holding a control character.
+/// Empty, too long, padded or holding a control or invisible character ([`hidden_char`]).
 pub fn deployment_name_fits(name: &str) -> Result<(), &'static str> {
     if name.trim().is_empty()
         || name.trim() != name
         || name.chars().count() > MAX_DEPLOYMENT_NAME_CHARS
-        || name.chars().any(char::is_control)
+        || name.chars().any(hidden_char)
     {
         return Err("a deployment's name is 1 to 64 characters on one line");
     }
@@ -2067,7 +2008,7 @@ pub fn org_name_fits(name: &str) -> Result<(), &'static str> {
     if name.trim().is_empty()
         || name.trim() != name
         || name.chars().count() > MAX_ORG_NAME_CHARS
-        || name.chars().any(char::is_control)
+        || name.chars().any(hidden_char)
     {
         return Err("an organization's name is 1 to 64 characters on one line");
     }
@@ -2855,22 +2796,6 @@ impl SystemState {
         self.publisher_of_signer(&self.packages.records.get(&release?.package)?.signer_id)
     }
 
-    /// The personal organization `account` owns
-    /// ([`crate::types::Org::personal`]), if any, and only while personal organizations
-    /// are kept apart: from [`Self::ordinary_orgs`] on, none is (such an organization is an
-    /// ordinary one with its owner as member).
-    #[must_use]
-    pub fn personal_org_of(&self, account: &str) -> Option<&OrgId> {
-        if self.ordinary_orgs() {
-            return None;
-        }
-        self.orgs
-            .records
-            .iter()
-            .find(|(_, o)| o.personal && o.role(account) == Some(OrgRole::Owner))
-            .map(|(id, _)| id)
-    }
-
     /// Whether `release` declares `bytes.egress`; a raw upload declares nothing.
     #[must_use]
     pub fn declares_bytes_egress(&self, release: Option<&PackageRef>) -> bool {
@@ -2904,8 +2829,7 @@ impl SystemState {
     /// bundle named by hash, a record from before releases were kept), the
     /// release the bundle is recorded from, if it was installed by `since`:
     /// a release installed later does not take over an app running a raw
-    /// upload of the same WASM. Before [`Self::attributes_by_release`], the
-    /// recorded release alone, as earlier releases judged.
+    /// upload of the same WASM.
     #[must_use]
     pub fn governing<'a>(
         &'a self,
@@ -2913,19 +2837,15 @@ impl SystemState {
         bundle: &str,
         since: u64,
     ) -> Option<&'a PackageRef> {
-        let recorded = || {
-            self.packages
-                .bundles
-                .get(bundle)
-                .and_then(|b| b.package.as_ref())
-        };
-        if !*self.attributes_by_release {
-            return recorded();
-        }
         if release.is_some() {
             return release;
         }
-        recorded().filter(|r| {
+        let recorded = self
+            .packages
+            .bundles
+            .get(bundle)
+            .and_then(|b| b.package.as_ref());
+        recorded.filter(|r| {
             self.packages
                 .records
                 .get(&r.package)
@@ -3472,6 +3392,25 @@ impl SystemState {
         app.egress_off.then_some(EgressOff::Instance)
     }
 
+    /// Whether `app` can carry data out of the cluster now: its egress is on
+    /// ([`Self::egress_off`]) and its release declares outbound prefixes or bytes egress. An
+    /// app with no signed release (a raw bundle) has neither.
+    #[must_use]
+    pub fn sends_out(&self, app: &AppRecord) -> bool {
+        if self.egress_off(app).is_some() {
+            return false;
+        }
+        self.app_release(app)
+            .and_then(|r| {
+                self.packages
+                    .records
+                    .get(&r.package)?
+                    .versions
+                    .get(&r.version)
+            })
+            .is_some_and(|v| !v.outbound.is_empty() || v.bytes_egress)
+    }
+
     /// The release `app` runs, if installed: the one it records
     /// (`AppRecord::release`), else the one its bundle came out of (as
     /// `Node::release_of_app`).
@@ -3523,35 +3462,18 @@ impl SystemState {
             .collect()
     }
 
-    /// The instances a publisher's run of `package` covers: every one whose
-    /// bundle came out of `package` that `account` may upgrade (with
-    /// `owner_approves`, those of the organizations it is an owner or admin of).
+    /// The instances a publisher's run of `package` covers: every one running a
+    /// release of `package` (`app_release`, as `org_run_apps` and
+    /// `run_may_move` judge it) that `account` may upgrade, those of the
+    /// organizations it is an owner or admin of.
     #[must_use]
-    pub fn published_run_apps(
-        &self,
-        package: &str,
-        account: &str,
-        by_release: bool,
-        owner_approves: bool,
-    ) -> Vec<AppId> {
+    pub fn published_run_apps(&self, package: &str, account: &str) -> Vec<AppId> {
         self.apps
             .records
             .values()
             .filter(|a| {
-                let runs = if by_release {
-                    // The release it runs, as `org_run_apps` and
-                    // `run_may_move` judge it.
-                    self.app_release(a).is_some_and(|r| r.package == package)
-                } else {
-                    // As an entry from before `by_release` applied: the
-                    // package the bundle was first recorded from.
-                    self.packages
-                        .bundles
-                        .get(&a.bundle)
-                        .and_then(|b| b.package.as_ref())
-                        .is_some_and(|at| at.package == package)
-                };
-                runs && self.may_upgrade(a, account, owner_approves)
+                self.app_release(a).is_some_and(|r| r.package == package)
+                    && self.may_upgrade(a, account)
             })
             .map(|a| a.app_id.clone())
             .collect()
@@ -3566,10 +3488,8 @@ impl SystemState {
         org: &str,
         run: &crate::types::UpgradeRun,
         consent: &Value,
-        by_release: bool,
-        owner_approves: bool,
     ) -> Vec<AppId> {
-        self.upgrade_run_apps_with(org, run, consent, (by_release, owner_approves), None)
+        self.upgrade_run_apps_with(org, run, consent, None)
     }
 
     /// [`Self::upgrade_run_apps`], a publisher's run covering `published` when
@@ -3579,7 +3499,6 @@ impl SystemState {
         org: &str,
         run: &crate::types::UpgradeRun,
         consent: &Value,
-        (by_release, owner_approves): (bool, bool),
         published: Option<&[AppId]>,
     ) -> Vec<AppId> {
         let st = serde_json::from_value::<crate::proof::Statement>(consent.clone()).ok();
@@ -3609,7 +3528,7 @@ impl SystemState {
                 })
                 .unwrap_or_default(),
             Some("__upgrade_published") => published.map_or_else(
-                || self.published_run_apps(&run.package, &run.by, by_release, owner_approves),
+                || self.published_run_apps(&run.package, &run.by),
                 <[AppId]>::to_vec,
             ),
             Some("__upgrade_org_retry") => st
@@ -3806,35 +3725,25 @@ impl SystemState {
                 .is_some_and(|g| g.live(now))
     }
 
-    /// Whether the recovery rule judges an entry: its `flag` says so, or the logged version
-    /// brings [`cluster_version::Feature::DeploymentNeedsRecovery`].
+    /// Whether `owner` may own a deployment: an organization holds a recovery key, so a
+    /// lost passkey never locks its deployments; an account always may.
     #[must_use]
-    pub fn recovery_rule(&self, flag: bool) -> bool {
-        flag || self.cluster_brings(cluster_version::Feature::DeploymentNeedsRecovery)
-    }
-
-    /// Whether `owner` may own a deployment under the recovery rule (`flag` as in
-    /// [`Self::recovery_rule`]): an organization holds a recovery key, so a lost passkey
-    /// never locks its deployments; an account always may.
-    #[must_use]
-    pub fn keeps_recoverable(&self, owner: &Deployer, flag: bool) -> bool {
+    pub fn keeps_recoverable(&self, owner: &Deployer) -> bool {
         let Deployer::Org(o) = owner else {
             return true;
         };
-        !self.recovery_rule(flag)
-            || self
-                .orgs
-                .records
-                .get(o)
-                .is_some_and(|o| o.recovery.is_some())
+        self.orgs
+            .records
+            .get(o)
+            .is_some_and(|o| o.recovery.is_some())
     }
 
-    /// Whether `org`'s recovery key may be removed under the recovery rule (`flag` as in
-    /// [`Self::recovery_rule`]): not while it owns a deployment.
+    /// Whether `org`'s recovery key may be removed: not while it owns a deployment
+    /// ([`Self::keeps_recoverable`]).
     #[must_use]
-    pub fn may_remove_recovery(&self, org: &str, flag: bool) -> bool {
+    pub fn may_remove_recovery(&self, org: &str) -> bool {
         let owner = Deployer::Org(org.to_owned());
-        !self.recovery_rule(flag) || !self.deployments.records.values().any(|d| d.owner == owner)
+        !self.deployments.records.values().any(|d| d.owner == owner)
     }
 
     /// Whether `app`'s deployment changed hands since a person last saw its owner: since the
@@ -3963,41 +3872,33 @@ impl SystemState {
     /// the organization (and the teams the invite names) at the invite's role,
     /// or keeps a higher one. Everything is checked before anything changes.
     ///
-    /// With `free_when_unchanged`, a redemption that changes nothing for the
-    /// account (a member already, at the invite's role or above, in every
-    /// named team the organization still has) answers the organization and
-    /// spends no use: an owner opening their own link leaves it for the person
-    /// it was made for. Judged on the state alone, so every replica agrees.
+    /// A redemption that changes nothing for the account (a member already, at
+    /// the invite's role or above, in every named team the organization still
+    /// has) answers the organization and spends no use: an owner opening their
+    /// own link leaves it for the person it was made for. An invite gives only
+    /// what its creator could still give ([`Self::invite_creator_stands`]), and
+    /// every app added later only from an admin. Judged on the state alone, so
+    /// every replica agrees.
     fn redeem_org_invite(
         &mut self,
         invite_key: &str,
         account: &str,
         now: u64,
-        free_when_unchanged: bool,
-        clamp_grants: bool,
     ) -> Result<OrgId, Rejection> {
         let inv = self.orgs.invites.get(invite_key).ok_or(INVITE_GONE)?;
         if inv.expires_at <= now || inv.uses_left == 0 {
             return Err(INVITE_EXPIRED.into());
         }
-        // The flag, or a cluster version that brings the rule to every node:
-        // read from state at this log position, so replicas agree.
-        let clamp =
-            clamp_grants || self.cluster_brings(cluster_version::Feature::InviteCapabilities);
-        let all_apps =
-            inv.all_apps && (!clamp || self.is_org_admin_self(&inv.org, &inv.created_by));
+        let all_apps = inv.all_apps && self.is_org_admin_self(&inv.org, &inv.created_by);
         let o = self
             .orgs
             .records
             .get(&inv.org)
             .ok_or("no such organization")?;
-        // From the logged version that brings it, an invite gives only what its
-        // creator could still give: a creator removed (or unknown), demoted below
-        // the invite's role, or no longer seeing a team it names gives nothing,
-        // so a removed admin's invite does not bring them back as one.
-        if self.cluster_brings(cluster_version::Feature::InviteCreatorStanding)
-            && !Self::invite_creator_stands(o, inv)
-        {
+        // A creator removed (or unknown), demoted below the invite's role, or no
+        // longer seeing a team it names gives nothing, so a removed admin's
+        // invite does not bring them back as one.
+        if !Self::invite_creator_stands(o, inv) {
             return Err(INVITE_CREATOR_LACKS);
         }
         let unchanged = o.members.get(account).is_some_and(|r| *r >= inv.role)
@@ -4007,7 +3908,7 @@ impl SystemState {
                     .get(t)
                     .is_none_or(|team| team.members.contains_key(account))
             });
-        if free_when_unchanged && unchanged {
+        if unchanged {
             return Ok(inv.org.clone());
         }
         let inv = self.orgs.invites.get_mut(invite_key).ok_or(INVITE_GONE)?;
@@ -4048,8 +3949,7 @@ impl SystemState {
         Ok(inv.org)
     }
 
-    /// Whether `inv`'s creator could still make it in `o`
-    /// ([`cluster_version::Feature::InviteCreatorStanding`]): a member at or
+    /// Whether `inv`'s creator could still make it in `o`: a member at or
     /// above its role and, below admin, seeing every team it names that still
     /// exists, as [`SystemCmd::CreateInvite`] judged them when it was made.
     fn invite_creator_stands(o: &Org, inv: &Invite) -> bool {
@@ -4192,8 +4092,6 @@ impl SystemState {
         package: &'a str,
         v: &'a PackageVersion,
     ) -> impl Iterator<Item = (&'a str, &'a PackageVersion)> + 'a {
-        // Gated so earlier log entries replay as they applied.
-        let private = self.cluster_brings(cluster_version::Feature::PrivateReleases);
         v.uses.values().flat_map(move |u| {
             let range = semver::VersionReq::parse(&u.range).ok();
             let same_signer = self.same_signer(package, &u.package);
@@ -4205,7 +4103,7 @@ impl SystemState {
                 .filter(move |r| {
                     range.as_ref().is_some_and(|range| {
                         semver::Version::parse(&r.version).is_ok_and(|ver| range.matches(&ver))
-                    }) && (!private || same_signer || self.offer_serves(d, r))
+                    }) && (same_signer || self.offer_serves(d, r))
                 })
                 .map(move |r| (u.package.as_str(), r))
         })
@@ -4296,13 +4194,10 @@ impl SystemState {
         };
         let d = self.deployments.records.get(id).ok_or(OUTSIDE_DEPLOYMENT)?;
         let to = release.ok_or(OUTSIDE_DEPLOYMENT)?;
-        // Only an offer that still serves, from the version that brings private releases, so
-        // earlier entries replay as they applied.
+        // Only an offer that still serves.
         let serves = |o: &Offer| {
-            !self.cluster_brings(cluster_version::Feature::PrivateReleases)
-                || self
-                    .offered_release(o)
-                    .is_some_and(|v| self.offer_serves(d, v))
+            self.offered_release(o)
+                .is_some_and(|v| self.offer_serves(d, v))
         };
         if app
             .release
@@ -4587,25 +4482,6 @@ impl SystemState {
             .is_some_and(|v| compare_versions(v, feature.since()) != std::cmp::Ordering::Less)
     }
 
-    /// Whether organizations are ordinary at this log position: the logged cluster version
-    /// brings [`cluster_version::Feature::OrdinaryOrgs`]. From then on a sign-up makes no
-    /// organization, no personal one is made, and one made before is treated as any other
-    /// (it counts against `maxOrgsPerAccount`, its apps go only to its members), except that
-    /// its instances still reach the accounts they name ([`Self::may_reach`]).
-    /// Before it, every entry applies as it was logged.
-    #[must_use]
-    pub fn ordinary_orgs(&self) -> bool {
-        self.cluster_brings(cluster_version::Feature::OrdinaryOrgs)
-    }
-
-    /// Whether guests are on at this log position: the logged cluster version brings
-    /// [`cluster_version::Feature::Guests`]. Before it, an instance's listed accounts
-    /// reach it only as members (or in a personal organization), as they did.
-    #[must_use]
-    pub fn guests_on(&self) -> bool {
-        self.cluster_brings(cluster_version::Feature::Guests)
-    }
-
     /// Whether `app` takes guests: the release it runs allows them (`guests: allowed` in
     /// its signed manifest, recorded on the release; a release recorded without it, a raw
     /// bundle, or none, does not) and its organization does not turn them off
@@ -4640,16 +4516,13 @@ impl SystemState {
         at
     }
 
-    /// Whether `account` reaches `app` as its guest ([`cluster_version::Feature::Guests`]):
+    /// Whether `account` reaches `app` as its guest:
     /// listed on the instance that holds its guest list ([`Self::guest_holder`]: `app`, or
     /// the instance whose unit created it) and that instance takes guests
     /// ([`Self::guests_allowed`]). Judged on the state of the moment, so a guest taken off
     /// the list, or a switch turned off, stops reaching it at once.
     #[must_use]
     pub fn guest_reaches(&self, app: &AppRecord, account: &str, org: Option<&Org>) -> bool {
-        if !self.guests_on() {
-            return false;
-        }
         let holder = self.guest_holder(app);
         holder.access.names(account) && self.guests_allowed(holder, org)
     }
@@ -4685,8 +4558,8 @@ impl SystemState {
     }
 
     /// The public link under `link_key`, with its instance, while it admits visitors at
-    /// `now`: its instance holds it, it has not expired, the logged version brings public
-    /// links and the instance's organization allows them
+    /// `now`: its instance holds it, it has not expired and the instance's organization
+    /// allows them
     /// ([`crate::types::Org::allow_public_links`]).
     #[must_use]
     pub fn public_link_admits(
@@ -4694,9 +4567,6 @@ impl SystemState {
         link_key: &str,
         now: u64,
     ) -> Option<(&AppRecord, &crate::types::LinkGrant)> {
-        if !self.cluster_brings(cluster_version::Feature::PublicLinks) {
-            return None;
-        }
         let (app, link) = self.public_link(link_key)?;
         if link.expires_at.is_some_and(|at| at <= now) {
             return None;
@@ -4715,13 +4585,6 @@ impl SystemState {
     #[must_use]
     pub fn manages_grants(&self, app: &AppRecord, actor: &str, org: Option<&Org>) -> bool {
         self.owner_acts(app, actor, org) || self.may_set_access(app, &app.access, actor, org)
-    }
-
-    /// Whether `org` is kept apart as a personal organization: flagged so, and only
-    /// before [`Self::ordinary_orgs`].
-    #[must_use]
-    pub fn acts_personal(&self, org: &crate::types::Org) -> bool {
-        org.personal && !self.ordinary_orgs()
     }
 
     /// The organizations `account` may create an app in (`member` or above), by id.
@@ -4834,20 +4697,13 @@ impl SystemState {
     /// where it upgrades apps; where owners do, an organization's owner and
     /// admins (those who approve its upgrades, [`Self::approves_upgrades`]:
     /// a backup opens every app's state, as new code reads it), and an account
-    /// its own. Below the logged version that brings
-    /// [`cluster_version::Feature::BackupKeyApprovers`], an entry applies as it
-    /// did, by org-wide `MANAGE_APPLICATION`.
+    /// its own.
     #[must_use]
     pub fn may_set_backup_key(&self, holder: &BackupHolder, actor: &str) -> bool {
         let by_operator = self.governance().app_upgrades == Authority::Operator;
         match holder {
             BackupHolder::Operator => by_operator && actor == OPERATOR,
-            BackupHolder::Org(org)
-                if self.cluster_brings(cluster_version::Feature::BackupKeyApprovers) =>
-            {
-                !by_operator && self.approves_upgrades(org, actor)
-            }
-            BackupHolder::Org(org) => !by_operator && self.manages_apps_self(org, actor, None),
+            BackupHolder::Org(org) => !by_operator && self.approves_upgrades(org, actor),
             BackupHolder::Account(account) => {
                 !by_operator && actor == account && self.accounts.records.contains_key(account)
             }
@@ -4952,19 +4808,6 @@ impl SystemState {
         &self,
         record: &ApiKeyRecord,
         scope: &crate::types::UpgradeScope,
-        owner_approves: bool,
-    ) -> Result<(), &'static str> {
-        self.upgrade_key_fits_as_logged(record, scope, OwnerRule::CURRENT, owner_approves)
-    }
-
-    /// [`Self::upgrade_key_fits`], with the app's owner judged as
-    /// [`Self::may_upgrade_as_logged`] does.
-    fn upgrade_key_fits_as_logged(
-        &self,
-        record: &ApiKeyRecord,
-        scope: &crate::types::UpgradeScope,
-        rule: OwnerRule,
-        owner_approves: bool,
     ) -> Result<(), &'static str> {
         if record.apps.is_some()
             || record.methods.is_some()
@@ -4975,12 +4818,8 @@ impl SystemState {
             return Err("an upgrade key has no other scope");
         }
         let app = self.apps.records.get(&scope.app).ok_or("no such app")?;
-        if !self.may_upgrade_as_logged(app, &record.account, rule, owner_approves) {
-            return Err(if owner_approves {
-                NOT_AN_UPGRADE_APPROVER
-            } else {
-                "an upgrade key needs an account that may upgrade the app"
-            });
+        if !self.may_upgrade(app, &record.account) {
+            return Err(NOT_AN_UPGRADE_APPROVER);
         }
         let package = self
             .packages
@@ -5000,26 +4839,16 @@ impl SystemState {
         Ok(())
     }
 
-    /// Whether `account` may upgrade `app`.
-    ///
-    /// With `owner_approves` (the rule from
-    /// [`cluster_version::Feature::OwnerApprovedUpgrades`] on): an owner or admin of the
-    /// app's organization ([`Self::approves_upgrades`]), whatever its package declares,
-    /// and nobody else: not the app's creator as a member, a team's lead or a holder of
-    /// `MANAGE_APPLICATION`, nor the publisher's organization for an instance elsewhere.
-    ///
-    /// Without it, as before: for a `publisher` package whose key is bound to an
-    /// organization, whoever holds `MANAGE_APPLICATION` in that organization, org-wide,
-    /// and nobody else; while the key is unbound, nobody. Otherwise (`owner`): its owner
-    /// (of an org app, while a member: [`Self::owner_acts`]), or, for an org app, whoever
-    /// [manages the organization's apps](Self::manages_apps) on the app's team.
+    /// Whether `account` may upgrade `app`: an owner or admin of the app's organization
+    /// ([`Self::approves_upgrades`]), whatever its package declares, and nobody else: not
+    /// the app's creator as a member, a team's lead or a holder of `MANAGE_APPLICATION`,
+    /// nor the publisher's organization for an instance elsewhere.
     #[must_use]
-    pub fn may_upgrade(&self, app: &AppRecord, account: &str, owner_approves: bool) -> bool {
-        self.may_upgrade_as_logged(app, account, OwnerRule::CURRENT, owner_approves)
+    pub fn may_upgrade(&self, app: &AppRecord, account: &str) -> bool {
+        self.approves_upgrades(&app.org, account)
     }
 
-    /// Whether `account` approves the upgrades of `org`'s apps under the rule
-    /// [`cluster_version::Feature::OwnerApprovedUpgrades`] brings: its owner or an admin
+    /// Whether `account` approves the upgrades of `org`'s apps: its owner or an admin
     /// (`OrgRole::Admin` or above). Every app of `org` is theirs to upgrade, on any team,
     /// of any package.
     #[must_use]
@@ -5050,45 +4879,6 @@ impl SystemState {
         standing
             .filter(|o| o.org_id == org)
             .or_else(|| self.orgs.records.get(org))
-    }
-
-    /// Whether the rule [`cluster_version::Feature::OwnerApprovedUpgrades`] brings
-    /// judges an upgrade now: an entry that says so (`owner_approves`), or the logged
-    /// cluster version, which every node of the cluster applies alike.
-    #[must_use]
-    pub fn owner_approves(&self, flagged: bool) -> bool {
-        flagged || self.cluster_brings(cluster_version::Feature::OwnerApprovedUpgrades)
-    }
-
-    /// Whether an update on its own is refused where it would move the unit's members
-    /// ([`cluster_version::Feature::AutoUpdateMembersStay`]): an entry that says so, or the
-    /// logged cluster version.
-    #[must_use]
-    pub fn members_stay(&self, flagged: bool) -> bool {
-        flagged || self.cluster_brings(cluster_version::Feature::AutoUpdateMembersStay)
-    }
-
-    /// [`Self::may_upgrade`], with the owner judged as the release that
-    /// logged the command did ([`OwnerRule`]).
-    #[must_use]
-    pub fn may_upgrade_as_logged(
-        &self,
-        app: &AppRecord,
-        account: &str,
-        rule: OwnerRule,
-        owner_approves: bool,
-    ) -> bool {
-        if owner_approves {
-            return self.approves_upgrades(&app.org, account);
-        }
-        let release = self.governing_release(app);
-        if !self.upgrades_of(release).is_owner() {
-            return self
-                .upgraded_by_publisher(release)
-                .is_some_and(|p| self.manages_apps_self(p, account, None));
-        }
-        self.owner_acts_as_logged(app, account, rule, self.orgs.records.get(&app.org))
-            || self.manages_access_self(&app.org, account, &app.access)
     }
 
     /// Whether `actor` manages the apps an instance with `access` is: on each team it admits
@@ -5144,29 +4934,14 @@ impl SystemState {
     /// reach it. A personal app is its owner's alone.
     #[must_use]
     pub fn owner_acts(&self, app: &AppRecord, account: &str, org: Option<&Org>) -> bool {
-        self.owner_acts_as_logged(app, account, OwnerRule::CURRENT, org)
-    }
-
-    /// [`Self::owner_acts`], as the release that logged the command judged
-    /// it ([`OwnerRule`]).
-    fn owner_acts_as_logged(
-        &self,
-        app: &AppRecord,
-        account: &str,
-        rule: OwnerRule,
-        org: Option<&Org>,
-    ) -> bool {
         if app.owner != account {
             return false;
-        }
-        if rule == OwnerRule::Ownership {
-            return true;
         }
         let Some(o) = org else {
             return false;
         };
         o.role(account).is_some_and(|r| r >= OrgRole::Member)
-            && (rule == OwnerRule::InOrg || self.owner_in_team(app, account, org))
+            && self.owner_in_team(app, account, org)
     }
 
     /// Whether `app`'s team, if it is on one, holds `owner`: an owner reaches
@@ -5185,19 +4960,7 @@ impl SystemState {
     /// organization cleans up the app of an owner who left.
     #[must_use]
     pub fn manages_app(&self, app: &AppRecord, account: &str, org: Option<&Org>) -> bool {
-        self.manages_app_as_logged(app, account, OwnerRule::CURRENT, org)
-    }
-
-    /// [`Self::manages_app`], with the owner judged as the release that
-    /// logged the command did ([`OwnerRule`]).
-    fn manages_app_as_logged(
-        &self,
-        app: &AppRecord,
-        account: &str,
-        rule: OwnerRule,
-        org: Option<&Org>,
-    ) -> bool {
-        self.owner_acts_as_logged(app, account, rule, org) || self.is_org_admin(org, account)
+        self.owner_acts(app, account, org) || self.is_org_admin(org, account)
     }
 
     /// Whether `actor` sees (and may revoke) the organization invite `inv`:
@@ -5223,8 +4986,7 @@ impl SystemState {
 }
 
 /// Whether `actor` may write a row, a row's capabilities or the default of
-/// `team` granting `bits`, from [`cluster_version::Feature::HeldTeamGrants`]
-/// on (`held`): below admin, only on a team they see, and only bits they hold
+/// `team` granting `bits`: below admin, only on a team they see, and only bits they hold
 /// organization-wide, as an invite's ([`SystemCmd::CreateInvite`]). An
 /// org-wide `MANAGE_MEMBERS`, which [`Org::may`] falls back to on a team
 /// without a row, opens no restricted team, and nobody below admin grants
@@ -5239,11 +5001,7 @@ pub fn team_grant_refusal(
     team: &str,
     actor: &str,
     bits: Option<u32>,
-    held: bool,
 ) -> Result<(), Rejection> {
-    if !held {
-        return Ok(());
-    }
     if bits.is_some_and(|c| !Org::defined_caps(c)) {
         return Err(UNKNOWN_CAPABILITIES);
     }
@@ -5261,8 +5019,7 @@ pub fn team_grant_refusal(
 
 /// `account`'s row in `team` at `role` (with `capabilities`, else what a new
 /// row takes), as `actor` sets it: [`SystemCmd::SetTeamMember`]'s rule, which
-/// [`SystemCmd::SetTeamMembers`] applies to each of its teams. `held`: the
-/// logged cluster version brings [`cluster_version::Feature::HeldTeamGrants`].
+/// [`SystemCmd::SetTeamMembers`] applies to each of its teams.
 fn set_team_row(
     o: &mut Org,
     team: &str,
@@ -5270,7 +5027,6 @@ fn set_team_row(
     role: TeamRole,
     capabilities: Option<u32>,
     actor: &str,
-    held: bool,
 ) -> Result<(), Rejection> {
     use crate::types::caps;
 
@@ -5287,7 +5043,7 @@ fn set_team_row(
     if !joins_self && !manages {
         return Err("not allowed to manage this team".into());
     }
-    team_grant_refusal(o, team, actor, capabilities, held)?;
+    team_grant_refusal(o, team, actor, capabilities)?;
     if o.role(account).is_none() {
         return Err("only organization members join teams".into());
     }
@@ -5318,15 +5074,13 @@ fn set_team_row(
     Ok(())
 }
 
-/// Take `account`'s row in `team` (and, with `subtree`, in every team below
-/// it), as `actor` removes it or `account` leaves: [`SystemCmd::RemoveTeamMember`]'s
+/// Take `account`'s row in `team` and in every team below it, as `actor` removes it or `account` leaves: [`SystemCmd::RemoveTeamMember`]'s
 /// rule, which [`SystemCmd::RemoveTeamMembers`] applies to each of its teams.
 fn remove_team_row(
     o: &mut Org,
     team: &str,
     account: &str,
     actor: &str,
-    subtree: bool,
 ) -> Result<(), &'static str> {
     if actor != account && !o.manages_team(actor, team) {
         return Err("not allowed to manage this team");
@@ -5337,12 +5091,7 @@ fn remove_team_row(
     // The teams below go too (a private channel under an app's team): a
     // direct row there would keep them in. Whoever manages `team` manages
     // those; a leaver leaves them.
-    let below = if subtree {
-        o.subtree(team)
-    } else {
-        vec![team.to_owned()]
-    };
-    for id in &below {
+    for id in &o.subtree(team) {
         if let Some(t) = o.teams.get_mut(id) {
             let _prev = t.members.remove(account);
             let _was = t.read_only.remove(account);
@@ -5370,21 +5119,12 @@ pub fn judge_team_rows(
     account: &str,
     rows: &[TeamRow],
     actor: &str,
-    held: bool,
 ) -> Result<(), Rejection> {
     check_team_batch(rows.iter().map(|r| r.team.as_str()))?;
     let mut next = o.clone();
     for row in rows {
         let role = row.role.unwrap_or(TeamRole::Member);
-        set_team_row(
-            &mut next,
-            &row.team,
-            account,
-            role,
-            row.capabilities,
-            actor,
-            held,
-        )?;
+        set_team_row(&mut next, &row.team, account, role, row.capabilities, actor)?;
     }
     Ok(())
 }
@@ -5404,7 +5144,7 @@ pub fn judge_remove_team_rows(
     check_team_batch(teams.iter().map(String::as_str))?;
     let mut next = o.clone();
     for team in teams {
-        remove_team_row(&mut next, team, account, actor, true)?;
+        remove_team_row(&mut next, team, account, actor)?;
     }
     Ok(())
 }
@@ -5430,29 +5170,6 @@ pub fn check_team_batch<'a>(
         }
     }
     Ok(())
-}
-
-/// How the release that logged a [`SystemCmd::ScopeApps`] judged it: each
-/// flag is the entry's own, absent (`false`) in an earlier release's entry.
-#[derive(Clone, Copy, Debug)]
-struct ScopeAsLogged {
-    /// A new app team's default holds `CREATE_CHILD_TEAM`.
-    member_child_teams: bool,
-    /// A new app team gives its `all_apps` members a row.
-    all_apps_rows: bool,
-    /// An instance's package is the one its release names
-    /// ([`SystemState::instance_package`]).
-    by_release: bool,
-}
-
-impl ScopeAsLogged {
-    /// Every rule as this release judges it: what a command this release
-    /// writes and applies in the same entry (`CreateOrg { app_team }`) uses.
-    const CURRENT: Self = Self {
-        member_child_teams: true,
-        all_apps_rows: true,
-        by_release: true,
-    };
 }
 
 impl SystemState {
@@ -5646,27 +5363,11 @@ impl SystemState {
         sets.is_empty() || sets.iter().any(|set| set.contains(release))
     }
 
-    /// Whether an entry at `index` must carry its session proof
-    /// ([`Self::session_proofs_from`]).
-    #[must_use]
-    pub fn proves_sessions(&self, index: u64) -> bool {
-        self.session_proofs_from.is_some_and(|from| index >= from)
-    }
-
-    /// Whether an entry at `index` applies under this release's rules,
-    /// whatever its flags name ([`Self::current_rules_from`]).
-    #[must_use]
-    pub fn holds_current_rules(&self, index: u64) -> bool {
-        self.current_rules_from.is_some_and(|from| index >= from)
-    }
-
     /// Forget revocations no token can outlive, exchanged refresh tokens past their expiry
     /// ([`Sessions::prune`]) and, once proofs expire, the expired proofs.
     pub(super) fn prune_sessions(&mut self, now: u64) {
         self.sessions.prune(now);
-        if *self.expires_proofs {
-            self.forget_expired_proofs(now);
-        }
+        self.forget_expired_proofs(now);
     }
 
     /// Forget the proofs whose session expired by `now` (an entry's own time):
@@ -6174,10 +5875,6 @@ impl SystemCmd {
             Self::CreateOrg { .. } => Area::Orgs,
             Self::RenameOrg { .. } => Area::Orgs,
             Self::Genesis { .. } => Area::Fleet,
-            Self::RequireSessionProofs { .. } => Area::Fleet,
-            Self::AttributeByRelease => Area::Fleet,
-            Self::RequireCurrentRules => Area::Fleet,
-            Self::ExpireProofs => Area::Fleet,
             Self::SetClusterVersion { .. } => Area::Fleet,
             Self::SetOperatorRelease { .. } => Area::Approvals,
             Self::SetReleaseApproval { .. } => Area::Approvals,
@@ -6310,6 +6007,11 @@ impl SystemCmd {
                 session: Some(session),
                 ..
             } => Some(shard::session_shard(session)),
+            Self::RefreshReused {
+                session: None,
+                shard: Some(shard),
+                ..
+            } => (*shard < shard::SESSION_SHARDS).then_some(*shard),
             Self::RevokeShardSessions { shard, .. }
             | Self::SyncTenantRoot {
                 session: Some(shard),
@@ -6500,106 +6202,6 @@ impl SystemCmd {
             _ => None,
         }
     }
-
-    /// The commands whose proofs a cluster requires only from
-    /// [`SystemState::session_proofs_from`] on.
-    #[must_use]
-    pub const fn is_session_command(&self) -> bool {
-        matches!(
-            self,
-            Self::CreateAccount { .. }
-                | Self::CreateRefresh { .. }
-                | Self::UseRefresh { .. }
-                | Self::SetSignCount { .. }
-                | Self::RevokeApiKey { .. }
-        )
-    }
-
-    /// Read every flag that names an earlier release's rule as this release
-    /// sets it (`true`): what an entry from [`SystemState::current_rules_from`]
-    /// on applies under. Those flags default to `false` so entries an earlier
-    /// release logged replay as it judged them; a later entry with one left
-    /// `false` comes from no node of this release, which always sets them.
-    pub fn hold_to_current_rules(&mut self) {
-        match self {
-            Self::UpgradeApp {
-                owner_in_org,
-                owner_in_team,
-                ..
-            }
-            | Self::TransferApp {
-                owner_in_org,
-                owner_in_team,
-                ..
-            }
-            | Self::DeleteApp {
-                owner_in_org,
-                owner_in_team,
-                ..
-            }
-            | Self::SetAccess {
-                owner_in_org,
-                owner_in_team,
-                ..
-            }
-            | Self::CreateApiKey {
-                owner_in_org,
-                owner_in_team,
-                ..
-            }
-            | Self::SetAppMetadata {
-                owner_in_org,
-                owner_in_team,
-                ..
-            } => {
-                *owner_in_org = true;
-                *owner_in_team = true;
-            }
-            Self::ScopeApps {
-                member_child_teams,
-                by_release,
-                all_apps_rows,
-                ..
-            } => {
-                *member_child_teams = true;
-                *by_release = true;
-                *all_apps_rows = true;
-            }
-            Self::UpdateTeam {
-                close_drops_below,
-                all_apps_rows,
-                ..
-            } => {
-                *close_drops_below = true;
-                *all_apps_rows = true;
-            }
-            Self::MoveApp {
-                accounts_in_app_team,
-                all_apps_rows,
-                ..
-            } => {
-                *accounts_in_app_team = true;
-                *all_apps_rows = true;
-            }
-            Self::CreateOrg { name_fits, .. } => *name_fits = true,
-            Self::CreateTeam {
-                member_child_teams, ..
-            } => *member_child_teams = true,
-            Self::DeleteTeam {
-                apps_need_consent, ..
-            } => *apps_need_consent = true,
-            Self::RemoveTeamMember { subtree, .. } => *subtree = true,
-            Self::CreateInvite { teams_seen, .. } => *teams_seen = true,
-            Self::RedeemInvite {
-                free_when_unchanged,
-                ..
-            } => *free_when_unchanged = true,
-            Self::FinishAccountRecovery {
-                revoke_api_keys, ..
-            } => *revoke_api_keys = true,
-            _ => {}
-        }
-    }
 }
 
 /// A refresh token as the log keeps it: under its hash, with its record.
@@ -6739,9 +6341,8 @@ pub const MAX_SCOPE_KEEP: usize = 1024;
 /// The longest app team name, in characters.
 pub const MAX_APP_TEAM_NAME_CHARS: usize = 64;
 
-/// An upgrade, upgrade run or upgrade key, under
-/// [`cluster_version::Feature::OwnerApprovedUpgrades`], by an account that is not an
-/// owner or admin of the app's organization.
+/// An upgrade, upgrade run or upgrade key by an account that is not an owner or admin of
+/// the app's organization.
 pub const NOT_AN_UPGRADE_APPROVER: &str =
     "only an owner or admin of the app's organization approves its upgrades";
 /// An `UpgradeApp { run }` the run does not name.
@@ -6752,33 +6353,6 @@ pub const RUN_MOVED_APP: &str = "the run has upgraded this app already";
 pub const RUN_OTHER_PACKAGE: &str = "the app no longer runs the run's package";
 /// An `UpgradeApp { run }` that would move an app to an older release.
 pub const RUN_OLDER_RELEASE: &str = "an upgrade run does not move an app to an older release";
-
-/// How a logged command judges an app's owner ([`SystemState::owner_acts`]),
-/// by the flags the release that logged it set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OwnerRule {
-    /// Ownership alone: entries from before `owner_in_org`.
-    Ownership,
-    /// While a member of the app's organization: `owner_in_org` alone.
-    InOrg,
-    /// And, for an app on a team, while in that team: `owner_in_team` too.
-    InTeam,
-}
-
-impl OwnerRule {
-    /// The rule this release judges by, and logs.
-    pub const CURRENT: Self = Self::InTeam;
-
-    /// The rule a command's flags name.
-    #[must_use]
-    pub const fn logged(owner_in_org: bool, owner_in_team: bool) -> Self {
-        match (owner_in_org, owner_in_team) {
-            (false, _) => Self::Ownership,
-            (true, false) => Self::InOrg,
-            (true, true) => Self::InTeam,
-        }
-    }
-}
 
 /// One package of a [`SystemCmd::ScopeApps`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -6979,15 +6553,9 @@ pub enum SystemCmd {
         org: Option<Box<crate::types::Org>>,
         /// A unit's member created from its instance's deployment (`app.deployment`): the
         /// release the deployment offers for the instance, whose offer covers the member's
-        /// own release ([`Feature::WholeUnits`](cluster_version::Feature::WholeUnits)).
-        /// Absent in an entry an earlier release logged, whose members carry no deployment.
+        /// own release. Absent for an app that is no unit's member.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unit_offer: Option<PackageRef>,
-        /// Where deployments are granted, an instance from no deployment is a deployer's
-        /// ([`SystemState::creates_outside_offers`]). Set once every node reads it
-        /// ([`cluster_version::Feature::OffersOnly`]); absent in an earlier entry.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        offers_only: bool,
     },
     UpgradeApp {
         app_id: AppId,
@@ -7017,64 +6585,28 @@ pub enum SystemCmd {
         /// frontend-only release). `None` for a raw upload.
         #[serde(default)]
         release: Option<PackageRef>,
-        /// An organization's app is managed by its owner only while they are
-        /// a member of the organization ([`SystemState::owner_acts`]).
-        /// The API always sets it; absent (`false`) in an entry an earlier
-        /// release logged, which replays judging ownership alone.
-        #[serde(default)]
-        owner_in_org: bool,
-        /// An app on a team is reached and managed by its owner only while
-        /// they are in that team ([`SystemState::owner_acts`]). The API
-        /// always sets it; absent (`false`) in an entry an earlier release
-        /// logged, which replays judging the owner without the team.
-        #[serde(default)]
-        owner_in_team: bool,
-        /// An instance from a deployment moves only to the release its
-        /// deployment offers ([`SystemState::within_deployment`]). The API
-        /// sets it once every node reads it
-        /// ([`cluster_version::Feature::UpgradeInDeployment`]); absent
-        /// (`false`) in an earlier release's entry, which replays as it
-        /// applied unless the logged cluster version brings the rule.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        in_deployment: bool,
-        /// Only an owner or admin of the app's organization approves its upgrades
-        /// ([`SystemState::approves_upgrades`]). The API sets it once every node reads it
-        /// ([`cluster_version::Feature::OwnerApprovedUpgrades`]); absent (`false`) in an
-        /// entry an earlier release logged, which replays as it applied, unless the logged
-        /// cluster version brings the rule ([`SystemState::cluster_brings`]).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        owner_approves: bool,
         /// What the classifier said of this app's move (`calimero_bundle::update`, the app
         /// and the members it has, as they run when it moves), computed where it was
         /// proposed. Apply re-derives what the log holds (each release's signer, its
         /// `outbound` and secret hosts) and refuses a class
         /// that leaves out a reason the log shows ([`SystemState::check_class`]), so a red
         /// update is never logged as green; it is recorded on the app's `last_upgrade`.
-        /// The API sets it once every node reads it
-        /// ([`cluster_version::Feature::UpgradeClasses`]); absent in an entry an earlier
-        /// release logged, for a raw upload, and where the release could not be read,
-        /// which every rule then takes as red.
+        /// Absent for a raw upload and where the release could not be read, which every
+        /// rule then takes as red.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         class: Option<crate::types::UpgradeClass>,
         /// It applies on its own under the app's update policy, proposed by the system
         /// leader (`node::auto_updates`) with no person's consent: `actor` is
         /// [`AUTO_UPDATE`], and apply judges the policy, the class, the hold and the
         /// destinations again from the log
-        /// ([`SystemState::auto_update_gate`]). [`cluster_version::Feature::AutoUpdates`].
+        /// ([`SystemState::auto_update_gate`]).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         auto: bool,
-        /// An update on its own leaves the unit's members where they are, so it is refused
-        /// where its release would move them ([`SystemState::moves_members`]). Set with
-        /// `auto` once every node reads it ([`cluster_version::Feature::AutoUpdateMembersStay`]);
-        /// absent in an earlier entry, which replays as it applied unless the logged cluster
-        /// version brings the rule.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        members_stay: bool,
         /// The restore point taken just before the upgrade ran
         /// ([`crate::types::TakenRestorePoint`]): recorded as the app's
         /// `restore_point`, which its owner or an admin may undo for
         /// [`crate::types::UNDO_WINDOW_SECS`]. Absent: the app keeps no restore point
-        /// after it. [`cluster_version::Feature::RestorePoints`].
+        /// after it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restore_point: Option<crate::types::TakenRestorePoint>,
     },
@@ -7141,7 +6673,7 @@ pub enum SystemCmd {
     /// to the release it ran before and, where the upgrade ran on its group, into a new
     /// group seeded from its restore point by the node that holds it (`apps[id][0]`),
     /// as `RestoreApp` does: whatever it wrote since is gone. The one move to an older
-    /// release. [`cluster_version::Feature::RestorePoints`].
+    /// release.
     UndoUpgrade {
         app_id: AppId,
         /// Each app it reverts, with its new group's replicas (the restore point's
@@ -7152,10 +6684,6 @@ pub enum SystemCmd {
         at: u64,
         #[serde(default)]
         consent: Value,
-        /// The release it returns to must still be installed ([`SystemState::undo_release_installed`]);
-        /// set once every node reads it ([`cluster_version::Feature::UndoToInstalledRelease`]).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        release_installed: bool,
         /// The actor's standing in the organization (`Org::standing_of`),
         /// read at propose from the organization's own shard (its tenant group
         /// once the control plane is sharded): `apply` runs on the root group,
@@ -7173,20 +6701,6 @@ pub enum SystemCmd {
         /// The actor's passkey assertion over this transfer.
         #[serde(default)]
         consent: Value,
-        /// An organization's app is managed by its owner only while they are
-        /// a member of the organization ([`SystemState::owner_acts`]), and
-        /// an organization admin transfers it too ([`SystemState::manages_app`]).
-        /// The API always sets it; absent (`false`) in an entry an earlier
-        /// release logged, which replays as that release judged it: the
-        /// owner alone, member or not, and no admin.
-        #[serde(default)]
-        owner_in_org: bool,
-        /// An app on a team is reached and managed by its owner only while
-        /// they are in that team ([`SystemState::owner_acts`]). The API
-        /// always sets it; absent (`false`) in an entry an earlier release
-        /// logged, which replays judging the owner without the team.
-        #[serde(default)]
-        owner_in_team: bool,
         /// The app's organization as its own shard (its tenant group) holds it,
         /// baked at propose: `apply` runs on the root group and cannot read
         /// another shard, so it judges the owner's and the new owner's membership
@@ -7219,27 +6733,6 @@ pub enum SystemCmd {
         /// (`app_team_id`), so every replica makes the same one.
         #[serde(default)]
         nonce: String,
-        /// An app team made in the target gives a row to each of its members
-        /// who gets every app added later ([`crate::types::Org::all_apps`]).
-        /// The API always sets it; absent (`false`) in an entry an earlier
-        /// release logged, which replays filling the rows it filled then.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        all_apps_rows: bool,
-        /// An instance only named people reach whose package has a closed app team in the
-        /// target is reached there only through that team
-        /// ([`SystemState::may_reach`]): who comes along with it, and its
-        /// owner, get a row on that team. The API always sets it; absent
-        /// (`false`) in an entry an earlier release logged, which replays
-        /// giving no such rows, as that release did.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        accounts_in_app_team: bool,
-        /// The target's quotas are its own override where it has one
-        /// ([`SystemState::payer_quotas`]), as every other charge judges
-        /// them. The API always sets it; absent (`false`) in an entry an
-        /// earlier release logged, which replays judging the cluster's
-        /// limits, as that release did.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        org_quotas: bool,
         /// The move applies on the target organization's
         /// tenant group, which holds neither the app nor its source: the app's
         /// record, the source organization's record and its members' accounts,
@@ -7279,25 +6772,12 @@ pub enum SystemCmd {
     DeleteApp {
         app_id: AppId,
         actor: AccountId,
-        /// An organization's app is managed by its owner only while they are
-        /// a member of the organization ([`SystemState::owner_acts`]).
-        /// The API always sets it; absent (`false`) in an entry an earlier
-        /// release logged, which replays judging ownership alone.
-        #[serde(default)]
-        owner_in_org: bool,
-        /// An app on a team is reached and managed by its owner only while
-        /// they are in that team ([`SystemState::owner_acts`]). The API
-        /// always sets it; absent (`false`) in an entry an earlier release
-        /// logged, which replays judging the owner without the team.
-        #[serde(default)]
-        owner_in_team: bool,
-        /// The whole-unit rule ([`Feature::WholeUnits`](cluster_version::Feature::WholeUnits)):
-        /// the apps the instance's release created with it, theirs included
-        /// ([`SystemState::unit_of`]), deleted with it; the entry names exactly them, and a
-        /// unit's member is not deleted alone ([`UNIT_MEMBER`]). Absent in an entry an
-        /// earlier release logged, which replays deleting the app alone.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        members: Option<Vec<AppId>>,
+        /// The whole unit: the apps the instance's release created with it, theirs
+        /// included ([`SystemState::unit_of`]), deleted with it; the entry names exactly
+        /// them (none for an app without members), and a unit's member is not deleted
+        /// alone ([`UNIT_MEMBER`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        members: Vec<AppId>,
     },
     /// Counts `delta` bytes more (less, when negative) of files against an app's payer. A
     /// charge past `Quotas::max_file_bytes_per_org` is refused; a refund stops at zero.
@@ -7363,18 +6843,6 @@ pub enum SystemCmd {
         #[serde(rename = "grants")]
         access: Access,
         actor: AccountId,
-        /// An organization's app is managed by its owner only while they are
-        /// a member of the organization ([`SystemState::owner_acts`]).
-        /// The API always sets it; absent (`false`) in an entry an earlier
-        /// release logged, which replays judging ownership alone.
-        #[serde(default)]
-        owner_in_org: bool,
-        /// An app on a team is reached and managed by its owner only while
-        /// they are in that team ([`SystemState::owner_acts`]). The API
-        /// always sets it; absent (`false`) in an entry an earlier release
-        /// logged, which replays judging the owner without the team.
-        #[serde(default)]
-        owner_in_team: bool,
         /// The app's organization from its own shard (its tenant group), baked
         /// at propose so `apply` on the root group judges who may set access and
         /// validates the grants against it, not root's copy. Absent: read from
@@ -7407,12 +6875,6 @@ pub enum SystemCmd {
         /// sign-up an earlier release logged): unknown.
         #[serde(default, skip_serializing_if = "is_zero")]
         at: u64,
-        /// The account's personal organization, made with it
-        /// ([`crate::types::Org::personal`]): every account has one from
-        /// sign-up, so every app it makes is in an organization. Outside what
-        /// the passkey signs, as `at` is.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        personal_org: Option<PersonalOrgSeed>,
     },
     /// A new passkey, approved by one the account already has.
     AddPasskey {
@@ -7457,6 +6919,12 @@ pub enum SystemCmd {
         /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<String>,
+        /// The session shard the token names (`rt_s<k>.`, [`shard::refresh_shard`]), for a
+        /// node that does not know the token's session: the reuse is still logged in the group
+        /// that exchanged the token, not in root, which never held it. `session` decides when
+        /// both are set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shard: Option<u32>,
     },
     /// Node-written, never from a client: a session root opened (a sign-up's,
     /// an account recovery's), put into its session group, where sessions live
@@ -7506,28 +6974,8 @@ pub enum SystemCmd {
         /// The account's passkey consent over [`api_key_args`].
         #[serde(default)]
         consent: Value,
-        /// For an upgrade key: an organization's app is upgraded by its owner
-        /// only while they are a member of the organization
-        /// ([`SystemState::owner_acts`]). The API always sets it; absent
-        /// (`false`) in an entry an earlier release logged, which replays
-        /// judging ownership alone.
-        #[serde(default)]
-        owner_in_org: bool,
-        /// An app on a team is reached and managed by its owner only while
-        /// they are in that team ([`SystemState::owner_acts`]). The API
-        /// always sets it; absent (`false`) in an entry an earlier release
-        /// logged, which replays judging the owner without the team.
-        #[serde(default)]
-        owner_in_team: bool,
-        /// Only an owner or admin of the app's organization approves its upgrades, and so makes or uses an upgrade key for it
-        /// ([`SystemState::approves_upgrades`]). The API sets it once every node reads it
-        /// ([`cluster_version::Feature::OwnerApprovedUpgrades`]); absent (`false`) in an
-        /// entry an earlier release logged, which replays as it applied, unless the logged
-        /// cluster version brings the rule ([`SystemState::cluster_brings`]).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        owner_approves: bool,
         /// The confirm calls the consent approved with the key, run before it
-        /// ([`api_key_args`]'s `then`; [`cluster_version::Feature::KeyFollowUps`]).
+        /// ([`api_key_args`]'s `then`).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         then: Vec<crate::types::SignedFollowUp>,
     },
@@ -7586,11 +7034,6 @@ pub enum SystemCmd {
         at: u64,
         refresh: RefreshGrant,
         consent: Value,
-        /// Revoke every API key of the account too. Absent (`false`) in a
-        /// finish an earlier release logged: replayed, it keeps the keys, as
-        /// that release did, so every replica reaches the same state.
-        #[serde(default)]
-        revoke_api_keys: bool,
     },
     /// Bring an organization's or account's apps back from its recovery files
     /// (`POST /recover/holder`) on a cluster that does not hold them: the
@@ -7635,7 +7078,7 @@ pub enum SystemCmd {
         #[serde(default)]
         consent: Value,
         /// The step-ups the sign-in's passkey approved with it, each logged on its own with
-        /// this consent ([`cluster_version::Feature::SignInApprovals`]).
+        /// this consent.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         then: Vec<crate::types::SignInFollowUp>,
     },
@@ -7699,30 +7142,16 @@ pub enum SystemCmd {
         /// When it was created (Unix seconds; the recovery key's `setAt`).
         #[serde(default)]
         at: u64,
-        /// The name must fit ([`org_name_fits`]). The API always sets it;
-        /// absent (`false`) in an entry an earlier release logged, which
-        /// replays taking any name, as that release did.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        name_fits: bool,
-        /// The actor's personal organization ([`crate::types::Org::personal`]):
-        /// at most one per account, not counted against
-        /// `maxOrgsPerAccount`, and it starts with the release and outbound
-        /// approvals the account holds for apps outside an organization, so
-        /// an instance created there runs where one outside would.
-        /// Left out when false.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        personal: bool,
         /// A package whose app team the new organization starts with, made
         /// in the same entry as `ScopeApps` makes one for a package with no
         /// instances yet, the creator its lead (the consent page's
         /// `createOrg` asked from that package's frontend). Left out when
-        /// none ([`cluster_version::Feature::OrgAppTeam`]).
+        /// none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         app_team: Option<String>,
         /// The organization-wide capabilities its members hold unless set for
         /// them ([`crate::types::Org::default_capabilities`]), set in this
-        /// entry. Left out when none
-        /// ([`cluster_version::Feature::OrgCapabilities`]).
+        /// entry. Left out when none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         capabilities: Option<u32>,
     },
@@ -7754,42 +7183,11 @@ pub enum SystemCmd {
         /// joins through the operator's signed `RegisterNode`.
         #[serde(default)]
         nodes: Vec<NodeRecord>,
-        /// Session commands carry their proofs from genesis on
-        /// ([`SystemState::session_proofs_from`]). Absent (`false`) in a
-        /// genesis an earlier release logged: replayed, it requires nothing.
-        #[serde(default)]
-        session_proofs: bool,
     },
-    /// From this entry on, the session commands carry their proofs
-    /// ([`SystemState::session_proofs_from`]). Written once by the first
-    /// system leader on a release that makes them, in a cluster begun before
-    /// (genesis sets it in a new one). It only ever tightens: a node that
-    /// logs it early takes nothing from anyone.
-    RequireSessionProofs,
-    /// From this entry on, an app is judged by the release it runs
-    /// ([`SystemState::attributes_by_release`]). Written once by the first
-    /// system leader on a release that judges so; entries before it replay
-    /// as they applied.
-    AttributeByRelease,
-    /// From this entry on, every command applies under this release's rules
-    /// ([`SystemState::current_rules_from`]): the flags an earlier release
-    /// left `false` to name its older rule (`owner_in_org`, `owner_in_team`,
-    /// `apps_need_consent`, `teams_seen`, ...) are read as set, and an
-    /// organization's upgrade run is derived from the system state
-    /// (`StartUpgradeRun`). Written once by the first system leader on a
-    /// release that makes it. It only ever tightens: a node that logs it
-    /// early takes nothing from anyone.
-    RequireCurrentRules,
-    /// From this entry on, a sign-in's or sign-up's proof is forgotten once
-    /// the session it opened expires ([`SystemState::expires_proofs`]), and a
-    /// sign-in whose session expired by then is refused instead. Written once
-    /// by the first system leader on a release that makes it; entries before
-    /// it replay as they applied.
-    ExpireProofs,
     /// The system leader raises the active cluster version
     /// ([`SystemState::cluster_version`]) to `version`, once every registered
     /// node advertises it or newer (`nodes`: each one's, by id). Only forward;
-    /// no proof: like `RequireSessionProofs`, it is the nodes' own.
+    /// no proof: it is the nodes' own.
     SetClusterVersion {
         version: String,
         /// As `[[id, version], ...]`: `SystemCmd` is internally tagged, and
@@ -7969,10 +7367,6 @@ pub enum SystemCmd {
         at: u64,
         #[serde(default)]
         consent: Value,
-        /// An organization owns a deployment only with a recovery key
-        /// ([`SystemState::keeps_recoverable`]); absent in an earlier entry.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        deployment_needs_recovery: bool,
         /// The actor's standing (`Org::standing_of`) in each organization the
         /// deployment rules read — its owner, the owner it is offered to, the
         /// organizations holding deployer grants, the cluster's owner — read at
@@ -8179,12 +7573,6 @@ pub enum SystemCmd {
         at: u64,
         #[serde(default)]
         consent: Value,
-        /// The name may also be declared by a release an offered release references
-        /// (`SystemState::deployment_uses_declare`), for the apps it creates
-        /// (`Feature::DeploymentUsedSecrets`). `false` (and every entry from before): the
-        /// offered releases alone, as before. Left out when `false`.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        used: bool,
         /// The actor's standing (`Org::standing_of`) in each organization the
         /// deployment rules read — its owner, the owner it is offered to, the
         /// organizations holding deployer grants, the cluster's owner — read at
@@ -8289,7 +7677,7 @@ pub enum SystemCmd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reads_version: Option<String>,
         /// Its place in the `then` of the sign-in whose consent it carries, instead of a
-        /// consent of its own ([`cluster_version::Feature::SignInApprovals`]).
+        /// consent of its own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at_sign_in: Option<usize>,
     },
@@ -8329,8 +7717,7 @@ pub enum SystemCmd {
         /// after, the organization still counts against its owner's
         /// `maxOrgsPerAccount` (`Orgs::held_deleted`), while every
         /// node drops its tenant group. Outside what the consent signs, as
-        /// `CreateOrg`'s `at` is. 0 (an entry an earlier release logged, or
-        /// one below [`cluster_version::Feature::HeldDeletedOrgs`]): not held.
+        /// `CreateOrg`'s `at` is. 0: not held.
         #[serde(default, skip_serializing_if = "is_zero")]
         at: u64,
     },
@@ -8366,28 +7753,17 @@ pub enum SystemCmd {
         used_proofs: Vec<String>,
     },
     /// Node-written, never from a client: brings an organization's tenant group
-    /// to the cluster-wide marks its root group logged — the cluster version and
-    /// the marks that switch rules on from a log position (`current_rules_from`,
-    /// `session_proofs_from`) or for good (`attributes_by_release`,
-    /// `expires_proofs`). `apply` judges an entry by the marks logged before it
-    /// on its own log, and a tenant group's log is not root's, so without this a
-    /// tenant applies every command under the earliest rules. The tenant's
-    /// leader writes it whenever the tenant lags root's marks; a mark only ever
-    /// rises, and an index mark starts at this entry's own index on the tenant's
-    /// log. Applied only on a tenant machine
+    /// (or a session group) to the cluster version its root group logged.
+    /// `apply` judges an entry by the version logged before it on its own log,
+    /// and a tenant group's log is not root's, so without this a tenant would
+    /// judge every command below the cluster version. The tenant's leader
+    /// writes it whenever the tenant lags root's version, which only ever
+    /// rises. Applied only on a tenant machine
     /// (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     SyncTenantMarks {
         org: OrgId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cluster_version: Option<String>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        current_rules: bool,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        session_proofs: bool,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        attributes_by_release: bool,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        expires_proofs: bool,
         /// For a session group (`shard::session_group`) rather than a tenant.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<u32>,
@@ -8417,6 +7793,10 @@ pub enum SystemCmd {
     /// <https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     MirrorTenant {
         org: OrgId,
+        /// The tenant group the records were read from: refused unless root still binds `org`
+        /// to it, so a mirror of a deleted organization never lands on a new one that took
+        /// its id.
+        group: u64,
         base: u64,
         through: u64,
         #[serde(default)]
@@ -8501,18 +7881,6 @@ pub enum SystemCmd {
         app_id: AppId,
         metadata: Value,
         actor: AccountId,
-        /// An organization's app is managed by its owner only while they are
-        /// a member of the organization ([`SystemState::owner_acts`]).
-        /// The API always sets it; absent (`false`) in an entry an earlier
-        /// release logged, which replays judging ownership alone.
-        #[serde(default)]
-        owner_in_org: bool,
-        /// An app on a team is reached and managed by its owner only while
-        /// they are in that team ([`SystemState::owner_acts`]). The API
-        /// always sets it; absent (`false`) in an entry an earlier release
-        /// logged, which replays judging the owner without the team.
-        #[serde(default)]
-        owner_in_team: bool,
         /// The app's organization from its own shard (its tenant group), baked
         /// at propose so `apply` on root judges owner and admin against it.
         /// Absent: read from this state's own copy
@@ -8539,9 +7907,8 @@ pub enum SystemCmd {
         #[serde(default)]
         release: Option<PackageRef>,
         /// The release the app ran when an update on its own began (`by` is
-        /// [`AUTO_UPDATE`]; `None` for any other, so their entries read as before):
-        /// apply notes nothing when the app has moved since or already runs the target,
-        /// as another move won (`Feature::AutoUpdates`).
+        /// [`AUTO_UPDATE`]; `None` for any other): apply notes nothing when the app has
+        /// moved since or already runs the target, as another move won.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_release: Option<PackageRef>,
     },
@@ -8553,20 +7920,6 @@ pub enum SystemCmd {
         /// run is then judged by the run.
         #[serde(default)]
         consent: Value,
-        /// A publisher's run covers the instances that run a release of its
-        /// package ([`SystemState::published_run_apps`]). The API sets it on a
-        /// publisher's run; absent (`false`) in an entry an earlier release
-        /// logged, which replays judging each app by the package its bundle
-        /// was first recorded from, as that release did.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        by_release: bool,
-        /// Only an owner or admin of the app's organization approves its upgrades, so only they start a run of it (a publisher's run covers only the organizations they are one of)
-        /// ([`SystemState::approves_upgrades`]). The API sets it once every node reads it
-        /// ([`cluster_version::Feature::OwnerApprovedUpgrades`]); absent (`false`) in an
-        /// entry an earlier release logged, which replays as it applied, unless the logged
-        /// cluster version brings the rule ([`SystemState::cluster_brings`]).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        owner_approves: bool,
         /// A publisher's run covers instances in many organizations, which
         /// the publisher's tenant group (where the run applies)
         /// does not hold: the apps it covers, as root's mirror finds them at
@@ -8633,13 +7986,6 @@ pub enum SystemCmd {
         parent: Option<TeamId>,
         join: TeamJoin,
         actor: AccountId,
-        /// A member of `parent` holding `caps::CREATE_CHILD_TEAM` there (an
-        /// app team's default) may create a restricted team below it. The
-        /// API always sets it; absent (`false`) in an entry an earlier
-        /// release logged, which replays with only `parent`'s managers
-        /// creating below it.
-        #[serde(default)]
-        member_child_teams: bool,
     },
     SetTeamMember {
         org: OrgId,
@@ -8686,20 +8032,6 @@ pub enum SystemCmd {
         #[serde(default)]
         metadata: Option<Value>,
         actor: AccountId,
-        /// A team marked as an app team here gives a row to each member who
-        /// gets every app added later ([`crate::types::Org::all_apps`]). The
-        /// API always sets it; absent (`false`) in an entry an earlier
-        /// release logged, which replays adding no rows, as it did.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        all_apps_rows: bool,
-        /// Closing the team (`join: invite`) takes, from whoever loses it
-        /// then (someone in it by inheritance alone), their direct rows in
-        /// the teams below it, as a removal from the team does, so a private
-        /// channel below does not keep them in. The API always sets it;
-        /// absent (`false`) in an entry an earlier release logged, which
-        /// replays keeping those rows.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        close_drops_below: bool,
     },
     /// Delete a team, the teams below it and their apps.
     DeleteTeam {
@@ -8710,17 +8042,10 @@ pub enum SystemCmd {
         /// (`org:<org> / __delete_team / { team, apps }`, [`SystemState::team_apps`]).
         #[serde(default)]
         consent: Value,
-        /// A team whose subtree holds apps needs `consent`. The API always
-        /// sets it; absent (`false`) in an entry an earlier release logged,
-        /// which replays deleting without one, as that release did.
-        #[serde(default)]
-        apps_need_consent: bool,
         /// Keep the instances the team's subtree alone admits ([`SystemState::team_apps`]):
         /// they lose its team grants and keep their other grants (named members, guests,
         /// `anyone`, links); with none left, the owner alone (an empty grant list). Absent
-        /// (`false`), as every entry before it: they are deleted. Stated in the consent
-        /// (`keepApps: true`). Proposed only from cluster version 1.0.0-rc.33
-        /// (`Feature::KeepTeamApps`), as an earlier release would delete them.
+        /// (`false`): they are deleted. Stated in the consent (`keepApps: true`).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         keep_apps: bool,
     },
@@ -8770,11 +8095,6 @@ pub enum SystemCmd {
         /// The actor's passkey consent over it ([`crate::proof`]).
         #[serde(default)]
         consent: Value,
-        /// The removal takes the account's direct rows in the teams below
-        /// `team` too. The API always sets it; absent (`false`) in an entry an
-        /// earlier release logged, which replays removing the one row.
-        #[serde(default)]
-        subtree: bool,
     },
     /// Take `account` out of several teams of `org` at once (or, `account ==
     /// actor`, leave them), with one passkey consent (`org:<org> /
@@ -8797,11 +8117,6 @@ pub enum SystemCmd {
         /// The actor's passkey consent over [`invite_args`].
         #[serde(default)]
         consent: Value,
-        /// Below admin, the actor must see every team the invite names
-        /// ([`Org::sees_team`]). The API always sets it; absent (`false`) in an
-        /// entry an earlier release logged, which replays without that check.
-        #[serde(default)]
-        teams_seen: bool,
     },
     /// Redeem an invite for `account`: `signature` is the token's key's
     /// ([`crate::proof::sign_invite_redeem`]), made by the node the redeemer
@@ -8828,19 +8143,6 @@ pub enum SystemCmd {
         /// on the tenant against its own invite record.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         redeemer: Option<Box<Account>>,
-        /// A redemption that changes nothing for `account` (a member at the
-        /// invite's role or above, in every team it names) spends no use.
-        /// Absent (`false`) in a redemption an earlier release logged:
-        /// replayed, it spends one, as that release did, so every replica
-        /// reaches the same state.
-        #[serde(default)]
-        free_when_unchanged: bool,
-        /// The invite's `all_apps` grant stands only while its creator is
-        /// still an owner or admin. Absent (`false`) in an earlier
-        /// release's entry, which replays granting it as minted
-        /// ([`cluster_version::Feature::InviteCapabilities`]).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        clamp_grants: bool,
     },
     /// Withdraw an invite before it is used up: its creator, an admin, or
     /// whoever manages every team it names ([`SystemState::sees_invite`]),
@@ -8934,26 +8236,6 @@ pub enum SystemCmd {
         nonce: String,
         actor: AccountId,
         consent: Value,
-        /// A new app team's default capabilities let its members create
-        /// restricted teams below it (`caps::CREATE_CHILD_TEAM`). The API
-        /// always sets it; absent (`false`) in an entry an earlier release
-        /// logged, which replays making the default it made then.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        member_child_teams: bool,
-        /// A new app team gives a row to each member who gets every app
-        /// added later ([`crate::types::Org::all_apps`]), kept on a close
-        /// with a list too. The API always sets it; absent (`false`) in an
-        /// entry an earlier release logged, which replays filling the rows
-        /// it filled then.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        all_apps_rows: bool,
-        /// An instance belongs to the package its release names
-        /// (`AppRecord::release`), not the one its component's bundle record
-        /// names: two packages may ship a byte-identical component. The API
-        /// always sets it; absent (`false`) in an entry an earlier release
-        /// logged, which replays judging by the bundle, as that release did.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        by_release: bool,
     },
     /// Set, rotate (`Some`) or remove (`None`) an organization's recovery
     /// key: the owner's, with their passkey consent (`org:<org> /
@@ -8964,10 +8246,6 @@ pub enum SystemCmd {
         at: u64,
         actor: AccountId,
         consent: Value,
-        /// The key of an organization that owns a deployment is not removed
-        /// ([`SystemState::keeps_recoverable`]); absent in an earlier entry.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        deployment_needs_recovery: bool,
     },
     /// Start handing `org` to `account`: `signature` is the recovery key's
     /// ([`calimero_identity::recovery::sign_recovery`]) over `org`, `account`
@@ -9080,7 +8358,7 @@ fn sign_in_of(record: &RefreshRecord) -> Option<crate::types::ActivityEntry> {
 pub struct SystemMachine {
     pub state: SystemState,
     /// The log index of the entry being applied (0 outside the log, in
-    /// tests): what [`SystemState::session_proofs_from`] is judged against.
+    /// tests).
     index: u64,
     /// This cluster's name (`--cluster`): what a publisher binding is checked
     /// against at apply. It is fixed for a cluster's life (the storage key is
@@ -9104,6 +8382,9 @@ pub struct SystemMachine {
     /// once root's registries may have moved. Local to this process, never
     /// logged or snapshotted: apply reads nothing from it.
     registries_epoch: u64,
+    /// The accounts root's entries changed ([`account_log`]), for `Node::sync_tenant`. Local
+    /// to this process, as `registries_epoch`.
+    accounts_log: account_log::AccountLog,
     /// Unit tests only: a machine made with `default()` applies every shard's
     /// commands, so one machine exercises every area's rules; one made with
     /// [`Self::new`] checks its role as a node's does.
@@ -9214,6 +8495,22 @@ impl SystemMachine {
         self.registries_epoch
     }
 
+    /// Where this machine's log of changed accounts stands ([`account_log`]).
+    #[must_use]
+    pub const fn accounts_mark(&self) -> account_log::AccountMark {
+        self.accounts_log.mark()
+    }
+
+    /// The accounts this machine's entries changed after `mark`, or `None` when it cannot
+    /// tell ([`account_log::AccountLog::since`]).
+    #[must_use]
+    pub fn accounts_changed_since(
+        &self,
+        mark: account_log::AccountMark,
+    ) -> Option<BTreeSet<AccountId>> {
+        self.accounts_log.since(mark)
+    }
+
     /// Drop what [`Self::app_of_group`], [`Self::apps_on`] and
     /// [`Self::group_may_hold`] derived: for a change to `state` made
     /// outside the log (tests).
@@ -9276,7 +8573,7 @@ impl SystemMachine {
     /// Apply `cmd`, only once its proof holds ([`authorize`]): refused if it
     /// is new work its scope has lost ([`Self::new_work_refusal`]), else by its
     /// own rules. The proof is spent only when the command applies.
-    fn run(&mut self, mut cmd: SystemCmd) -> Result<Value, Rejection> {
+    fn run(&mut self, cmd: SystemCmd) -> Result<Value, Rejection> {
         // This command routed to this shard, so this shard owns it: one that
         // reaches the wrong system shard is a routing bug, refused not applied
         // ([`SystemCmd::shard_in`]). `SeedTenant` and the sync commands are the
@@ -9300,19 +8597,7 @@ impl SystemMachine {
         {
             return Err("this command reached the wrong system shard".into());
         }
-        // From the mark on, a flag naming an older rule is no choice of the
-        // proposer's: this release's nodes always set it.
-        if self.state.holds_current_rules(self.index) {
-            cmd.hold_to_current_rules();
-        }
-        // An entry logged before the cluster required session proofs applies
-        // as it did then: a restart replays it, and every replica must reach
-        // the answer the release that logged it reached.
-        let used = if cmd.is_session_command() && !self.state.proves_sessions(self.index) {
-            None
-        } else {
-            authorize(&self.state, &cmd)?
-        };
+        let used = authorize(&self.state, &cmd)?;
         if let Some(stall) = self.new_work_refusal(&cmd) {
             return Err(stall.rejection());
         }
@@ -9320,10 +8605,10 @@ impl SystemMachine {
         let approval = used
             .as_deref()
             .and_then(|used| approval_of(&self.state, &cmd, used));
-        // From the `ExpireProofs` mark on, a sign-in's proof is forgotten
-        // once its session expires: one whose session expired by the last
-        // time proofs were forgotten may be a forgotten proof logged again.
-        let expiry = if *self.state.expires_proofs && used.is_some() {
+        // A sign-in's proof is forgotten once its session expires: one whose
+        // session expired by the last time proofs were forgotten may be a
+        // forgotten proof logged again.
+        let expiry = if used.is_some() {
             cmd.signed_session_expiry()
         } else {
             None
@@ -9389,7 +8674,6 @@ impl SystemMachine {
         }
         let m = &mut Apply {
             state: &mut self.state,
-            index: self.index,
             role: &self.role,
             cluster: &self.cluster,
         };
@@ -9410,8 +8694,8 @@ impl SystemMachine {
     }
 }
 
-/// What an area's `apply` sees while it applies an entry: the state it changes, the entry's
-/// log index, the shard this machine is and the cluster's name. Nothing else of the machine
+/// What an area's `apply` sees while it applies an entry: the state it changes, the shard
+/// this machine is and the cluster's name. Nothing else of the machine
 /// (its routing cache, its registries epoch) and nothing outside it: the crate reaches no
 /// clock, peer or log, and an area reaches only what every replica holds alike at this entry,
 /// so it decides the same on each.
@@ -9419,8 +8703,6 @@ impl SystemMachine {
 /// Spec: [The system group's tables](https://calimero-network.github.io/core/protocol/storage/#the-system-groups-tables)
 pub(crate) struct Apply<'m> {
     pub(crate) state: &'m mut SystemState,
-    /// The log index of the entry being applied (0 outside the log, in tests).
-    pub(crate) index: u64,
     /// Which shard applies it ([`SystemCmd::shard_in`]).
     pub(crate) role: &'m shard::ShardId,
     /// This cluster's name (`--cluster`), fixed for the cluster's life.
@@ -9510,6 +8792,10 @@ impl SystemMachine {
         undecodable: impl FnOnce() -> u64,
     ) -> (Vec<u8>, Option<effects::SysEffect>) {
         self.index = index;
+        // `apply` reads the rows, never a table's read cache (`rows::Collection::CACHED`).
+        if let Some(store) = self.state.store() {
+            store.applying(true);
+        }
         // Whatever the entry changes, what was derived from the state goes.
         self.routing.forget();
         // A fault a reader met outside the log is not this entry's.
@@ -9555,7 +8841,14 @@ impl SystemMachine {
         if let Some(fault) = self.state.store().and_then(rows::Store::take_fault) {
             tx.fail(&format_args!("system entry {index}: {fault}"));
         }
+        let touched = self.state.accounts.records.take_touched();
+        if self.state.own_org.is_none() {
+            self.accounts_log.note(touched);
+        }
         self.state.flush(tx);
+        if let Some(store) = self.state.store() {
+            store.applying(false);
+        }
         out
     }
 
@@ -9580,6 +8873,7 @@ impl SystemMachine {
         self.state.own_org = self.role.tenant_org();
         self.routing.forget();
         self.registries_epoch = next_registries_epoch();
+        self.accounts_log = account_log::AccountLog::default();
         Ok(())
     }
 

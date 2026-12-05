@@ -11,7 +11,7 @@
 /// The `calimero:app` package version, as in `package calimero:app@…;` of the WIT.
 macro_rules! app_version {
     () => {
-        "0.7.0"
+        "1.0.0"
     };
 }
 
@@ -128,8 +128,9 @@ pub fn stubbed_imports() -> &'static [&'static str] {
 
 /// Whether an ABI's `world` names the compute world at this crate's patch or an older one.
 ///
-/// A patch only adds to the world, so a compute component built against an older `0.7` patch
-/// still runs; a newer patch or another minor (`calimero:app/compute@0.6.1`) does not.
+/// A patch only adds to the world, so a compute component built against an older `1.0` patch
+/// still runs; a newer patch, another minor, or a release candidate's `0.y.z` world
+/// (`calimero:app/compute@0.7.0`) does not.
 #[must_use]
 pub fn names_compute_world(world: &str) -> bool {
     let (minor, newest) = COMPUTE_WORLD

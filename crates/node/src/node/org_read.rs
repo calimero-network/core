@@ -1,8 +1,7 @@
 //! An organization's standings read from its tenant group's leader, for a node that holds no
 //! copy of the organization.
 //!
-//! Once the cluster version brings `TenantsOnReplicas`, an organization's tenant group is meant
-//! to live only on its three voters and the nodes that run its apps
+//! An organization's tenant group is meant to live only on its three voters and the nodes that run its apps
 //! ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
 //! A request that reaches another node and needs some accounts' standing in the organization
 //! (a governance command carries it to root, `Node::standing`) asks the group's leader instead:
@@ -43,8 +42,9 @@ pub struct OrgReadRequest {
     /// a sign-up with it is judged where the invite's uses and expiry are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite: Option<String>,
-    /// Answer every member's account id as well (`OrgReadAnswer::members`): whether every
-    /// member a sign-up admitted has an account yet (`Node::unbind_if_spent`).
+    /// Answer the digest of the organization's member ids as well
+    /// (`OrgReadAnswer::members_digest`): whether root's mirror holds every member the tenant
+    /// does (`Node::unbind_if_spent`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub members: bool,
 }
@@ -58,9 +58,10 @@ pub struct OrgReadAnswer {
     /// The invite asked for, when the organization's group holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite: Option<crate::types::Invite>,
-    /// Every member's account id, when asked for (`OrgReadRequest::members`).
+    /// The digest of the organization's member ids (`Org::members_digest`), when asked for
+    /// (`OrgReadRequest::members`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub members: Option<Vec<String>>,
+    pub members_digest: Option<String>,
 }
 
 /// The node that last answered for each tenant group, asked first next time.
@@ -241,16 +242,15 @@ impl Node {
     /// Wait (up to `Config::read_wait`) until root names organization `org`'s tenant group's
     /// voters, so whether this node holds it ([`Node::meant_to_hold`]) is settled: an
     /// organization made a moment ago is held everywhere until its group is founded, then only
-    /// where meant, and a request must not decide one way and judge the other. At once below
-    /// `TenantsOnReplicas` and for an organization root names no tenant group for.
+    /// where meant, and a request must not decide one way and judge the other. At once for an
+    /// organization root names no tenant group for.
     pub(crate) async fn await_org_placed(&self, org: &str) {
         let deadline = tokio::time::Instant::now() + self.config.read_wait;
         loop {
             let placed = self.sys(|s| {
-                !s.cluster_brings(crate::system::cluster_version::Feature::TenantsOnReplicas)
-                    || s.tenant_groups
-                        .get(org)
-                        .is_none_or(|g| voters_of(s, *g).is_some())
+                s.tenant_groups
+                    .get(org)
+                    .is_none_or(|g| voters_of(s, *g).is_some())
             });
             if placed || tokio::time::Instant::now() >= deadline {
                 return;
@@ -259,15 +259,9 @@ impl Node {
         }
     }
 
-    /// Whether tenant groups live only where they are used: the cluster version brings
-    /// `TenantsOnReplicas`. Below it every system member holds every tenant group.
-    pub(crate) fn tenants_held_where_used(&self) -> bool {
-        self.sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::TenantsOnReplicas))
-    }
-
     /// Whether this node is meant to hold organization `org`'s tenant group
     /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md),
-    /// "Who holds a tenant group"): always below `TenantsOnReplicas`; from it, when root names
+    /// "Who holds a tenant group"): when root names
     /// this node among the group's voters (`group_voters`, else `founding`), this node's own
     /// copy says it votes, or it is a replica of one of the organization's apps. An
     /// organization root names no group or voters for (deleted, or not founded yet) is held
@@ -276,9 +270,6 @@ impl Node {
         let me = self.config.node_id;
         let named = self.sys_machine(|m| {
             let s = &m.state;
-            if !s.cluster_brings(crate::system::cluster_version::Feature::TenantsOnReplicas) {
-                return true;
-            }
             let Some(group) = s.tenant_groups.get(org) else {
                 return true;
             };
@@ -306,14 +297,12 @@ impl Node {
             .collect();
         self.sys_machine(|m| {
             let s = &m.state;
-            let all = !s.cluster_brings(crate::system::cluster_version::Feature::TenantsOnReplicas);
             let running: std::collections::BTreeSet<&str> =
                 m.apps_on(me).map(|a| a.org.as_str()).collect();
             s.tenant_groups
                 .iter()
                 .map(|(org, group)| {
-                    let meant = all
-                        || voting_here.contains(group)
+                    let meant = voting_here.contains(group)
                         || voters_of(s, *group).is_none_or(|v| v.contains(&me))
                         || running.contains(org.as_str());
                     (org.clone(), *group, meant)
@@ -388,9 +377,9 @@ impl Node {
     }
 
     /// Whether organization `org`'s invite `key` is spent (its group holds it no more), and if
-    /// so every member's account id, from its tenant group's leader: `None` when no node
-    /// answered or the invite is still held.
-    pub(crate) async fn spent_invite_members(&self, org: &str, key: &str) -> Option<Vec<String>> {
+    /// so the digest of its member ids (`Org::members_digest`), from its tenant group's
+    /// leader: `None` when no node answered or the invite is still held.
+    pub(crate) async fn spent_invite_members(&self, org: &str, key: &str) -> Option<String> {
         let a = self
             .ask_org_leader_for(OrgReadRequest {
                 org: org.to_owned(),
@@ -399,7 +388,9 @@ impl Node {
                 members: true,
             })
             .await?;
-        a.invite.is_none().then(|| a.members.unwrap_or_default())
+        a.invite
+            .is_none()
+            .then(|| a.members_digest.unwrap_or_default())
     }
 
     /// `body` asked of its organization's tenant group's leader: the leader that last
@@ -487,23 +478,21 @@ impl Node {
                 "the organization's group did not apply its read index in time",
             ));
         }
-        let (seen, invite, members) = g.read_local(|m, _| {
+        let (seen, invite, members_digest) = g.read_local(|m, _| {
             let o = m.state.orgs.records.get(org);
             let seen = o.map(|o| o.as_seen_by(accounts.iter().map(String::as_str)));
-            let members = o
-                .filter(|_| members)
-                .map(|o| o.members.keys().cloned().collect());
+            let digest = o.filter(|_| members).map(Org::members_digest);
             let invite = invite
                 .and_then(|k| m.state.orgs.invites.get(k))
                 .filter(|i| i.org == org)
                 .cloned();
-            (seen, invite, members)
+            (seen, invite, digest)
         });
         Ok(OrgReadAnswer {
             index,
             org: seen,
             invite,
-            members,
+            members_digest,
         })
     }
 }

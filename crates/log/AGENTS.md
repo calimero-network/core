@@ -149,12 +149,11 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
 - Storage (`store.rs`): one RocksDB per node (`<data-dir>/store`), opened with
   `tuning`'s column and table options (one bounded block cache,
   `BLOCK_CACHE_BYTES`). Column families `log`, `meta`, `state`, `blobs`. Rows are
-  stored as they are (store formats 2 to 5), every value CBOR (`calimero-cbor`; store format 4,
-  where they were JSON): the data directory is on the data disk the TD
+  stored as they are, every value CBOR (`calimero-cbor`): the data directory is on the data disk the TD
   encrypts itself (mero-tee's LUKS2 volume with integrity, keyed by mero-kms), which
   merod requires of a node whose storage key comes from mero-kms (`--kms-disk-evidence`,
   else a data directory on tmpfs). Sealed with AES-256-GCM under the storage key, bound
-  to column, group and key, are only the node's own rows (`NODE_ROWS`: format, rollback
+  to column, group and key, are only the node's own rows (`NODE_ROWS`: store format, rollback
   counter; a store opened under another key is refused by them) and a snapshot file's
   rows (`Db::seal_state` as it is built, `open_state` as it is installed), so snapshots
   keep the shape every release reads. A machine can hide a key (`StateTx::put_hidden`):
@@ -179,7 +178,7 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   machine's `restore` reads with `GroupState::try_get`, and `scan_hidden` fails on a
   malformed row. `Machine::IN_MEMORY` machines keep state in memory and are
   checkpointed with each snapshot instead (only test machines now: the node's system
-  machine keeps its state as rows since store format 5). `Machine::committed` tells a
+  machine keeps its state as rows). `Machine::committed` tells a
   machine its last applies' batch committed: one that keeps an entry's writes in memory for
   the later entries of its batch to read (the node's system machine) lets them go there; a
   batch that fails to commit is followed by `restore` instead.
@@ -254,28 +253,27 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   synced like a vote: the node's rollback counter lives in the same store as the
   data, so a copy of the store carries the counter it had.
 - Format versions (`format.rs`, `machine::SNAPSHOT_FORMAT`): the store keeps its format in
-  the sealed node row `format` (`STORE_FORMAT`, 8). `Engine::open` settles it before anything
-  else: an empty one is marked current, any other format is refused.
-  This release reads format 8 only (format 3, 1.0.0-rc.40's development, shards the system group;
-  format 4 makes every row CBOR; format 5 holds openraft 0.10's vote and snapshot rows; format 6,
-  1.0.0-rc.41's development, keeps the node's system state as rows, where it was one checkpoint
-  row; format 7 lays those rows out as `calimero-collections`' tables, maps, sets and cells;
-  format 8 keeps the node's own records in an app group as such tables over hidden rows:
-  hard cutovers), and
-  refuses any other (`OtherStore`, the node does not
-  start); there is no migration step, and no reader of the redb store before RocksDB. A
-  rollout never meets an older store: a new release's nodes start on empty data directories
-  (each release has its own K_r) and receive their data by snapshot, whose format is
-  unchanged; only a node restarted in place on an older directory (development) is refused. Tests: `format::tests`
-  (`any_other_store_format_is_refused_and_left_as_it_was`).
-  A snapshot file's first line is `CALIMERO-SNAPSHOT-<n>`; any format but `SNAPSHOT_FORMAT`
-  (6) is refused by it, not by its frames (a later one, or one from before the CBOR or the
-  system-rows cutover, backups included). A row may span frames (pieces of `FRAME_BYTES`, the value length's top
+  the sealed node row `store-format` (`STORE_FORMAT`, 1). `Engine::open` settles it before
+  anything else: an empty store is marked current, and any other is refused (`OtherStore`,
+  the node does not start). 1.0.0 started the numbering again under new markers and was a
+  hard cutover: a store that holds the release candidates' row `format` (their formats 0
+  to 8) is refused as from a release before 1.0.0, one marked later than `STORE_FORMAT` as a
+  later release's (a node rolls forward only), and one with rows and no marker as unmarked.
+  There is no reader of an earlier format and no migration step. A rollout never meets an
+  older store: a new release's nodes start on empty data directories (each release has its
+  own K_r) and receive their data by snapshot; only a node restarted in place on an older
+  directory (development) is refused. Tests: `format::tests`
+  (`any_other_store_is_refused_and_left_as_it_was`).
+  A snapshot file's first line is `CALIMERO-SNAPSHOT-V1-<n>` (`SNAPSHOT_FORMAT`, 1, so
+  `CALIMERO-SNAPSHOT-V1-1`); any other format is refused by it, not by its frames: a later
+  one as a later release's, and a release candidate's file (`CALIMERO-SNAPSHOT-<digit>`,
+  their formats 1 to 6), backups included, as from a release before 1.0.0. A row may span
+  frames (pieces of `FRAME_BYTES`, the value length's top
   bit marking "continued"): a reader refuses a frame over `MAX_FRAME_BYTES` (64 MiB), and an
   in-memory machine's checkpoint is one row. Regression:
   `machine::large_rows`. A change to any row's shape raises `STORE_FORMAT` (and
-  `SNAPSHOT_FORMAT`, since snapshots carry rows) and appends its step. Tests:
-  `format::tests`, `machine::snapshot_format`.
+  `SNAPSHOT_FORMAT`, since snapshots carry rows) and keeps a reader for the format before,
+  or is a declared hard cutover. Tests: `format::tests`, `machine::snapshot_format`.
 - Entries are capped at `MAX_ENTRY_BYTES` (1 MiB; `WriteError::TooLarge`): openraft
   gives each append RPC one heartbeat interval, so a huge entry would never reach a
   follower. Large content goes to the sealed blob store (`Engine::put_blob`/`get_blob`).
@@ -331,8 +329,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   follower accepts an append from any node with a higher term:
   `RpcRequest::sender` names it so the node checks it against the identified
   caller and the group's members before `handle_rpc`.
-- Leader transfer, off until `Engine::set_transfer_leader` (the node turns it on with its
-  cluster version, `leaderTransfer`): a leader that a committed membership removes waits 150 ms
+- Leader transfer, off until `Engine::set_transfer_leader` (the node turns it on as it
+  starts reconciling): a leader that a committed membership removes waits 150 ms
   (openraft's `removed_leader_step_down`) and sends its voters `RpcRequest::TransferLeader`
   (`Connection::transfer_leader`); the most caught-up one is elected at once, rather than after
   an election timeout. While off, the connection answers `Unreachable` and openraft hands

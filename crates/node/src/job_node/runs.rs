@@ -716,13 +716,6 @@ async fn read_segment(
     slots.open(k, bytes).map_err(unreadable)
 }
 
-/// `GET /job/runs/{app}/{run}/{attempt}/log/{k}` and `.../log/key`, deprecated: a run keeps no log
-/// (an app's log lines may hold user data), so both answer `404 NO_LOG` for any run, and so tell
-/// nothing of which runs this node holds.
-pub(super) async fn no_log() -> ApiError {
-    ApiError::new(404, "NO_LOG", "a run keeps no log")
-}
-
 /// `DELETE /job/runs/{app}/{run}/{attempt}`: stop the run if it runs, then drop it with its files.
 /// Answers its last status; a run that did not stop within [`CANCEL_WAIT`] stays, and still runs.
 pub(super) async fn cancel(

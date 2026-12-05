@@ -34,7 +34,7 @@ import kotlinx.serialization.Contextual
 /**
  * `GET /orgs/{org}/apps` and `GET /auth/apps`: a page of one approval scope's apps, with the scope's approved releases and the releases the cluster's nodes run.
  *
- * @param scope The scope whose approvals cover an app: its organization (`personal: true` when it is its owner's personal organization, below cluster version 1.0.0-rc.32 only). `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are.
+ * @param scope The scope whose approvals cover an app: its organization. `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are.
  * @param governance 
  * @param approvedReleases 
  * @param clusterReleases 
@@ -45,7 +45,7 @@ import kotlinx.serialization.Contextual
 
 data class AppsReport (
 
-    /* The scope whose approvals cover an app: its organization (`personal: true` when it is its owner's personal organization, below cluster version 1.0.0-rc.32 only). `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are. */
+    /* The scope whose approvals cover an app: its organization. `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are. */
     @Contextual @SerialName(value = "scope")
     val scope: kotlinx.serialization.json.JsonElement?,
 

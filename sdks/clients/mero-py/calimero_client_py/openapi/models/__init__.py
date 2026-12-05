@@ -676,8 +676,6 @@ from .run_final_type_0_outcome_type_2 import RunFinalType0OutcomeType2
 from .run_final_type_0_outcome_type_2_kind import RunFinalType0OutcomeType2Kind
 from .run_final_type_0_usage import RunFinalType0Usage
 from .run_list import RunList
-from .run_logs import RunLogs
-from .run_logs_logs_item import RunLogsLogsItem
 from .run_progress_type_0 import RunProgressType0
 from .run_queue import RunQueue
 from .run_queue_reason import RunQueueReason
@@ -1440,8 +1438,6 @@ __all__ = (
     "RunFinalType0OutcomeType2Kind",
     "RunFinalType0Usage",
     "RunList",
-    "RunLogs",
-    "RunLogsLogsItem",
     "RunProgressType0",
     "RunQueue",
     "RunQueueReason",

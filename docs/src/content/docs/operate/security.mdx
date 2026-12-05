@@ -108,8 +108,7 @@ follows `--app-upgrades`:
 
 - **`owner` (the default):** each organization's files open with the key its
   owner and admins, who approve its upgrades, set (`POST /orgs/{org}/backup-key`,
-  with a passkey; org-wide `MANAGE_APPLICATION` holders below cluster version
-  1.0.0-rc.38). The operator holds the disk but reads nothing on it.
+  with a passkey). The operator holds the disk but reads nothing on it.
 - **`operator`:** every app's files open with the operator's key (`POST
   /ops/backup-key`, signed with the operator key). The operator can then read
   every app's state from the disk. That is no new power (an operator that
@@ -128,7 +127,7 @@ whoever holds it and a copy of the disk reads what it covers.
 
 | | TDX mode (default) | `--dev` |
 | --- | --- | --- |
-| Quotes | Real TDX quotes (configfs-tsm) | Mock quotes, which no client trusts unless told to |
+| Quotes | Real TDX quotes (the kernel's configfs TSM report) | Mock quotes, which no client trusts unless told to |
 | Peers | Must present real quotes matching `--peer-profiles` | Mock peers accepted |
 | Storage key | From mero-kms only | `--storage-key`, `--storage-key-file`, or a key derived from the cluster name |
 | Plain requests | Refused, except `/health` and `/attestation` | Accepted |

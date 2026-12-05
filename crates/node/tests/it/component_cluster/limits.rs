@@ -373,3 +373,34 @@ async fn large_args_whose_entry_overflows_are_host_denied() {
         .await
         .unwrap();
 }
+
+/// A client's JSON body past `MAX_JSON_BODY_BYTES` is refused `413 TOO_LARGE` before any
+/// handler parses it, by a caller with no credential and for an app that does not exist: a JSON
+/// tree of small values holds tens of bytes per byte sent, so parsing it before knowing the
+/// caller let anyone with a sealed session make a node hold gigabytes (before, this body was
+/// parsed whole and the request answered `404` only after).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_json_body_is_refused_before_it_is_parsed() {
+    let c = Cluster::start(1).await;
+    let anon = c.client(0);
+    let zeros = vec![0_u8; calimero_node::api::MAX_JSON_BODY_BYTES / 2 + 1];
+    let e = anon
+        .apps()
+        .call("no-such-app", "m", Some(json!(zeros)), None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("TOO_LARGE"), "{e}");
+    let e = anon
+        .apps()
+        .view("no-such-app", "m", Some(json!(zeros)), None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("TOO_LARGE"), "{e}");
+    // Within the cap, the same request reaches its handler.
+    let e = anon
+        .apps()
+        .call("no-such-app", "m", Some(json!([0])), None, None)
+        .await
+        .unwrap_err();
+    assert_ne!(e.code(), Some("TOO_LARGE"), "{e}");
+}

@@ -64,15 +64,13 @@ pub struct XcallOut {
     pub app: String,
     pub method: String,
     pub args: Value,
-    /// The person the sending run served, set by its leader once the logged cluster version
-    /// brings `Feature::Delegation`: the delivery runs as them where they granted the
+    /// The person the sending run served, set by its leader: the delivery runs as them where they granted the
     /// source this method of the target (`Node::caller_for`), else as the source app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_behalf_of: Option<crate::types::Caller>,
     /// Deliveries this message and every xcall it leads to may take ([`share_budget`]),
-    /// set by the sending run's leader once the logged cluster version brings
-    /// `Feature::XcallBudget`; `Some(0)` is dead-lettered at the send. `None`: no budget
-    /// (an earlier release's entry), and its delivery starts a chain.
+    /// set by the sending run's leader; `Some(0)` is dead-lettered at the send. `None`: no
+    /// budget, and its delivery starts a chain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<u32>,
     /// Byte refs of the source the target receives as its own (`xcall.send-with-bytes`), by id;

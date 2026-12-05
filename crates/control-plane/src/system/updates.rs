@@ -141,17 +141,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             apps,
             actor,
             at,
-            release_installed,
             standing,
             ..
-        } => undo_upgrade(
-            state,
-            &app_id,
-            apps,
-            (&actor, standing.as_deref()),
-            at,
-            release_installed,
-        ),
+        } => undo_upgrade(state, &app_id, apps, (&actor, standing.as_deref()), at),
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
         _ => unreachable!("a command of another area reached updates::apply"),
@@ -244,16 +236,14 @@ fn approve_upgrade(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rej
     if !state.upgrade_policy_of(app).0.second_approver || class.is_green() {
         return Err(ONE_APPROVAL);
     }
-    // A release the actor may not use is missing; entries logged below the version that
-    // brings private releases replay as they applied.
+    // A release the actor may not use is missing.
     let to = PackageRef {
         package: package.clone(),
         version: version.clone(),
         service: None,
         compute: false,
     };
-    let usable = !state.cluster_brings(cluster_version::Feature::PrivateReleases)
-        || state.release_used(&package, &version, &actor).is_some()
+    let usable = state.release_used(&package, &version, &actor).is_some()
         || state.release_offered_to(app, &to, None).is_some();
     if state.logged_release(&package, &version).is_none() || !usable {
         return Err(RELEASE_NOT_INSTALLED);
@@ -331,7 +321,6 @@ fn undo_upgrade(
     apps: BTreeMap<AppId, Vec<u64>>,
     (actor, standing): (&str, Option<&Org>),
     at: u64,
-    release_installed: bool,
 ) -> Result<Value, Rejection> {
     let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
     if !state.approves_upgrades_at(state.org_judged(&app.org, standing), actor) {
@@ -343,7 +332,7 @@ fn undo_upgrade(
         return Err(UNDO_NOT_AS_NAMED);
     }
     for (id, replicas) in &apps {
-        check_undo_part(state, id, replicas, at, release_installed)?;
+        check_undo_part(state, id, replicas, at)?;
     }
     let mut groups = serde_json::Map::new();
     for (id, replicas) in apps {
@@ -363,7 +352,6 @@ fn check_undo_part(
     app_id: &str,
     replicas: &[u64],
     at: u64,
-    release_installed: bool,
 ) -> Result<(), Rejection> {
     let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
     let point = app.restore_point.as_ref().ok_or(NO_RESTORE_POINT)?;
@@ -387,9 +375,7 @@ fn check_undo_part(
     if !state.packages.bundles.contains_key(&point.from_bundle) {
         return Err(RESTORE_BUNDLE_GONE.into());
     }
-    if release_installed || state.cluster_brings(cluster_version::Feature::UndoToInstalledRelease) {
-        state.undo_release_installed(point)?;
-    }
+    state.undo_release_installed(point)?;
     Ok(())
 }
 
@@ -582,9 +568,8 @@ impl SystemState {
         class: Option<&UpgradeClass>,
         at: u64,
         taken: Option<&crate::types::TakenRestorePoint>,
-        members_stay: bool,
     ) -> Result<(), Rejection> {
-        self.auto_update_allows(app, to, class, at, members_stay)?;
+        self.auto_update_allows(app, to, class, at)?;
         let runs_on_group = app.components.is_app() && bundle != app.bundle;
         match taken {
             Some(t) if t.file.is_some() || !runs_on_group => Ok(()),
@@ -650,13 +635,7 @@ impl SystemState {
                         });
                         !refused
                             && self
-                                .auto_update_allows(
-                                    a,
-                                    Some(to),
-                                    Some(&green),
-                                    at,
-                                    self.members_stay(false),
-                                )
+                                .auto_update_allows(a, Some(to), Some(&green), at)
                                 .is_ok()
                     })
                     .collect();
@@ -676,7 +655,6 @@ impl SystemState {
         to: Option<&PackageRef>,
         class: Option<&UpgradeClass>,
         at: u64,
-        members_stay: bool,
     ) -> Result<(), Rejection> {
         let (policy, _) = self.upgrade_policy_of(app);
         // A new owner's first update reaches the person on a sheet that names it.
@@ -694,7 +672,7 @@ impl SystemState {
             r.package == to.package
                 && compare_versions(&to.version, &r.version) == std::cmp::Ordering::Greater
         });
-        if !newer || (members_stay && self.moves_members(app, to)) {
+        if !newer || self.moves_members(app, to) {
             return Err(AUTO_UPDATE_REFUSED);
         }
         let empty = BTreeMap::new();
@@ -718,25 +696,20 @@ impl SystemState {
                     d.apps.values().find(|o| {
                         o.package == to.package
                             && o.version == to.version
-                            && (!self.cluster_brings(cluster_version::Feature::PrivateReleases)
-                                || self
-                                    .offered_release(o)
-                                    .is_some_and(|v| self.offer_serves(d, v)))
+                            && self
+                                .offered_release(o)
+                                .is_some_and(|v| self.offer_serves(d, v))
                     })
                 })
                 .map(|o| o.added_at)
                 .ok_or(AUTO_UPDATE_REFUSED)?,
-            // Only a release the owner may use; entries logged below the version that brings
-            // private releases replay as they applied.
+            // Only a release the owner may use.
             None => self
                 .packages
                 .records
                 .get(&to.package)
                 .and_then(|p| p.versions.get(&to.version))
-                .filter(|v| {
-                    !self.cluster_brings(cluster_version::Feature::PrivateReleases)
-                        || self.sees_release(v, &app.owner)
-                })
+                .filter(|v| self.sees_release(v, &app.owner))
                 .map(|v| v.installed_at)
                 .ok_or(AUTO_UPDATE_REFUSED)?,
         };
@@ -775,15 +748,13 @@ impl SystemState {
         app: &AppRecord,
         parent: &str,
     ) -> Option<(String, String)> {
-        let private = self.cluster_brings(cluster_version::Feature::PrivateReleases);
         let same_signer = self.same_signer(parent, &u.package);
         let offers = app
             .deployment
             .as_ref()
             .and_then(|d| self.deployments.records.get(d));
         let usable = |version: &str, v: &PackageVersion| {
-            !private
-                || same_signer
+            same_signer
                 || self.sees_release(v, &app.owner)
                 || offers.is_some_and(|d| {
                     self.offer_serves(d, v)

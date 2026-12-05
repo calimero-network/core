@@ -48,7 +48,6 @@ fn leaving_an_open_team_sticks_until_someone_lets_you_back_in() {
             account: "bob".into(),
             actor: "bob".into(),
             consent: serde_json::Value::Null,
-            subtree: true,
         })
         .unwrap();
     assert!(!reaches(&m), "inheritance does not put a leaver back");
@@ -61,12 +60,12 @@ fn leaving_an_open_team_sticks_until_someone_lets_you_back_in() {
     assert!(reaches(&m), "a lead re-adds them");
 }
 
-/// `MANAGE_APPLICATION`: in an organization, an admin or a member
-/// holding the capability (org-wide, or on the app's team) upgrades its
-/// apps and approves its outbound hosts, as the org owner does. A personal
-/// app stays its owner's, and a team-only grant reaches only that team.
+/// `MANAGE_APPLICATION`: in an organization, a member holding the
+/// capability org-wide approves its outbound hosts, as an admin and the
+/// owner do; a team-only grant does not reach them. Upgrades are the
+/// owner's and admins' alone, whatever capability a member holds.
 #[test]
-fn manage_application_lets_a_member_upgrade_and_approve_outbound() {
+fn manage_application_lets_a_member_approve_outbound_but_not_upgrade() {
     const MANAGE_APPLICATION: u32 = 1 << 4;
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
@@ -117,7 +116,6 @@ fn manage_application_lets_a_member_upgrade_and_approve_outbound() {
                 json!([{ "kind": "team", "team": "t" }]),
             ),
         ),
-        ("personal", app("personal", None, json!([]))),
     ] {
         let _prev = m.state.apps.records.insert(id.into(), a);
     }
@@ -131,26 +129,20 @@ fn manage_application_lets_a_member_upgrade_and_approve_outbound() {
         run: None,
         consent: serde_json::Value::Null,
         release: None,
-        owner_in_org: true,
-        owner_in_team: true,
-        in_deployment: false,
-        owner_approves: false,
         class: None,
         auto: false,
-        members_stay: false,
         restore_point: None,
     };
     for (app, actor, may) in [
-        ("in-org", "bob", true),
-        ("in-team", "bob", true),
+        ("in-org", "bob", false),
+        ("in-team", "bob", false),
         ("in-org", "dave", true),
+        ("in-team", "dave", true),
         ("in-org", "alice", true),
         ("in-org", "carol", false),
         ("in-org", "erin", false),
-        ("in-team", "frank", true),
+        ("in-team", "frank", false),
         ("in-org", "frank", false),
-        ("personal", "bob", false),
-        ("personal", "dave", false),
     ] {
         assert_eq!(
             m.run_authorized(upgrade(app, actor)).is_ok(),
@@ -212,8 +204,6 @@ fn moving_a_team_to_the_top_survives_the_log() {
         parent,
         metadata: None,
         actor: "a".into(),
-        all_apps_rows: true,
-        close_drops_below: true,
     };
     let round = |cmd: &SystemCmd| -> SystemCmd {
         crate::system::decode_cmd(&crate::system::encode_cmd(cmd).unwrap()).unwrap()
@@ -299,265 +289,13 @@ fn an_organization_is_renamed_with_an_admins_passkey() {
     assert_eq!(m.state.orgs.records["org"].name, long);
 }
 
-/// A `CreateOrg` an earlier release logged (no `name_fits`) replays
-/// taking any name, as that release did; one the API logs now refuses a
-/// name that does not fit, and the flag is left out when false, so an
-/// entry from before writes as it did.
-#[test]
-fn a_create_org_entry_from_before_takes_any_name() {
-    let (mut m, _alice, _bob, _carol) = proven_cluster();
-    let cmd: SystemCmd = serde_json::from_value(json!({
-        "op": "createOrg", "args": { "org_id": "o1", "name": " padded ", "actor": "alice" }
-    }))
-    .unwrap();
-    let back = serde_json::to_value(&cmd).unwrap();
-    assert!(back["args"].get("name_fits").is_none(), "{back}");
-    let _ok = m.run_unproven(cmd).unwrap();
-    assert_eq!(m.state.orgs.records["o1"].name, " padded ");
-    let create = |id: &str, name: &str| SystemCmd::CreateOrg {
-        org_id: id.into(),
-        name: name.into(),
-        actor: "alice".into(),
-        release: None,
-        recovery_key: None,
-        at: 0,
-        name_fits: true,
-        personal: false,
-        app_team: None,
-        capabilities: None,
-    };
-    assert!(m.run_unproven(create("o2", " padded ")).is_err());
-    assert!(!m.state.orgs.records.contains_key("o2"));
-    let _ok = m.run_unproven(create("o2", "Fits")).unwrap();
-    assert_eq!(m.state.orgs.records["o2"].name, "Fits");
-}
-
-/// Every account has its personal organization from sign-up
-/// (`CreateAccount { personal_org }`): it alone owns it, it is outside the
-/// organization quota, and a second one is refused. An ordinary
-/// organization's entry and state leave the flag out.
-#[test]
-fn an_account_has_one_personal_organization_outside_its_quota() {
-    let (mut m, _alice, _bob, _carol) = proven_cluster();
-    let mine = p("alice");
-    let o = &m.state.orgs.records[&mine];
-    assert!(o.personal);
-    assert_eq!(o.name, super::PERSONAL_ORG_NAME);
-    assert_eq!(o.role("alice"), Some(OrgRole::Owner));
-    assert_eq!(o.members.len(), 1);
-    assert_eq!(
-        o.approved_releases
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-        ["1.0.0"],
-        "the release the account signed up through"
-    );
-    assert_eq!(m.state.personal_org_of("alice"), Some(&mine));
-
-    // Alice may own one more ordinary organization than she does.
-    let owned = m
-        .state
-        .orgs
-        .records
-        .values()
-        .filter(|o| !o.personal && o.role("alice") == Some(OrgRole::Owner))
-        .count();
-    m.state.fleet.quotas.max_orgs_per_account = u32::try_from(owned + 1).unwrap();
-    let create = |id: &str, actor: &str, personal: bool| SystemCmd::CreateOrg {
-        org_id: id.into(),
-        name: "Team".into(),
-        actor: actor.into(),
-        release: Some("2.3.145".into()),
-        recovery_key: None,
-        at: 0,
-        name_fits: true,
-        personal,
-        app_team: None,
-        capabilities: None,
-    };
-    let entry = serde_json::to_value(create("team", "alice", false)).unwrap();
-    assert!(entry.get("personal").is_none(), "{entry}");
-    let _ok = m.run_unproven(create("team", "alice", false)).unwrap();
-    let refused = m.run_unproven(create("team2", "alice", false)).unwrap_err();
-    assert!(refused.is_quota(), "{refused}");
-    assert!(!serde_json::to_value(&m.state.orgs.records["team"])
-        .unwrap()
-        .as_object()
-        .unwrap()
-        .contains_key("personal"));
-
-    // One per account.
-    assert_eq!(
-        m.run_unproven(create("mine2", "alice", true)),
-        Err(super::PERSONAL_ORG_EXISTS)
-    );
-
-    // An app there shared with listed accounts reaches them without making
-    // them members; in another organization the list reaches only members.
-    let shared = |org: &str| -> crate::types::AppRecord {
-        serde_json::from_value(json!({
-            "appId": format!("in-{org}"), "name": "n", "group": 2, "bundle": "b",
-            "owner": "alice", "org": org, "replicas": [1], "createdAt": 0,
-            "grants": [{ "kind": "account", "account": "carol" }],
-        }))
-        .unwrap()
-    };
-    assert!(m.state.may_reach_self(&shared(&mine), Some("carol")));
-    assert!(!m.state.may_reach_self(&shared(&mine), Some("bob")));
-    assert!(!m.state.may_reach_self(&shared("team"), Some("carol")));
-
-    // An app there handed to someone outside it goes to their personal
-    // organization, `team` access becoming the organization's.
-    let mut app = shared(&mine);
-    app.app_id = "gift".into();
-    app.access = crate::types::Access::team("t".into());
-    let _prev = m.state.apps.records.insert("gift".into(), app);
-    let transfer = |to: &str| SystemCmd::TransferApp {
-        app_id: "gift".into(),
-        to: to.into(),
-        actor: "alice".into(),
-        consent: Value::Null,
-        owner_in_org: true,
-        owner_in_team: true,
-        org: None,
-    };
-    let _ok = m.run_unproven(transfer("bob")).unwrap();
-    let gift = &m.state.apps.records["gift"];
-    assert_eq!(
-        (gift.owner.as_str(), gift.org.as_str()),
-        ("bob", p("bob").as_str())
-    );
-    assert_eq!(gift.access, crate::types::Access::org());
-
-    // An app record names its organization: one without is not read.
-    let without: Result<crate::types::AppRecord, _> = serde_json::from_value(json!({
-        "appId": "x", "name": "x", "group": 2, "bundle": "b", "owner": "alice",
-        "replicas": [1], "createdAt": 0,
-    }));
-    assert!(without.is_err());
-
-    // A state written with it reads back the same.
-    let before = serde_json::to_value(&m.state).unwrap();
-    let restored: SystemState = serde_json::from_value(before.clone()).unwrap();
-    assert_eq!(serde_json::to_value(&restored).unwrap(), before);
-}
-
-/// From the cluster version that makes organizations ordinary
-/// (`Feature::OrdinaryOrgs`, `SystemState::ordinary_orgs`) a sign-up makes no
-/// organization (even one proposed below it with a personal seed), no personal one is
-/// made, and one made before is an organization like any other: it counts against
-/// `maxOrgsPerAccount` and its apps go only to its members. Its instances
-/// still reach the accounts they name. Entries logged before the version replay as they
-/// applied: a sign-up still made its personal organization then.
-#[test]
-fn once_organizations_are_ordinary_a_personal_one_is_like_any_other() {
-    let (mut m, _alice, _bob, _carol) = proven_cluster();
-    let mine = p("alice");
-    // Before the version: a sign-up makes its personal organization, as it did.
-    let _ok = m.run_unproven(account("dave")).unwrap();
-    assert!(m.state.orgs.records[&p("dave")].personal);
-    assert!(!m.state.ordinary_orgs());
-    assert_eq!(m.state.personal_org_of("alice"), Some(&mine));
-
-    let rc32 = "1.0.0-rc.32";
-    let _ok = m
-        .run_unproven(SystemCmd::SetClusterVersion {
-            version: rc32.into(),
-            nodes: (1..=4).map(|id| (id, rc32.to_owned())).collect(),
-        })
-        .unwrap();
-    assert!(m.state.ordinary_orgs());
-    assert_eq!(m.state.personal_org_of("alice"), None);
-
-    // A sign-up proposed below the version (it carries a seed) and applied after it:
-    // the account, and no organization.
-    let _ok = m.run_unproven(account("erin")).unwrap();
-    assert!(m.state.accounts.records.contains_key("erin"));
-    assert!(!m.state.orgs.records.contains_key(&p("erin")));
-    assert!(m.state.orgs_of("erin").is_empty());
-
-    // No personal organization is made any more.
-    let create = |id: &str, actor: &str, personal: bool| SystemCmd::CreateOrg {
-        org_id: id.into(),
-        name: "Team".into(),
-        actor: actor.into(),
-        release: None,
-        recovery_key: None,
-        at: 0,
-        name_fits: true,
-        personal,
-        app_team: None,
-        capabilities: None,
-    };
-    assert_eq!(
-        m.run_unproven(create("erins", "erin", true)),
-        Err(super::NO_PERSONAL_ORGS)
-    );
-    assert!(!m.state.orgs.records.contains_key("erins"));
-
-    // The one made before counts against the quota, as any organization she owns.
-    let owned = m
-        .state
-        .orgs
-        .records
-        .values()
-        .filter(|o| o.role("alice") == Some(OrgRole::Owner))
-        .count();
-    m.state.fleet.quotas.max_orgs_per_account = u32::try_from(owned).unwrap();
-    let refused = m.run_unproven(create("team", "alice", false)).unwrap_err();
-    assert!(refused.is_quota(), "{refused}");
-    m.state.fleet.quotas.max_orgs_per_account = u32::try_from(owned + 1).unwrap();
-    let _ok = m.run_unproven(create("team", "alice", false)).unwrap();
-    // Erin's first organization is an ordinary one she creates.
-    let _ok = m.run_unproven(create("erins", "erin", false)).unwrap();
-    assert_eq!(m.state.orgs_of("erin"), [&"erins".to_owned()]);
-
-    // An app there goes only to a member: bob, outside it, is refused, and nothing
-    // moves.
-    let app: crate::types::AppRecord = serde_json::from_value(json!({
-        "appId": "gift", "name": "n", "group": 2, "bundle": "b",
-        "owner": "alice", "org": mine, "replicas": [1], "createdAt": 0,
-        "grants": [{ "kind": "account", "account": "carol" }],
-    }))
-    .unwrap();
-    let _prev = m.state.apps.records.insert("gift".into(), app);
-    let transfer = SystemCmd::TransferApp {
-        app_id: "gift".into(),
-        to: "bob".into(),
-        actor: "alice".into(),
-        consent: Value::Null,
-        owner_in_org: true,
-        owner_in_team: true,
-        org: None,
-    };
-    assert_eq!(
-        m.run_unproven(transfer),
-        Err(super::NEW_OWNER_NOT_A_MEMBER.into())
-    );
-    let gift = &m.state.apps.records["gift"];
-    assert_eq!(
-        (gift.owner.as_str(), gift.org.as_str()),
-        ("alice", mine.as_str())
-    );
-
-    // Its listed accounts still reach it without being members.
-    assert!(m
-        .state
-        .may_reach_self(&m.state.apps.records["gift"], Some("carol")));
-    assert!(!m
-        .state
-        .may_reach_self(&m.state.apps.records["gift"], Some("bob")));
-}
-
 /// Deleting a team with `keep_apps` keeps the instances only it admitted: each loses the team's
 /// grant and keeps the rest (a guest), or with nothing left is its owner's alone (an empty
 /// grant list, a `team` mode included); an instance another team admits loses only the grant,
-/// as without the flag. The flag is a feature of its own, stated in the deleter's consent; an
-/// entry without it deletes them, as before.
+/// as without the flag. The flag is stated in the deleter's consent; an entry without it
+/// deletes them.
 #[test]
 fn a_team_deleted_keeping_its_instances_leaves_them_their_other_grants() {
-    use super::cluster_version::Feature;
     use crate::types::{Access, Grant};
     let (mut m, mut alice, _bob, _carol) = proven_cluster();
     let _ok = m.run_unproven(account("erin")).unwrap();
@@ -570,13 +308,6 @@ fn a_team_deleted_keeping_its_instances_leaves_them_their_other_grants() {
             package: "g".into(),
             signer_id: "did:key:g".into(),
             release: serde_json::from_value(release).unwrap(),
-        })
-        .unwrap();
-    let rc33 = "1.0.0-rc.33";
-    let _ok = m
-        .run_unproven(SystemCmd::SetClusterVersion {
-            version: rc33.into(),
-            nodes: (1..=4).map(|id| (id, rc33.to_owned())).collect(),
         })
         .unwrap();
     {
@@ -623,13 +354,8 @@ fn a_team_deleted_keeping_its_instances_leaves_them_their_other_grants() {
         team: team.into(),
         actor: "alice".into(),
         consent,
-        apps_need_consent: true,
         keep_apps,
     };
-    assert_eq!(
-        delete("u", true, Value::Null).features(),
-        [Feature::KeepTeamApps]
-    );
     assert!(delete("u", false, Value::Null).features().is_empty());
     assert_eq!(
         serde_json::to_value(delete("u", false, Value::Null)).unwrap()["args"]["keep_apps"],
@@ -677,26 +403,24 @@ fn a_team_deleted_keeping_its_instances_leaves_them_their_other_grants() {
     assert!(!m.state.apps.records.contains_key("d"));
 }
 
-/// From the current-rules mark on, a `CreateOrg` without `name_fits` is
-/// judged as the API logs it now: a name that does not fit is refused.
-/// Before the mark it replays taking any name.
+/// A `CreateOrg` takes only a name that fits: one that does not is refused.
 #[test]
-fn a_create_org_after_the_current_rules_mark_needs_a_name_that_fits() {
+fn a_create_org_needs_a_name_that_fits() {
     let (mut m, _alice, _bob, _carol) = proven_cluster();
-    let old = |id: &str| -> SystemCmd {
-        serde_json::from_value(json!({
-            "op": "createOrg", "args": { "org_id": id, "name": " padded ", "actor": "alice" }
-        }))
-        .unwrap()
+    let create = |id: &str, name: &str| SystemCmd::CreateOrg {
+        org_id: id.into(),
+        name: name.into(),
+        actor: "alice".into(),
+        release: None,
+        recovery_key: None,
+        at: 0,
+        app_team: None,
+        capabilities: None,
     };
-    m.index = 10;
-    let _ok = m.run(old("before")).unwrap();
-    assert_eq!(m.state.orgs.records["before"].name, " padded ");
-    m.index = 11;
-    let _ok = m.run(SystemCmd::RequireCurrentRules).unwrap();
-    m.index = 12;
-    assert!(m.run(old("after")).is_err());
-    assert!(!m.state.orgs.records.contains_key("after"));
+    assert!(m.run_unproven(create("o1", " padded ")).is_err());
+    assert!(!m.state.orgs.records.contains_key("o1"));
+    let _ok = m.run_unproven(create("o1", "Fits")).unwrap();
+    assert_eq!(m.state.orgs.records["o1"].name, "Fits");
 }
 
 /// Membership changes apply only with the actor's passkey consent over
@@ -780,7 +504,6 @@ fn memberships_need_the_actors_passkey() {
             account: "bob".into(),
             actor: "alice".into(),
             consent,
-            subtree: true,
         },
     );
     // Leaving takes the leaver's own consent, not the owner's.
@@ -830,7 +553,6 @@ fn invites_are_redeemed_with_the_tokens_key() {
             invite: invite.clone(),
             actor: "alice".into(),
             consent,
-            teams_seen: true,
         },
     );
     let redeem = |signature: String| SystemCmd::RedeemInvite {
@@ -838,8 +560,6 @@ fn invites_are_redeemed_with_the_tokens_key() {
         account: "carol".into(),
         now: 10,
         signature,
-        free_when_unchanged: true,
-        clamp_grants: false,
         org: None,
         redeemer: None,
     };
@@ -865,8 +585,6 @@ fn redemption(token: &str, account: &str, now: u64) -> SystemCmd {
         account: account.into(),
         now,
         signature: crate::proof::sign_invite_redeem(token, account, now),
-        free_when_unchanged: true,
-        clamp_grants: true,
         org: None,
         redeemer: None,
     }
@@ -927,36 +645,6 @@ fn a_member_spends_a_use_when_the_invite_raises_or_adds() {
     assert_eq!(m.state.orgs.invites[&team].uses_left, 1, "nothing new");
 }
 
-/// A redemption an earlier release logged (no `free_when_unchanged`)
-/// replays as that release applied it: the owner's spends the only use
-/// and removes the invite, so the invitee's later redemption is refused
-/// on a replica that replays the log after a restart as on one that
-/// applied it then.
-#[test]
-fn a_redemption_logged_before_free_redemptions_replays_as_it_did() {
-    let (mut m, _alice, _bob, _carol) = proven_cluster();
-    keep_invite(&mut m, "inv_link", "member", &[], 1);
-    let key = crate::proof::invite_key("inv_link");
-    // The entry as rc.10 logged it: no flag.
-    let logged = json!({
-        "op": "redeemInvite", "args": {
-        "invite_key": &key,
-        "account": "alice",
-        "now": 10,
-        "signature": crate::proof::sign_invite_redeem("inv_link", "alice", 10) }
-    });
-    let old: SystemCmd = serde_json::from_value(logged).unwrap();
-    let out = m.run(old).unwrap();
-    assert_eq!(out, json!({ "org": "org" }));
-    assert!(!m.state.orgs.invites.contains_key(&key), "spent, as it was");
-    let e = m.run(redemption("inv_link", "carol", 11)).unwrap_err();
-    assert_eq!(e, INVITE_GONE);
-    assert!(!m.state.orgs.records["org"].members.contains_key("carol"));
-    // This release logs the flag, so its entries replay the new rule.
-    let new = serde_json::to_value(redemption("inv_link", "alice", 10)).unwrap();
-    assert_eq!(new["args"]["free_when_unchanged"], json!(true), "{new}");
-}
-
 /// `proven_cluster` plus a restricted team `c` under `t`, bob with a
 /// direct row in both, and an app `inapp` on `c`.
 fn nested_teams() -> (SystemMachine, Soft, Soft) {
@@ -1006,7 +694,6 @@ fn a_team_removal_takes_the_rows_below_it() {
             account: "bob".into(),
             actor: "alice".into(),
             consent: c,
-            subtree: true,
         })
         .unwrap();
     let o = &m.state.orgs.records["org"];
@@ -1026,7 +713,6 @@ fn deleting_a_team_with_apps_needs_consent_over_them() {
         team: team.into(),
         actor: "alice".into(),
         consent,
-        apps_need_consent: true,
         keep_apps: false,
     };
     assert_eq!(
@@ -1089,7 +775,6 @@ fn an_invite_names_only_teams_the_inviter_sees() {
             invite,
             actor: "bob".into(),
             consent: c,
-            teams_seen: true,
         })
     };
     assert!(
@@ -1102,100 +787,13 @@ fn an_invite_names_only_teams_the_inviter_sees() {
     );
 }
 
-/// Commands an earlier release logged, without this release's flags,
-/// replay as that release applied them: a team removal takes one row, an
-/// invite skips the sight check, a team deletion needs no passkey. The
-/// entries this release logs carry the flags.
+/// Team commands apply under the current rules: a removal takes the rows
+/// below, an invite names only teams its inviter sees, a deletion that
+/// takes apps needs the passkey, and a redemption that changes nothing
+/// spends no use.
 #[test]
-fn team_commands_logged_before_these_rules_replay_as_they_did() {
+fn team_commands_apply_under_the_current_rules() {
     let (mut m, mut alice, mut bob) = nested_teams();
-    let c = consent(
-        &mut alice,
-        "org:org",
-        "__remove_team_member",
-        &json!({ "team": "t", "account": "bob" }),
-    );
-    let old: SystemCmd = serde_json::from_value(json!({
-        "op": "removeTeamMember", "args": { "org": "org", "team": "t", "account": "bob",
-        "actor": "alice", "consent": c }
-    }))
-    .unwrap();
-    let _ok = m.run(old).unwrap();
-    assert!(
-        m.state.orgs.records["org"].in_team("bob", "c"),
-        "the row below stays"
-    );
-
-    let _prev = m
-        .state
-        .orgs
-        .records
-        .get_mut("org")
-        .unwrap()
-        .capabilities
-        .insert("bob".into(), crate::types::caps::INVITE_MEMBERS);
-    let key = crate::proof::invite_key("inv_old");
-    let invite: crate::types::Invite = serde_json::from_value(json!({
-        "org": "org", "role": "member", "teams": ["t"], "expiresAt": 100, "usesLeft": 1,
-    }))
-    .unwrap();
-    let c = consent(
-        &mut bob,
-        "org:org",
-        "__create_invite",
-        &super::invite_args(&key, &invite),
-    );
-    let old: SystemCmd = serde_json::from_value(json!({
-        "op": "createInvite", "args": { "invite_key": key, "invite": invite, "actor": "bob",
-        "consent": c }
-    }))
-    .unwrap();
-    let _ok = m.run(old).unwrap();
-    assert!(m.state.orgs.invites.contains_key(&key), "minted as it was");
-
-    let old: SystemCmd = serde_json::from_value(json!({
-        "op": "deleteTeam", "args": { "org": "org", "team": "t", "actor": "alice" }
-    }))
-    .unwrap();
-    let out = m.run(old).unwrap();
-    assert_eq!(out["apps"], json!(["inapp"]), "deleted without a passkey");
-
-    let new = |cmd: SystemCmd| serde_json::to_value(cmd).unwrap();
-    let removal = new(SystemCmd::RemoveTeamMember {
-        org: "org".into(),
-        team: "t".into(),
-        account: "bob".into(),
-        actor: "alice".into(),
-        consent: serde_json::Value::Null,
-        subtree: true,
-    });
-    assert_eq!(removal["args"]["subtree"], json!(true), "{removal}");
-    let deletion = new(SystemCmd::DeleteTeam {
-        org: "org".into(),
-        team: "t".into(),
-        actor: "alice".into(),
-        consent: serde_json::Value::Null,
-        apps_need_consent: true,
-        keep_apps: false,
-    });
-    assert_eq!(
-        deletion["args"]["apps_need_consent"],
-        json!(true),
-        "{deletion}"
-    );
-}
-
-/// From the `RequireCurrentRules` mark on, team commands apply under this
-/// release's rules whatever flags the entry carries: a removal takes the
-/// rows below, an invite names only teams its inviter sees, a deletion
-/// that takes apps needs the passkey, and a redemption that changes
-/// nothing spends no use.
-#[test]
-fn team_commands_after_the_current_rules_mark_apply_under_them() {
-    let (mut m, mut alice, mut bob) = nested_teams();
-    m.index = 10;
-    let _ok = m.run(SystemCmd::RequireCurrentRules).unwrap();
-    m.index = 11;
     let c = consent(
         &mut alice,
         "org:org",
@@ -1301,12 +899,6 @@ fn an_org_app_is_reached_only_by_current_members() {
     );
     assert!(!s.receives_self(&listed, &Audience::All, Some("alice"), Some("bob")));
     assert!(s.receives_self(&listed, &Audience::All, Some("bob"), Some("alice")));
-    // In its owner's personal organization, the list alone decides.
-    let personal = AppRecord {
-        org: p("bob"),
-        ..listed
-    };
-    assert!(m.state.may_reach_self(&personal, Some("carol")));
 }
 
 /// An instance only named people reach (a DM, a private channel) of a package with an
@@ -1364,9 +956,6 @@ fn an_accounts_instance_is_reached_only_through_its_app_team() {
         nonce: "n".into(),
         actor: "alice".into(),
         consent: Value::Null,
-        member_child_teams: true,
-        all_apps_rows: true,
-        by_release: true,
     };
     let rows = |m: &SystemMachine| -> Vec<String> {
         m.state.orgs.records["org"].teams["chat"]
@@ -1381,12 +970,9 @@ fn an_accounts_instance_is_reached_only_through_its_app_team() {
 }
 
 /// Two packages ship one component (`bc`): a `ScopeApps` puts each
-/// instance in the app team of the package its release names. One an
-/// earlier release logged (no `by_release`) replays as that release
-/// judged it, by the bundle's record (Chat's): both instances on Chat's
-/// team, Notes' made empty.
+/// instance in the app team of the package its release names.
 #[test]
-fn scoping_judges_an_instance_by_its_release_and_old_entries_by_the_bundle() {
+fn scoping_judges_an_instance_by_its_release() {
     let instance = |id: &str, package: &str| -> AppRecord {
         serde_json::from_value(json!({
             "appId": id, "name": id, "group": 7, "bundle": "bc", "owner": "alice",
@@ -1410,7 +996,7 @@ fn scoping_judges_an_instance_by_its_release_and_old_entries_by_the_bundle() {
         }
         m
     };
-    let scope = |flag: bool| SystemCmd::ScopeApps {
+    let scope = || SystemCmd::ScopeApps {
         org: "org".into(),
         apps: Some(
             ["com.chat", "com.notes"]
@@ -1428,9 +1014,6 @@ fn scoping_judges_an_instance_by_its_release_and_old_entries_by_the_bundle() {
         nonce: "n".into(),
         actor: "alice".into(),
         consent: Value::Null,
-        member_child_teams: true,
-        all_apps_rows: true,
-        by_release: flag,
     };
     // The team each instance is on after the step.
     let teams = |m: &SystemMachine| -> Vec<Option<String>> {
@@ -1444,25 +1027,10 @@ fn scoping_judges_an_instance_by_its_release_and_old_entries_by_the_bundle() {
             .to_vec()
     };
     let mut m = fresh();
-    let _ok = m.run_authorized(scope(true)).unwrap();
+    let _ok = m.run_authorized(scope()).unwrap();
     assert_eq!(
         teams(&m),
         [Some("com.chat".to_owned()), Some("com.notes".to_owned())]
-    );
-    let mut m = fresh();
-    let _ok = m.run_authorized(scope(false)).unwrap();
-    assert_eq!(
-        teams(&m),
-        [Some("com.chat".to_owned()), Some("com.chat".to_owned())]
-    );
-    // Such an entry reads without the flag and writes as it was logged.
-    let old = serde_json::to_value(scope(false)).unwrap();
-    assert!(old["args"].get("by_release").is_none(), "{old}");
-    let read: SystemCmd = serde_json::from_value(old.clone()).unwrap();
-    assert_eq!(serde_json::to_value(&read).unwrap(), old);
-    assert_eq!(
-        serde_json::to_value(scope(true)).unwrap()["args"]["by_release"],
-        json!(true)
     );
 }
 
@@ -1511,9 +1079,6 @@ fn an_older_app_team_gets_child_teams_when_an_admin_turns_them_on() {
         nonce: "n".into(),
         actor: "alice".into(),
         consent: Value::Null,
-        member_child_teams: true,
-        all_apps_rows: true,
-        by_release: true,
     };
     let channel = |id: &str, who: &str| SystemCmd::CreateTeam {
         org: "org".into(),
@@ -1522,7 +1087,6 @@ fn an_older_app_team_gets_child_teams_when_an_admin_turns_them_on() {
         parent: Some("chat".into()),
         join: TeamJoin::Invite,
         actor: who.into(),
-        member_child_teams: true,
     };
     let default =
         |m: &SystemMachine| m.state.orgs.records["org"].teams["chat"].default_capabilities;
@@ -1621,7 +1185,6 @@ fn every_app_added_later_is_an_admins_to_give() {
         invite: invite(true),
         actor: actor.into(),
         consent: Value::Null,
-        teams_seen: true,
     };
     let o = m.state.orgs.records.get_mut("org").unwrap();
     let _prev = o
@@ -1654,12 +1217,11 @@ fn every_app_added_later_is_an_admins_to_give() {
     assert!(back.get("allApps").is_none(), "{back}");
 }
 
-/// Each app team made from now on gives a row to the members who get
+/// Each app team made gives a row to the members who get
 /// every app added later, whoever else it names: one `ScopeApps` makes
 /// (closed with an empty list, too), one a move makes in the target, and
 /// a team marked as an app team (unless they were removed from it). An
-/// app team already there gets nobody. The same entries as an earlier
-/// release logged them (no `all_apps_rows`) replay filling no such rows.
+/// app team already there gets nobody.
 #[test]
 fn a_new_app_team_gives_its_all_apps_members_a_row() {
     let fresh = || {
@@ -1703,7 +1265,7 @@ fn a_new_app_team_gives_its_all_apps_members_a_row() {
             .insert("dave".into());
         m
     };
-    let closed = |package: &str, flag: bool| SystemCmd::ScopeApps {
+    let closed = |package: &str| SystemCmd::ScopeApps {
         org: "org".into(),
         apps: Some(vec![super::ScopeApp {
             package: package.into(),
@@ -1717,13 +1279,11 @@ fn a_new_app_team_gives_its_all_apps_members_a_row() {
         nonce: "n".into(),
         actor: "alice".into(),
         consent: Value::Null,
-        member_child_teams: true,
-        all_apps_rows: flag,
-        by_release: true,
     };
-    for flag in [true, false] {
+    {
+        let flag = true;
         let mut m = fresh();
-        let out = m.run_unproven(closed("com.notes", flag)).unwrap();
+        let out = m.run_unproven(closed("com.notes")).unwrap();
         let team = out["teams"][0]["teamId"].as_str().unwrap().to_owned();
         let s = &m.state;
         let t = &s.orgs.records["org"].teams[&team];
@@ -1745,13 +1305,13 @@ fn a_new_app_team_gives_its_all_apps_members_a_row() {
         a
     };
     let _instance = m.state.apps.records.insert("chat".into(), app);
-    let _ok = m.run_unproven(closed("com.chat", true)).unwrap();
+    let _ok = m.run_unproven(closed("com.chat")).unwrap();
     assert!(!m.state.orgs.records["org"].teams["chat"]
         .members
         .contains_key("dave"));
 
     // A team marked as an app team now.
-    let mark = |team: &str, flag: bool| SystemCmd::UpdateTeam {
+    let mark = |team: &str| SystemCmd::UpdateTeam {
         org: "org".into(),
         team: team.into(),
         name: None,
@@ -1759,14 +1319,12 @@ fn a_new_app_team_gives_its_all_apps_members_a_row() {
         parent: None,
         metadata: Some(json!({ "app": { "package": "com.notes" } })),
         actor: "alice".into(),
-        all_apps_rows: flag,
-        close_drops_below: true,
     };
-    for flag in [true, false] {
+    {
         let mut m = fresh();
-        let _ok = m.run_unproven(mark("t", flag)).unwrap();
+        let _ok = m.run_unproven(mark("t")).unwrap();
         let t = &m.state.orgs.records["org"].teams["t"];
-        assert_eq!(t.members.contains_key("dave"), flag, "{flag}");
+        assert!(t.members.contains_key("dave"));
     }
     let mut m = fresh();
     let _new = m
@@ -1780,31 +1338,25 @@ fn a_new_app_team_gives_its_all_apps_members_a_row() {
         .unwrap()
         .removed
         .insert("dave".into());
-    let _ok = m.run_unproven(mark("t", true)).unwrap();
+    let _ok = m.run_unproven(mark("t")).unwrap();
     assert!(!m.state.orgs.records["org"].teams["t"]
         .members
         .contains_key("dave"));
 
     // A move into an organization makes its app team there.
-    for flag in [true, false] {
+    {
         let (mut m, _alice, _bob) = moving();
         let target = m.state.orgs.records.get_mut("new").unwrap();
         let _prev = target.members.insert("bob".into(), OrgRole::Member);
         let _prev = target.members.insert("carol".into(), OrgRole::Member);
         let _new = target.all_apps.insert("carol".into());
-        let mut cmd = move_app("oa", "new", "alice", false, Value::Null);
-        if let SystemCmd::MoveApp { all_apps_rows, .. } = &mut cmd {
-            *all_apps_rows = flag;
-        }
+        let cmd = move_app("oa", "new", "alice", false, Value::Null);
         let out = m.run_unproven(cmd).unwrap();
         let team = out["grants"][0]["team"].as_str().unwrap();
         let t = &m.state.orgs.records["new"].teams[team];
-        assert_eq!(t.members.contains_key("carol"), flag, "{flag}");
+        assert!(t.members.contains_key("carol"));
         assert!(t.members.contains_key("bob"), "the owner, as before");
     }
-    // As an earlier release logged them, without the flag: left out.
-    let back = serde_json::to_value(closed("com.notes", false)).unwrap();
-    assert!(back.get("all_apps_rows").is_none(), "{back}");
 }
 
 /// `org` (alice its owner, bob, carol and dave members) with Chat's
@@ -1847,8 +1399,8 @@ fn chat_org(m: &mut SystemMachine) {
 /// A member who writes a team whose default capabilities hold
 /// `CREATE_CHILD_TEAM` (an app team's) creates a restricted team below
 /// it and leads it; never an open one, never from a read-only row,
-/// without the capability, outside the team, or in an entry an earlier
-/// release logged. Removed from the parent, they leave the child too.
+/// without the capability or outside the team. Removed from the parent,
+/// they leave the child too.
 #[test]
 fn a_member_of_a_team_creates_a_private_team_below_it() {
     use crate::types::{caps, TeamJoin};
@@ -1859,32 +1411,26 @@ fn a_member_of_a_team_creates_a_private_team_below_it() {
     let t = o.teams.get_mut("t").unwrap();
     let _prev = t.members.insert("bob".into(), false);
     t.default_capabilities = Some(caps::CREATE_CHILD_TEAM);
-    let create = |id: &str, who: &str, join: TeamJoin, flag: bool| SystemCmd::CreateTeam {
+    let create = |id: &str, who: &str, join: TeamJoin| SystemCmd::CreateTeam {
         org: "org".into(),
         team_id: id.into(),
         name: id.into(),
         parent: Some("t".into()),
         join,
         actor: who.into(),
-        member_child_teams: flag,
     };
     let refused = "not allowed to create this team";
     assert_eq!(
-        m.run_authorized(create("old", "bob", TeamJoin::Invite, false)),
-        Err(refused.into()),
-        "as logged before"
-    );
-    assert_eq!(
-        m.run_authorized(create("open", "bob", TeamJoin::Everyone, true)),
+        m.run_authorized(create("open", "bob", TeamJoin::Everyone)),
         Err(refused.into())
     );
     assert_eq!(
-        m.run_authorized(create("c", "carol", TeamJoin::Invite, true)),
+        m.run_authorized(create("c", "carol", TeamJoin::Invite)),
         Err(refused.into()),
         "not in the team"
     );
     let _ok = m
-        .run_authorized(create("dm", "bob", TeamJoin::Invite, true))
+        .run_authorized(create("dm", "bob", TeamJoin::Invite))
         .unwrap();
     let o = &m.state.orgs.records["org"];
     assert_eq!(o.teams["dm"].parent.as_deref(), Some("t"));
@@ -1902,7 +1448,7 @@ fn a_member_of_a_team_creates_a_private_team_below_it() {
         .unwrap();
     let _new = t.read_only.insert("bob".into());
     assert_eq!(
-        m.run_authorized(create("ro", "bob", TeamJoin::Invite, true)),
+        m.run_authorized(create("ro", "bob", TeamJoin::Invite)),
         Err(refused.into())
     );
     let t = m
@@ -1917,7 +1463,7 @@ fn a_member_of_a_team_creates_a_private_team_below_it() {
     let _was = t.read_only.remove("bob");
     t.default_capabilities = Some(caps::INVITE_MEMBERS);
     assert_eq!(
-        m.run_authorized(create("nocap", "bob", TeamJoin::Invite, true)),
+        m.run_authorized(create("nocap", "bob", TeamJoin::Invite)),
         Err(refused.into())
     );
 
@@ -1929,7 +1475,6 @@ fn a_member_of_a_team_creates_a_private_team_below_it() {
             account: "bob".into(),
             actor: "alice".into(),
             consent: Value::Null,
-            subtree: true,
         })
         .unwrap();
     let o = &m.state.orgs.records["org"];
@@ -1939,8 +1484,7 @@ fn a_member_of_a_team_creates_a_private_team_below_it() {
 /// Closing an open team with a plain `UpdateTeam` takes, from whoever
 /// loses it (in it by inheritance alone), their rows in the teams below
 /// it, as a removal from the team does; whoever keeps it (a direct row)
-/// keeps them. An `UpdateTeam` an earlier release logged (no
-/// `close_drops_below`) replays keeping every row, as it did.
+/// keeps them.
 #[test]
 fn closing_a_team_takes_the_rows_below_of_whoever_loses_it() {
     let fresh = || {
@@ -1967,7 +1511,7 @@ fn closing_a_team_takes_the_rows_below_of_whoever_loses_it() {
         );
         m
     };
-    let close = |flag: bool| SystemCmd::UpdateTeam {
+    let close = || SystemCmd::UpdateTeam {
         org: "org".into(),
         team: "chat".into(),
         name: None,
@@ -1975,35 +1519,15 @@ fn closing_a_team_takes_the_rows_below_of_whoever_loses_it() {
         parent: None,
         metadata: None,
         actor: "alice".into(),
-        all_apps_rows: true,
-        close_drops_below: flag,
     };
     let mut m = fresh();
     assert!(m.state.orgs.records["org"].in_team("carol", "chat"));
-    let _ok = m.run_authorized(close(true)).unwrap();
+    let _ok = m.run_authorized(close()).unwrap();
     let o = &m.state.orgs.records["org"];
     assert!(!o.in_team("carol", "chat"));
     assert!(!o.in_team("carol", "dm") && !o.manages_team("carol", "dm"));
     assert!(o.in_team("bob", "dm"), "Bob keeps Chat, and the channel");
     assert!(!o.teams["chat"].removed.contains("carol"), "not barred");
-
-    // As logged before: the rows below stay.
-    let mut m = fresh();
-    let _ok = m.run_authorized(close(false)).unwrap();
-    let o = &m.state.orgs.records["org"];
-    assert!(!o.in_team("carol", "chat") && o.in_team("carol", "dm"));
-    let logged: SystemCmd = serde_json::from_value(json!({
-        "op": "updateTeam", "args": { "org": "org", "team": "chat", "join": "invite",
-        "actor": "alice" }
-    }))
-    .unwrap();
-    assert!(matches!(
-        logged,
-        SystemCmd::UpdateTeam {
-            close_drops_below: false,
-            ..
-        }
-    ));
 }
 
 /// One account's rows in several teams in one entry, with one passkey
@@ -2243,7 +1767,8 @@ fn approving_releases_is_a_capability() {
         .unwrap();
     assert!(m.run_unproven(approve("org", "2.2.0", "bob")).is_err());
 
-    // An account's personal organization's releases stay its own.
+    // The owner of an organization of their own approves its releases.
+    own_org(&mut m, "erin");
     let own = SystemCmd::SetReleaseApproval {
         scope: ReleaseScope::Org { org: p("erin") },
         version: "2.4.0".into(),
@@ -2296,8 +1821,6 @@ fn a_deleted_organization_takes_its_publisher_bindings_with_it() {
             release: None,
             recovery_key: None,
             at: 0,
-            name_fits: true,
-            personal: false,
             app_team: None,
             capabilities: None,
         })
@@ -2412,8 +1935,6 @@ fn an_organization_made_from_an_app_starts_with_its_app_team() {
         release: None,
         recovery_key: None,
         at: 0,
-        name_fits: true,
-        personal: false,
         app_team: app_team.map(str::to_owned),
         capabilities: None,
     };
@@ -2469,8 +1990,6 @@ fn an_organization_created_with_capabilities_sets_its_member_default() {
         release: None,
         recovery_key: None,
         at: 0,
-        name_fits: true,
-        personal: false,
         app_team: None,
         capabilities,
     };
@@ -2547,7 +2066,6 @@ fn mint_with_capabilities(
         invite,
         actor: actor.into(),
         consent: c,
-        teams_seen: true,
     })
 }
 
@@ -2697,7 +2215,7 @@ fn an_invite_redeems_at_most_what_its_creator_may_grant_now() {
     let _ok = m.run(redemption("inv_a", "carol", 10)).unwrap();
     assert_eq!(m.state.orgs.records["org"].capabilities["carol"], wide);
 
-    // Removed from the organization: the default applies.
+    // Removed from the organization: the invite gives nothing.
     let mut m = minted("inv_r");
     let _gone = m
         .state
@@ -2707,7 +2225,10 @@ fn an_invite_redeems_at_most_what_its_creator_may_grant_now() {
         .unwrap()
         .members
         .remove("bob");
-    let _ok = m.run(redemption("inv_r", "carol", 10)).unwrap();
+    assert_eq!(
+        m.run(redemption("inv_r", "carol", 10)),
+        Err(INVITE_CREATOR_LACKS)
+    );
     assert!(!m.state.orgs.records["org"]
         .capabilities
         .contains_key("carol"));
@@ -2727,8 +2248,6 @@ fn capability_bits_outside_the_defined_set_are_refused() {
         release: None,
         recovery_key: None,
         at: 0,
-        name_fits: true,
-        personal: false,
         app_team: None,
         capabilities: Some(unknown),
     };
@@ -2758,8 +2277,6 @@ fn an_organization_with_an_app_team_and_capabilities_is_all_or_nothing() {
         release: None,
         recovery_key: None,
         at: 0,
-        name_fits: true,
-        personal: false,
         app_team: Some(package.into()),
         capabilities: Some(caps::INVITE_MEMBERS),
     };
@@ -2810,8 +2327,7 @@ fn an_existing_member_redeeming_a_capability_invite_keeps_their_own() {
 }
 
 /// An invite's `all_apps` grant stands at redeem only while its creator is
-/// still an owner or admin; an entry logged without the flag keeps granting
-/// as minted, so every replica of an older log agrees.
+/// still an owner or admin.
 #[test]
 fn an_all_apps_invite_grants_only_while_its_creator_is_still_an_admin() {
     let minted = |token: &str| {
@@ -2862,6 +2378,7 @@ fn an_all_apps_invite_grants_only_while_its_creator_is_still_an_admin() {
         "joined"
     );
 
+    // A removed creator's invite gives nothing at all.
     let mut m = minted("inv_r");
     let _gone = m
         .state
@@ -2871,37 +2388,13 @@ fn an_all_apps_invite_grants_only_while_its_creator_is_still_an_admin() {
         .unwrap()
         .members
         .remove("bob");
-    let _ok = m.run(redemption("inv_r", "carol", 10)).unwrap();
-    assert!(
-        !m.state.orgs.records["org"].all_apps.contains("carol"),
-        "removed"
-    );
-    assert!(!m.state.orgs.records["org"]
-        .capabilities
-        .contains_key("carol"));
-
-    // As an earlier release logged it: no flag, granted as minted.
-    let mut m = minted("inv_o");
-    let _gone = m
-        .state
-        .orgs
-        .records
-        .get_mut("org")
-        .unwrap()
-        .members
-        .remove("bob");
-    let old: SystemCmd = serde_json::from_value(json!({
-        "op": "redeemInvite", "args": { "invite_key": crate::proof::invite_key("inv_o"),
-        "account": "carol", "now": 10,
-        "signature": crate::proof::sign_invite_redeem("inv_o", "carol", 10) }
-    }))
-    .unwrap();
-    assert!(old.features().is_empty());
-    let _ok = m.run(old).unwrap();
-    assert!(m.state.orgs.records["org"].all_apps.contains("carol"));
     assert_eq!(
-        redemption("inv_o", "carol", 10).features(),
-        [super::cluster_version::Feature::InviteCapabilities]
+        m.run(redemption("inv_r", "carol", 10)),
+        Err(INVITE_CREATOR_LACKS)
+    );
+    assert!(
+        !m.state.orgs.records["org"].members.contains_key("carol"),
+        "removed"
     );
 }
 
@@ -2934,53 +2427,6 @@ fn an_invite_is_clamped_to_the_default_when_its_creator_has_no_row() {
         m.state.orgs.records["org"].capabilities["carol"],
         caps::CREATE_APP
     );
-}
-
-/// Once the logged cluster version reaches the release that clamps an
-/// `all_apps` grant, every redemption is clamped whatever its entry's flag
-/// says; before, an unflagged entry grants as minted. Read from state at
-/// apply, so every replica agrees at each log position.
-#[test]
-fn the_all_apps_clamp_follows_the_logged_cluster_version() {
-    let minted = |version: Option<&str>| {
-        let (mut m, _alice, _bob, _carol) = proven_cluster();
-        *m.state.cluster_version = version.map(str::to_owned);
-        let o = m.state.orgs.records.get_mut("org").unwrap();
-        let _prev = o.members.insert("bob".into(), OrgRole::Member);
-        let invite: crate::types::Invite = serde_json::from_value(json!({
-            "org": "org", "role": "member", "expiresAt": 100, "usesLeft": 1,
-            "allApps": true, "createdBy": "bob",
-        }))
-        .unwrap();
-        let _prev = m
-            .state
-            .orgs
-            .invites
-            .insert(crate::proof::invite_key("inv_v"), invite);
-        m
-    };
-    let unflagged = || -> SystemCmd {
-        serde_json::from_value(json!({
-            "op": "redeemInvite", "args": { "invite_key": crate::proof::invite_key("inv_v"),
-            "account": "carol", "now": 10,
-            "signature": crate::proof::sign_invite_redeem("inv_v", "carol", 10) }
-        }))
-        .unwrap()
-    };
-    for (version, clamped) in [
-        (None, false),
-        (Some("1.0.0-rc.28"), false),
-        (Some("1.0.0-rc.29"), true),
-        (Some("1.0.0-rc.30"), true),
-    ] {
-        let mut m = minted(version);
-        let _ok = m.run(unflagged()).unwrap();
-        assert_eq!(
-            m.state.orgs.records["org"].all_apps.contains("carol"),
-            !clamped,
-            "{version:?}"
-        );
-    }
 }
 
 /// `actor`'s `SetTeamMember` writing `account`'s row in `team` with
@@ -3055,14 +2501,12 @@ fn team_default(pk: &mut Soft, team: &str, capabilities: u32, actor: &str) -> Sy
 /// Regression: a member holding `MANAGE_MEMBERS` (org-wide, which
 /// `Org::may` falls back to on a team without a row) wrote their own row into
 /// a restricted team they could not see, with `MANAGE_APPLICATION` there, and
-/// so managed its apps and could open them to `anyone`. From the logged
-/// version that brings `heldTeamGrants`, below admin a row, a row's
-/// capabilities and a team's default are set only on a team the actor sees
-/// and grant only bits the actor holds organization-wide, as an invite's; an
-/// entry logged before replays as it applied.
+/// so managed its apps and could open them to `anyone`. Below admin a row, a
+/// row's capabilities and a team's default are set only on a team the actor
+/// sees and grant only bits the actor holds organization-wide, as an
+/// invite's.
 #[test]
 fn a_team_row_grants_only_what_its_maker_holds_on_a_team_they_see() {
-    use super::cluster_version::Feature;
     use crate::types::caps;
 
     let escalate = caps::MANAGE_MEMBERS | caps::MANAGE_APPLICATION;
@@ -3074,20 +2518,8 @@ fn a_team_row_grants_only_what_its_maker_holds_on_a_team_they_see() {
         assert!(!o.sees_team("bob", "t"));
     };
 
-    // Before the version: the escalation applies, as an earlier release logged it.
-    let (mut m, _alice, mut bob, _carol) = cluster_at(None);
-    with_manage_members(&mut m);
-    let _ok = m
-        .run(team_row(&mut bob, "t", "bob", Some(escalate), "bob"))
-        .unwrap();
-    assert!(m.state.orgs.records["org"].in_team("bob", "t"));
-    assert!(
-        m.state.manages_apps_self("org", "bob", Some("t")),
-        "the old rule"
-    );
-
-    // From it: a team he does not see is refused, and nothing is written.
-    let (mut m, mut alice, mut bob, _carol) = cluster_at(Some(Feature::HeldTeamGrants.since()));
+    // A team he does not see is refused, and nothing is written.
+    let (mut m, mut alice, mut bob, _carol) = proven_cluster();
     with_manage_members(&mut m);
     assert_eq!(
         refused(
@@ -3183,15 +2615,11 @@ fn bobs_invite(m: &mut SystemMachine, token: &str, role: &str, teams: &[&str]) {
 /// Regression: an organization invite clamped its capabilities to what
 /// its creator holds at redemption, but not its role or teams, and removing
 /// a member left their invites, so an admin about to be removed minted an
-/// admin invite and came back as admin with it. From the logged version that
-/// brings `inviteCreatorStanding`, a creator removed, demoted below the
-/// invite's role, or no longer seeing a team it names gives nothing; an
-/// entry logged before replays as it applied.
+/// admin invite and came back as admin with it. A creator removed, demoted
+/// below the invite's role, or no longer seeing a team it names gives
+/// nothing.
 #[test]
 fn a_removed_or_demoted_creators_invite_gives_nothing() {
-    use super::cluster_version::Feature;
-
-    let since = Feature::InviteCreatorStanding.since();
     // Bob was an admin, minted an admin invite naming the closed team `t`,
     // then was removed.
     let removed = |m: &mut SystemMachine| {
@@ -3206,14 +2634,8 @@ fn a_removed_or_demoted_creators_invite_gives_nothing() {
             .remove("bob");
     };
 
-    // Before the version he is back as admin, as an earlier release applied it.
-    let (mut m, ..) = cluster_at(None);
-    removed(&mut m);
-    let _ok = m.run(redemption("inv_back", "bob", 10)).unwrap();
-    assert_eq!(m.state.orgs.records["org"].members["bob"], OrgRole::Admin);
-
-    // From it, neither he nor anyone else redeems it, and no use is spent.
-    let (mut m, ..) = cluster_at(Some(since));
+    // Neither he nor anyone else redeems it, and no use is spent.
+    let (mut m, ..) = proven_cluster();
     removed(&mut m);
     let key = crate::proof::invite_key("inv_back");
     assert_eq!(
@@ -3230,7 +2652,7 @@ fn a_removed_or_demoted_creators_invite_gives_nothing() {
 
     // Demoted to member: his admin invite gives nothing, nor one naming a
     // team he does not see; a member invite naming none still works.
-    let (mut m, ..) = cluster_at(Some(since));
+    let (mut m, ..) = proven_cluster();
     bobs_invite(&mut m, "inv_admin", "admin", &[]);
     bobs_invite(&mut m, "inv_team", "member", &["t"]);
     bobs_invite(&mut m, "inv_member", "member", &[]);
@@ -3250,7 +2672,7 @@ fn a_removed_or_demoted_creators_invite_gives_nothing() {
     );
 
     // An admin who still is one gives what the invite says.
-    let (mut m, ..) = cluster_at(Some(since));
+    let (mut m, ..) = proven_cluster();
     let _prev = m
         .state
         .orgs
@@ -3265,16 +2687,14 @@ fn a_removed_or_demoted_creators_invite_gives_nothing() {
     assert!(m.state.orgs.records["org"].in_team("carol", "t"));
 }
 
-/// A tenant group's log is not root's, so it holds no cluster version or rule
-/// marks of its own: `SyncTenantMarks` brings it to root's, the version only
-/// rising and an index mark starting at the entry that sets it; root refuses it
+/// A tenant group's log is not root's, so it holds no cluster version of its
+/// own: `SyncTenantMarks` brings it to root's, the version only rising; root
+/// refuses it
 /// ([design note](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md)).
 #[test]
 fn a_tenant_takes_roots_marks_from_the_entry_that_syncs_them() {
     let mut root = SystemMachine::default();
     *root.state.cluster_version = Some("1.0.0".to_owned());
-    *root.state.current_rules_from = Some(40);
-    *root.state.expires_proofs = true;
     let mut tenant = SystemMachine::new(
         String::new(),
         super::shard::ShardId::Tenant("acme".to_owned()),
@@ -3284,10 +2704,6 @@ fn a_tenant_takes_roots_marks_from_the_entry_that_syncs_them() {
     tenant.index = 7;
     tenant.run(sync).unwrap();
     assert_eq!(tenant.state.cluster_version.as_deref(), Some("1.0.0"));
-    assert_eq!(tenant.state.current_rules_from, Some(7));
-    assert!(tenant.state.holds_current_rules(7));
-    assert!(*tenant.state.expires_proofs);
-    assert!(tenant.state.session_proofs_from.is_none());
     assert!(super::tenant_marks_lag("acme", &tenant.state, &root.state).is_none());
 
     // A lower version never lowers it, and root does not take the command.
@@ -3295,10 +2711,6 @@ fn a_tenant_takes_roots_marks_from_the_entry_that_syncs_them() {
         .run(SystemCmd::SyncTenantMarks {
             org: "acme".into(),
             cluster_version: Some("0.9.0".into()),
-            current_rules: false,
-            session_proofs: false,
-            attributes_by_release: false,
-            expires_proofs: false,
             session: None,
         })
         .unwrap();
@@ -3308,10 +2720,6 @@ fn a_tenant_takes_roots_marks_from_the_entry_that_syncs_them() {
         .run(SystemCmd::SyncTenantMarks {
             org: "acme".into(),
             cluster_version: Some("1.0.0".into()),
-            current_rules: false,
-            session_proofs: false,
-            attributes_by_release: false,
-            expires_proofs: false,
             session: None,
         })
         .unwrap_err();
@@ -3378,8 +2786,6 @@ fn root_and_acme_tenant() -> (SystemMachine, SystemState) {
             release: None,
             recovery_key: None,
             at: 0,
-            name_fits: true,
-            personal: false,
             app_team: None,
             capabilities: None,
         })
@@ -3413,6 +2819,7 @@ fn a_mirror_committed_after_its_organizations_deletion_brings_nothing_back() {
     assert_eq!(records.len(), 3, "{records:?}");
     let stale = SystemCmd::MirrorTenant {
         org: "acme".into(),
+        group: root.state.tenant_groups["acme"],
         base,
         through: 9,
         records,
@@ -3434,6 +2841,63 @@ fn a_mirror_committed_after_its_organizations_deletion_brings_nothing_back() {
     assert!(!root.state.mirrored.contains_key("acme"));
 }
 
+/// A mirror read from a deleted organization's tenant group and committed after a new
+/// organization took its id brings none of the old one's records onto the new one: root
+/// binds the id to the new organization's own group, and the mirror names the group it was
+/// read from. Both start with no mirror (`base` 0), so the base alone does not tell them
+/// apart.
+#[test]
+fn a_mirror_of_a_deleted_organization_does_not_land_on_one_that_took_its_id() {
+    let (mut root, tenant) = root_and_acme_tenant();
+    let old_group = root.state.tenant_groups["acme"];
+    let records = super::tenant_sync::mirror_diff("acme", &root.state, &tenant);
+    let stale = SystemCmd::MirrorTenant {
+        org: "acme".into(),
+        group: old_group,
+        base: 0,
+        through: 9,
+        records,
+    };
+    let _deleted = root
+        .run_unproven(SystemCmd::DeleteOrg {
+            org: "acme".into(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            at: 0,
+        })
+        .unwrap();
+    let _ok = root
+        .run_unproven(SystemCmd::CreateOrg {
+            org_id: "acme".into(),
+            name: "Acme again".into(),
+            actor: "alice".into(),
+            release: None,
+            recovery_key: None,
+            at: 0,
+            app_team: None,
+            capabilities: None,
+        })
+        .unwrap();
+    assert_ne!(
+        root.state.tenant_groups["acme"], old_group,
+        "a group of its own"
+    );
+    assert_eq!(
+        root.state.mirrored.get("acme").copied().unwrap_or_default(),
+        0
+    );
+
+    let refused = root.run_unproven(stale).unwrap_err();
+    assert!(
+        refused.to_string().contains("earlier organization"),
+        "{refused}"
+    );
+    assert_eq!(root.state.orgs.records["acme"].name, "Acme again");
+    assert!(!root.state.orgs.records["acme"].members.contains_key("bob"));
+    assert!(!root.state.apps.records.contains_key("notes"));
+    assert!(root.state.apps.app_invites.is_empty());
+}
+
 /// Root drops an instance's grant of an operator secret when its organization's mirror
 /// hands the instance on or moves it out, and an organization's grant when root deletes it.
 #[test]
@@ -3445,6 +2909,7 @@ fn root_drops_operator_grants_as_mirrors_and_deletions_say() {
         let _ok = root
             .run_unproven(SystemCmd::MirrorTenant {
                 org: "acme".into(),
+                group: root.state.tenant_groups["acme"],
                 base,
                 through: base + 1,
                 records,
@@ -3540,6 +3005,7 @@ fn an_app_moved_to_a_deleted_organization_is_removed_on_root() {
     let _ok = root
         .run_unproven(SystemCmd::MirrorTenant {
             org: "acme".into(),
+            group: root.state.tenant_groups["acme"],
             base: 0,
             through: 9,
             records,
@@ -3565,6 +3031,7 @@ fn an_app_moved_to_a_deleted_organization_is_removed_on_root() {
     let _ok = root
         .run_unproven(SystemCmd::MirrorTenant {
             org: "acme".into(),
+            group: root.state.tenant_groups["acme"],
             base: 9,
             through: 12,
             records,
@@ -3600,8 +3067,6 @@ fn a_deleted_organization_counts_against_its_owner_while_its_group_is_dropped() 
         release: None,
         recovery_key: None,
         at,
-        name_fits: true,
-        personal: false,
         app_team: None,
         capabilities: None,
     };

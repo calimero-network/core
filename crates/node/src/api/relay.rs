@@ -1,7 +1,7 @@
 //! A request for an organization this node holds no copy of, passed whole to a node that holds
 //! one.
 //!
-//! Once the cluster version brings `TenantsOnReplicas`, an organization's tenant group lives
+//! An organization's tenant group lives
 //! only on its voters and the nodes that run its apps
 //! ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
 //! A client may still reach any node. A route naming an organization (`{org}`) or an app

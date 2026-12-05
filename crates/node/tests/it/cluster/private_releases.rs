@@ -537,17 +537,11 @@ async fn a_strangers_frontend_session_creates_from_a_public_release_another_org_
     assert!(made["appId"].is_string(), "{made}");
 }
 
-/// An account in several organizations names one for an install only once the logged cluster
-/// version brings `Feature::PrivateReleases`; below it the org is dropped anyway, so an
-/// upload without `org` goes through and, once it is on, answers `ORG_REQUIRED`.
+/// An account in several organizations names one for an install: an upload without `org`
+/// answers `ORG_REQUIRED`, and one naming it goes through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_install_names_its_organization_only_once_private_releases_are_on() {
-    let c = Cluster::start_with(3, |cfg| {
-        if cfg.node_id == 3 {
-            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0-rc.37"));
-        }
-    })
-    .await;
+async fn an_install_names_its_organization() {
+    let c = Cluster::start(3).await;
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
     let (alice, _a) = signed_up(&c, 0, "alice").await;
     let (bob, mut b) = signed_up(&c, 1, "bob").await;
@@ -555,22 +549,6 @@ async fn an_install_names_its_organization_only_once_private_releases_are_on() {
     let bobco = new_org(&bob, "Bobco").await;
     join((&bob, &mut b), &alice, &bobco, "member").await;
     let tool = |v: &str| mpk("com.bob.tool", v, &variant(&kv_wasm(), v), &publisher);
-
-    let feature = calimero_node::system::cluster_version::Feature::PrivateReleases;
-    let node = &c.nodes[0].as_ref().unwrap().node;
-    assert!(!node.sys(|s| s.cluster_brings(feature)), "held below rc.38");
-    let _ok = alice
-        .packages()
-        .upload(tool("1.0.0"), None)
-        .await
-        .unwrap_or_else(|e| panic!("below the feature: {e}"));
-
-    calimero_node::testing::advertise_cluster_version(&c.urls[2], None);
-    let deadline = tokio::time::Instant::now() + EVENTUALLY_DEADLINE;
-    while !node.sys(|s| s.cluster_brings(feature)) {
-        assert!(tokio::time::Instant::now() < deadline, "never raised");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
     let e = alice
         .packages()
         .upload(tool("2.0.0"), None)
@@ -585,20 +563,14 @@ async fn an_install_names_its_organization_only_once_private_releases_are_on() {
 }
 
 /// `400 VERSION_REQUIRED` for a package named without a version says why
-/// (<https://github.com/calimero-network/core/issues/5410>). A release recorded before
-/// `Feature::PrivateReleases` is open to any session its package's frontend opened
-/// (`SystemState::sees_release_from`), so for another account outside that frontend the
-/// answer says it is installed and how to reach it (`details.reason` `notVisible`). A
-/// release recorded private stays as a missing one: no release this account may use
-/// (`notInstalled`), the same answer word for word, so nothing of it shows.
+/// (<https://github.com/calimero-network/core/issues/5410>). From 1.0 every release is
+/// recorded public or private, so another account's private release answers as a package no
+/// one installed (`details.reason` `notInstalled`), word for word, and nothing of it shows;
+/// `notVisible` is only for a release recorded with no visibility, which a 1.0 cluster never
+/// records.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn version_required_says_whether_the_package_is_installed_but_not_visible() {
-    let c = Cluster::start_with(3, |cfg| {
-        if cfg.node_id == 3 {
-            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0-rc.37"));
-        }
-    })
-    .await;
+    let c = Cluster::start(3).await;
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
     let (alice, _a) = signed_up(&c, 0, "alice").await;
     let (bob, _b) = signed_up(&c, 1, "bob").await;
@@ -619,29 +591,6 @@ async fn version_required_says_whether_the_package_is_installed_but_not_visible(
         other => panic!("not a refusal: {other}"),
     };
 
-    // Below the feature: Alice's upload records no visibility.
-    let feature = calimero_node::system::cluster_version::Feature::PrivateReleases;
-    let node = &c.nodes[0].as_ref().unwrap().node;
-    assert!(!node.sys(|s| s.cluster_brings(feature)), "held below rc.38");
-    let _ = alice
-        .packages()
-        .upload(dice("com.example.dice", "1.0.0"), None)
-        .await
-        .unwrap();
-    let (status, code, message, details) = refusal(create("com.example.dice").await.unwrap_err());
-    assert_eq!(
-        (status, code.as_str()),
-        (400, "VERSION_REQUIRED"),
-        "{message}"
-    );
-    assert_eq!(details, json!({ "reason": "notVisible" }), "{message}");
-    assert!(
-        message.contains("installed but not visible to this account")
-            && message.contains("frontend")
-            && message.contains("install it yourself"),
-        "{message}"
-    );
-
     // A package no one installed.
     let missing = refusal(create("com.never.installed").await.unwrap_err());
     assert_eq!((missing.0, missing.1.as_str()), (400, "VERSION_REQUIRED"));
@@ -657,20 +606,13 @@ async fn version_required_says_whether_the_package_is_installed_but_not_visible(
         missing.2
     );
 
-    // Once releases are recorded private, Alice's next one is as missing to Bob.
-    calimero_node::testing::advertise_cluster_version(&c.urls[2], None);
-    let deadline = tokio::time::Instant::now() + EVENTUALLY_DEADLINE;
-    while !node.sys(|s| s.cluster_brings(feature)) {
-        assert!(tokio::time::Instant::now() < deadline, "never raised");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    // Alice's release is private to her organization: to Bob it is as missing.
     let _ = alice
         .packages()
         .upload(dice("com.acme.secret", "1.0.0"), None)
         .await
         .unwrap();
     let hidden = refusal(create("com.acme.secret").await.unwrap_err());
-    let missing = refusal(create("com.never.installed").await.unwrap_err());
     assert_eq!(
         hidden,
         (

@@ -9,7 +9,6 @@ use std::io::Write;
 
 use serde_json::Value;
 
-use super::cluster_version::Feature;
 use super::{Rejection, SystemCmd, SystemState};
 use crate::types::{Org, OrgRole};
 
@@ -31,12 +30,6 @@ pub enum MetadataSlot<'a> {
 }
 
 impl SystemState {
-    /// Whether the logged cluster version brings these bounds to apply
-    /// ([`Feature::StateCaps`]): an entry before it replays as it applied.
-    pub(super) fn caps_state(&self) -> bool {
-        self.cluster_brings(Feature::StateCaps)
-    }
-
     /// The bounds `cmd` would cross, judged before it is proposed: a new team past
     /// `maxTeamsPerOrg`, or metadata past `maxMetadataBytesPerOrg` or
     /// `maxMetadataBytesPerAccount`. Every other command passes.
@@ -187,13 +180,11 @@ mod tests {
     use super::*;
     use crate::types::TeamJoin;
 
-    /// A machine at cluster `version` where `alice` owns `org` and `org2`, with bounds small
-    /// enough to reach.
-    fn machine(version: &str) -> SystemMachine {
+    /// A machine where `alice` owns `org` and `org2`, with bounds small enough to reach.
+    fn machine() -> SystemMachine {
         let mut m = SystemMachine::every_shard("c");
-        *m.state.cluster_version = Some(version.to_owned());
         for org in ["org", "org2"] {
-            let o = new_org(org.into(), org.into(), "alice".into(), None, false);
+            let o = new_org(org.into(), org.into(), "alice".into(), None);
             let _prev = m.state.orgs.records.insert(org.into(), o);
         }
         m.state.fleet.quotas.max_teams_per_org = 2;
@@ -210,7 +201,6 @@ mod tests {
             parent: None,
             join: TeamJoin::Invite,
             actor: "alice".into(),
-            member_child_teams: true,
         }
     }
 
@@ -232,12 +222,12 @@ mod tests {
         assert_eq!(refused.kind(), RejectionKind::QuotaExceeded, "{refused:?}");
     }
 
-    /// From the version that brings them, apply refuses a team past `maxTeamsPerOrg` and
+    /// Apply refuses a team past `maxTeamsPerOrg` and
     /// metadata past `maxMetadataBytesPerOrg` or `maxMetadataBytesPerAccount`, as the check
     /// before proposing does; a write that shrinks a total passes.
     #[test]
     fn teams_and_metadata_are_bounded_per_organization_and_account() {
-        let mut m = machine(Feature::StateCaps.since());
+        let mut m = machine();
         m.run_authorized(team("org", "t1")).unwrap();
         m.run_authorized(team("org", "t2")).unwrap();
         refused_as_quota(&mut m, team("org", "t3"));
@@ -259,8 +249,6 @@ mod tests {
             parent: None,
             metadata: Some(json!("z".repeat(48))),
             actor: "alice".into(),
-            all_apps_rows: true,
-            close_drops_below: true,
         };
         refused_as_quota(&mut m, on_team);
         assert_eq!(org_metadata_bytes(&m.state.orgs.records["org"]), 60);
@@ -280,19 +268,5 @@ mod tests {
             actor: "alice".into(),
         })
         .unwrap();
-    }
-
-    /// Below the version that brings them, apply takes what an earlier release took, so a
-    /// log written then replays unchanged.
-    #[test]
-    fn below_their_version_apply_takes_what_it_took() {
-        let mut m = machine("1.0.0-rc.38");
-        for t in ["t1", "t2", "t3"] {
-            m.run_authorized(team("org", t)).unwrap();
-        }
-        m.run_authorized(org_metadata("org", 200)).unwrap();
-        assert_eq!(m.state.orgs.records["org"].teams.len(), 3);
-        // The check before proposing judges by the bounds all the same.
-        assert!(m.state.check_state_caps(&team("org", "t4")).is_err());
     }
 }

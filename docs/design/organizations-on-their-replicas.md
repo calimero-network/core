@@ -217,6 +217,9 @@ is the fallback. Each node exposes the tenants it holds in `/ops/groups` (alread
 
 ### 5. Turned on by the cluster version
 
+Since 1.0.0 this is on from genesis: the 1.0 hard cutover dropped every release candidate's
+feature gates, `TenantsOnReplicas` with them. What follows is how it rolled out before.
+
 `Feature::TenantsOnReplicas`. Below it, every node holds every tenant (as now), so a node of the
 release before never meets a tenant it does not hold. From the version on, tenant leaders stop
 adding other learners and remove them; nodes answer and use `internal/org-read`. Nothing new is

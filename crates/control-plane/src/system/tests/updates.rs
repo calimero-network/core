@@ -6,17 +6,12 @@ use super::*;
 /// An update's class is judged again where it applies: a move the log shows adds a
 /// destination is never applied as green (nor as red leaving that destination out, nor
 /// as a class the classifier would never answer), and the class applied is kept on the
-/// app's last upgrade. An entry without a class (an earlier release's, a raw bundle's)
-/// applies as it did.
+/// app's last upgrade. An entry without a class (one whose release could not be read)
+/// records none.
 #[test]
 fn an_updates_class_is_judged_against_the_log_and_recorded() {
-    use super::cluster_version::Feature;
     use super::UPGRADE_CLASS_MISMATCH;
     let mut m = classified();
-    assert_eq!(
-        classified_upgrade("cora", "1.1.0", Some(green()), 10).features(),
-        [Feature::OwnerApprovedUpgrades, Feature::UpgradeClasses]
-    );
     for wrong in [
         green(),
         red(&["https://other.example/"]),
@@ -64,7 +59,7 @@ fn an_updates_class_is_judged_against_the_log_and_recorded() {
     let shown = serde_json::to_value(&rec).unwrap();
     assert_eq!(shown["class"], "red", "{shown}");
     assert_eq!(shown["reasons"][0]["code"], "egressAdded", "{shown}");
-    // An entry logged without a class replays as it applied, and records none.
+    // An entry logged without a class records none.
     let mut old = classified();
     let _ok = old
         .run_unproven(upgrade_to("inst", "cora", "b2", Some(("p", "1.1.0"))))
@@ -94,7 +89,6 @@ fn an_updates_class_is_judged_against_the_log_and_recorded() {
 /// approval). A state from before policies reads with none and writes as it did.
 #[test]
 fn an_update_policy_is_an_owners_or_admins_and_bounded() {
-    use super::cluster_version::Feature;
     use super::{BAD_UPGRADE_POLICY, NOT_AN_UPGRADE_APPROVER};
     use crate::types::UpgradePolicy;
     let (mut m, mut alice, ..) = proven_cluster();
@@ -122,10 +116,6 @@ fn an_update_policy_is_an_owners_or_admins_and_bounded() {
         second_approver: true,
         ..UpgradePolicy::default()
     };
-    assert_eq!(
-        set(None, Some(strict), "alice", Value::Null).features(),
-        [Feature::UpgradePolicies]
-    );
     let (policy, source) = m.state.upgrade_policy_of(&m.state.apps.records["oa"]);
     assert_eq!((policy, source), (UpgradePolicy::default(), "default"));
     assert!(
@@ -344,12 +334,10 @@ fn a_red_update_needs_a_second_approver_where_the_policy_asks() {
     assert!(m.state.orgs.records["cust"].pending_upgrades.is_empty());
 }
 
-/// A first approval names only a release its approver may use, from the logged version that
-/// brings private releases: one private to another organization is refused as a missing
-/// one, and an entry logged below it replays as it applied.
+/// A first approval names only a release its approver may use: one private to another
+/// organization is refused as a missing one.
 #[test]
 fn a_first_approval_of_a_release_its_approver_may_not_use_is_refused() {
-    use super::cluster_version::Feature;
     use crate::types::UpgradePolicy;
     let mut m = classified();
     let _ok = m
@@ -386,15 +374,6 @@ fn a_first_approval_of_a_release_its_approver_may_not_use_is_refused() {
         consent: Value::Null,
         standing: None,
     };
-    let mut old = SystemMachine {
-        state: m.state.clone(),
-        ..Default::default()
-    };
-    assert!(
-        old.run_unproven(approve.clone()).is_ok(),
-        "replayed as it applied"
-    );
-    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     assert_eq!(
         m.run_unproven(approve),
         Err("that release is not installed".into())
@@ -409,7 +388,6 @@ fn a_first_approval_of_a_release_its_approver_may_not_use_is_refused() {
 /// member alone or an update proposed as anyone else never applies this way.
 #[test]
 fn a_green_update_applies_on_its_own_after_its_hold_under_the_policy() {
-    use super::cluster_version::Feature;
     use super::{AUTO_UPDATE, AUTO_UPDATE_REFUSED, HOLD_NOT_OVER, RESTORE_POINT_REQUIRED};
     let hold_over = 1000 + 24 * 3600;
     let mut m = auto_fixture();
@@ -419,15 +397,6 @@ fn a_green_update_applies_on_its_own_after_its_hold_under_the_policy() {
         Some(green()),
         hold_over,
         Some(taken_on(1, 7)),
-    );
-    assert_eq!(
-        cmd.features(),
-        [
-            Feature::OwnerApprovedUpgrades,
-            Feature::UpgradeClasses,
-            Feature::AutoUpdates,
-            Feature::RestorePoints
-        ]
     );
     // No policy: never on its own.
     assert_eq!(m.run(cmd.clone()), Err(AUTO_UPDATE_REFUSED));
@@ -540,11 +509,9 @@ fn a_green_update_applies_on_its_own_after_its_hold_under_the_policy() {
 
 /// An update applies on its own only to a release the app's owner may use: a stranger to
 /// the organization a private release was installed for never moves onto it, from a public
-/// one or any other, from the logged version that brings private releases; an entry logged
-/// below it replays as it applied.
+/// one or any other.
 #[test]
 fn an_update_on_its_own_moves_only_to_a_release_its_owner_may_use() {
-    use super::cluster_version::Feature;
     use super::{Visibility, AUTO_UPDATE_REFUSED};
     let hold_over = 1000 + 24 * 3600;
     let mut m = auto_fixture();
@@ -563,13 +530,6 @@ fn an_update_on_its_own_moves_only_to_a_release_its_owner_may_use() {
         hold_over,
         Some(taken_on(1, 7)),
     );
-    let mut old = SystemMachine {
-        state: m.state.clone(),
-        ..Default::default()
-    };
-    let _ok = old.run(cmd.clone()).expect("replayed as it applied");
-
-    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     assert!(m.state.auto_update_candidates(hold_over).is_empty());
     assert_eq!(m.run(cmd.clone()), Err(AUTO_UPDATE_REFUSED.to_owned()));
     assert_eq!(m.state.apps.records["inst"].bundle, "b1");
@@ -622,14 +582,9 @@ fn an_upgrade_is_undone_within_a_week_back_to_its_restore_point() {
         actor: actor.into(),
         at,
         consent: Value::Null,
-        release_installed: false,
         standing: None,
     };
     let within = hold_over + UNDO_WINDOW_SECS;
-    assert_eq!(
-        undo("cora", json!({ "inst": [2, 1] }), within).features(),
-        [super::cluster_version::Feature::RestorePoints]
-    );
     assert_eq!(
         m.run_unproven(undo("dan", json!({ "inst": [2, 1] }), within)),
         Err(NOT_AN_UPGRADE_APPROVER.into()),
@@ -783,11 +738,9 @@ fn an_upgrade_is_undone_within_a_week_back_to_its_restore_point() {
 
 /// An undo goes back only to a release that is still installed: a developer who
 /// uninstalls a release it no longer offers takes it from the customers' undo too, even
-/// where another release ships the same WASM and the bundle stays. An entry logged
-/// before the rule replays as it applied.
+/// where another release ships the same WASM and the bundle stays.
 #[test]
 fn an_undo_never_returns_to_a_release_that_is_no_longer_installed() {
-    use super::cluster_version::Feature;
     use super::UNDO_RELEASE_GONE;
     let moved_to_the_shared_wasm = || {
         let mut m = auto_fixture();
@@ -826,23 +779,16 @@ fn an_undo_never_returns_to_a_release_that_is_no_longer_installed() {
         );
         m
     };
-    let undo = |release_installed: bool| SystemCmd::UndoUpgrade {
+    let undo = || SystemCmd::UndoUpgrade {
         app_id: "inst".into(),
         apps: serde_json::from_value(json!({ "inst": [] })).unwrap(),
         actor: "cora".into(),
         at: 60,
         consent: Value::Null,
-        release_installed,
         standing: None,
     };
-    assert_eq!(
-        undo(true).features(),
-        [Feature::RestorePoints, Feature::UndoToInstalledRelease]
-    );
-    assert_eq!(undo(false).features(), [Feature::RestorePoints]);
-
     let mut m = moved_to_the_shared_wasm();
-    assert_eq!(m.run_unproven(undo(true)), Err(UNDO_RELEASE_GONE));
+    assert_eq!(m.run_unproven(undo()), Err(UNDO_RELEASE_GONE));
     let a = &m.state.apps.records["inst"];
     assert_eq!(
         a.release.as_ref().unwrap().version,
@@ -850,20 +796,6 @@ fn an_undo_never_returns_to_a_release_that_is_no_longer_installed() {
         "nothing moved"
     );
     assert!(a.restore_point.is_some(), "the restore point is kept");
-    // The logged cluster version brings the rule to an entry without the flag.
-    *m.state.cluster_version = Some(Feature::UndoToInstalledRelease.since().to_owned());
-    assert_eq!(m.run_unproven(undo(false)), Err(UNDO_RELEASE_GONE));
-    // An entry logged before it, with no flag, applied.
-    let mut m = moved_to_the_shared_wasm();
-    let _ok = m.run_unproven(undo(false)).unwrap();
-    assert_eq!(
-        m.state.apps.records["inst"]
-            .release
-            .as_ref()
-            .unwrap()
-            .version,
-        "1.0.1"
-    );
     // A seed sent again after the undo moved the app is not refused for a release uninstalled
     // since: the app already runs it and waits for its restore.
     let mut m = auto_fixture();
@@ -880,16 +812,15 @@ fn an_undo_never_returns_to_a_release_that_is_no_longer_installed() {
         }
         let _ok = m.run_unproven(up).unwrap();
     }
-    let seeded = |release_installed| SystemCmd::UndoUpgrade {
+    let seeded = || SystemCmd::UndoUpgrade {
         app_id: "inst".into(),
         apps: serde_json::from_value(json!({ "inst": [2, 1] })).unwrap(),
         actor: "cora".into(),
         at: 60,
         consent: Value::Null,
-        release_installed,
         standing: None,
     };
-    let _ok = m.run_unproven(seeded(true)).unwrap();
+    let _ok = m.run_unproven(seeded()).unwrap();
     let _ok = m
         .run_unproven(SystemCmd::UninstallPackage {
             package: "p".into(),
@@ -897,8 +828,8 @@ fn an_undo_never_returns_to_a_release_that_is_no_longer_installed() {
             actor: "pam".into(),
         })
         .unwrap();
-    let _ok = m.run_unproven(seeded(true)).unwrap();
-    // Installed, the release is undone to as ever, flagged or not.
+    let _ok = m.run_unproven(seeded()).unwrap();
+    // Installed, the release is undone to as ever.
     let mut m = auto_fixture();
     let mut up = classified_upgrade("cora", "1.0.1", Some(green()), 50);
     if let SystemCmd::UpgradeApp {
@@ -911,7 +842,7 @@ fn an_undo_never_returns_to_a_release_that_is_no_longer_installed() {
         *restore_point = Some(crate::types::TakenRestorePoint::default());
     }
     let _ok = m.run_unproven(up).unwrap();
-    let _ok = m.run_unproven(undo(true)).unwrap();
+    let _ok = m.run_unproven(undo()).unwrap();
     assert_eq!(
         m.state.apps.records["inst"]
             .release
@@ -1137,15 +1068,8 @@ fn a_units_run_is_judged_once_under_its_instances_policy() {
     }
     let in_run = |app: &str, bundle: &str, version: &str, class| {
         let mut cmd = upgrade_to(app, "cora", bundle, Some(("p", version)));
-        if let SystemCmd::UpgradeApp {
-            class: c,
-            owner_approves,
-            run,
-            ..
-        } = &mut cmd
-        {
+        if let SystemCmd::UpgradeApp { class: c, run, .. } = &mut cmd {
             *c = class;
-            *owner_approves = true;
             *run = Some("u".into());
         }
         cmd
@@ -1182,14 +1106,8 @@ fn a_units_run_is_judged_once_under_its_instances_policy() {
         );
     }
     let mut cmd = upgrade_to("mem", "cora", "b2", Some(("p", "1.1.0")));
-    if let SystemCmd::UpgradeApp {
-        class,
-        owner_approves,
-        ..
-    } = &mut cmd
-    {
+    if let SystemCmd::UpgradeApp { class, .. } = &mut cmd {
         *class = Some(red(&telemetry));
-        *owner_approves = true;
     }
     assert_eq!(alone.run_unproven(cmd), Err(SECOND_APPROVAL_REQUIRED));
 }
@@ -1267,15 +1185,8 @@ fn a_units_own_approval_is_found_past_a_parent_units() {
     }
     // eve applies `mid`'s unit, which cora approved.
     let mut cmd = upgrade_to("mid", "eve", "b2", Some(("p", "1.1.0")));
-    if let SystemCmd::UpgradeApp {
-        class,
-        owner_approves,
-        run,
-        ..
-    } = &mut cmd
-    {
+    if let SystemCmd::UpgradeApp { class, run, .. } = &mut cmd {
         *class = Some(red(&telemetry));
-        *owner_approves = true;
         *run = Some("u".into());
     }
     let _ok = m.run_unproven(cmd).unwrap();
@@ -1344,10 +1255,6 @@ fn an_automatic_failure_that_lost_to_another_move_records_nothing() {
         release: Some(to(version)),
         from_release: Some(to(from)),
     };
-    assert_eq!(
-        failed("1.1.0", "1.0.0").features(),
-        [super::cluster_version::Feature::AutoUpdates]
-    );
     let _ok = m.run_unproven(failed("1.1.0", "1.0.0")).unwrap();
     assert!(
         m.state.apps.records["inst"]
@@ -1458,49 +1365,25 @@ fn auto_unit_fixture() -> SystemMachine {
 }
 
 /// An update on its own moves the instance alone, so it is refused where its release
-/// would move the unit's members: by an entry that says so (`members_stay`), or once the
-/// logged cluster version brings the rule. An entry logged before either applies as it did.
+/// would move the unit's members.
 #[test]
 fn an_update_on_its_own_that_would_move_the_units_members_is_refused() {
-    use super::cluster_version::Feature;
     use super::AUTO_UPDATE_REFUSED;
     let hold_over = 1000 + 24 * 3600;
-    let moving = |members_stay: bool| {
-        let mut cmd = auto_upgrade(
+    let moving = || {
+        auto_upgrade(
             "1.0.1",
             "b3",
             Some(green()),
             hold_over,
             Some(taken_on(1, 7)),
-        );
-        if let SystemCmd::UpgradeApp {
-            members_stay: m, ..
-        } = &mut cmd
-        {
-            *m = members_stay;
-        }
-        cmd
+        )
     };
-    assert!(moving(true)
-        .features()
-        .contains(&Feature::AutoUpdateMembersStay));
 
     let mut m = auto_unit_fixture();
-    assert_eq!(m.run(moving(true)), Err(AUTO_UPDATE_REFUSED));
-    // Logged before the rule: applies as it did, and the member stays behind.
-    let mut before = auto_unit_fixture();
-    let _ok = before.run(moving(false)).unwrap();
-    assert_eq!(before.state.apps.records["inst"].bundle, "b3");
-    assert_eq!(
-        before.state.apps.records["kv"]
-            .release
-            .as_ref()
-            .unwrap()
-            .version,
-        "0.1.0"
-    );
+    assert_eq!(m.run(moving()), Err(AUTO_UPDATE_REFUSED));
 
-    // The rule in force: the leader leaves 1.0.1 out, and an unmarked entry is refused too.
+    // The leader leaves 1.0.1 out.
     let versions = |m: &SystemMachine| -> Vec<String> {
         m.state.auto_update_candidates(hold_over)[0]
             .1
@@ -1508,8 +1391,7 @@ fn an_update_on_its_own_that_would_move_the_units_members_is_refused() {
             .map(|r| r.version.clone())
             .collect()
     };
-    assert_eq!(versions(&m), ["1.0.2", "1.0.1"]);
-    // rc.38 also brings who may use a release: the owner uses these, as public ones.
+    // The owner uses these, as public ones.
     for v in m
         .state
         .packages
@@ -1521,20 +1403,16 @@ fn an_update_on_its_own_that_would_move_the_units_members_is_refused() {
     {
         v.visibility = Some(super::Visibility::Public);
     }
-    *m.state.cluster_version = Some(Feature::PrivateReleases.since().into());
     assert_eq!(versions(&m), ["1.0.2"]);
-    assert_eq!(m.run(moving(false)), Err(AUTO_UPDATE_REFUSED));
+    assert_eq!(m.run(moving()), Err(AUTO_UPDATE_REFUSED));
     // A release whose lock keeps the member where it is still applies on its own.
-    let mut keeping = auto_upgrade(
+    let keeping = auto_upgrade(
         "1.0.2",
         "b3",
         Some(green()),
         hold_over,
         Some(taken_on(1, 7)),
     );
-    if let SystemCmd::UpgradeApp { members_stay, .. } = &mut keeping {
-        *members_stay = true;
-    }
     let _ok = m.run(keeping).unwrap();
     assert_eq!(
         m.state.apps.records["inst"]
@@ -1551,10 +1429,8 @@ fn an_update_on_its_own_that_would_move_the_units_members_is_refused() {
 /// move the unit's members.
 #[test]
 fn another_orgs_private_member_release_does_not_refuse_an_update_on_its_own() {
-    use super::cluster_version::Feature;
     let mut m = auto_unit_fixture();
     let hold_over = 1000 + 24 * 3600;
-    *m.state.cluster_version = Some(Feature::PrivateReleases.since().into());
     let q = m.state.packages.records.get_mut("q").unwrap();
     q.signer_id = "did:key:other".into();
     for v in q.versions.values_mut() {
@@ -1601,7 +1477,6 @@ fn another_orgs_private_member_release_does_not_refuse_an_update_on_its_own() {
             Some(&to),
             Some(&green()),
             hold_over,
-            true,
         )
         .unwrap();
 }

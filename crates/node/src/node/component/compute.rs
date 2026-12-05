@@ -1381,15 +1381,11 @@ impl Drive<'_> {
     }
 
     /// Ends the run `timeout`. When the latest attempt's job node signed that it ran to its wall
-    /// cap, the final carries that report (from `Feature::SignedTimeouts`, which every replica
-    /// must apply), so its usage is the one charged and the one the receipt states.
+    /// cap, the final carries that report, so its usage is the one charged and the one the receipt states.
     async fn end_timeout(&self, watch: &mut Watch) {
-        let signed = watch
-            .held_for(attempts_made(self.rec))
-            .filter(|(r, _)| {
-                r.status == ReportStatus::Failed && r.reason == Some(FailReason::Timeout)
-            })
-            .filter(|_| self.node.signs_timeouts());
+        let signed = watch.held_for(attempts_made(self.rec)).filter(|(r, _)| {
+            r.status == ReportStatus::Failed && r.reason == Some(FailReason::Timeout)
+        });
         let plan = FinalPlan::timeout(self.rec, signed);
         if self.end(&plan, watch).await {
             // The state refused the report for good: the run still ends, as the leader's own.

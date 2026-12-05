@@ -106,7 +106,7 @@ def sync_detailed(
      An owner or admin of the app's organization, with a step-up over `org:<org> / __set_upgrade_policy /
     { app, policy }`. `policy: null` (or left out) drops it: the app follows its organization's again.
     `holdHours` outside 24 to 168 is `400 BAD_UPGRADE_POLICY` before the step-up. A move to another
-    organization drops it. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+    organization drops it.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -148,7 +148,7 @@ def sync(
      An owner or admin of the app's organization, with a step-up over `org:<org> / __set_upgrade_policy /
     { app, policy }`. `policy: null` (or left out) drops it: the app follows its organization's again.
     `holdHours` outside 24 to 168 is `400 BAD_UPGRADE_POLICY` before the step-up. A move to another
-    organization drops it. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+    organization drops it.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -185,7 +185,7 @@ async def asyncio_detailed(
      An owner or admin of the app's organization, with a step-up over `org:<org> / __set_upgrade_policy /
     { app, policy }`. `policy: null` (or left out) drops it: the app follows its organization's again.
     `holdHours` outside 24 to 168 is `400 BAD_UPGRADE_POLICY` before the step-up. A move to another
-    organization drops it. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+    organization drops it.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -225,7 +225,7 @@ async def asyncio(
      An owner or admin of the app's organization, with a step-up over `org:<org> / __set_upgrade_policy /
     { app, policy }`. `policy: null` (or left out) drops it: the app follows its organization's again.
     `holdHours` outside 24 to 168 is `400 BAD_UPGRADE_POLICY` before the step-up. A move to another
-    organization drops it. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+    organization drops it.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

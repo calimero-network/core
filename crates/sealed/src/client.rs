@@ -48,7 +48,7 @@ use tokio::sync::Mutex;
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::identity::{StaticKey, IDENTIFIED_VERSION};
+use crate::identity::{unix_secs, PeerProofKey, StaticKey, IDENTIFIED_VERSION, PEER_PROOF_HEADER};
 
 /// How many times a handshake refused `busy` is tried again before the
 /// refusal is returned, and the longest pause between tries.
@@ -107,6 +107,11 @@ pub const HANDSHAKE_PATH: &str = "sealed/handshake";
 pub const SEALED_PATH: &str = "sealed";
 /// Content type of every sealed body.
 pub const SEALED_CONTENT_TYPE: &str = "application/vnd.calimero.sealed";
+/// The inner header of a resend after `unknown_session`, and what its proof
+/// is bound to (the server's [`crate::server::RESEND_OF_HEADER`]).
+const RESEND_OF_HEADER: &str = "x-calimero-sealed-resend-of";
+const RESEND_LABEL: &[u8] = b"calimero.sealed.resend.v1\0";
+const RESEND_INDEX: u32 = u32::MAX;
 
 const VERSION: u8 = 2;
 const NOISE_PARAMS: &str = "Noise_NK_25519_AESGCM_SHA256";
@@ -163,9 +168,10 @@ pub struct SealedTransport {
     api_url: Url,
     http: reqwest::Client,
     key: KeySource,
-    /// The static key a node identifies itself with to a peer, if this is a
-    /// node's channel to a peer.
-    identity: Option<StaticKey>,
+    /// The static key a node identifies itself with to a peer, and the key it
+    /// proves itself a node of the cluster with, if this is a node's channel
+    /// to a peer.
+    identity: Option<(StaticKey, PeerProofKey)>,
     state: Mutex<State>,
 }
 
@@ -203,16 +209,19 @@ impl SealedTransport {
 
     /// [`Self::attested`] for a node calling a peer: each session is opened
     /// identified (Noise IK) with `key`, this node's own transport key, so the
-    /// peer knows which attested node calls.
+    /// peer knows which attested node calls, and each handshake carries a
+    /// proof under `proof`, the cluster's peer proof key, so the peer charges
+    /// it to its peers' handshake budget rather than strangers'.
     #[must_use]
     pub fn identified_as(
         api_url: Url,
         http: reqwest::Client,
         attestor: Arc<dyn Attest>,
         key: StaticKey,
+        proof: PeerProofKey,
     ) -> Self {
         let mut transport = Self::with_source(api_url, http, KeySource::Attested(attestor));
-        transport.identity = Some(key);
+        transport.identity = Some((key, proof));
         transport
     }
 
@@ -238,15 +247,29 @@ impl SealedTransport {
     pub async fn execute(&self, request: reqwest::Request) -> Result<reqwest::Response> {
         let (head, body) = self.unwrap(&request)?;
         let session = self.current_session().await?;
-        match self.send_in(&session, &head, &body).await {
-            // Refused before anything in it ran, so it is safe to send again
-            // under a new session: the node forgot this one (it restarted, or
-            // dropped it to make room).
-            Err(err) if refusal_code(&err) == Some("unknown_session") => {
+        let (request_id, outcome) = self.send_in(&session, &head, &body).await;
+        match (request_id, outcome) {
+            // The node forgot the session (it restarted, or dropped it to make
+            // room), so the request did not run. But that refusal travels in
+            // the clear: a relay can forge it after the node ran the request.
+            // So the resend names the request it repeats, and the node runs it
+            // only if the original cannot have run; and once the original
+            // session's lifetime may be over, when the node keeps nothing of
+            // it, it is not sent again at all.
+            (Some(request_id), Err(err)) if refusal_code(&err) == Some("unknown_session") => {
+                if Instant::now() >= session.expires {
+                    return Err(err.wrap_err(
+                        "the sealed session lapsed with a request in it, which may have run; \
+                         it was not sent again",
+                    ));
+                }
+                let mut head = head;
+                head.headers
+                    .push((RESEND_OF_HEADER.to_owned(), session.resend_of(request_id)?));
                 let session = self.renew(&session).await?;
-                self.send_in(&session, &head, &body).await
+                self.send_in(&session, &head, &body).await.1
             }
-            outcome => outcome,
+            (_, outcome) => outcome,
         }
     }
 
@@ -410,8 +433,11 @@ impl SealedTransport {
     /// channel to a peer, else anonymous (NK).
     async fn handshake_once(&self, transport_key: &[u8; 32]) -> Result<Session> {
         let start = |err| eyre!("failed to start the handshake: {err}");
+        // The node starts the session's lifetime after this: counting from
+        // here never puts its end later than the node's.
+        let sent = Instant::now();
         let (mut noise, version, message_len) = match &self.identity {
-            Some(key) => (
+            Some((key, _)) => (
                 noise_builder(NOISE_PARAMS_IDENTIFIED)?
                     .local_private_key(key.secret())
                     .remote_public_key(transport_key)
@@ -433,10 +459,14 @@ impl SealedTransport {
         let len = noise.write_message(&[], &mut message_1).map_err(start)?;
         let body = [&[version][..], transport_key, &message_1[..len]].concat();
 
-        let response = self
+        let mut request = self
             .http
             .post(resolve_path(&self.api_url, HANDSHAKE_PATH)?)
-            .header(CONTENT_TYPE, SEALED_CONTENT_TYPE)
+            .header(CONTENT_TYPE, SEALED_CONTENT_TYPE);
+        if let Some((_, proof)) = &self.identity {
+            request = request.header(PEER_PROOF_HEADER, proof.prove(unix_secs(), &body));
+        }
+        let response = request
             .body(body)
             .send()
             .await
@@ -447,28 +477,37 @@ impl SealedTransport {
         let reply = read_body_capped(response, MAX_HANDSHAKE_REPLY)
             .await
             .wrap_err("the handshake reply is malformed")?;
-        finish(&mut noise, version, &reply)
+        finish(&mut noise, version, &reply, sent)
     }
 
+    /// Send the request in `session`: the request id it was sealed under, if
+    /// it was, and the outcome.
     async fn send_in(
         &self,
         session: &Arc<Session>,
         head: &RequestHead,
         body: &[u8],
-    ) -> Result<reqwest::Response> {
-        let (request_id, header, envelope) = session.seal(head, body)?;
-        let response = self
-            .http
-            .post(resolve_path(&self.api_url, SEALED_PATH)?)
-            .header(CONTENT_TYPE, SEALED_CONTENT_TYPE)
-            .body(envelope)
-            .send()
-            .await
-            .wrap_err("the node did not answer the sealed request")?;
-        if !is_sealed(&response) {
-            return Err(refusal(response).await);
+    ) -> (Option<u64>, Result<reqwest::Response>) {
+        let (request_id, header, envelope) = match session.seal(head, body) {
+            Ok(sealed) => sealed,
+            Err(err) => return (None, Err(err)),
+        };
+        let outcome = async {
+            let response = self
+                .http
+                .post(resolve_path(&self.api_url, SEALED_PATH)?)
+                .header(CONTENT_TYPE, SEALED_CONTENT_TYPE)
+                .body(envelope)
+                .send()
+                .await
+                .wrap_err("the node did not answer the sealed request")?;
+            if !is_sealed(&response) {
+                return Err(refusal(response).await);
+            }
+            open_response(response, Arc::clone(session), header, request_id).await
         }
-        open_response(response, Arc::clone(session), header, request_id).await
+        .await;
+        (Some(request_id), outcome)
     }
 }
 
@@ -480,7 +519,12 @@ fn noise_builder(pattern: &str) -> Result<snow::Builder<'static>> {
 }
 
 /// Finish the handshake with the node's reply.
-fn finish(noise: &mut snow::HandshakeState, version: u8, reply: &[u8]) -> Result<Session> {
+fn finish(
+    noise: &mut snow::HandshakeState,
+    version: u8,
+    reply: &[u8],
+    sent: Instant,
+) -> Result<Session> {
     let Some((&replied, message_2)) = reply.split_first() else {
         bail!("the handshake reply is malformed");
     };
@@ -507,6 +551,7 @@ fn finish(noise: &mut snow::HandshakeState, version: u8, reply: &[u8]) -> Result
         response_key: aead_key(&response)?,
         next_request_id: AtomicU64::new(1),
         renew_at: Instant::now() + lifetime.saturating_sub(RENEW_BEFORE),
+        expires: sent + lifetime,
     })
 }
 
@@ -517,6 +562,8 @@ struct Session {
     response_key: LessSafeKey,
     next_request_id: AtomicU64,
     renew_at: Instant,
+    /// No later than the node ends the session's lifetime.
+    expires: Instant,
 }
 
 impl std::fmt::Debug for Session {
@@ -534,6 +581,21 @@ impl Session {
         header[1..=SESSION_ID_LEN].copy_from_slice(&self.id);
         header[1 + SESSION_ID_LEN..].copy_from_slice(&request_id.to_be_bytes());
         header
+    }
+
+    /// The [`RESEND_OF_HEADER`] value of a resend of `request_id`, sent in
+    /// this session.
+    fn resend_of(&self, request_id: u64) -> Result<String> {
+        let aad = [RESEND_LABEL, self.id.as_slice()].concat();
+        let tag = self
+            .request_key
+            .seal_in_place_separate_tag(nonce(request_id, RESEND_INDEX), Aad::from(&aad), &mut [])
+            .map_err(|_| eyre!("failed to seal the resend's proof"))?;
+        Ok(format!(
+            "{}.{request_id}.{}",
+            hex::encode(self.id),
+            hex::encode(tag.as_ref())
+        ))
     }
 
     /// Seal a request under the next id: the id, the header, the envelope.
@@ -570,7 +632,7 @@ fn nonce(request_id: u64, index: u32) -> Nonce {
     Nonce::assume_unique_for_key(nonce)
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct RequestHead {
     method: String,
     path: String,

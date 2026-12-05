@@ -30,7 +30,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * The request body of `POST /auth/backup-key`, `POST /orgs/{org}/backup-key`.
+ * The request body of `POST /orgs/{org}/backup-key`.
  *
  * @param publicKey 
  * @param confirm 

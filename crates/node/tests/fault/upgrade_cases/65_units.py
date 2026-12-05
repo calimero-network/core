@@ -54,7 +54,7 @@ def _update(p, app):
 class Units(DeepCase):
     name = "units"
     area = "Apps"
-    since = "1.0.0-rc.32"
+    since = "1.0.0"
     seeds = ("planner 0.1.0 and 0.2.0, whose releases `use` a calendar with `mode = \"create\"`, and calendar 0.1.0 "
              "and 0.1.1: a planner instance created with its calendar (`links`) and events scheduled through it; a "
              "second unit upgraded to 0.2.0 in one consent (`upgrade-unit`, its calendar to the 0.1.1 the release "
@@ -179,7 +179,7 @@ def _free(s, who):
 class AttachedAppDelegation(DeepCase):
     name = "attached-app-delegation"
     area = "Apps"
-    since = "1.0.0-rc.31"
+    since = "1.0.0"
     seeds = ("a booking page whose release `uses` a calendar with `mode = \"attach\"` and the methods it calls as the "
              "person; its owner attaches their calendar instance (`PUT /apps/{app}/links/calendar`); a member books "
              "a slot before granting it (the event is booking's own), grants it with their passkey "

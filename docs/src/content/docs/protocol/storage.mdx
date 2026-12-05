@@ -41,15 +41,14 @@ The `blobs` column keeps values of 64 KiB and up in RocksDB blob files, uncompre
 
 ## Sealing
 
-Rows are stored as they are (store formats 2 and 3): the data directory is on the data
+Rows are stored as they are: the data directory is on the data
 disk the TD encrypts itself ([Encryption](/protocol/encryption/)). What is sealed
 with AES-256-GCM under the cluster key K_c, with a random 96-bit nonce stored in
 front and bound as associated data to its column tag, its group and its key
 (`"cl" ‖ tag ‖ group ‖ key`), is the node's own rows (`NODE_ROWS`: the store's
 format, the rollback counter) and every row of a snapshot file, sealed as the
 snapshot is built and opened as it is installed. A snapshot row's associated data
-names its machine key but not its generation, the shape every release writes, so
-nodes of either store format exchange snapshots. Format 1 sealed every value this way; format 2 reads no store from before it.
+names its machine key but not its generation.
 
 Two further keys are derived from K_c (`HMAC-SHA256(K_c, label)`):
 
@@ -127,9 +126,7 @@ Each table records the version of its layout (`(<table>, "version")`, version 1 
 today) with its first write, the same on every replica. A group whose table holds another
 version than the release reads is refused as it opens, naming the table (`the app group's
 table runs is at version 2, and this release reads version 1`): a table's layout changes by
-raising its version with a step that brings its rows forward. Before store format 8 these
-records were hidden rows of their own tags (`a`, `o`, `d`, `u`, `p`, `i`, `y`, `v`, `w`,
-`g`, `x`), and the step cache kept its keys' order in the `Head`; no release reads those rows.
+raising its version with a step that brings its rows forward.
 
 ## The system group's tables
 
@@ -169,15 +166,12 @@ decode, or that the disk fails to give, stops the group on the entry that read i
 
 A restart therefore reads only the maps, sets and settings and resumes at the applied
 index, with no replay; a snapshot streams the rows as an app group's does, a lagging replica
-installs one, and the group's state has a digest that replicas compare. Before store
-format 6 the system group held its state in memory and wrote it whole as one checkpoint
-row (`\0calimero.log.checkpoint`) with each snapshot, and a restart replayed its log
-from there; no release reads that row.
+installs one, and the group's state has a digest that replicas compare.
 
 ## Snapshot files
 
 A snapshot is `snapshots/<…>.snap`: a first line naming its format
-(`CALIMERO-SNAPSHOT-6`, [Format versions](#format-versions)), then
+(`CALIMERO-SNAPSHOT-V1-1`, [Format versions](#format-versions)), then
 frames of up to about 1 MiB of rows each, each frame sealed with associated
 data naming the group, the snapshot id, the frame's position and whether it is
 the last. A reader refuses a frame over 64 MiB. A row too large for one frame is
@@ -262,19 +256,21 @@ refuses what a later release wrote instead of misreading it:
 
 | Container | Where the version is | This release | Unmarked (written before markers) |
 | --- | --- | --- | --- |
-| The store (every row of every column) | node row `format` in `meta` (sealed, `calimero_log::STORE_FORMAT`) | 8 (CBOR rows, the system group sharded, openraft 0.10's vote and snapshot rows, the system state and an app group's own records as `calimero-collections`' tables; only format 8 is read; format 6, the system state as rows of its own layout, and format 7, an app group's records as hidden rows of their own tags, were 1.0.0-rc.41's development and no release) | refused, as every format before 8 |
-| Snapshot and backup files | the first line, `CALIMERO-SNAPSHOT-<n>` (`calimero_log::SNAPSHOT_FORMAT`) | 6 (format 2's framing, store format 8's rows; only format 6 is read; formats 4 and 5, store formats 6's and 7's rows, were no release) | none: every file says its format |
-| A component app's log entries (with the outcomes and file marks they carry) | the first byte, a CBOR integer below 24 (`component::ENTRY_FORMAT`); a JSON entry (format 1) starts `{` | 3 (CBOR, each command `{ "op", "args" }`, its name first; only format 3 is read) | format 1, JSON, and format 2, CBOR with fields beside `op`: refused |
+| The store (every row of every column) | node row `store-format` in `meta` (sealed, `calimero_log::STORE_FORMAT`) | 1 (CBOR rows, the system group sharded, openraft 0.10's vote and snapshot rows, the system state and an app group's own records as `calimero-collections`' tables; only format 1 is read) | refused; a store with the release candidates' row `format` is refused as from a release before 1.0.0 |
+| Snapshot and backup files | the first line, `CALIMERO-SNAPSHOT-V1-<n>` (`calimero_log::SNAPSHOT_FORMAT`) | 1 (sealed frames of store format 1's rows; only format 1 is read) | none: every file says its format; a release candidate's file (`CALIMERO-SNAPSHOT-<n>`) is refused as from a release before 1.0.0 |
+| A component app's log entries (with the outcomes and file marks they carry) | the first byte, a CBOR integer below 24 (`component::ENTRY_FORMAT`) | 1 (CBOR, each command `{ "op", "args" }`, its name first; only format 1 is read) | a release candidate's entry (JSON, `{` first, or markers 2 and 3) stops the group, as any other format does |
 | Sealed files and their segments | the domain strings the chunk AAD and the file id are bound to (`calimero.file.v1`, `calimero.file.segments.v1`) | v1 | none |
 | Recovery files (`.rbak`) | the first line, `calimero.recovery-backup.v1`, and the header's `format` (`calimero_client::recovery::FORMAT`) | 1 | none |
 
 The store's format is settled when the engine opens it, before any group
-starts: an empty store takes the current format, and a store in any other
-format is refused (`the store is in format N, and this release reads format 8
-only`), and the node does not start. No earlier store is read; a rollout
+starts: an empty store takes the current format, and any other store is
+refused and the node does not start: one with the release candidates' `format`
+row as from a release before 1.0.0, one a later release marked (`this release
+reads format 1 only`) because a node rolls forward only, and one with rows and
+no marker. No earlier store is read; a rollout
 never needs one, since a new release's nodes start on empty data directories
-and receive their data by snapshot, whose format is unchanged. A snapshot or backup of a later format is refused
-by its first line, as is one from before a cutover, and an app entry of another format
+and receive their data by snapshot. A snapshot or backup of a later format is refused
+by its first line, as is a release candidate's, and an app entry of another format
 stops the app's group on the replica that meets it, which logs the format it found (a
 release that raises the entry format writes it only once every replica of the group reads
 it, or declares a cutover, so only a replica on another release than its group meets
@@ -285,35 +281,18 @@ number in the same change and keeps a reader (a migration step, or the old
 shape's decoder) for what is already written; a change with no reader is a
 hard cutover, declared by `!` in its PR title and in mdma's release compatibility
 table before it ships. The
-`format` row shows under the node's own rows (group `18446744073709551615`) in
+`store-format` row shows under the node's own rows (group `18446744073709551615`) in
 `merod inspect` with the key.
 
 ## Migration from the previous format
 
-No release reads an earlier store in place: the redb store from before RocksDB,
-and store format 1, are refused as above. A cluster moves onto a new release by
+No release reads an earlier store in place. A cluster moves onto a new release by
 adding nodes with empty data directories, which receive their data by snapshot.
 
-1.0.0-rc.20 is a hard cutover on top of this: a data directory or log that
-holds an app outside an organization is not read, so clusters are recreated
-on that release and nothing written before it is replayed ([changelog](https://github.com/calimero-network/core/blob/5757c837baf65fc1b58c79b111c489acfb05a300/CHANGELOG.md)).
-
-1.0.0-rc.40 is another (store format 3): the system group is sharded into root, a tenant
-group per organization and the session groups, and an earlier release's single system log
-is not split. A node does not start on an earlier data directory, and a cluster founded
-again from its backups (`--restore-from`) refuses a system backup that holds an
-organization no tenant group holds (`Node::refound`): an earlier release's organizations,
-which no group of this release would serve. Clusters are recreated on 1.0.0-rc.40.
-
-It is also where every stored value became CBOR (store format 4, snapshot format 3, entry
-format 2): no JSON row, entry or snapshot of an earlier release is read, backups included,
-so a cluster of an earlier release is not founded again from its backups on this one.
-
-1.0.0-rc.41 is another, with openraft 0.10: app and system log entries name their command
-first and carry its fields under `args` (`{ "op", "args" }`, entry format 3), so a replica
-decodes an entry in one pass instead of reading it into a buffer and again. An app entry of
-format 2 stops its group; a system entry of the earlier shape does not decode and stops the
-system group, as any entry it cannot decode does. Clusters are recreated on 1.0.0-rc.41.
+1.0.0 is a hard cutover from every release candidate (1.0.0-rc.N): it started every
+format at 1 under new markers (the store's `store-format` row, the snapshot line
+`CALIMERO-SNAPSHOT-V1-`, `calimero:app@1.0.0`), and no release candidate's store,
+snapshot, backup or log entry is read. Clusters are recreated on 1.0.0.
 
 ## Inspecting a stopped node
 
@@ -409,9 +388,9 @@ by the receipt key, its `purpose=receipts` attestation in the header
 (`recovery_disk::attestation_nonce`).
 The holder is whoever upgrades the app (`SystemState::backup_holder`: the operator, else the app's
 org or owner account; a publisher-upgraded package's too).
-`SetBackupKey` (`Feature::BackupKeys`; `SystemState::may_set_backup_key`, `Recovery::backup_keys`):
+`SetBackupKey` (`SystemState::may_set_backup_key`, `Recovery::backup_keys`):
 `/ops/backup-key` (operator-signed `operator / __set_backup_key / { publicKey }`),
-`/orgs/{org}/backup-key` and `/auth/backup-key` (passkey, `org:<org>` / `account:<a>`).
+`/orgs/{org}/backup-key` (passkey, `org:<org>`).
 A subject unchanged since its last file is not written again; `KEEP` (3) per subject.
 Operator recovery: `merod --bootstrap --recover-from DIR` forms the system group alone and writes no
 genesis; `POST /ops/recover` (`Node::recover_system`: the `system` and `code` files' keys, the same

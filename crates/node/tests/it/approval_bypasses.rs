@@ -53,6 +53,7 @@ fn as_node(c: &Cluster, from: usize, to: usize) -> SealedClient {
             seen_release: Arc::default(),
         }),
         running(c, from).node.transport.static_key(),
+        running(c, from).node.sealed_peer_proof(),
     )
 }
 
@@ -301,6 +302,22 @@ async fn the_usage_routes_answer_identified_peers_only() {
         let (status, v) = peer_send(&c, &peer, 0, false, path, body, 3).await;
         assert_eq!(status, 403, "{path} claiming node 3: {v}");
     }
+}
+
+/// A consent request's result is read by an identified peer only: the cluster secret over an
+/// anonymous channel, which anyone who ever held the secret can open, reads none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_consent_result_route_answers_identified_peers_only() {
+    let c = split_cluster().await;
+    let ask = json!({ "id": "no-such-request", "account": "no-such-account" });
+    let path = "internal/consent/result";
+    let (status, v) = peer_send(&c, &anonymous(&c, 0), 0, false, path, &ask, 2).await;
+    assert_eq!(status, 403, "over an anonymous channel: {v}");
+    let (status, v) = peer_send(&c, &as_node(&c, 1, 0), 0, false, path, &ask, 3).await;
+    assert_eq!(status, 403, "claiming node 3: {v}");
+    // An identified peer is judged on what it asks: no such request.
+    let (status, v) = peer_send(&c, &as_node(&c, 1, 0), 0, false, path, &ask, 2).await;
+    assert_ne!(status, 403, "{v}");
 }
 
 // ---------------------------------------------------------- decision proofs
@@ -568,8 +585,6 @@ async fn forged_credentials_memberships_and_redemptions_are_refused() {
         account: bob.clone(),
         now,
         signature,
-        free_when_unchanged: true,
-        clamp_grants: true,
         org: None,
         redeemer: None,
     };

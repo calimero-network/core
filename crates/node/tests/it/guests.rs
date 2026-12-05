@@ -1,8 +1,8 @@
-//! Guests (`Feature::Guests`, 1.0.0-rc.33): accounts named on one instance (an `account`
+//! Guests: accounts named on one instance (an `account`
 //! grant) that are not members of its organization reach it where both the
 //! release's signed manifest (`guests: allowed`) and the organization (`allowGuests`)
 //! allow; they see nothing else of the organization and manage nothing. An instance's access
-//! is a list of grants (`Feature::AccessGrants`): teams, named members and guests together,
+//! is a list of grants: teams, named members and guests together,
 //! a guest's grant carrying a scope the app defines. Instance invites
 //! (`POST /apps/{app}/invites`), on any instance, name the redeemer on it.
 //!

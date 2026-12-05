@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from upgrade_path import Case, NoUploadSessions, case
+from upgrade_path import Case, case
 
 MIB = 1 << 20
 
@@ -241,13 +241,7 @@ class FilesAndCompute(Case):
         self.app = alice.raw("post", "apps", {"name": "compute", "package": package, "version": version,
                                               "org": org})["appId"]
         self.files = {}
-        try:
-            self._upload(w, alice, "segments", 40 * MIB + 123)  # three 16 MiB segments
-        except NoUploadSessions:
-            # Only for an experiment from a release older than any `.github/upgrade-from`
-            # (1.0.0-rc.14): its largest file is one request.
-            w.note("the old release has no upload sessions: its largest file, 16 MiB, instead")
-            self._upload(w, alice, "segments", 16 * MIB)
+        self._upload(w, alice, "segments", 40 * MIB + 123)  # three 16 MiB segments
         self._upload(w, alice, "single", 1 * MIB)
         self.runs = {}
         self._digest(w, "old", ["segments", "single"])

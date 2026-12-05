@@ -101,7 +101,7 @@ record in the system group changes.
 | --- | --- | --- | --- |
 | Route | `POST /apps/{app}/transfer { to }` | `POST /apps/{app}/move { toOrg, bringMembers? }` | `PUT /auth/aliases/{alias} { app }` |
 | `meroctl` | `instance transfer <app> <account>` | `instance move <app> <org> [--bring-members]` | `instance alias add <alias> <app>`, `instance use <app>` |
-| Changes | `owner` (and, below cluster version 1.0.0-rc.32, the organization, out of a personal one) | `org`, the grants, the payer | The caller's own names |
+| Changes | `owner` | `org`, the grants, the payer | The caller's own names |
 | Who | The app's manager | Its manager where it is, as an admin of the target | Any account that reaches the app |
 | Passkey | `<app> / __transfer / { to }` | `<app> / __move / { toOrg, bringMembers }` | None |
 
@@ -122,15 +122,8 @@ for a quota.
   or an admin of the organization. Otherwise `403`.
 - **To whom**: a member (at least `member`, not a guest) of the app's
   organization. A transfer never moves an organization's app out of it.
-- **The personal-organization rule (below cluster version 1.0.0-rc.32).** An
-  app in a personal organization handed to someone outside it went to the new
-  owner's **personal organization**: the node makes it first if they have none, and the log
-  refuses the transfer if they still have none (`NO_PERSONAL_ORG`). The app's
-  `team` access, which names a team of the organization it left, becomes
-  `org`. Its file bytes are charged to the new organization, within its
-  quota, and its compute runs' payer moves with it. From that version an
-  organization flagged personal is one like any other, and the transfer is
-  refused (`400 REJECTED`) before the passkey is asked for.
+  A transfer to anyone else is refused (`400 REJECTED`) before the passkey is
+  asked for.
 - **What it means.** Who upgrades the app is now the new owner's (for an
   `owner` package), and with it which code reads the data.
 

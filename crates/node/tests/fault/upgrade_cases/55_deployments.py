@@ -9,7 +9,7 @@ import urllib.parse
 import ed25519_sign
 from rv2 import b64url
 from upgrade_deep import (DeepCase, check, eq, install, kv_wasm, new_org, ops, pack, people, person, refused,
-                          signed_ops, subset, until)
+                          signed_ops, subset)
 from upgrade_deep import not_covered
 from upgrade_path import case
 
@@ -39,10 +39,9 @@ def _component(w, name: str) -> bytes:
 class DeploymentUsedSecrets(DeepCase):
     name = "deployment-used-secrets"
     area = "Deployments"
-    since = "1.0.0-rc.32"
+    since = "1.0.0"
     seeds = ("a deployment offering a release that uses (`uses`) another package, whose release declares a "
-             "secret, and the deployment's value of that secret; the release's `uses` and the value wait for "
-             "the cluster version that brings them, so they are made after the roll")
+             "secret, and the deployment's value of that secret")
     verifies = ("the deployment's secrets as its manager reads them: the value's fingerprint, the release that "
                 "declares it (`declaredBy`) and the offered app that uses it; an outsider is refused the list, "
                 "and a name nothing it reaches declares is refused; a new value set on the new release")
@@ -62,14 +61,7 @@ class DeploymentUsedSecrets(DeepCase):
             dex.raw("post", "packages/install", {"package": package, "version": version})
         d = dex.raw("post", "deployments", {"name": "dex-labs", "owner": {"account": dex.id}})["id"]
         dex.raw("post", f"deployments/{d}/apps", {"app": "notes", "package": NOTES, "version": "1.0.0"})
-
-        # A release installed before every node keeps `uses` records none: installing it
-        # again once they do fills them in, and then the secret it reaches is taken.
-        def set_secret():
-            dex.raw("post", "packages/install", {"package": NOTES, "version": "1.0.0"})
-            return dex.raw("put", f"deployments/{d}/secrets/NEAR_AI_API_KEY", {"value": "dex-key-1"})
-
-        set_ = until("the cluster version takes a secret an offered release uses", set_secret, timeout=120)
+        set_ = dex.raw("put", f"deployments/{d}/secrets/NEAR_AI_API_KEY", {"value": "dex-key-1"})
         check("dex-key-1" not in json.dumps(set_), f"the answer carries the value: {set_}")
         return {"deployment": d, "fingerprint": set_["fingerprint"]}
 
@@ -114,9 +106,7 @@ def _update(p, app):
 class DeploymentOfferUpgrades(DeepCase):
     name = "deployment-offer-upgrades"
     area = "Deployments"
-    # Offers and `OUTSIDE_DEPLOYMENT` are rc.32's, but `GET /apps/{app}/update` (and its
-    # `owner-and-admins` approvers, `Feature::OwnerApprovedUpgrades`) came with rc.33.
-    since = "1.0.0-rc.33"
+    since = "1.0.0"
     seeds = ("a deployment offering release 1.0.0 of a package whose 1.1.0, 1.2.0 and 1.3.0 are installed too, and a "
              "customer's two instances from it; the customer's owner refused an upgrade outside the offer "
              "(`409 OUTSIDE_DEPLOYMENT`), then, the deployment offering 1.1.0, accepting it on one instance without "
@@ -189,7 +179,7 @@ class DeploymentOfferUpgrades(DeepCase):
 class DeploymentNamedToCustomers(DeepCase):
     name = "deployment-named-to-customers"
     area = "Deployments"
-    since = "1.0.0-rc.38"
+    since = "1.0.0"
     seeds = "a deployment offering a release, and a customer's instance from it"
     verifies = ("`GET /apps/{app}/update` names the instance's deployment with its id and its owner's kind and name "
                 "(names are not unique), as `GET /deployments/{id}` names the owner; on the new release a second "
@@ -228,7 +218,7 @@ def _recovery_key(seed: bytes) -> str:
 class DeploymentNeedsRecovery(DeepCase):
     name = "deployment-needs-recovery"
     area = "Deployments"
-    since = "1.0.0-rc.38"
+    since = "1.0.0"
     seeds = "an organization with a recovery key, and a deployment it owns"
     verifies = ("the organization keeps its key; removing it is refused (`409 RECOVERY_KEY_REQUIRED`) while it owns "
                 "the deployment, before the passkey; on the new release rotating it succeeds, and another "
@@ -266,7 +256,7 @@ class DeploymentNeedsRecovery(DeepCase):
 class DeploymentTransfer(DeepCase):
     name = "deployment-transfer"
     area = "Deployments"
-    since = "1.0.0-rc.38"
+    since = "1.0.0"
     seeds = ("an account's deployment offering a release, with a customer's instance from it, handed to an "
              "organization with a recovery key: offered by the account, accepted by the organization")
     verifies = ("the organization owns it (`GET /deployments/{id}`), its offer and the customer's instance stay, the "
@@ -382,10 +372,9 @@ not_covered("Deployments", "A deployment's customer accepting its offer on the c
 
 not_covered("Deployments", "A customer's instance outside every deployment on a granted cluster, refused at create and "
             "on an upgrade into a deployer's package (`403 DEPLOY_NOT_GRANTED`; `CreateApp { offers_only }` and "
-            "`UpgradeApp` at apply, `Feature::OffersOnly`)",
+            "`UpgradeApp` at apply)",
             "a refusal that stores nothing, on a granted cluster, which the open upgrade-path cluster is not and cannot "
-            "become without turning every case that installs after the switch red; an entry without `offers_only` "
-            "replays as it applied below cluster version 1.0.0-rc.36. "
+            "become without turning every case that installs after the switch red. "
             "`on_a_granted_cluster_a_customer_creates_only_from_an_offer` (`deployments.rs`) and "
             "`system::tests::deployments::on_a_granted_cluster_an_instance_outside_every_deployment_is_a_deployers` and "
-            "`..._keeps_out_of_a_deployers_package` (the replay) cover it on one build")
+            "`..._keeps_out_of_a_deployers_package` cover it on one build")

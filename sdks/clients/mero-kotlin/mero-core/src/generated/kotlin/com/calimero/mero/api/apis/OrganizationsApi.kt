@@ -263,7 +263,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/invites
      * Make an invite
-     * A token for &#x60;role&#x60; and &#x60;teams&#x60;, &#x60;uses&#x60; times within &#x60;ttlSecs&#x60;; &#x60;allApps&#x60; (an admin&#39;s) also gives every app added later; &#x60;capabilities&#x60; (bits) is what a new member gets as their own setting, no more than the creator holds (&#x60;403&#x60;), and &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.29. &#x60;412&#x60; first.  **Who:** a passkey session (an API key is refused). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * A token for &#x60;role&#x60; and &#x60;teams&#x60;, &#x60;uses&#x60; times within &#x60;ttlSecs&#x60;; &#x60;allApps&#x60; (an admin&#39;s) also gives every app added later; &#x60;capabilities&#x60; (bits) is what a new member gets as their own setting, no more than the creator holds (&#x60;403&#x60;). &#x60;412&#x60; first.  **Who:** a passkey session (an API key is refused). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param inviteBody 
      * @return InviteMade
@@ -296,7 +296,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/invites
      * Make an invite
-     * A token for &#x60;role&#x60; and &#x60;teams&#x60;, &#x60;uses&#x60; times within &#x60;ttlSecs&#x60;; &#x60;allApps&#x60; (an admin&#39;s) also gives every app added later; &#x60;capabilities&#x60; (bits) is what a new member gets as their own setting, no more than the creator holds (&#x60;403&#x60;), and &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.29. &#x60;412&#x60; first.  **Who:** a passkey session (an API key is refused). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * A token for &#x60;role&#x60; and &#x60;teams&#x60;, &#x60;uses&#x60; times within &#x60;ttlSecs&#x60;; &#x60;allApps&#x60; (an admin&#39;s) also gives every app added later; &#x60;capabilities&#x60; (bits) is what a new member gets as their own setting, no more than the creator holds (&#x60;403&#x60;). &#x60;412&#x60; first.  **Who:** a passkey session (an API key is refused). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param inviteBody 
      * @return ApiResponse<InviteMade?>
@@ -1120,7 +1120,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs
      * Create an organization
-     * &#x60;recoveryKey&#x60; is the public half of an organization recovery key. &#x60;capabilities&#x60; (bits) is what members can do unless set for them, in place of the default; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account&#39;s are those it creates here (or with a &#x60;standalone&#x60; instance) or is invited to; before, every account also had a personal organization from sign-up (&#x60;personal&#x60; in &#x60;/auth/me&#x60;).  **Who:** a passkey session (an API key is refused).
+     * &#x60;recoveryKey&#x60; is the public half of an organization recovery key. &#x60;capabilities&#x60; (bits) is what members can do unless set for them, in place of the default. A sign-up makes no organization: an account&#39;s are those it creates here (or with a &#x60;standalone&#x60; instance) or is invited to.  **Who:** a passkey session (an API key is refused).
      * @param orgBody 
      * @return OrgCreated
      * @throws IllegalStateException If the request is not correctly configured
@@ -1152,7 +1152,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs
      * Create an organization
-     * &#x60;recoveryKey&#x60; is the public half of an organization recovery key. &#x60;capabilities&#x60; (bits) is what members can do unless set for them, in place of the default; &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account&#39;s are those it creates here (or with a &#x60;standalone&#x60; instance) or is invited to; before, every account also had a personal organization from sign-up (&#x60;personal&#x60; in &#x60;/auth/me&#x60;).  **Who:** a passkey session (an API key is refused).
+     * &#x60;recoveryKey&#x60; is the public half of an organization recovery key. &#x60;capabilities&#x60; (bits) is what members can do unless set for them, in place of the default. A sign-up makes no organization: an account&#39;s are those it creates here (or with a &#x60;standalone&#x60; instance) or is invited to.  **Who:** a passkey session (an API key is refused).
      * @param orgBody 
      * @return ApiResponse<OrgCreated?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -1348,7 +1348,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * GET /orgs/{org}
      * One organization
-     * As the directory records it, with only the teams the caller reaches or manages and the people they see; and its &#x60;mode&#x60; (from its app teams), the accounts that may approve its releases (&#x60;releaseApprovers&#x60;), the keys it publishes under (&#x60;publishes&#x60;), and &#x60;newWorkStopped&#x60;: the release whose passed deadline stops new work in it (&#x60;after&#x60;, RFC 3339), &#x60;null&#x60; when none does. Those four are absent from a node older than they are (1.0.0-rc.1 sends none of them). Teams and members come in pages of &#x60;limit&#x60; (1 to 1000, default 1000), by id after &#x60;teamsAfter&#x60; and by account after &#x60;membersAfter&#x60;; &#x60;nextTeamsAfter&#x60; and &#x60;nextMembersAfter&#x60; are the cursors of the next pages, &#x60;null&#x60; on the last (absent from a node before 1.0.0-rc.39, which answers every team and member).  **Who:** signed in (a session or an API key).
+     * As the directory records it, with only the teams the caller reaches or manages and the people they see; and its &#x60;mode&#x60; (from its app teams), the accounts that may approve its releases (&#x60;releaseApprovers&#x60;), the keys it publishes under (&#x60;publishes&#x60;), and &#x60;newWorkStopped&#x60;: the release whose passed deadline stops new work in it (&#x60;after&#x60;, RFC 3339), &#x60;null&#x60; when none does. Teams and members come in pages of &#x60;limit&#x60; (1 to 1000, default 1000), by id after &#x60;teamsAfter&#x60; and by account after &#x60;membersAfter&#x60;; &#x60;nextTeamsAfter&#x60; and &#x60;nextMembersAfter&#x60; are the cursors of the next pages, &#x60;null&#x60; on the last.  **Who:** signed in (a session or an API key).
      * @param org 
      * @param limit  (optional)
      * @param teamsAfter  (optional)
@@ -1383,7 +1383,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * GET /orgs/{org}
      * One organization
-     * As the directory records it, with only the teams the caller reaches or manages and the people they see; and its &#x60;mode&#x60; (from its app teams), the accounts that may approve its releases (&#x60;releaseApprovers&#x60;), the keys it publishes under (&#x60;publishes&#x60;), and &#x60;newWorkStopped&#x60;: the release whose passed deadline stops new work in it (&#x60;after&#x60;, RFC 3339), &#x60;null&#x60; when none does. Those four are absent from a node older than they are (1.0.0-rc.1 sends none of them). Teams and members come in pages of &#x60;limit&#x60; (1 to 1000, default 1000), by id after &#x60;teamsAfter&#x60; and by account after &#x60;membersAfter&#x60;; &#x60;nextTeamsAfter&#x60; and &#x60;nextMembersAfter&#x60; are the cursors of the next pages, &#x60;null&#x60; on the last (absent from a node before 1.0.0-rc.39, which answers every team and member).  **Who:** signed in (a session or an API key).
+     * As the directory records it, with only the teams the caller reaches or manages and the people they see; and its &#x60;mode&#x60; (from its app teams), the accounts that may approve its releases (&#x60;releaseApprovers&#x60;), the keys it publishes under (&#x60;publishes&#x60;), and &#x60;newWorkStopped&#x60;: the release whose passed deadline stops new work in it (&#x60;after&#x60;, RFC 3339), &#x60;null&#x60; when none does. Teams and members come in pages of &#x60;limit&#x60; (1 to 1000, default 1000), by id after &#x60;teamsAfter&#x60; and by account after &#x60;membersAfter&#x60;; &#x60;nextTeamsAfter&#x60; and &#x60;nextMembersAfter&#x60; are the cursors of the next pages, &#x60;null&#x60; on the last.  **Who:** signed in (a session or an API key).
      * @param org 
      * @param limit  (optional)
      * @param teamsAfter  (optional)
@@ -1765,7 +1765,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/upgrade-policy
      * Set the organization&#39;s update policy
-     * The owner or an admin, with a step-up over &#x60;org:&lt;org&gt; / __set_upgrade_policy / { app: null, policy }&#x60;; &#x60;policy: null&#x60; (or left out) drops it (the defaults). &#x60;holdHours&#x60; outside 24 to 168 is &#x60;400 BAD_UPGRADE_POLICY&#x60; before the step-up. &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.34.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The owner or an admin, with a step-up over &#x60;org:&lt;org&gt; / __set_upgrade_policy / { app: null, policy }&#x60;; &#x60;policy: null&#x60; (or left out) drops it (the defaults). &#x60;holdHours&#x60; outside 24 to 168 is &#x60;400 BAD_UPGRADE_POLICY&#x60; before the step-up.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param upgradePolicyBody 
      * @return PolicyView
@@ -1798,7 +1798,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/upgrade-policy
      * Set the organization&#39;s update policy
-     * The owner or an admin, with a step-up over &#x60;org:&lt;org&gt; / __set_upgrade_policy / { app: null, policy }&#x60;; &#x60;policy: null&#x60; (or left out) drops it (the defaults). &#x60;holdHours&#x60; outside 24 to 168 is &#x60;400 BAD_UPGRADE_POLICY&#x60; before the step-up. &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.34.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The owner or an admin, with a step-up over &#x60;org:&lt;org&gt; / __set_upgrade_policy / { app: null, policy }&#x60;; &#x60;policy: null&#x60; (or left out) drops it (the defaults). &#x60;holdHours&#x60; outside 24 to 168 is &#x60;400 BAD_UPGRADE_POLICY&#x60; before the step-up.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param upgradePolicyBody 
      * @return ApiResponse<PolicyView?>
@@ -2307,7 +2307,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/settings
      * Change the organization&#39;s settings
-     * &#x60;allowGuests&#x60; (default on): whether its instances take guests, accounts named on one instance (an &#x60;account&#x60; grant) that are not members, where the instance&#39;s release allows them too (&#x60;guests: allowed&#x60; in its signed manifest); off, every guest stops reaching its instances at their next request. &#x60;allowPublicLinks&#x60; (default on): whether its instances&#39; public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor&#39;s next call. A setting left out is kept; none is &#x60;400&#x60;. The owner or an admin; &#x60;412&#x60; first. &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.33.  **Who:** a passkey session (an API key is refused). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * &#x60;allowGuests&#x60; (default on): whether its instances take guests, accounts named on one instance (an &#x60;account&#x60; grant) that are not members, where the instance&#39;s release allows them too (&#x60;guests: allowed&#x60; in its signed manifest); off, every guest stops reaching its instances at their next request. &#x60;allowPublicLinks&#x60; (default on): whether its instances&#39; public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor&#39;s next call. A setting left out is kept; none is &#x60;400&#x60;. The owner or an admin; &#x60;412&#x60; first.  **Who:** a passkey session (an API key is refused). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param orgSettingsBody 
      * @return OrgSettingsSet
@@ -2340,7 +2340,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/settings
      * Change the organization&#39;s settings
-     * &#x60;allowGuests&#x60; (default on): whether its instances take guests, accounts named on one instance (an &#x60;account&#x60; grant) that are not members, where the instance&#39;s release allows them too (&#x60;guests: allowed&#x60; in its signed manifest); off, every guest stops reaching its instances at their next request. &#x60;allowPublicLinks&#x60; (default on): whether its instances&#39; public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor&#39;s next call. A setting left out is kept; none is &#x60;400&#x60;. The owner or an admin; &#x60;412&#x60; first. &#x60;409 FEATURE_NOT_ACTIVE&#x60; below cluster version 1.0.0-rc.33.  **Who:** a passkey session (an API key is refused). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * &#x60;allowGuests&#x60; (default on): whether its instances take guests, accounts named on one instance (an &#x60;account&#x60; grant) that are not members, where the instance&#39;s release allows them too (&#x60;guests: allowed&#x60; in its signed manifest); off, every guest stops reaching its instances at their next request. &#x60;allowPublicLinks&#x60; (default on): whether its instances&#39; public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor&#39;s next call. A setting left out is kept; none is &#x60;400&#x60;. The owner or an admin; &#x60;412&#x60; first.  **Who:** a passkey session (an API key is refused). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param orgSettingsBody 
      * @return ApiResponse<OrgSettingsSet?>
@@ -2465,7 +2465,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/upgrade
      * Start an upgrade run
-     * Upgrade every app of the organization (or of &#x60;team&#x60;, with &#x60;cascade&#x60; its subtree) that runs &#x60;package&#x60; to &#x60;version&#x60;, with one passkey assertion over the whole run; the organization&#39;s owner or an admin (on a cluster still below 1.0.0-rc.32, whoever holds &#x60;MANAGE_APPLICATION&#x60; there). Each app is upgraded as &#x60;POST /apps/{app}/upgrade&#x60; would; &#x60;GET /orgs/{org}/upgrades/{run}&#x60; follows it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Upgrade every app of the organization (or of &#x60;team&#x60;, with &#x60;cascade&#x60; its subtree) that runs &#x60;package&#x60; to &#x60;version&#x60;, with one passkey assertion over the whole run; the organization&#39;s owner or an admin. Each app is upgraded as &#x60;POST /apps/{app}/upgrade&#x60; would; &#x60;GET /orgs/{org}/upgrades/{run}&#x60; follows it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param orgUpgradeBody 
      * @return UpgradeRun
@@ -2498,7 +2498,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/upgrade
      * Start an upgrade run
-     * Upgrade every app of the organization (or of &#x60;team&#x60;, with &#x60;cascade&#x60; its subtree) that runs &#x60;package&#x60; to &#x60;version&#x60;, with one passkey assertion over the whole run; the organization&#39;s owner or an admin (on a cluster still below 1.0.0-rc.32, whoever holds &#x60;MANAGE_APPLICATION&#x60; there). Each app is upgraded as &#x60;POST /apps/{app}/upgrade&#x60; would; &#x60;GET /orgs/{org}/upgrades/{run}&#x60; follows it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Upgrade every app of the organization (or of &#x60;team&#x60;, with &#x60;cascade&#x60; its subtree) that runs &#x60;package&#x60; to &#x60;version&#x60;, with one passkey assertion over the whole run; the organization&#39;s owner or an admin. Each app is upgraded as &#x60;POST /apps/{app}/upgrade&#x60; would; &#x60;GET /orgs/{org}/upgrades/{run}&#x60; follows it.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param orgUpgradeBody 
      * @return ApiResponse<UpgradeRun?>
@@ -2771,7 +2771,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/packages/{package}/upgrade
      * Upgrade every instance of a publisher&#39;s package
-     * An upgrade run, by an owner or admin of the publisher organization, over the apps that run the package in the organizations they are an owner or admin of (the publisher&#39;s own included), never another organization&#39;s: those are upgraded by their own owner and admins. On a cluster still below 1.0.0-rc.32, as before: by the publisher&#39;s &#x60;MANAGE_APPLICATION&#x60; holders, over every instance its publisher upgrades.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * An upgrade run, by an owner or admin of the publisher organization, over the apps that run the package in the organizations they are an owner or admin of (the publisher&#39;s own included), never another organization&#39;s: those are upgraded by their own owner and admins.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param `package` 
      * @param publisherUpgradeBody 
@@ -2805,7 +2805,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/packages/{package}/upgrade
      * Upgrade every instance of a publisher&#39;s package
-     * An upgrade run, by an owner or admin of the publisher organization, over the apps that run the package in the organizations they are an owner or admin of (the publisher&#39;s own included), never another organization&#39;s: those are upgraded by their own owner and admins. On a cluster still below 1.0.0-rc.32, as before: by the publisher&#39;s &#x60;MANAGE_APPLICATION&#x60; holders, over every instance its publisher upgrades.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * An upgrade run, by an owner or admin of the publisher organization, over the apps that run the package in the organizations they are an owner or admin of (the publisher&#39;s own included), never another organization&#39;s: those are upgraded by their own owner and admins.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param `package` 
      * @param publisherUpgradeBody 
@@ -3005,7 +3005,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/recovery
      * Set the organization&#39;s recovery key
-     * Set or rotate it (&#x60;publicKey&#x60;: base64url Ed25519 public key), or remove it (&#x60;publicKey: null&#x60;; an absent &#x60;publicKey&#x60; removes it too); the owner; cancels a recovery under way. &#x60;412&#x60; first. An organization that owns a deployment keeps its key: removing it is &#x60;409 RECOVERY_KEY_REQUIRED&#x60; before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Set or rotate it (&#x60;publicKey&#x60;: base64url Ed25519 public key), or remove it (&#x60;publicKey: null&#x60;; an absent &#x60;publicKey&#x60; removes it too); the owner; cancels a recovery under way. &#x60;412&#x60; first. An organization that owns a deployment keeps its key: removing it is &#x60;409 RECOVERY_KEY_REQUIRED&#x60; before the step-up (rotating stays allowed).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param recoveryKeyBody 
      * @return kotlinx.serialization.json.JsonObject
@@ -3038,7 +3038,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/recovery
      * Set the organization&#39;s recovery key
-     * Set or rotate it (&#x60;publicKey&#x60;: base64url Ed25519 public key), or remove it (&#x60;publicKey: null&#x60;; an absent &#x60;publicKey&#x60; removes it too); the owner; cancels a recovery under way. &#x60;412&#x60; first. An organization that owns a deployment keeps its key: removing it is &#x60;409 RECOVERY_KEY_REQUIRED&#x60; before the step-up from cluster version 1.0.0-rc.38 (rotating stays allowed).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Set or rotate it (&#x60;publicKey&#x60;: base64url Ed25519 public key), or remove it (&#x60;publicKey: null&#x60;; an absent &#x60;publicKey&#x60; removes it too); the owner; cancels a recovery under way. &#x60;412&#x60; first. An organization that owns a deployment keeps its key: removing it is &#x60;409 RECOVERY_KEY_REQUIRED&#x60; before the step-up (rotating stays allowed).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param recoveryKeyBody 
      * @return ApiResponse<kotlinx.serialization.json.JsonObject?>
@@ -3236,7 +3236,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * DELETE /orgs/{org}/teams/{team}
      * Delete a team
-     * With the teams below it. The instances only those teams admit (each of whose team grants goes, with no grant to the organization) are deleted with it (&#x60;apps&#x60;), unless &#x60;keepApps: true&#x60;: then they stay (&#x60;keptApps&#x60;), each without those teams&#39; grants and with its other grants (named members, guests, &#x60;anyone&#x60;, public links), or, with none left, an empty grant list (only its owner reaches it); &#x60;keepApps&#x60; needs cluster version 1.0.0-rc.33 (&#x60;409 FEATURE_NOT_ACTIVE&#x60;). An instance another team or the organization admits only loses the deleted teams&#39; grants either way. With such instances, the passkey is over &#x60;{ team, apps }&#x60; (plus &#x60;keepApps: true&#x60; when set), and the &#x60;412&#x60;&#39;s details list &#x60;apps&#x60; and &#x60;keepApps&#x60;, so the approver sees what happens to them. A package-bound session: only its own package&#39;s teams (its app team and the teams below it): a team below its app team whose apps are all its package&#39;s.  **Who:** a passkey session (an API key is refused). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * With the teams below it. The instances only those teams admit (each of whose team grants goes, with no grant to the organization) are deleted with it (&#x60;apps&#x60;), unless &#x60;keepApps: true&#x60;: then they stay (&#x60;keptApps&#x60;), each without those teams&#39; grants and with its other grants (named members, guests, &#x60;anyone&#x60;, public links), or, with none left, an empty grant list (only its owner reaches it). An instance another team or the organization admits only loses the deleted teams&#39; grants either way. With such instances, the passkey is over &#x60;{ team, apps }&#x60; (plus &#x60;keepApps: true&#x60; when set), and the &#x60;412&#x60;&#39;s details list &#x60;apps&#x60; and &#x60;keepApps&#x60;, so the approver sees what happens to them. A package-bound session: only its own package&#39;s teams (its app team and the teams below it): a team below its app team whose apps are all its package&#39;s.  **Who:** a passkey session (an API key is refused). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param team 
      * @param teamDeleteBody May be absent. (optional)
@@ -3270,7 +3270,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * DELETE /orgs/{org}/teams/{team}
      * Delete a team
-     * With the teams below it. The instances only those teams admit (each of whose team grants goes, with no grant to the organization) are deleted with it (&#x60;apps&#x60;), unless &#x60;keepApps: true&#x60;: then they stay (&#x60;keptApps&#x60;), each without those teams&#39; grants and with its other grants (named members, guests, &#x60;anyone&#x60;, public links), or, with none left, an empty grant list (only its owner reaches it); &#x60;keepApps&#x60; needs cluster version 1.0.0-rc.33 (&#x60;409 FEATURE_NOT_ACTIVE&#x60;). An instance another team or the organization admits only loses the deleted teams&#39; grants either way. With such instances, the passkey is over &#x60;{ team, apps }&#x60; (plus &#x60;keepApps: true&#x60; when set), and the &#x60;412&#x60;&#39;s details list &#x60;apps&#x60; and &#x60;keepApps&#x60;, so the approver sees what happens to them. A package-bound session: only its own package&#39;s teams (its app team and the teams below it): a team below its app team whose apps are all its package&#39;s.  **Who:** a passkey session (an API key is refused). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * With the teams below it. The instances only those teams admit (each of whose team grants goes, with no grant to the organization) are deleted with it (&#x60;apps&#x60;), unless &#x60;keepApps: true&#x60;: then they stay (&#x60;keptApps&#x60;), each without those teams&#39; grants and with its other grants (named members, guests, &#x60;anyone&#x60;, public links), or, with none left, an empty grant list (only its owner reaches it). An instance another team or the organization admits only loses the deleted teams&#39; grants either way. With such instances, the passkey is over &#x60;{ team, apps }&#x60; (plus &#x60;keepApps: true&#x60; when set), and the &#x60;412&#x60;&#39;s details list &#x60;apps&#x60; and &#x60;keepApps&#x60;, so the approver sees what happens to them. A package-bound session: only its own package&#39;s teams (its app team and the teams below it): a team below its app team whose apps are all its package&#39;s.  **Who:** a passkey session (an API key is refused). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param team 
      * @param teamDeleteBody May be absent. (optional)

@@ -204,7 +204,7 @@ refusal is `429 QUOTA_EXCEEDED`.
 | Apps owned | 100 |
 | Bundle and package bytes uploaded | 1 GiB |
 | API keys | 50 |
-| Organizations owned (every one from cluster version 1.0.0-rc.32; before, the personal one not counted) | 20 |
+| Organizations owned | 20 |
 | Accounts on the cluster | 100 000 |
 | Stored file bytes per organization (`maxFileBytesPerOrg`) | 50 GB |
 | Concurrent compute runs per organization (`maxConcurrentRunsPerOrg`) | 4 |
@@ -224,9 +224,8 @@ bounded: teams per organization, and
 metadata bytes per organization and per owning account. Across the cluster, metadata is so
 bounded by `maxAccounts` times `maxMetadataBytesPerAccount`. A write that would not grow a
 total always passes, so an organization over a bound (from before it, or a lowered quota)
-can still shrink. Apply enforces these from cluster version 1.0.0-rc.39, and a change from
-their defaults is written only from that version (`409 FEATURE_NOT_ACTIVE`); a node refuses
-a write past them before it is logged on any version.
+can still shrink. Apply enforces these, and a node refuses a write past them before it is
+logged.
 
 The byte caps (bodies, view streams and starts of bytes egress) are read from the system state when a
 node admits the next body, stream or start, so a change applies on every node without a restart
@@ -274,8 +273,6 @@ are `429 QUOTA_EXCEEDED`.
 `SystemCmd::ChargeFileBytes { app_id, delta }` refuses a charge past the quota and floors a release
 at 0.
 `DeleteApp`, `DeleteOrg` and `DeleteTeam` free an app's files through `remove_app`.
-`TransferApp` of an app leaving a personal organization (to the new owner's) is refused when that
-organization's quota would not hold its files.
 The exception is `maxFuelPerDeveloperPerDay` (Q20, D76, D78; `"0"`, the default, is no limit; a
 decimal string in JSON, a number refused, `system::decimal_u64`).
 It is charged to the app's developer, `usage::developer` (#4839), the same identity usage is billed
@@ -292,7 +289,7 @@ is approximate by one interval and an app no peer ever reported counts as nothin
 A refused delivered xcall is the target's final answer (D29, `deliver_one`), not a dead letter.
 The refusal is not logged, so the key is not spent; `init`, timer ticks, event handlers and action
 attempts are never refused, and they still count toward the developer's day, as does the fuel a call
-or tick burned before it timed out (from `Feature::MeteredRuns`, `componentUnloggedRun`;
+or tick burned before it timed out (`componentUnloggedRun`;
 [The usage book](/protocol/execution/#the-usage-book)).
 The quota is fuel; wall time is information only (D76).
 A non-zero cap is written only once every registered node's attested release is this node's or newer
@@ -305,8 +302,7 @@ writes the quotas without the cap; the runbook says not to add nodes older than 
 and the W19 minimum-release gate closes it.
 The bounds on the system state are `system::state_caps`: `SystemState::check_state_caps` judges
 `CreateTeam`, `SetOrgMetadata`, `SetMemberMetadata` and `UpdateTeam` with metadata, in
-`Node::sys_write` before a write is proposed and in `system/orgs.rs` at apply once the logged
-cluster version brings `Feature::StateCaps`. An organization's metadata bytes
+`Node::sys_write` before a write is proposed and in `system/orgs.rs` at apply. An organization's metadata bytes
 (`org_metadata_bytes`) are the JSON of its own, its members' and its teams' metadata; an
 account's are those of every organization it owns. App teams `ScopeApps` makes count toward
 `maxTeamsPerOrg` but are not refused by it.

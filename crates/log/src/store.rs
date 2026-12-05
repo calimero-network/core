@@ -170,8 +170,50 @@ impl Column {
 }
 
 /// The block cache every column family shares: what state reads are served
-/// from before disk, bounded whatever the state's size.
+/// from before disk, bounded whatever the state's size. The default of
+/// [`MemoryBudget::block_cache_bytes`].
 pub const BLOCK_CACHE_BYTES: usize = 128 * 1024 * 1024;
+
+/// The most every column family's memtables hold together before RocksDB flushes
+/// (`db_write_buffer_size`, a write-buffer manager over the whole database). The
+/// default of [`MemoryBudget::write_buffer_bytes`].
+pub const WRITE_BUFFER_BYTES: usize = 256 * 1024 * 1024;
+
+/// The memory the node's database may use for its own caches: one block cache and
+/// one write-buffer budget, shared by every group the node holds (they all live in
+/// one database). Set from `merod` (`--block-cache-mib`, `--write-buffer-mib`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryBudget {
+    /// The block cache's capacity ([`BLOCK_CACHE_BYTES`] by default).
+    pub block_cache_bytes: usize,
+    /// The memtables' cap ([`WRITE_BUFFER_BYTES`] by default).
+    pub write_buffer_bytes: usize,
+}
+
+impl Default for MemoryBudget {
+    fn default() -> Self {
+        Self {
+            block_cache_bytes: BLOCK_CACHE_BYTES,
+            write_buffer_bytes: WRITE_BUFFER_BYTES,
+        }
+    }
+}
+
+/// What the database holds in memory now ([`Db::memory`]), from RocksDB's own
+/// properties.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DbMemory {
+    /// The block cache's use (`rocksdb.block-cache-usage`), at most its capacity.
+    pub block_cache_bytes: u64,
+    /// Of it, the blocks pinned (`rocksdb.block-cache-pinned-usage`): L0's index and
+    /// filter blocks, and blocks an open iterator holds.
+    pub block_cache_pinned_bytes: u64,
+    /// Every column family's memtables (`rocksdb.cur-size-all-mem-tables`).
+    pub memtable_bytes: u64,
+    /// The table readers' memory outside the block cache
+    /// (`rocksdb.estimate-table-readers-mem`).
+    pub table_readers_bytes: u64,
+}
 
 /// Values of the `blobs` column from this size up go to blob files, out of the LSM tree.
 const MIN_BLOB_FILE_BYTES: u64 = 64 * 1024;
@@ -430,17 +472,22 @@ impl Db {
     /// Open (or create) the database under `dir`: the store in `dir/store`,
     /// snapshot files in `dir/snapshots`.
     pub fn open(dir: &Path, key: &[u8; 32]) -> eyre::Result<Arc<Self>> {
+        Self::open_with(dir, key, MemoryBudget::default())
+    }
+
+    /// [`Db::open`], with the memory its caches may use.
+    pub fn open_with(dir: &Path, key: &[u8; 32], budget: MemoryBudget) -> eyre::Result<Arc<Self>> {
         std::fs::create_dir_all(dir)?;
         let snapshot_dir = dir.join("snapshots");
         std::fs::create_dir_all(&snapshot_dir)?;
-        let cache = Cache::new_lru_cache(BLOCK_CACHE_BYTES);
+        let cache = Cache::new_lru_cache(budget.block_cache_bytes);
         let table = crate::tuning::table_options(&cache);
         let mut options = crate::tuning::column_options(&table)?;
         options.create_if_missing(true);
         options.create_missing_column_families(true);
         options.set_max_open_files(256);
         options.set_max_total_wal_size(256 * 1024 * 1024);
-        options.set_db_write_buffer_size(256 * 1024 * 1024);
+        options.set_db_write_buffer_size(budget.write_buffer_bytes);
         let descriptors = Column::ALL
             .iter()
             .map(|c| {
@@ -652,6 +699,26 @@ impl Db {
         }
     }
 
+    /// What the database holds in memory now: its block cache, memtables and table
+    /// readers, from RocksDB's properties (0 for one it does not answer).
+    #[must_use]
+    pub fn memory(&self) -> DbMemory {
+        let db = |p: &str| self.db.property_int_value(p).ok().flatten().unwrap_or(0);
+        let per_column = |p: &str| -> u64 {
+            Column::ALL
+                .iter()
+                .filter_map(|c| self.cf(*c).ok())
+                .filter_map(|cf| self.db.property_int_value_cf(&cf, p).ok().flatten())
+                .sum()
+        };
+        DbMemory {
+            block_cache_bytes: db("rocksdb.block-cache-usage"),
+            block_cache_pinned_bytes: db("rocksdb.block-cache-pinned-usage"),
+            memtable_bytes: per_column("rocksdb.cur-size-all-mem-tables"),
+            table_readers_bytes: per_column("rocksdb.estimate-table-readers-mem"),
+        }
+    }
+
     fn cf(&self, col: Column) -> eyre::Result<Arc<BoundColumnFamily<'_>>> {
         self.db
             .cf_handle(col.name())
@@ -715,6 +782,13 @@ impl Db {
         name: &str,
     ) -> eyre::Result<Option<T>> {
         self.get_meta(NODE_ROWS, name)
+    }
+
+    /// Whether node row `name` exists, without opening it.
+    pub(crate) fn has_sealed_meta(&self, name: &str) -> eyre::Result<bool> {
+        Ok(self
+            .raw_get(Column::Meta, &meta_key(NODE_ROWS, name))?
+            .is_some())
     }
 
     /// Stage `value` as group metadata `name`.

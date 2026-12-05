@@ -3,8 +3,8 @@
 //! app holds the key ([`crate::system::SystemState::backup_holder`]): the
 //! operator, with its signature (`/ops/backup-key`), where it upgrades apps;
 //! else an organization's org-wide `MANAGE_APPLICATION` holders
-//! (`/orgs/{org}/backup-key`) and an account for its personal apps
-//! (`/auth/backup-key`), each with a passkey. The private half never reaches
+//! (`/orgs/{org}/backup-key`), with a passkey. Every app is in an organization, so no
+//! account holds a key of its own. The private half never reaches
 //! a node: a node only seals to it.
 
 #[allow(
@@ -12,7 +12,6 @@
     reason = "the handlers read `api.rs`'s items, as every area does"
 )]
 use super::*;
-use crate::system::cluster_version::Feature;
 use crate::system::{backup_key_fits, BackupHolder, BAD_BACKUP_KEY, NOT_BACKUP_HOLDER, OPERATOR};
 
 #[derive(Deserialize)]
@@ -119,7 +118,6 @@ async fn ops_set_backup_key(
     operator(&node, &headers)?;
     operator_holds(&node, |g| g.app_upgrades, "app upgrades")?;
     checked(&b.public_key)?;
-    node.require_features(&[Feature::BackupKeys]).await?;
     let proof = operator_proof(
         &node,
         OPERATOR,
@@ -173,52 +171,9 @@ async fn org_set_backup_key(
         return Err(ApiError::forbidden(NOT_BACKUP_HOLDER));
     }
     checked(&b.public_key)?;
-    node.require_features(&[Feature::BackupKeys]).await?;
     let args = json!({ "publicKey": b.public_key });
     let proof = org_consent(&node, &p, &org, "__set_backup_key", &args, b.confirm).await?;
     set(&node, holder, b.public_key, actor, proof).await
-}
-
-/// The signed-in account's backup key, for its personal apps.
-async fn account_backup_key(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-) -> ApiResult<Json<BackupKeyAnswer>> {
-    let p = holder(&node, &headers).await?;
-    let actor = p.account()?;
-    Ok(answer(&node, &BackupHolder::Account(actor)))
-}
-
-/// Set the account's backup key, with its passkey over `account:<a> /
-/// __set_backup_key / { publicKey }` (`412` first).
-async fn account_set_backup_key(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Json(b): Json<BackupKeyBody>,
-) -> ApiResult<Json<BackupKeyAnswer>> {
-    let p = holder(&node, &headers).await?;
-    let actor = p.account()?;
-    owner_holds(&node, |g| g.app_upgrades, "app upgrades")?;
-    checked(&b.public_key)?;
-    node.require_features(&[Feature::BackupKeys]).await?;
-    let args = json!({ "publicKey": b.public_key });
-    let proof = consent(
-        &node,
-        &p,
-        &format!("account:{actor}"),
-        "__set_backup_key",
-        &args,
-        b.confirm,
-    )
-    .await?;
-    set(
-        &node,
-        BackupHolder::Account(actor.clone()),
-        b.public_key,
-        actor,
-        proof,
-    )
-    .await
 }
 
 /// This area's routes, merged into [`super::router`].
@@ -231,9 +186,5 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route(
             "/orgs/{org}/backup-key",
             get(org_backup_key).post(org_set_backup_key),
-        )
-        .route(
-            "/auth/backup-key",
-            get(account_backup_key).post(account_set_backup_key),
         )
 }

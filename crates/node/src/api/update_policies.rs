@@ -116,7 +116,6 @@ pub(crate) async fn set_upgrade_policy(
     let actor = p.account()?;
     approver_of(node, org, &actor)?;
     check_policy(policy.as_ref())?;
-    node.require_features(&[Feature::UpgradePolicies]).await?;
     let args = crate::system::upgrade_policy_args(app, policy.as_ref());
     let consent = org_consent(node, p, org, "__set_upgrade_policy", &args, confirm).await?;
     let standing = node.standing(org, &[&actor]).await;
@@ -195,8 +194,6 @@ pub(crate) async fn approve_upgrade(
 ) -> ApiResult {
     let actor = p.account()?;
     approver_of(node, &app.org, &actor)?;
-    node.require_features(&[Feature::UpgradeClasses, Feature::UpgradePolicies])
-        .await?;
     if !node.sys(|s| s.upgrade_policy_of(app).0.second_approver) {
         return Err(crate::node::rejected(crate::system::ONE_APPROVAL));
     }
@@ -235,9 +232,7 @@ pub(crate) async fn approve_upgrade(
         BTreeMap::new()
     };
     // A side the log no longer holds cannot be classified: approved as red, the reason
-    // naming the release that is gone, as apply takes it (`SystemState::check_class`),
-    // once every node decodes that reason (`Feature::UnclassifiedUpdates`).
-    super::upgrades::unclassified_gate(node, app, Some(&target)).await?;
+    // naming the release that is gone, as apply takes it (`SystemState::check_class`).
     let class = crate::egress::judged_update(node, app, &target.version, unit)
         .await?
         .and_then(super::upgrades::upgrade_class)

@@ -6,27 +6,26 @@ use serde_json::{json, Value};
 // also name items of `system` as `super::X`, as they did in this file: each such X is
 // imported here too, so those paths resolve unchanged.
 use super::{
-    account_args, all_apps_args, api_key_args, app_invite_args, authorize, cluster_version,
+    account_args, all_apps_args, api_key_args, app_invite_args, authorize,
     default_capabilities_args, delegation_args, delete_team_args, deployment_id, err,
     import_holder_args, invite_args, link_app_args, move_app_args, normalize_addr, output,
     public_link_args, refound, remove_team_members_args, scope_apps_args, shard, sign_in_args,
     team_members_args, tenant_marks_lag, tenant_sync, ApiKeyRecord, Authority, BackupHolder,
     BundleRecord, BundleSource, Deployer, Deployers, Deployment, Deployments, Governance,
-    HolderSlice, ImportedApp, OrgQuotas, OrgRole, OrgSettings, OwnerRule, PackageRef,
-    PackageVersion, PublisherBinding, Quotas, RefreshGrant, Rejection, RejectionKind, ReleaseScope,
-    ReleaseUse, RunSlot, ScopeApp, SystemCmd, SystemMachine, SystemState, TeamRow, Transferred,
-    Visibility, ACCOUNT_RECOVERY_PENDING, ALREADY_HERE, APPROVAL_PENDING, APP_INVITE_GONE,
-    AUTO_UPDATE, AUTO_UPDATE_REFUSED, BAD_BACKUP_KEY, BAD_UPGRADE_POLICY, CANNOT_GRANT_UNHELD,
+    HolderSlice, ImportedApp, OrgQuotas, OrgRole, OrgSettings, PackageRef, PackageVersion,
+    PublisherBinding, Quotas, RefreshGrant, Rejection, RejectionKind, ReleaseScope, ReleaseUse,
+    RunSlot, ScopeApp, SystemCmd, SystemMachine, SystemState, TeamRow, Transferred, Visibility,
+    ACCOUNT_RECOVERY_PENDING, ALREADY_HERE, APPROVAL_PENDING, APP_INVITE_GONE, AUTO_UPDATE,
+    AUTO_UPDATE_REFUSED, BAD_BACKUP_KEY, BAD_UPGRADE_POLICY, CANNOT_GRANT_UNHELD,
     DELETED_ORG_HOLD_SECS, DELETE_TEAM_NEEDS_CONSENT, GUESTS_NOT_ALLOWED, HOLD_NOT_OVER,
     INVITE_CREATOR_LACKS, INVITE_GONE, LINEAGE_OLDER_RELEASE, MAX_DEPLOYMENTS_PER_OWNER,
     MAX_ORG_NAME_CHARS, MAX_ROTATED_PER_SESSION, MAX_SECRETS_PER_DEPLOYMENT, MAX_TEAM_BATCH,
-    MOVE_NEEDS_APP_TEAM, MOVE_OWNER_NOT_IN_TARGET, MOVE_RELEASES_DISJOINT, NEW_OWNER_NOT_A_MEMBER,
-    NOT_AN_ORG_MEMBER, NOT_AN_UPGRADE_APPROVER, NOT_A_DEPLOYER, NOT_BACKUP_HOLDER,
-    NOT_HANDING_OVER, NOT_IN_RUN, NO_ACCOUNT_RECOVERY_PENDING, NO_DEPLOYMENT_SECRET,
-    NO_PERSONAL_ORGS, NO_RECOVERY_KEY, NO_RECOVERY_PENDING, NO_RESTORE_POINT, NO_TRANSFER,
-    OFFERS_NOT_USABLE, ONE_APPROVAL, ONLY_ADMINS_ALL_APPS, ONLY_ADMINS_MOVE_IN, ONLY_ADMINS_RENAME,
-    ONLY_MANAGERS_MOVE, OPERATOR, OUTSIDE_DEPLOYMENT, OUTSIDE_LINEAGE, OWNER_ONLY_RECOVERY,
-    PERSONAL_ORG_EXISTS, PERSONAL_ORG_NAME, PUBLIC_LINKS_OFF, PUBLIC_LINK_GONE, QUOTA_PREFIX,
+    MOVE_NEEDS_APP_TEAM, MOVE_OWNER_NOT_IN_TARGET, MOVE_RELEASES_DISJOINT, NOT_AN_ORG_MEMBER,
+    NOT_AN_UPGRADE_APPROVER, NOT_A_DEPLOYER, NOT_BACKUP_HOLDER, NOT_HANDING_OVER, NOT_IN_RUN,
+    NO_ACCOUNT_RECOVERY_PENDING, NO_DEPLOYMENT_SECRET, NO_RECOVERY_KEY, NO_RECOVERY_PENDING,
+    NO_RESTORE_POINT, NO_TRANSFER, OFFERS_NOT_USABLE, ONE_APPROVAL, ONLY_ADMINS_ALL_APPS,
+    ONLY_ADMINS_MOVE_IN, ONLY_ADMINS_RENAME, ONLY_MANAGERS_MOVE, OPERATOR, OUTSIDE_DEPLOYMENT,
+    OUTSIDE_LINEAGE, OWNER_ONLY_RECOVERY, PUBLIC_LINKS_OFF, PUBLIC_LINK_GONE, QUOTA_PREFIX,
     RECOVERY_KEY_REQUIRED, RECOVERY_NOT_READY, RECOVERY_PENDING, RESTORE_POINT_REQUIRED,
     RUN_MOVED_APP, RUN_OLDER_RELEASE, SECOND_APPROVAL_REQUIRED, SHIPS_IN_OTHER_PACKAGE,
     TEAM_NOT_SEEN, TRANSFER_LAPSED, TRANSFER_PENDING, TRANSFER_STALE, TRANSFER_TTL_SECS,
@@ -61,21 +60,24 @@ fn account(id: &str) -> SystemCmd {
         invite: None,
         refresh: None,
         consent: serde_json::Value::Null,
-        personal_org: Some(super::PersonalOrgSeed {
-            org_id: p(id),
-            release: None,
-        }),
     }
 }
 
-/// `owner`'s personal organization in these tests, made with the account.
+/// `owner`'s own organization in these tests ([`own_org`]).
 pub(super) fn p(owner: &str) -> String {
     format!("p-{owner}")
 }
 
+/// Gives `owner` an organization of its own, [`p`]`(owner)`, that it alone owns, as
+/// the fixtures' accounts have: an ordinary organization, which a sign-up does not make.
+pub(super) fn own_org(m: &mut SystemMachine, owner: &str) {
+    let mut o = org(&[(owner, "owner")], &[], &["1.0.0"]);
+    o.org_id = p(owner);
+    let _prev = m.state.orgs.records.insert(p(owner), o);
+}
+
 fn genesis(governance: Governance) -> SystemCmd {
     SystemCmd::Genesis {
-        session_proofs: true,
         governance,
         release: Some("2.0.0".into()),
         operator_key: None,
@@ -128,10 +130,6 @@ pub(super) fn account_with(
         account,
         invite: None,
         refresh: None,
-        personal_org: Some(super::PersonalOrgSeed {
-            org_id: p(id),
-            release: Some("1.0.0".into()),
-        }),
     }
 }
 
@@ -176,6 +174,8 @@ fn two_accounts() -> (
         calimero_identity::testing::SoftAuthenticator::new("localhost", "http://localhost:3000");
     let _ok = m.run(account_with("alice", &mut alice)).unwrap();
     let _ok = m.run(account_with("bob", &mut bob)).unwrap();
+    own_org(&mut m, "alice");
+    own_org(&mut m, "bob");
     (m, alice, bob)
 }
 
@@ -211,7 +211,6 @@ fn proven_cluster() -> (SystemMachine, Soft, Soft, Soft) {
     let mut m = SystemMachine::default();
     let _ok = m
         .run(SystemCmd::Genesis {
-            session_proofs: true,
             governance: all(Authority::Owner),
             release: Some("2.0.0".into()),
             operator_key: Some(operator_signer().1),
@@ -230,6 +229,7 @@ fn proven_cluster() -> (SystemMachine, Soft, Soft, Soft) {
     for who in ["alice", "bob", "carol"] {
         let mut pk = Soft::new("localhost", "http://localhost:3000");
         let _ok = m.run(account_with(who, &mut pk)).unwrap();
+        own_org(&mut m, who);
         pks.push(pk);
     }
     let _prev = m.state.orgs.records.insert(
@@ -339,10 +339,12 @@ fn refresh_token(
     (token, hash, record)
 }
 
-/// An invite of `org` kept under `token`'s key: `role`, `teams`, `uses`.
+/// An invite of `org` kept under `token`'s key: `role`, `teams`, `uses`,
+/// made by alice, its owner.
 fn keep_invite(m: &mut SystemMachine, token: &str, role: &str, teams: &[&str], uses: u32) {
     let invite: crate::types::Invite = serde_json::from_value(json!({
         "org": "org", "role": role, "teams": teams, "expiresAt": 100, "usesLeft": uses,
+        "createdBy": "alice",
     }))
     .unwrap();
     let _prev = m
@@ -356,9 +358,7 @@ fn delete_app(app: &str, actor: &str) -> SystemCmd {
     SystemCmd::DeleteApp {
         app_id: app.into(),
         actor: actor.into(),
-        owner_in_org: true,
-        owner_in_team: true,
-        members: None,
+        members: Vec::new(),
     }
 }
 
@@ -449,9 +449,6 @@ fn move_app(app: &str, to: &str, actor: &str, bring: bool, consent: Value) -> Sy
         consent,
         bring_members: bring,
         nonce: "n".into(),
-        all_apps_rows: true,
-        accounts_in_app_team: true,
-        org_quotas: true,
         app: None,
         source: None,
         accounts: Vec::new(),
@@ -540,6 +537,7 @@ fn publishing(signer: &str, upgrades: &str) -> SystemMachine {
     let _ok = m.run_unproven(genesis(all(Authority::Owner))).unwrap();
     for who in ["pam", "bob", "cora", "dan"] {
         let _ok = m.run_unproven(account(who)).unwrap();
+        own_org(&mut m, who);
     }
     let mut o = org(&[("pam", "owner"), ("bob", "member")], &[], &["2.0.0"]);
     o.org_id = "pub".into();
@@ -572,12 +570,12 @@ fn publishing(signer: &str, upgrades: &str) -> SystemMachine {
                 "1.0.0": {
                     "version": "1.0.0", "mpk": "00", "mpkSize": 1, "source": "upload",
                     "services": { "": "b1" }, "installedBy": "pam", "installedAt": 0,
-                    "upgrades": upgrades
+                    "upgrades": upgrades, "visibility": "public"
                 },
                 "1.1.0": {
                     "version": "1.1.0", "mpk": "01", "mpkSize": 1, "source": "upload",
                     "services": { "": "b2" }, "installedBy": "pam", "installedAt": 0,
-                    "upgrades": upgrades
+                    "upgrades": upgrades, "visibility": "public"
                 }
             }
         }))
@@ -613,13 +611,8 @@ fn upgrade_to(app: &str, actor: &str, bundle: &str, release: Option<(&str, &str)
             service: None,
             compute: false,
         }),
-        owner_in_org: true,
-        owner_in_team: true,
-        in_deployment: false,
-        owner_approves: false,
         class: None,
         auto: false,
-        members_stay: false,
         restore_point: None,
     }
 }
@@ -686,6 +679,7 @@ fn deploying(deployments: super::Deployments) -> SystemMachine {
         .unwrap();
     for who in ["alice", "bob", "carol"] {
         let _ok = m.run_unproven(account(who)).unwrap();
+        own_org(&mut m, who);
     }
     let o = org(
         &[("alice", "owner"), ("bob", "member"), ("carol", "member")],
@@ -748,7 +742,6 @@ fn undo(app: &str) -> SystemCmd {
         actor: "alice".into(),
         at: 20,
         consent: Value::Null,
-        release_installed: true,
         standing: None,
     }
 }
@@ -774,7 +767,6 @@ fn create_deployment(id: &str, owner: super::Deployer, actor: &str) -> SystemCmd
         actor: actor.into(),
         at: 10,
         consent: serde_json::Value::Null,
-        deployment_needs_recovery: false,
         standings: Vec::new(),
     }
 }
@@ -805,7 +797,6 @@ fn instance(id: &str, owner: &str, bundle: &str, deployment: Option<&str>) -> Sy
         ),
         org: None,
         unit_offer: None,
-        offers_only: false,
     }
 }
 
@@ -888,7 +879,6 @@ fn set_key(key: Option<String>, actor: &str, consent: serde_json::Value) -> Syst
         at: 10,
         actor: actor.into(),
         consent,
-        deployment_needs_recovery: false,
     }
 }
 
@@ -947,7 +937,7 @@ fn classified() -> SystemMachine {
                 serde_json::from_value(json!({
                     "version": version, "mpk": mpk, "mpkSize": 1, "source": "upload",
                     "services": { "": bundle }, "installedBy": "pam", "installedAt": 0,
-                    "outbound": outbound
+                    "outbound": outbound, "visibility": "public"
                 }))
                 .unwrap(),
             );
@@ -972,14 +962,10 @@ fn classified_upgrade(
     let bundle = if version == "1.1.0" { "b2" } else { "b1" };
     let mut cmd = upgrade_to("inst", actor, bundle, Some(("p", version)));
     if let SystemCmd::UpgradeApp {
-        class: c,
-        owner_approves,
-        at: when,
-        ..
+        class: c, at: when, ..
     } = &mut cmd
     {
         *c = class;
-        *owner_approves = true;
         *when = at;
     }
     cmd
@@ -1041,7 +1027,7 @@ fn auto_fixture() -> SystemMachine {
                 serde_json::from_value(json!({
                     "version": version, "mpk": mpk, "mpkSize": 1, "source": "upload",
                     "services": { "": bundle }, "installedBy": "pam", "installedAt": at,
-                    "outbound": outbound
+                    "outbound": outbound, "visibility": "public"
                 }))
                 .unwrap(),
             );
@@ -1082,7 +1068,6 @@ fn auto_upgrade(
     let mut cmd = upgrade_to("inst", super::AUTO_UPDATE, bundle, Some(("p", version)));
     if let SystemCmd::UpgradeApp {
         class: c,
-        owner_approves,
         at: when,
         auto,
         restore_point,
@@ -1090,7 +1075,6 @@ fn auto_upgrade(
     } = &mut cmd
     {
         *c = class;
-        *owner_approves = true;
         *when = at;
         *auto = true;
         *restore_point = taken;
@@ -1117,15 +1101,8 @@ fn automatic(m: &mut SystemMachine, hold: u32) {
         .unwrap();
 }
 
-/// [`proven_cluster`] where the logged cluster version is `version` (none: a
-/// cluster that has not logged one, whose entries apply as an earlier release's).
-fn cluster_at(version: Option<&str>) -> (SystemMachine, Soft, Soft, Soft) {
-    let (mut m, alice, bob, carol) = proven_cluster();
-    *m.state.cluster_version = version.map(str::to_owned);
-    (m, alice, bob, carol)
-}
-
-/// Instance `a` of package `q`, whose component bundle `p` shipped first.
+/// Instance `a` of package `q`, whose component bundle `p` (of the same signer, as a WASM
+/// belongs to one signer) shipped first.
 fn instance_of_a_shared_bundle() -> SystemMachine {
     let mut m = machine_with_apps(100, &[("a", Some("acme"))]);
     let _ok = m.run_unproven(genesis(all(Authority::Owner))).unwrap();
@@ -1134,7 +1111,7 @@ fn instance_of_a_shared_bundle() -> SystemMachine {
     let _ok = m
         .run_unproven(SystemCmd::InstallPackage {
             package: "q".into(),
-            signer_id: "did:key:q".into(),
+            signer_id: "did:key:z".into(),
             release: serde_json::from_value(json!({
                 "version": "1.0.0", "mpk": "q1", "mpkSize": 1, "source": "upload",
                 "services": { "": "b-1.0.0" }, "installedBy": "alice", "installedAt": 1

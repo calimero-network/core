@@ -140,8 +140,8 @@ A package may also ship a **compute component** (world `compute`: `files`,
 nodes run outside the log ([Compute actions](/protocol/compute-actions/)).
 
 A component imports this world and nothing else. Its WASI interfaces are
-pinned to 0.2.12 and `calimero:app` is 0.7.0; an import at an older patch of
-the same minor (`wasi:*@0.2.z`, `calimero:app/*@0.7.z`) links as well, so an
+pinned to 0.2.12 and `calimero:app` is 1.0.0; an import at an older patch of
+the same minor (`wasi:*@0.2.z`, `calimero:app/*@1.0.z`) links as well, so an
 app built before a patch keeps installing and running. Nine WASI interfaces
 that Rust's standard library on `wasm32-wasip2` imports whatever the app does
 are accepted and served by stubs that refuse:
@@ -235,7 +235,7 @@ method that runs outside the log, on the app's leader. A call can also make reco
 
 - **Start**. A client calls the action's method through `/intents`, or a
   call, timer or delivered xcall runs `env::start_action(method, &args)`. Either way an entry
-  logs that it started, under a key (`a.<term>.<seq>.<n>`), and the answer is
+  logs that it started, under a key (`a.` and 32 hex characters of HMAC-SHA256 under the app's key over the run's unique id `<term>.<seq>.<n>`: the app's own, not guessable), and the answer is
   `{ "actionId" }`.
 - **Run**. The leader runs pending actions in a bounded pool (8 at once, at most 2
   of one owner's apps however many instances it has, and at most 4 long ones that
@@ -471,10 +471,10 @@ The stream (`api::local_events`, or a peer's `internal/events`) and a call's ans
 Code: `component::RunUsage`, `DayUsage`.
 
 - `componentInit`, `componentCall` and `componentTick` outcomes carry `usage { fuel, wallMs, writes, bytesWritten, events }`, measured by the leader (`Outcome::from_host`); a `HostDenied` replacement keeps fuel, wall time and writes.
-- From `Feature::MeteredRuns` (rc.41), so does each action attempt's `componentActionEnd` ([Actions](#actions)), and a call or timer tick that hit its wall-clock deadline (`Trap(Timeout)`) leaves `componentUnloggedRun { tsMs, usage }`, logged after it by the leader that ran it (`Node::log_unlogged_run`): the fuel it burned up to its deadline, its whole fuel budget when the engine's epoch stopped it ([What host work costs](/protocol/limits/#what-host-work-costs)). It is one entry per run: a proposal that builds again (a reply built ahead of the log, or on a state older than the read index) runs the call again, and each run that timed out leaves its own, whatever the last build came to, while a run whose outcome is in a logged entry leaves none. Nothing of the run applies and its key is not spent; a leader deposed before it logs it, a run that used nothing, and a run the node could not serve (`Trap(Unavailable)`: no instance, memory or file bytes, the node's shortfall, not the app's) log none.
+- So does each action attempt's `componentActionEnd` ([Actions](#actions)), and a call or timer tick that hit its wall-clock deadline (`Trap(Timeout)`) leaves `componentUnloggedRun { tsMs, usage }`, logged after it by the leader that ran it (`Node::log_unlogged_run`): the fuel it burned up to its deadline, its whole fuel budget when the engine's epoch stopped it ([What host work costs](/protocol/limits/#what-host-work-costs)). It is one entry per run: a proposal that builds again (a reply built ahead of the log, or on a state older than the read index) runs the call again, and each run that timed out leaves its own, whatever the last build came to, while a run whose outcome is in a logged entry leaves none. Nothing of the run applies and its key is not spent; a leader deposed before it logs it, a run that used nothing, and a run the node could not serve (`Trap(Unavailable)`: no instance, memory or file bytes, the node's shortfall, not the app's) log none.
 - Apply adds it to `ComponentHead::usage` (a `UsageBook`) per UTC day of the entry's `ts_ms`, one run per entry; followers never measure, so every replica's book is the same.
 - Pruning keeps `USAGE_DAYS` back from the earlier of that day and the day after the newest held, so a far-future stamp never erases real days.
-- Not counted: views (counted only in `calimero_app_calls_total{kind="view"}` and the WASM CPU and memory counters, on the node that ran them), compute runs (their own `calimero_app_compute_*` counters and run records), a timed-out `init` (run again by reconcile), and, below `MeteredRuns`, timeouts and actions.
+- Not counted: views (counted only in `calimero_app_calls_total{kind="view"}` and the WASM CPU and memory counters, on the node that ran them), compute runs (their own `calimero_app_compute_*` counters and run records), and a timed-out `init` (run again by reconcile).
 - The API gives every figure as a decimal string, so no client loses precision on a 64-bit value.
 - The API reads a book at its app group's read index, so it counts every call acknowledged before the read ([Reads](/protocol/reads/#usage)).
 
@@ -495,15 +495,15 @@ A row that cannot be read or decoded (`decode_in`, `get_json`) fails the batch (
 
 Code: `component/action.rs`.
 
-- `abi_check` lets an account or API key start one; the outcome carries `ActionOut { id: a.<term>.<seq>.0 }`.
+- `abi_check` lets an account or API key start one; the outcome carries `ActionOut { id }`, its id derived the same way from `<term>.<seq>.0`.
 - Apply records it pending (the `actions` table by id, [the app group's tables](/protocol/storage/#an-app-groups-tables), `ActionsHead::pending`, at most `MAX_PENDING_ACTIONS`) with the starter's `Caller` and the entry time.
 - `Node::run_actions` runs pending ones from the leader's timer poll, at most `MAX_ACTION_WORKERS` at once (the `action_slots` semaphore) and, through `action::Runner::admit`, `MAX_RUNNING_PER_OWNER` of one owner's apps (the developer usage is billed to), `MAX_RUNNING_LONG` long ones, and an owner's long actions only while their wall clock in the last hour on this node is under `MAX_ACTION_SECS_PER_OWNER_HOUR`.
 - `attempt_action` runs on a blocking thread with `kind = action`, `Budget::action(wall_secs)` from `MethodKind::Action`, the same timeout for its outbound requests, and a monotonic clock from the start.
 - `NodeAction` serves `view` (`Node::view`, strong, with `ViewRequest::action`) and `call` (`call_component` with the key derived from the action's key, method, arguments and occurrence and `CallRequest::action`); the action's key in either is what alone reaches `allow(action)` methods, and only the node's action runner sets it.
 - The end is `componentActionEnd`; a timeout retries (`action_retry`, `retry_after_ms`) until `MAX_ATTEMPTS`, except for an action that declared more than `DEFAULT_ACTION_WALL_SECS` (`action::attempt_end`).
-- From `Feature::MeteredRuns` (rc.41) the end names its `attempt` (`ActionRecord::attempts` when it ran) and carries its `usage` (a `RunUsage`; none when the method is gone and nothing ran); apply adds the usage to the book only when the end takes.
+- The end names its `attempt` (`ActionRecord::attempts` when it ran) and carries its `usage` (a `RunUsage`; none when the method is gone and nothing ran); apply adds the usage to the book only when the end takes.
 - `ActionFailed` is an event with an `Accounts` audience.
-- An end another leader logged first changes nothing: an end of an action no longer pending, and, from `MeteredRuns`, an end of an attempt the action is past (`that attempt ended already`).
+- An end another leader logged first changes nothing: an end of an action no longer pending, and an end of an attempt the action is past (`that attempt ended already`).
 - `ActionStreams` (`action_streams.rs`) keeps each action's stream by `(app, id)`: `attempt_action` opens it with `begin` (a retry's buffer starts with `reset`) and hands its sink to the outbound gate (`TextSink`); `run_action` ends it (`end`), waits for a retry (`pause`) or, when another leader logged the end or this node no longer leads, drops it (`forget`); `api/actions.rs` serves it, forwarding through `/internal/action-stream`.
 
 ### Outbound HTTP from calls

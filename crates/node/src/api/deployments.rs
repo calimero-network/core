@@ -632,15 +632,6 @@ pub(super) struct CustomerApp {
     version: String,
 }
 
-/// Whether every node judges the recovery rule
-/// ([`crate::system::cluster_version::Feature::DeploymentNeedsRecovery`]): the API then sets
-/// its flag and refuses first what apply would.
-pub(super) async fn deployment_needs_recovery(node: &Node) -> bool {
-    node.require_features(&[crate::system::cluster_version::Feature::DeploymentNeedsRecovery])
-        .await
-        .is_ok()
-}
-
 /// Create a deployment of `owner` (the caller's own account, or an
 /// organization where it holds `MANAGE_APPLICATION` org-wide), with a passkey
 /// assertion over `cluster / __create_deployment / { name, owner }` (a `412`
@@ -664,10 +655,8 @@ async fn deployment_create(
         ));
     }
     node.refuse_undeployable(&account).await?;
-    // Only an organization's deployment is judged by the rule.
-    let needs_recovery =
-        matches!(body.owner, Deployer::Org(_)) && deployment_needs_recovery(&node).await;
-    if !node.sys(|s| s.keeps_recoverable(&body.owner, needs_recovery)) {
+    // An organization's deployment needs its recovery key: refused first, as apply would.
+    if !node.sys(|s| s.keeps_recoverable(&body.owner)) {
         return Err(crate::node::rejected(crate::system::RECOVERY_KEY_REQUIRED));
     }
     let consent = consent(
@@ -693,7 +682,6 @@ async fn deployment_create(
             actor: account,
             at: now_secs(),
             consent,
-            deployment_needs_recovery: needs_recovery,
             standings,
         })
         .await?;
@@ -831,8 +819,6 @@ async fn deployment_transfer_offer(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    node.require_features(&[crate::system::cluster_version::Feature::DeploymentTransfer])
-        .await?;
     let d = managed_deployment(&node, &p, &id).await?;
     let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
     let judged = crate::system::SystemState::judged_orgs(standings.clone());
@@ -885,8 +871,6 @@ async fn deployment_transfer_accept(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    node.require_features(&[crate::system::cluster_version::Feature::DeploymentTransfer])
-        .await?;
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let at = now_secs();
     let standings = node
@@ -917,7 +901,7 @@ async fn deployment_transfer_accept(
         if !s.granted(&body.to, at) {
             return Err(crate::node::not_a_deployer());
         }
-        if !s.keeps_recoverable(&body.to, true) {
+        if !s.keeps_recoverable(&body.to) {
             return Err(crate::node::rejected(crate::system::RECOVERY_KEY_REQUIRED));
         }
         if s.deployments.records.values().filter(|d| d.owner == body.to).count()
@@ -961,8 +945,6 @@ async fn deployment_transfer_cancel(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    node.require_features(&[crate::system::cluster_version::Feature::DeploymentTransfer])
-        .await?;
     crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
     let judged = crate::system::SystemState::judged_orgs(standings.clone());
@@ -1157,8 +1139,7 @@ async fn deployment_secrets(
 }
 
 /// Set the deployment's value of a secret a release it offers declares, or a
-/// release one of those references (`uses`, for the apps it creates; then
-/// `Feature::DeploymentUsedSecrets` too): every instance created from it uses
+/// release one of those references (`uses`, for the apps it creates): every instance created from it uses
 /// the value unless it set its own, only toward that secret's declared hosts,
 /// and only where the instance's own release declares it. With a passkey
 /// assertion over `deployment:{id} / __set_secret / { name, fingerprint }`
@@ -1174,20 +1155,10 @@ async fn deployment_secret_set(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     let d = managed_deployment(&node, &p, &id).await?;
-    // Judged as apply judges it: the offered releases first, and only past them the
-    // releases they reference, which an older node does not apply.
-    let (offered, used) = node.sys(|s| {
-        let offered = s.deployment_declares(&d, &name);
-        (offered, !offered && s.deployment_uses_declare(&d, &name))
-    });
-    if !offered && !used {
+    // Judged as apply judges it: the offered releases, and the releases they reference.
+    if !node.sys(|s| s.deployment_declares(&d, &name) || s.deployment_uses_declare(&d, &name)) {
         return Err(crate::node::undeclared_secret());
     }
-    let mut features = vec![Feature::DeploymentSecrets];
-    if used {
-        features.push(Feature::DeploymentUsedSecrets);
-    }
-    node.require_features(&features).await?;
     let consent = consent(
         &node,
         &p,
@@ -1206,7 +1177,6 @@ async fn deployment_secret_set(
             actor: account,
             at: now_secs(),
             consent,
-            used,
             standings,
         })
         .await?,
@@ -1234,7 +1204,6 @@ async fn deployment_secret_clear(
     if !held {
         return Err(crate::node::rejected(crate::system::NO_DEPLOYMENT_SECRET));
     }
-    node.require_features(&[Feature::DeploymentSecrets]).await?;
     let confirm = body.and_then(|Json(b)| b.confirm);
     let consent = consent(
         &node,
@@ -1272,8 +1241,8 @@ struct Customer<'a> {
 /// instances it has from here, which of the deployment's apps they are and
 /// the releases they run, when its first was created, and how many members
 /// it has and how many of them were active in the last 30 days. Never who
-/// the members are, teams, instance names or app data; instances outside an
-/// organization are counted only (`outsideOrgs`).
+/// the members are, teams, instance names or app data. `outsideOrgs` stays in
+/// the answer for its readers and is always 0: every instance is in an organization.
 async fn deployment_orgs(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -1286,21 +1255,13 @@ async fn deployment_orgs(
     let used = session_use(&node, now);
     Ok(Json(node.sys(|s| {
         let mut orgs: BTreeMap<&str, Customer<'_>> = BTreeMap::new();
-        let mut outside = 0u64;
         for a in s
             .apps
             .records
             .values()
             .filter(|a| a.deployment.as_deref() == Some(id.as_str()))
         {
-            // A personal organization is one person's: before organizations are
-            // ordinary its instances are only counted (`outsideOrgs`), never named.
-            // After, it is an organization like any other.
             let org = a.org.as_str();
-            if s.orgs.records.get(org).is_some_and(|o| s.acts_personal(o)) {
-                outside += 1;
-                continue;
-            }
             let entry = orgs.entry(org).or_insert(Customer {
                 instances: 0,
                 apps: std::collections::BTreeSet::new(),
@@ -1348,7 +1309,7 @@ async fn deployment_orgs(
         DeploymentOrgs {
             deployment: id.clone(),
             orgs,
-            outside_orgs: outside,
+            outside_orgs: 0,
         }
     })))
 }

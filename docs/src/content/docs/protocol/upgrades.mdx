@@ -130,11 +130,7 @@ same WASM: an instance of an `owner` release stays its owners' even where a
 after an instance took a raw upload of the same WASM takes nothing from its
 owner. A WASM belongs to one signer: a release of another signer's package that
 ships it is refused at install. One signer may ship it in several of its
-packages, and each instance is judged by the release it runs. A cluster begun before this rule replays what it
-logged then as it applied it: the first system leader on a release that judges
-by the release writes `AttributeByRelease` (the `attributeByRelease` feature,
-so only once the [cluster version](#the-cluster-version) brings it), and the
-rule holds from that entry on.
+packages, and each instance is judged by the release it runs.
 
 **What the passkey signs.** The challenge's arguments are
 `{ bundle, migrate, manifest }`: the target WASM's hash and the target
@@ -199,8 +195,7 @@ with no version that parses the import is refused. A floor is never set to a
 version that does not parse. Every one of them, and moving the instance to
 another organization, keeps the record's `lineage`, and its floor only rises.
 
-A pinning release is installed only from cluster version 1.0.0-rc.39
-(`409 FEATURE_NOT_ACTIVE` below it), and must name a semver version.
+A pinning release must name a semver version.
 
 ## What an upgrade runs
 
@@ -318,7 +313,7 @@ any other green update waits for one owner's or admin's approval.
 
 ### The class at apply
 
-From cluster version 1.0.0-rc.34 (`Feature::UpgradeClasses`) every `UpgradeApp`
+Every `UpgradeApp`
 carries the class the proposing node computed for that app's move (the app and
 the members it has, as they run when it moves; in a unit's run the instance
 carries the whole unit's class, its members moving to the run's targets, and
@@ -342,7 +337,7 @@ destinations, signer, state version and methods, is unknown: `null` in the API,
 "Unknown" on the page), and
 apply refuses an `unclassified` reason that names anything else, or one on a
 move the log rebuilds. An entry carrying that reason needs cluster version
-1.0.0-rc.35 (`Feature::UnclassifiedUpdates`), as rc.34 cannot decode it: below
+1.0.0-rc.35, as rc.34 cannot decode it: below
 it, under a `secondApprover` policy, the first approval, the upgrade and the
 consent page of such a move are refused `409 FEATURE_NOT_ACTIVE` before the
 passkey (every node must run 1.0.0-rc.35 first), and without that policy the
@@ -362,7 +357,7 @@ Both are refused `409 FEATURE_NOT_ACTIVE` until every node runs 1.0.0-rc.35.
 ## Update policies
 
 How an app's updates apply is its organization's owner's and admins' to decide,
-with a passkey (`Feature::UpgradePolicies`, 1.0.0-rc.34): `SetUpgradePolicy
+with a passkey: `SetUpgradePolicy
 { org, app?, policy }`, consent `org:<org> / __set_upgrade_policy / { app,
 policy }`, through `POST /orgs/{org}/upgrade-policy` (every app of the
 organization that has none of its own) or `POST /apps/{app}/upgrade-policy` (one
@@ -433,7 +428,7 @@ node's updates page shows.
 
 Under a `noDestinations` policy, a green update that removes no method and moves
 none of the apps it created applies without anyone's approval once its hold has
-passed (`Feature::AutoUpdates`, 1.0.0-rc.34). The system leader looks every
+passed. The system leader looks every
 `AUTO_UPDATE_EVERY` (5 s; `node::auto_updates`, from `reconcile`) for apps it
 would move and the releases each could move to, newest first (`SystemState::auto_update_candidates`), classifies each move as
 any upgrade does, and runs the first green one of each app through the usual
@@ -453,14 +448,13 @@ authority, and apply judges it again from the log alone
 - it moves the app along its package to a newer release; never back;
 - outside a deployment, the app's owner may use that release (`sees_release`:
   a private release only while the owner is a member of an organization it was
-  installed for), judged from the logged cluster version that brings
-  `Feature::PrivateReleases`, so an entry logged before replays as it applied;
+  installed for);
 - the app is no unit's member (a member moves with its unit) and its unit, as
   the log holds it, has no destination before or after the move;
 - its release keeps the unit's members where they are: its `uses` resolve each
   member to the release it runs, as creating the instance would pick it, among
   the releases its owner may use, its package's signer signs or its deployment
-  offers (from 1.0.0-rc.36, `autoUpdateMembersStay`; `SystemState::moves_members`);
+  offers (`SystemState::moves_members`);
 - its hold has passed: the upgrade's own `at` is at least `holdHours` after the
   release was logged, its install (`installedAt`) or, for an instance of a
   deployment, its deployment's offer of exactly that release (`addedAt`).
@@ -495,7 +489,7 @@ the members where they were.
 ### Restore points and undo
 
 Every upgrade that runs on an app's group takes a restore point first
-(`Feature::RestorePoints`, 1.0.0-rc.34): the group's sealed snapshot, brought up
+(1.0.0-rc.34): the group's sealed snapshot, brought up
 to what the replica applied, copied with its manifest into that replica's
 `<data>/restore-points/<app>/` exactly as a backup is written
 (`node::restore_points`; on this node when it hosts the app, else the first
@@ -538,8 +532,7 @@ point is spent; until then the undo may be sent again, which seeds it again.
 Refusals, all before the passkey: `409 NO_RESTORE_POINT`,
 `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app no longer runs what the upgrade
 moved it to), `UNDO_RELEASE_GONE` (the release it would return to is no longer
-installed, as when its developer uninstalled it: `Feature::UndoToInstalledRelease`,
-1.0.0-rc.36), `RESTORE_POINT_UNAVAILABLE` (its node does not answer or lost
+installed, as when its developer uninstalled it), `RESTORE_POINT_UNAVAILABLE` (its node does not answer or lost
 it). An instance of a deployment may undo to a release the deployment no longer
 offers: the undo is the customer's way back for a week. The record says `lastUpgrade.undo: true`.
 
@@ -624,8 +617,8 @@ run, then each app upgraded in turn. There are three kinds, by who starts it:
 
 | Run | Route | Who | Apps it covers | Consent |
 | --- | --- | --- | --- | --- |
-| An organization's | `POST /orgs/{org}/upgrade { package, version, team?, cascade? }` | Its owner or an admin, where owners hold app upgrades (before 1.0.0-rc.33: a holder of `MANAGE_APPLICATION` there, on `team` or organization-wide) | The organization's apps that run a release of `package`; with `team`, only those with `team` access to it, and with `cascade` to the teams below it too | `org:<org> / __upgrade_org / { package, version, team, cascade, migrate }` |
-| A publisher's | `POST /orgs/{org}/packages/{package}/upgrade { version }` | An owner or admin of the [publisher](/protocol/governance/#publishers) of `package` (before 1.0.0-rc.33: an organization-wide `MANAGE_APPLICATION` holder there) | Every instance of `package` that the starter may upgrade: those of the organizations they are an owner or admin of, never another's (before 1.0.0-rc.33: every instance, chiefly those whose release declares `upgrades: publisher`) | `org:<org> / __upgrade_published / { package, version, migrate }` |
+| An organization's | `POST /orgs/{org}/upgrade { package, version, team?, cascade? }` | Its owner or an admin, where owners hold app upgrades | The organization's apps that run a release of `package`; with `team`, only those with `team` access to it, and with `cascade` to the teams below it too | `org:<org> / __upgrade_org / { package, version, team, cascade, migrate }` |
+| A publisher's | `POST /orgs/{org}/packages/{package}/upgrade { version }` | An owner or admin of the [publisher](/protocol/governance/#publishers) of `package` | Every instance of `package` that the starter may upgrade: those of the organizations they are an owner or admin of, never another's | `org:<org> / __upgrade_published / { package, version, migrate }` |
 | The operator's | `POST /ops/orgs/{org}/upgrade { package, version, team?, cascade? }` | The operator, where governance gives it app upgrades | As an organization's run | The operator key's signature over `org:<org> / __upgrade_org / …` ([The operator](/protocol/operator/#the-credential)) |
 
 `meroctl team upgrade trigger <org> --package P --version V [--team T
@@ -699,9 +692,7 @@ its customers' organizations never see it). Each keeps its newest 20
 
    It clears `done` and `failed`, and refuses a run id that any organization
    already holds. So a node cannot widen a run past what the passkey approved,
-   and the answer to the request is the run as it applied. (Entries logged
-   before the cluster's `RequireCurrentRules` mark replay as they were
-   logged; [The system group](/protocol/system-group/).)
+   and the answer to the request is the run as it applied.
 4. **App by app.** A background task on the node that started the run takes
    each app in turn and asks `SystemState::run_may_move` first. An app is
    noted failed, with `{ code: "NOT_IN_RUN", message }` and without running
@@ -792,7 +783,7 @@ cluster version**: the newest version every node supports.
   the leader checks, so an operator finishes a rollout (removes the old nodes,
   `DELETE /ops/nodes/{id}`) to raise it. A registered node that does not
   answer holds it where it is. `GET /ops/placement` shows the logged version
-  (`clusterVersion`, `null` until the first).
+  (`clusterVersion`; genesis logs the first).
 - **The gate.** Every proposal goes through `Node::sys_write`, which refuses a
   command using a feature above the active version with `409
   FEATURE_NOT_ACTIVE`, naming the feature and the version it needs (`details:
@@ -802,9 +793,8 @@ cluster version**: the newest version every node supports.
   (`SetClusterVersion`, `system::cluster_version::admit`), then judges again on
   the logged one, so a cluster rolling between two releases keeps every
   feature both have, and no entry is in the log before the version that keeps
-  older nodes out. Only `SetClusterVersion` itself, and a cluster whose nodes
-  are all below 1.0.0-rc.16 (which cannot decode it), are judged on what the
-  nodes support alone. Routes that ask for a passkey step-up check before
+  older nodes out. Only `SetClusterVersion` itself is judged on what the nodes
+  support alone. Routes that ask for a passkey step-up check before
   asking.
 - **Older nodes stay out.** Once a version is logged, the leader admits no
   node below it to the system group: a rollback means a new cluster, not an
@@ -825,65 +815,18 @@ the cluster's system log; the other nodes go on.
 
 | Feature | Command or field | Since |
 | --- | --- | --- |
-| `moveApp` | `MoveApp` | 1.0.0-rc.15 |
-| `appTeamJoin` | `ScopeApps` naming one app team's `join` or `keep` | 1.0.0-rc.15 |
-| `orgQuotas` | `SetOrgQuotas` (also `409 UPGRADE_PENDING` first) | 1.0.0-rc.15 |
-| `computePools` | `SetPools` (also `409 UPGRADE_PENDING` first) | 1.0.0-rc.15 |
-| `teamCloseDropsBelow` | `UpdateTeam` closing a team (`join: invite`), which takes the rows below it of whoever loses it; an earlier release keeps them | 1.0.0-rc.16 |
-| `moveAccountsAppTeam` | `MoveApp` giving a moved DM's people a row on its closed app team (`accounts_in_app_team`); an earlier release gives none | 1.0.0-rc.16 |
-| `scopeByRelease` | `ScopeApps` judging an instance's package by its release (`by_release`); an earlier release judges by the bundle | 1.0.0-rc.16 |
-| `allApps` | `SetAllApps`, and an invite that gives every app added later (`allApps`); an earlier release cannot read the command and drops the invite's flag | 1.0.0-rc.16 |
-| `restoreApp` | `RestoreApp` and `FinishRestore`, an operator's restore of an app from its sealed backup; an earlier release cannot read them | 1.0.0-rc.16 |
-| `renameOrg` | `RenameOrg`, renaming an organization; an earlier release cannot read it | 1.0.0-rc.16 |
-| `teamMembersBatch` | `SetTeamMembers` and `RemoveTeamMembers`, a member's rows in several teams at once; an earlier release cannot read them | 1.0.0-rc.16 |
-| `appTeamChildTeams` | `ScopeApps` naming one app team's `childTeams`; an earlier `ScopeApp` refuses unknown fields | 1.0.0-rc.16 |
-| `priceTable` | `SetPriceTable`, the operator's compute prices; an earlier release cannot read it | 1.0.0-rc.19 |
-| `computeOnly` | `InstallPackage` or `CreateApp` of a release with only a compute component; an earlier release ignores `components` and treats it as an app | 1.0.0-rc.19 |
-| `pipelines` | `InstallPackage` of a release that registers pipelines; an earlier release drops them | 1.0.0-rc.19 |
-| `namedPool` | `AcquireRun` naming a pool; an earlier release ignores `pool` and places the run by memory | 1.0.0-rc.19 |
-| `attributeByRelease` | `AttributeByRelease`, the system leader's one-time mark after which an app's upgrades, publisher and release approvals follow the release it runs; an earlier release cannot read it. The leader writes it only once the logged cluster version brings it | 1.0.0-rc.19 |
-| `currentRules` | `RequireCurrentRules`, the system leader's one-time mark after which every entry applies under this release's rules; an earlier release cannot read it. The leader writes it only once the logged cluster version brings it | 1.0.0-rc.19 |
-| `wholeUnits` | `CreateApp` of a unit member with its instance's deployment (`unit_offer`, the offer that covers it), and `DeleteApp` taking an instance's unit with it (`members`); an earlier release ignores both fields, so it would refuse the member as not offered and keep the members running | 1.0.0-rc.32 |
-| `deploymentSecrets` | `SetDeploymentSecret` and `ClearDeploymentSecret`, a deployment's managers setting a secret's value for every instance created from it; an earlier release cannot read them, so an instance led from it would send the operator's value, or none, where another leader sends the deployment's | 1.0.0-rc.32 |
-| `autoUpdateMembersStay` | `UpgradeApp` with `members_stay`: an update on its own is refused where its release would move the unit's members; an earlier release ignores the field and applies it to the app alone, leaving the members behind. Once the logged cluster version brings it, an entry without the flag is judged by it too | 1.0.0-rc.36 |
-| `heldTeamGrants` | No entry: a rule `SetTeamMember`, `SetTeamMembers`, `SetCapabilities` and `SetDefaultCapabilities` apply from the logged version. Below admin, a team's row, a row's capabilities and a team's default are set only on a team the actor sees, and grant only capabilities the actor holds organization-wide, as an invite's. An earlier release would apply what this one refuses | 1.0.0-rc.38 |
-| `inviteCreatorStanding` | No entry: a rule `RedeemInvite` (and a sign-up with an organization invite) and `RedeemAppInvite` apply from the logged version. An organization invite whose creator is no longer a member, is below its role, or no longer sees a team it names gives nothing; an instance invite whose creator no longer manages the instance's grants names nobody. An earlier release would apply it | 1.0.0-rc.38 |
-| `backupKeyApprovers` | No entry: a rule `SetBackupKey` applies from the logged version. An organization's backup key is set only by its owner and admins, who approve its upgrades. An earlier release would take an org-wide `MANAGE_APPLICATION` holder's | 1.0.0-rc.38 |
-| `meteredRuns` | `attempt` and `usage` on `componentActionEnd`, and `componentUnloggedRun`, in an app's log: each action attempt's usage, and what a call or tick that timed out used, go into the app's usage book (and the developer's daily fuel cap), and an end of an attempt that ended already applies as nothing; an earlier release ignores the fields and cannot decode the entry, so its replicas would hold another book. Below it neither is logged and an end applies as before | 1.0.0-rc.41 |
-| `appReadLease` | No entry: each node's app groups serve strong reads from a read lease, while every node reports a clock its host cannot slow (`internal/clock`, which an earlier release does not answer). Below it a strong read makes a majority round ([Strong views use a lease](/protocol/reads/#strong-views-use-a-lease)) | 1.0.0-rc.40 |
-| `pipelinedCalls` | `baseDigest` on a call in an app's log: the leader builds a call before the calls ahead of it commit, and every replica applies it only on the state of that digest, refusing it (`conflict`) otherwise; an earlier release ignores the field and would apply it on a state it did not run on. Below it the leader builds each call on the applied state, one at a time | 1.0.0-rc.40 |
-| `pipelineAppCaller` | `pipelineStart` in an app's log with another app as its `caller`, a run a linked app starts; an earlier release has no route that admits one, so no run of an app's is logged while a node is on it. Below it the start is refused | 1.0.0-rc.40 |
-| `pipelineKeyScope` | `CreateApiKey` whose record has `pipelines`, a key that runs only the pipelines it names; an earlier release drops the field, so it would take the key for one that calls every method of its apps. Below it the key is not made | 1.0.0-rc.40 |
-| `finalOutputsOnly` | `finalSteps` on `pipelineStart` in an app's log, kept by the leader from its logged version: the run's inputs and the outputs of every step its `outputs` does not name are held and never leave the app; an earlier release ignores the field and would let them out. Below it a start carries none and a run's files are not held | 1.0.0-rc.40 |
-| `fileRetention` | `componentSweep` and `componentResultDays` in an app's log, and `retention` on a `pipelineStart`: a pipeline run's inputs and outputs are released by the [file retention rules](/protocol/compute-actions/#file-retention) on a timer; an earlier release cannot decode the sweep and would hold every file until the run's record is dropped. Below it a run is started without the field and holds as before | 1.0.0-rc.40 |
-| `runScopedFiles` | `runScope` on a `pipelineStart` and `scope` on the files a run makes: a pipeline run's inputs and intermediates [go with the run](/protocol/blobs/#run-scoped-files), and no backup or recovery file carries them; an earlier release ignores both and would back them up as the app's own files | 1.0.0-rc.40 |
-| `ownUploadsAsInputs` | `ownUploads` on a `pipelineStart`, set by the leader from its logged version: a caller names its own upload as a run's input even when a run also made the same bytes as a held output (a file is named by its bytes); an earlier release refuses such an input, and an entry without the flag is judged by that rule | 1.0.0-rc.41 |
-| `pipelineUsageBudget` | `usage` on a `pipelineStart` in an app's log, written by the leader from its logged version: a pipeline run's jobs are held to a budget of fuel and wall time, each granted what is left of it ([Usage budget](/protocol/compute-actions/#usage-budget)). An earlier release ignores the field and would run the jobs unbudgeted. Below it a start with `maxUsage` answers `409 FEATURE_NOT_ACTIVE` | 1.0.0-rc.41 |
-| `operatorSecrets` | `SetOperatorSecret`, `ClearOperatorSecret`, `GrantOperatorSecret` and `RevokeOperatorSecret`, the cluster operator's secrets kept in the system group ([The cluster operator's secrets](/protocol/secrets/#the-cluster-operators-secrets)); an earlier release cannot decode them. Below them `PUT` and `DELETE /ops/secrets/{name}` and `/ops/secrets/{name}/grants/{grantee}` answer `409 FEATURE_NOT_ACTIVE` | 1.0.0-rc.41 |
-| `signedTimeouts` | A leader's `computeFinal` `timeout` in an app's log that carries the job node's signed `timeout` report and its usage, added by the leader from its logged version: the attempt ran to its wall cap, and the run's record and its pipeline receipt state the usage its counters charge ([Usage and billing](/protocol/compute-actions/#usage-and-billing)); an earlier release refuses a leader's outcome that carries a report. Below it the final carries none and the counters charge the report the leader holds | 1.0.0-rc.41 |
-| `leaderTransfer` | `RpcRequest::TransferLeader`, the Raft message a leader voted out of a group sends its voters so the most caught-up one is elected at once ([Removing nodes](/protocol/replication/#removing-nodes)); an earlier release cannot decode it. Below it a removed leader hands nothing on and the group waits out an election timeout. No entry names it | 1.0.0-rc.41 |
-| `reportedUsage` | An action's `action.usage` counted in `calimero_app_units_total` by the leader that ran it, which builds the run's host from its logged version ([Usage an app reports](/operate/observability/#usage-an-app-reports)). Below it an action's report is the soft error `Usage`, so no leader on an earlier release drops a report another counts. No entry names it | 1.0.0-rc.41 |
-| `passkeyScopes` | `passkeySites` on a `CreateAccount`'s account or an `ImportHolder`'s slice: the frontend origin a passkey was registered on, which every sign-in and step-up holds it to; an earlier release drops it. Below it a sign-up on a package's frontend is refused | 1.0.0-rc.40 |
-| `pipelinesOnly` | `InstallPackage` of a release that ships only pipelines: an earlier release would hold its recorded part as a compute component it cannot load. Below it the API refuses the install | 1.0.0-rc.40 |
-| `siteGrants` | A `site` grant in `SetAccess`, `CreateApp` or an `ImportHolder`'s apps: it admits the sessions opened on the instance's own registered origins; an earlier release cannot decode it. Below it the API refuses the grant | 1.0.0-rc.40 |
-| `xcallKeepsQueue` | `keepQueue` on a run's outcome in an app's log: an xcall past a full outbox goes to the dead letters alone and the queued messages stay; an earlier release ignores the field and would skip every queued message. Below it an entry applies as before | 1.0.0-rc.39 |
-| `ownerApprovedUpgrades` | `UpgradeApp`, `StartUpgradeRun` and `CreateApiKey` with `owner_approves`: only an owner or admin of the app's organization upgrades it, starts a run of it or makes and uses an upgrade key for it; an earlier release ignores the field and would apply a member's, a team lead's or a publisher's upgrade where a later one refuses it. Once the logged cluster version brings it, an entry without the flag is judged by it too | 1.0.0-rc.33 |
-| `upgradeInDeployment` | `UpgradeApp` with `in_deployment`: an instance from a deployment moves only to the release its deployment offers; an earlier release ignores the field and would move it where a later one refuses | 1.0.0-rc.32 |
-| `expireProofs` | `ExpireProofs`, the system leader's one-time mark after which a sign-in's or sign-up's proof is forgotten once the session it opened expires (at a later entry's own time), and a sign-in whose session expired by then is refused; an earlier release cannot read it, and would keep every proof. The leader writes it only once the logged cluster version brings it | 1.0.0-rc.31 |
-| `backupKeys` | `SetBackupKey` and `ImportHolder`, the recovery disk's backup keys and a holder's import; an earlier release cannot read them | 1.0.0-rc.20 |
-| `orgAppTeam` | `CreateOrg` with `app_team`: an organization made on the consent page from an app's frontend starts with that app's team; an earlier release ignores the field and makes the organization bare | 1.0.0-rc.22 |
-| `moveOrgQuotas` | `MoveApp` with `org_quotas`; an earlier release ignores it and judges the target by the cluster's limits instead of its own override | 1.0.0-rc.24 |
-| `publishedRunByRelease` | `StartUpgradeRun` with `by_release` (a publisher's run); an earlier release ignores it and picks instances by the package each bundle was first recorded from | 1.0.0-rc.24 |
-| `orgCapabilities` | `CreateOrg` with `capabilities`: the organization's member default capabilities, set in the creating entry; an earlier release ignores the field and leaves the default a new organization has | 1.0.0-rc.29 |
-| `inviteCapabilities` | `CreateInvite` with `capabilities`: the bits a new member gets on redeeming; an earlier release drops the field, so they would get the organization's default | 1.0.0-rc.29 |
-| `clusterVersion` | `SetClusterVersion` | 1.0.0-rc.16 |
+| `clusterVersion` | `SetClusterVersion` | 1.0.0 |
 
-The rc.15 features were added before the gate: on a cluster whose every node
-runs rc.15 or newer they work as before, and they are refused only while a
-node on rc.14 or older replicates the log. An app log entry is gated the
-same way (`xcallBudget`, for one): the API writes the field only once the
-logged version brings it, and the cluster version bounds every replica, since no
-node below it joins.
+1.0.0 starts the list. It is a hard cutover from its release candidates: a
+cluster is founded again from genesis, and no entry or state a release
+candidate wrote is read. Every rule a release candidate gated behind a feature
+(and the one-time marks `AttributeByRelease`, `RequireCurrentRules`,
+`ExpireProofs` and `RequireSessionProofs` that switched an older log to
+them) applies from the first entry, and genesis logs 1.0.0 as the cluster
+version, so no node below it joins. A feature added after 1.0.0 is gated as
+above, and an app log entry the same way: the leader writes a gated field
+only once the logged version brings it, and the cluster version bounds every
+replica, since no node below it joins.
 
 ## In `calimero-node`
 
@@ -894,11 +837,12 @@ The design and its reasons are above; a module's own detail is in its `//!` doc,
 
 Code: `system/cluster_version.rs`, `node/cluster_version.rs`.
 
-- Each gated shape is a `Feature` in `FEATURES` (`Feature::since`), named in the exhaustive `SystemCmd::features`.
+- Each gated shape is a `Feature` in `FEATURES`, named in the exhaustive `SystemCmd::features`.
 - `Node::sys_write` refuses it through `Node::require_features`, judged on `SystemState::cluster_version`, or on every node's `/health` `clusterVersion` when that is newer.
 - When every node supports a feature above the logged version, `cv::admit` answers `Admission::LogFirst`, and `raise_cluster_version_once` logs that version first through `Node::sys_propose` (the ungated write).
 - The system leader's `reconcile` calls `raise_cluster_version`; `joins_at_cluster_version` keeps older nodes out of the system group.
 - Apply reads `SystemState::cluster_brings` at the entry's own position.
+- `GENESIS_CLUSTER_VERSION` (1.0.0) is logged by `Genesis`, so every rule is on from the first entry.
 - An entry a node cannot decode stops its group there (`StateTx::fail`).
 - `/health` advertises `Node::advertises` (`cv::supported`).
 - A cluster test holds one node below a feature with `testing::advertise_cluster_version` in `Cluster::start_with`'s `configure`.
@@ -913,7 +857,7 @@ The consent page's `stateVersion` comes from each side's `calimero:abi`.
 
 Code: `system.rs` (`SystemState::within_lineage`), `system/apps.rs` (`SystemState::lineage_of`), `api/upgrades.rs`.
 
-- `PackageVersion::lineage` records the manifest's `lineage`; `Feature::PinnedLineage` gates installing a pinning release.
+- `PackageVersion::lineage` records the manifest's `lineage`.
 - `CreateApp` and `UpgradeApp` set `AppRecord::lineage` from the release that governs the instance, and never clear it; the classifier's `pinsLineage` (`Release::pinned`) is judged at apply from `PackageVersion::lineage`.
 - `on_lineage` (package and signer, any order) judges an undo; `ships_on_lineage` and `restores_older` a restore (never below the floor); `imported_lineage` an `ImportHolder`'s record.
 - `within_lineage` runs before the step-up, in `run_upgrade` before `__upgrade` reaches the group, and in `UpgradeApp`'s apply, without an operator exemption.
@@ -930,10 +874,10 @@ Code: `runtime.rs`, `node/runtime.rs`.
 
 ### Upgrade runs
 
-- Who may start: `approves_upgrades`, or `SystemState::manages_apps` before `Feature::OwnerApprovedUpgrades`.
+- Who may start: `approves_upgrades`.
 - `StartUpgradeRun` records a `types::UpgradeRun` (newest `UPGRADE_RUNS_KEPT`); each `UpgradeApp`/`UpgradeFailed` notes the app on the run and on `AppRecord::last_upgrade`.
-- Once `SystemState::current_rules_from` is set, apply derives the apps with `SystemState::upgrade_run_apps`: `org_run_apps`, `published_run_apps` or a retry's failed apps.
-- A publisher's run sets `StartUpgradeRun { by_release }` (`Feature::PublishedRunByRelease`), judging each app by `app_release`.
+- Apply derives the apps with `SystemState::upgrade_run_apps`: `org_run_apps`, `published_run_apps` or a retry's failed apps.
+- A publisher's run sets `StartUpgradeRun { by_release }`, judging each app by `app_release`.
 - `SystemState::run_may_move` judges each `UpgradeApp { run }`; `api::start_run` asks it first and notes `NOT_IN_RUN`.
 
 ### Upgrade keys
@@ -945,7 +889,7 @@ Code: `ApiKeyRecord::upgrades`, `types::UpgradeScope`.
 - The key also holds the public half of an Ed25519 key derived from it (`proof::api_key_public`).
 - `api::principal` refuses it everywhere (`403 UPGRADE_KEY_ONLY`); only `app_upgrade` takes it (`api::credential`), within `SystemState::key_may_upgrade`.
 - It signs in place of the step-up (`proof::sign_key_upgrade`, carried in `UpgradeApp::consent`); `authorize` verifies it under the key the log holds and spends it.
-- `upgrade_key_fits(.., owner_approves)` gates making it (`403` before the passkey), and `CreateApiKey { owner_approves }` again at apply.
+- `upgrade_key_fits` gates making it (`403` before the passkey), and `CreateApiKey` again at apply.
 - `upgrade_app` and `UpgradeApp` judge each use on the key's account, so a key whose account lost the role upgrades nothing.
 - `UpgradeRecord::api_key` names the key (`lastUpgrade.apiKey`).
 
@@ -960,7 +904,7 @@ It answers `{ app, running, available, mayApprove, approvers }`:
 - Otherwise it is the newest visible, reachable release (`source: release`; `report::newer_versions`, `report::newest_reachable`); a bound session sees all of its package's.
 - `available` carries the classifier's verdict, over the whole unit when the instance has members.
   That needs a caller who is a member of its organization or may use every release the members move to (`member_targets_readable`); otherwise it is over the app alone.
-- `mayApprove` is `api::upgrade_refusal`; `approvers` is `managers` until `Feature::OwnerApprovedUpgrades`.
+- `mayApprove` is `api::upgrade_refusal`; `approvers` is `owner-and-admins`, or `operator`.
 
 ### Unit destinations
 
@@ -983,13 +927,13 @@ Code: `system/updates.rs`, `api/update_policies.rs`.
   It also refuses more than `MAX_CLASS_REASONS` reasons.
 - `egress::judged_update` is the one verdict that `approve_upgrade`, `api::upgrades::class_of`, `GET /apps/{app}/update` and the consent page's `approval_step` take.
 - `egress::verdict_json` renders unknown facts (`egress`, `stateVersionChanged`, `newMethods`, `removedMethods`, `signerChanged`) as `null`.
-- `api::upgrades::unclassified_gate` answers the `409 FEATURE_NOT_ACTIVE` below `Feature::UnclassifiedUpdates`; otherwise `class_of` logs such a move without a class.
+- `class_of` logs such a move without a class.
 - `UpgradeRecord::class`, `reasons` and `approved_by` keep it.
 - The consent page's `upgrade_request` reads the "before" side through `release_of_app`, which is `None` once that release is uninstalled; `api::upgrades::upgrade_app` falls back to `app.release`.
 
 #### Policies
 
-- `SetUpgradePolicy` (`Feature::UpgradePolicies`) needs `approves_upgrades`; its consent args are `system::upgrade_policy_args`.
+- `SetUpgradePolicy` needs `approves_upgrades`; its consent args are `system::upgrade_policy_args`.
 - It is kept on `Org::upgrade_policy` and `Org::app_upgrade_policies`; `move_app` drops the app's.
 - `types::UpgradePolicy`'s `holdHours` must lie in `MIN_HOLD_HOURS..=MAX_HOLD_HOURS` (`BAD_UPGRADE_POLICY`); `SystemState::upgrade_policy_of` resolves app, org, default.
 
@@ -999,7 +943,7 @@ Code: `system/updates.rs`, `api/update_policies.rs`.
   It answers `ONE_APPROVAL` without the policy or for a green class, and `APPROVAL_PENDING` for another's live approval of the same move.
 - A target the approver may not use (`SystemState::release_used`) answers `409 NOT_INSTALLED`, as a missing version, before the passkey.
   For a deployment instance, anything but its offer that still serves (`release_offered_to`) is `409 OUTSIDE_DEPLOYMENT`.
-  `ApproveUpgrade` refuses both at apply once the logged cluster version brings `Feature::PrivateReleases`.
+  `ApproveUpgrade` refuses both at apply.
 - `SystemState::update_gate` is asked by `run_upgrade` and `upgrade_app` before the passkey and, through `run_update_gate`, at apply of every non-operator `UpgradeApp`.
 - `approval_for` and `approval_live` find a covering approval, else `SECOND_APPROVAL_REQUIRED`; `drop_spent_approvals` runs after each upgrade.
 - A unit is judged once under its instance's policy: `run_update_gate` at apply and `api::unit_gate` for `upgrade_unit` before the passkey.
@@ -1034,8 +978,8 @@ A pass that loses the system leadership stops before its next upgrade (`leads_sy
 #### At apply
 
 - `UpgradeApp { auto }` carries no consent; `apps::authorize` admits it only with `system::AUTO_UPDATE`.
-- `SystemState::auto_update_gate` judges it, with `SystemState::moves_members` over `release_of_use` for `UpgradeApp { members_stay }` (`Feature::AutoUpdateMembersStay`).
-- Outside a deployment, the target must be a release the app's owner may use (`sees_release`, once the logged cluster version brings `Feature::PrivateReleases`).
+- `SystemState::auto_update_gate` judges it, with `SystemState::moves_members` over `release_of_use`.
+- Outside a deployment, the target must be a release the app's owner may use (`sees_release`).
 - An automatic `UpgradeFailed` carries `from_release`; apply notes nothing when another move won.
 - Refusal codes are `AUTO_UPDATE_REFUSED`, `HOLD_NOT_OVER` and `RESTORE_POINT_REQUIRED`; `UpgradeRecord::auto` marks the record.
 - Every update decision's time is `types::update_now`, which `testing::shift_update_clock` moves in tests.
@@ -1055,4 +999,4 @@ A pass that loses the system leadership stops before its next upgrade (`leads_sy
 - `POST /apps/{app}/undo` then has that node seed it (`Node::seed_undo` → `seed_undo_here` → `seed_restore`) in its own task, after a fresh system read shows the undo, and waits `UNDO_WAIT`.
 - `lostWrites` is `api::undo::lost_writes` over `Node::group_progress` (`internal/last-write`'s `appliedIndex`, `furthest_progress`).
   `restore_point_here` gives only `takenAt`.
-- `UNDO_RELEASE_GONE` is judged by `UndoUpgrade { release_installed }` (`Feature::UndoToInstalledRelease`, `SystemState::undo_release_installed`) or by the logged cluster version.
+- `UNDO_RELEASE_GONE` is judged by `UndoUpgrade { release_installed }` (`SystemState::undo_release_installed`) or by the logged cluster version.

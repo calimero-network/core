@@ -38,7 +38,7 @@ async fn internal_presence(
     Ok(Json(json!({})))
 }
 
-pub(crate) fn peer_only(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
+fn peer_only(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
     let ok = headers
         .get("x-cluster-auth")
         .and_then(|v| v.to_str().ok())
@@ -57,7 +57,7 @@ pub type PeerCaller = crate::node::PeerIdentity;
 /// whose proven key the claimed node's address attests (`x-calimero-node`
 /// names it); an anonymous session is refused. The cluster secret alone
 /// authorizes no data access: each route judges the caller.
-pub(super) async fn peer(
+pub(crate) async fn peer(
     node: &Node,
     headers: &HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
@@ -451,7 +451,7 @@ async fn internal_system(
 
 /// A system command another node passed on because it holds no copy of the organization the
 /// command is about (`Node::sys_write`): judged and written here as this node's own write,
-/// never passed on again. Used only from `TenantsOnReplicas` on, when every node serves it.
+/// never passed on again.
 async fn internal_system_write(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,

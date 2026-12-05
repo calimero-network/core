@@ -126,23 +126,6 @@ async fn call_once(
         .map_err(Box::new)
 }
 
-/// Waits until every running node applied a cluster version that brings `meteredRuns`:
-/// from it, a leader logs what each action attempt and each timed-out run used.
-async fn metered_runs_everywhere(c: &Cluster) {
-    use calimero_node::system::cluster_version::{check, Feature};
-    crate::harness::poll::until(
-        Duration::from_secs(30),
-        "the cluster version brings meteredRuns",
-        || {
-            c.nodes.iter().flatten().all(|r| {
-                r.node
-                    .sys(|s| check(s.cluster_version.as_deref(), &[Feature::MeteredRuns]).is_ok())
-            })
-        },
-    )
-    .await;
-}
-
 /// `(id_term, id_seq, n)` of a `unique_id`, `<leader term>.<call seq>.<n>`
 /// ([unique ids](https://calimero-network.github.io/core/build/host-functions/#time-randomness-and-ids)).
 fn id_parts(v: &Value) -> (u64, u64, u64) {

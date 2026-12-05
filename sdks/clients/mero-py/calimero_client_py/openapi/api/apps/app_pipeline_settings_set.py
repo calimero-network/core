@@ -106,7 +106,7 @@ def sync_detailed(
      Shortening it also releases results already older than the new value, at the next sweep; lengthening
     it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever
     manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside
-    1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    1 to 90;
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -147,7 +147,7 @@ def sync(
      Shortening it also releases results already older than the new value, at the next sweep; lengthening
     it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever
     manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside
-    1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    1 to 90;
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -183,7 +183,7 @@ async def asyncio_detailed(
      Shortening it also releases results already older than the new value, at the next sweep; lengthening
     it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever
     manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside
-    1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    1 to 90;
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -222,7 +222,7 @@ async def asyncio(
      Shortening it also releases results already older than the new value, at the next sweep; lengthening
     it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever
     manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside
-    1 to 90; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.40.
+    1 to 90;
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

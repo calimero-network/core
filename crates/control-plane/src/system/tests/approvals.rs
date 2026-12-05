@@ -3,13 +3,11 @@
 
 use super::*;
 
-/// An outbound approval approves the prefixes of the newest release its approver reads, from
-/// the logged version that brings private releases: another organization's private newer
-/// release neither blocks it nor lends it its prefixes; one with none it reads is a missing
-/// package. An entry logged below that version approves the newest release's, as it did.
+/// An outbound approval approves the prefixes of the newest release its approver reads:
+/// another organization's private newer release neither blocks it nor lends it its
+/// prefixes; one with none it reads is a missing package.
 #[test]
 fn an_outbound_approval_takes_the_newest_release_its_approver_reads() {
-    use super::cluster_version::Feature;
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(all(Authority::Owner))).unwrap();
     let _ok = m.run_authorized(account("alice")).unwrap();
@@ -47,18 +45,6 @@ fn an_outbound_approval_takes_the_newest_release_its_approver_reads() {
         reads_version: None,
         at_sign_in: None,
     };
-    let mut old = SystemMachine {
-        state: m.state.clone(),
-        ..Default::default()
-    };
-    let got = old.run_unproven(outbound.clone()).unwrap();
-    assert_eq!(
-        got["approval"]["prefixes"],
-        json!(["https://secret.example/"]),
-        "as it applied"
-    );
-
-    *m.state.cluster_version = Some(Feature::PrivateReleases.since().to_owned());
     let got = m.run_unproven(outbound.clone()).unwrap();
     assert_eq!(
         got["approval"]["prefixes"],
@@ -180,7 +166,6 @@ fn a_release_deadline_stops_new_work_until_the_release_is_approved() {
         ),
         org: None,
         unit_offer: None,
-        offers_only: false,
     };
     let upgrade = |id: &str, actor: &str, at: u64| SystemCmd::UpgradeApp {
         compute_bundle: None,
@@ -192,13 +177,8 @@ fn a_release_deadline_stops_new_work_until_the_release_is_approved() {
         run: None,
         consent: serde_json::Value::Null,
         release: None,
-        owner_in_org: true,
-        owner_in_team: true,
-        in_deployment: false,
-        owner_approves: false,
         class: None,
         auto: false,
-        members_stay: false,
         restore_point: None,
     };
     let install = |by: &str, version: &str, at: u64| SystemCmd::InstallPackage {

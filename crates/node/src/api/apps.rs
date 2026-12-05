@@ -156,46 +156,6 @@ pub(crate) async fn offered_bundle(
     })
 }
 
-/// The organization an instance that names none goes to before organizations are
-/// ordinary (below the cluster version that brings `Feature::OrdinaryOrgs`): `owner`'s
-/// personal organization ([`crate::types::Org::personal`]), made now if they have none.
-async fn personal_org(node: &Node, owner: &str) -> Result<String, ApiError> {
-    let find = || node.sys(|s| s.personal_org_of(owner).cloned());
-    if let Some(org) = find() {
-        return Ok(org);
-    }
-    crate::node::require_caught_up(node.sys_fresh().await)?;
-    if let Some(org) = find() {
-        return Ok(org);
-    }
-    let org_id = typed_id::<16>();
-    let made = node
-        .sys_write(&SystemCmd::CreateOrg {
-            org_id: org_id.clone(),
-            name: crate::system::PERSONAL_ORG_NAME.to_owned(),
-            actor: owner.to_owned(),
-            release: Some(node.own_release()),
-            recovery_key: None,
-            at: recovery_now(node),
-            name_fits: true,
-            personal: true,
-            app_team: None,
-            capabilities: None,
-        })
-        .await;
-    match made {
-        Ok(_) => Ok(org_id),
-        // Another request of the same account made it first: use that one.
-        Err(e) if e.code == crate::node::PERSONAL_ORG_EXISTS => {
-            crate::node::require_caught_up(node.sys_fresh().await)?;
-            find().ok_or_else(|| {
-                ApiError::unavailable("the personal organization is not readable yet")
-            })
-        }
-        Err(e) => Err(e),
-    }
-}
-
 /// `400 ORG_REQUIRED`: the creator is in several organizations and named none.
 pub(crate) const ORG_REQUIRED: &str = "ORG_REQUIRED";
 /// `409 NO_ORGANIZATION`: an `org` instance, and its creator is in no organization.
@@ -284,42 +244,25 @@ fn standalone_org_name(
 }
 
 /// The organization a new instance (not a unit's member, which joins its instance's)
-/// goes into, judged by its release's instance mode once organizations are ordinary
-/// (`Feature::OrdinaryOrgs`):
+/// goes into, judged by its release's instance mode:
 /// - `standalone`: a new organization, made now (its creator the owner); naming one is
 ///   `400 STANDALONE_INSTANCE`.
 /// - `org`: the one named, else the creator's only one (`member` or above); several is `400
 ///   ORG_REQUIRED`, none `409 NO_ORGANIZATION`; asking for a new one is `400 ORG_INSTANCE`.
 /// - `either`: the one named, a new one when asked for (`newOrg`), else the creator's only
 ///   one, else (none) a new one; several is `400 ORG_REQUIRED`.
-///
-/// Below that version, as before: the one named, else the owner's personal organization.
 async fn instance_org(
     node: &Node,
     owner: &str,
     body: &CreateAppBody,
     release: Option<&PackageRef>,
 ) -> Result<String, ApiError> {
-    use crate::system::cluster_version::Feature;
     use calimero_bundle::InstanceOrg;
     if body.org.is_some() && body.new_org.is_some() {
         return Err(ApiError::bad_request(
             "BAD_REQUEST",
             "name an organization (`org`) or ask for a new one (`newOrg`), not both",
         ));
-    }
-    if node
-        .require_features(&[Feature::OrdinaryOrgs])
-        .await
-        .is_err()
-    {
-        if body.new_org.is_some() {
-            node.require_features(&[Feature::OrdinaryOrgs]).await?;
-        }
-        return match &body.org {
-            Some(org) => Ok(org.clone()),
-            None => personal_org(node, owner).await,
-        };
     }
     let mode = instance_org_of(node, release).await?;
     let label = release.map_or_else(|| "this bundle".to_owned(), |r| r.package.clone());
@@ -352,8 +295,7 @@ async fn instance_org(
             None => {}
         },
     }
-    // A new organization, its creator the owner, approving this node's release as the
-    // personal one did.
+    // A new organization, its creator the owner, approving this node's release.
     let org_id = typed_id::<16>();
     let _made = node
         .sys_write(&SystemCmd::CreateOrg {
@@ -363,8 +305,6 @@ async fn instance_org(
             release: Some(node.own_release()),
             recovery_key: None,
             at: recovery_now(node),
-            name_fits: true,
-            personal: false,
             app_team: None,
             capabilities: None,
         })
@@ -582,14 +522,13 @@ async fn app_create_here(
 }
 
 /// Refused `403 DEPLOY_NOT_GRANTED` when `owner` may not create an instance from no
-/// deployment ([`crate::system::SystemState::creates_outside_offers`]); else whether its
-/// `CreateApp` carries the rule, once every node reads it.
+/// deployment ([`crate::system::SystemState::creates_outside_offers`]).
 async fn outside_offers(
     node: &Node,
     owner: &str,
     release: Option<&PackageRef>,
     now: u64,
-) -> Result<bool, ApiError> {
+) -> Result<(), ApiError> {
     let may = || node.sys(|s| s.creates_outside_offers(owner, release, now));
     if !may() {
         crate::node::require_caught_up(node.sys_fresh().await)?;
@@ -597,12 +536,7 @@ async fn outside_offers(
             return Err(crate::node::not_a_deployer());
         }
     }
-    let granted = node.sys(|s| s.governance().deployments == crate::system::Deployments::Granted);
-    Ok(granted
-        && node
-            .require_features(&[crate::system::cluster_version::Feature::OffersOnly])
-            .await
-            .is_ok())
+    Ok(())
 }
 
 pub(crate) use calimero_control_plane::limits::MAX_UNIT_DEPTH;
@@ -669,10 +603,9 @@ async fn create_instance(
             .await?
         }
     };
-    let offers_only = match body.deployment {
-        None => outside_offers(node, &owner, release.as_ref(), now).await?,
-        Some(_) => false,
-    };
+    if body.deployment.is_none() {
+        outside_offers(node, &owner, release.as_ref(), now).await?;
+    }
     // The executor is decided once, here, from the WASM the bundle names (a
     // package's service, or the raw upload), and recorded with the app. A core
     // module (an SDK 0.12 app) makes no app.
@@ -757,11 +690,6 @@ async fn create_instance(
                     ));
                 }
                 // Members of an instance from a deployment carry the deployment.
-                let mut features = vec![crate::system::cluster_version::Feature::AppLinks];
-                if body.deployment.is_some() {
-                    features.push(crate::system::cluster_version::Feature::WholeUnits);
-                }
-                node.require_features(&features).await?;
                 if init_args.get("links").is_some() {
                     return Err(ApiError::bad_request(
                         "BAD_REQUEST",
@@ -876,7 +804,6 @@ async fn create_instance(
             }),
             org: baked_org,
             unit_offer: body.unit_offer,
-            offers_only,
         })
         .await?;
     // Wait for the app's first entry (init) to commit somewhere; a compute-only app's is empty,
@@ -1160,11 +1087,10 @@ async fn app_delete(
     // As of a round of its organization's tenant group, the record read after it.
     let app = node.app_caught_up(&app_id).await?;
     p.within(&node, &app)?;
-    let (instance, unit, logged) = node.sys(|s| {
+    let (instance, unit) = node.sys(|s| {
         (
             s.unit_parent(&app_id).map(str::to_owned),
             s.unit_of(&app_id),
-            s.cluster_version.clone(),
         )
     });
     if let Some(instance) = instance {
@@ -1175,21 +1101,11 @@ async fn app_delete(
         );
         return Err(hidden_from(&node, &app, Some(&account), refused));
     }
-    // The whole-unit rule once the cluster applies it; an instance with members waits for it
-    // (`409 FEATURE_NOT_ACTIVE`), and any other app is deleted alone either way.
-    let whole = !unit.is_empty()
-        || crate::system::cluster_version::check(
-            logged.as_deref(),
-            &[crate::system::cluster_version::Feature::WholeUnits],
-        )
-        .is_ok();
     let _ok = node
         .sys_write(&SystemCmd::DeleteApp {
             app_id: app_id.clone(),
             actor: account,
-            owner_in_org: true,
-            owner_in_team: true,
-            members: whole.then(|| unit.clone()),
+            members: unit.clone(),
         })
         .await?;
     Ok(Json(json!(AppDeleted {
@@ -1234,15 +1150,35 @@ async fn app_get(
     // A guest sees none of the organization's people: only their own grant; a site's session,
     // reaching it through the site grant alone, only that grant.
     let org = node.org_of(&app.org);
+    // A member who does not manage its grants sees the grants that name no person and their
+    // own, never another person's: who else reaches it is its managers' to see.
     let shown = node.sys(|s| match account {
         Some(a) if s.is_guest(&app, a, org.as_ref()) => Some(app.access.only(a)),
         _ if !s.may_reach(&app, account, org.as_ref()) => {
             Some(Access::new(vec![crate::types::Grant::Site]))
         }
+        Some(a) if !manages => Some(Access::new(
+            app.access
+                .grants()
+                .iter()
+                .filter(|g| match g {
+                    crate::types::Grant::Account { account, .. } => account == a,
+                    _ => true,
+                })
+                .cloned()
+                .collect(),
+        )),
         _ => None,
     });
     if let Some(grants) = shown {
         v["grants"] = json!(grants);
+    }
+    // The arguments `init` ran with are its managers' to read: an owner may have set them
+    // to anything, a key or a partner's name among them.
+    if !manages {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("initArgs");
+        }
     }
     Ok(Json(v))
 }
@@ -1323,11 +1259,6 @@ async fn app_invite_create(
             "scope is at most 256 bytes of JSON",
         ));
     }
-    node.require_features(&[
-        crate::system::cluster_version::Feature::Guests,
-        crate::system::cluster_version::Feature::AccessGrants,
-    ])
-    .await?;
     let now = now_secs();
     let token = format!("inv_{}", b64url(&random::<24>()));
     let invite = crate::types::AppInvite {
@@ -1522,8 +1453,6 @@ async fn app_access(
             app_id,
             access,
             actor: account,
-            owner_in_org: true,
-            owner_in_team: true,
             org,
         })
         .await?;
@@ -1579,19 +1508,12 @@ async fn app_transfer(
         let refused = ApiError::forbidden(crate::system::ONLY_MANAGERS_TRANSFER);
         return Err(hidden_from(&node, &app, Some(&actor), refused));
     }
-    // Before organizations are ordinary, an app in a personal organization handed to
-    // someone outside it goes to theirs. After, an organization's app goes only to a
-    // member of it: refused before the passkey is asked for (`TransferApp` refuses it too).
-    let ordinary = node
-        .require_features(&[crate::system::cluster_version::Feature::OrdinaryOrgs])
-        .await
-        .is_ok();
-    if ordinary
-        && !node.sys_with_org(&app.org, |_, o| {
-            o.and_then(|o| o.role(&body.to))
-                .is_some_and(|r| r >= crate::types::OrgRole::Member)
-        })
-    {
+    // An organization's app goes only to a member of it: refused before the passkey is
+    // asked for (`TransferApp` refuses it too).
+    if !node.sys_with_org(&app.org, |_, o| {
+        o.and_then(|o| o.role(&body.to))
+            .is_some_and(|r| r >= crate::types::OrgRole::Member)
+    }) {
         return Err(crate::node::rejected(crate::system::NEW_OWNER_NOT_A_MEMBER));
     }
     let consent = consent(
@@ -1603,18 +1525,6 @@ async fn app_transfer(
         body.confirm,
     )
     .await?;
-    // Make the new owner's personal organization first if they have none.
-    let leaves_personal = !ordinary
-        && node.sys_with_org(&app.org, |s, o| {
-            o.is_some_and(|o| {
-                o.personal
-                    && o.role(&body.to).is_none()
-                    && s.accounts.records.contains_key(&body.to)
-            })
-        });
-    if leaves_personal {
-        let _theirs = personal_org(&node, &body.to).await?;
-    }
     let org = node.org_of(&app.org).map(Box::new);
     Ok(Json(
         node.sys_write(&SystemCmd::TransferApp {
@@ -1622,8 +1532,6 @@ async fn app_transfer(
             to: body.to,
             actor,
             consent,
-            owner_in_org: true,
-            owner_in_team: true,
             org,
         })
         .await?,
@@ -1672,12 +1580,6 @@ async fn app_move(
         return Err(ApiError::forbidden(crate::system::ONLY_ADMINS_MOVE_IN));
     }
     // Before the passkey step-up: a node that could not apply it refuses it anyway.
-    node.require_features(&[
-        Feature::MoveApp,
-        Feature::MoveAccountsAppTeam,
-        Feature::MoveOrgQuotas,
-    ])
-    .await?;
     let args = crate::system::move_app_args(&body.to_org, body.bring_members);
     let consent = consent(&node, &p, &app_id, "__move", &args, body.confirm).await?;
     // The move applies on the target's tenant group, judged against the app and
@@ -1736,9 +1638,6 @@ async fn app_move(
             consent: consent.clone(),
             bring_members: body.bring_members,
             nonce: b64url(&random::<16>()),
-            all_apps_rows: true,
-            accounts_in_app_team: true,
-            org_quotas: true,
             app: baked_app,
             source,
             accounts,
@@ -1782,8 +1681,6 @@ async fn app_metadata(
             app_id,
             metadata: body.metadata,
             actor,
-            owner_in_org: true,
-            owner_in_team: true,
             org,
         })
         .await?;
@@ -2067,7 +1964,6 @@ pub(crate) async fn delegate(
 ) -> ApiResult {
     let account = p.account()?;
     let (_, _, methods) = delegation_plan(node, &account, source_id, target_id).await?;
-    node.require_features(&[Feature::Delegation]).await?;
     let args = crate::system::delegation_args(target_id, &methods);
     let consent = consent(node, p, source_id, "__delegate", &args, confirm).await?;
     let _ok = node
@@ -2112,7 +2008,6 @@ async fn app_undelegate(
             &format!("you let {source_id} do nothing on {target_id} as you"),
         ));
     }
-    node.require_features(&[Feature::Delegation]).await?;
     let _ok = node
         .sys_write(&SystemCmd::SetDelegation {
             account,
@@ -2435,8 +2330,6 @@ async fn app_pipeline_settings_set(
             "resultDays is a whole number of days from 1 to 90",
         ));
     }
-    node.require_features(&[crate::system::cluster_version::Feature::FileRetention])
-        .await?;
     let _consent = consent(
         &node,
         &p,
@@ -2654,7 +2547,6 @@ async fn app_link(
         ));
     }
     // Before the passkey step-up: a node that could not apply it refuses it anyway.
-    node.require_features(&[Feature::AttachApp]).await?;
     let args = crate::system::link_app_args(&name, Some(&target_id));
     let consent = consent(&node, &p, &app_id, "__link", &args, body.confirm).await?;
     let _ok = node
@@ -2704,7 +2596,6 @@ async fn app_unlink(
             &format!("no app is attached to {app_id} as {name}"),
         ));
     }
-    node.require_features(&[Feature::AttachApp]).await?;
     let args = crate::system::link_app_args(&name, None);
     let consent = consent(&node, &p, &app_id, "__link", &args, body.confirm).await?;
     let _ok = node
@@ -2834,7 +2725,6 @@ async fn app_origin_add(
         Ok(())
     })?;
     // Before the passkey step-up: a node that could not apply it refuses it anyway.
-    node.require_features(&[Feature::AppOrigins]).await?;
     let consent = consent(
         &node,
         &p,
@@ -2884,7 +2774,6 @@ async fn app_origin_remove(
             "that origin is not registered for this app",
         ));
     }
-    node.require_features(&[Feature::AppOrigins]).await?;
     let consent = consent(
         &node,
         &p,

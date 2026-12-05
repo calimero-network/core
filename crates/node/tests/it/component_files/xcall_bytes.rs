@@ -1354,3 +1354,32 @@ impl World {
         assert!(moved.is_ok(), "{moved:?}");
     }
 }
+
+/// An app whose egress is off hands nothing to an app that may still send it out: an xcall
+/// to a peer whose release declares egress and whose own switch is on is refused, so the
+/// switch is not bypassed through another app of the organization. Once the peer's egress is
+/// off too, the send goes through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_whose_egress_is_off_sends_nothing_to_an_app_that_may_send_it_out() {
+    let w = world(true, true).await;
+    let off = |app: String| {
+        let w = &w;
+        async move {
+            let mut pk = w.alice_pk.lock().await;
+            let _set = (w.alice.apps())
+                .set_egress(&app, false, Some(&mut *pk))
+                .await
+                .unwrap();
+        }
+    };
+    off(w.sender.clone()).await;
+    let e = w
+        .send(&w.peer, "takeBytes", std::slice::from_ref(&w.id))
+        .await
+        .unwrap_err();
+    let refused = format!("{e} {:?}", e.details());
+    assert!(refused.contains("egress is off"), "{refused}");
+    assert!(!w.holds(0, &w.peer, &w.id));
+    off(w.peer.clone()).await;
+    w.hand_over(&w.peer, &w.id).await;
+}

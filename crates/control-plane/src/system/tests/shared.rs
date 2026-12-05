@@ -29,6 +29,7 @@ fn check(g: &Governance) {
     let mut m = SystemMachine::default();
     let _ok = m.run_authorized(genesis(g.clone())).unwrap();
     let _ok = m.run_authorized(account("alice")).unwrap();
+    own_org(&mut m, "alice");
     if let Some(o) = m.state.orgs.records.get_mut(&p("alice")) {
         let _new = o.approved_releases.insert("2.0.0".into());
     }
@@ -71,13 +72,8 @@ fn check(g: &Governance) {
         run: None,
         consent: serde_json::Value::Null,
         release: None,
-        owner_in_org: true,
-        owner_in_team: true,
-        in_deployment: false,
-        owner_approves: false,
         class: None,
         auto: false,
-        members_stay: false,
         restore_point: None,
     };
     let by_operator = m.run_authorized(upgrade(true, "")).is_ok();
@@ -230,8 +226,15 @@ fn only_a_write_that_may_change_a_registry_moves_the_registries_epoch() {
     assert_eq!(m.registries_epoch(), epoch, "a sign-up moved the epoch");
     // What it kept the epoch for: no registry a tenant replicates changed.
     assert!(
-        super::tenant_sync::root_diff(&before, &m.state, "elsewhere", &Default::default(), true)
-            .is_empty(),
+        super::tenant_sync::root_diff(
+            &before,
+            &m.state,
+            "elsewhere",
+            &Default::default(),
+            true,
+            None
+        )
+        .is_empty(),
         "a sign-up without an invite changed a registry"
     );
     register(&mut m, 7, "replica");
@@ -244,8 +247,7 @@ fn only_a_write_that_may_change_a_registry_moves_the_registries_epoch() {
 
 /// A system entry in the shape 1.0.0-rc.40 logged (its fields beside `op`) does not decode,
 /// so the system group stops on it ([`super::SystemMachine`]'s `apply`), never reads it with
-/// its fields missing; the same command with its fields under `args` decodes, and a command
-/// with no fields reads the same in both.
+/// its fields missing; the same command with its fields under `args` decodes.
 #[test]
 fn a_system_entry_of_the_earlier_shape_does_not_decode() {
     let entry = |v: Value| crate::stored::entry(&v).unwrap();
@@ -260,9 +262,33 @@ fn a_system_entry_of_the_earlier_shape_does_not_decode() {
         crate::system::decode_cmd(&tagged).unwrap(),
         SystemCmd::CreateOrg { .. }
     ));
-    let unit = entry(json!({ "op": "expireProofs" }));
-    assert!(matches!(
-        crate::system::decode_cmd(&unit).unwrap(),
-        SystemCmd::ExpireProofs
-    ));
+}
+
+/// A name a person reads holds no character that hides or reorders text: an organization
+/// named `Acme\u{202E}moc.evil` reads as another, and a zero-width space makes two names that
+/// look alike differ. An alias, a path segment, is plain ASCII.
+#[test]
+fn names_refuse_invisible_and_reordering_characters() {
+    assert!(crate::system::org_name_fits("Acme Corp").is_ok());
+    assert!(crate::system::org_name_fits("Café Ünïcode 日本").is_ok());
+    for name in [
+        "Acme\u{202E}moc.evil",
+        "Ac\u{200B}me",
+        "Acme\u{2066}",
+        "\u{FEFF}Acme",
+        "Ac\u{00AD}me",
+        "Acme\u{E0041}",
+        "Ac\nme",
+    ] {
+        assert!(crate::system::org_name_fits(name).is_err(), "{name:?}");
+        assert!(
+            crate::system::deployment_name_fits(name).is_err(),
+            "{name:?}"
+        );
+    }
+    assert!(crate::system::apps::alias_fits("main"));
+    assert!(crate::system::apps::alias_fits("my-app_2.prod"));
+    for alias in ["", "my app", "mаin", "a/b", "m\u{200B}ain", &"a".repeat(65)] {
+        assert!(!crate::system::apps::alias_fits(alias), "{alias:?}");
+    }
 }

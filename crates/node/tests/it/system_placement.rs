@@ -1,12 +1,10 @@
-//! Tenant and session groups placed beyond the system voters, once the cluster version brings
-//! `PlacedSystemGroups`: each new group votes on nodes chosen across the fleet, keeps them, and
+//! Tenant and session groups placed beyond the system voters: each new group votes on nodes chosen across the fleet, keeps them, and
 //! a node is drained of its votes before it is removed
 //! ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
 
 use std::collections::BTreeSet;
 
 use calimero_client::Client;
-use calimero_node::system::cluster_version::Feature;
 use serde_json::json;
 
 use crate::harness;
@@ -19,23 +17,6 @@ const FOUNDED: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Organizations made in each test: enough that, placed by load, their groups reach every node.
 const ORGS: usize = 6;
-
-/// Wait until the logged cluster version brings placement on every node: the system leader
-/// raises it once every node reports, which on a loaded CI runner can take past
-/// `harness::poll::EVENTUALLY`.
-async fn placement_on(c: &Cluster) {
-    harness::poll::until(
-        FOUNDED,
-        "the cluster version brings placed system groups",
-        || {
-            c.nodes.iter().flatten().all(|r| {
-                r.node
-                    .sys(|s| s.cluster_brings(Feature::PlacedSystemGroups))
-            })
-        },
-    )
-    .await;
-}
 
 /// The voters of `org`'s tenant group once it has `count`, as the first running node that hosts
 /// it sees them.
@@ -115,12 +96,10 @@ fn system_voters(c: &Cluster) -> BTreeSet<u64> {
 /// On a 5-node cluster whose five nodes all vote in the system group, new organizations' groups
 /// vote on three nodes each, spread so that every node votes in some, and the session groups
 /// have three voters too. An organization's write made through a node that votes in none of its
-/// group commits, and every node reads it. Before, every tenant and session group voted on all
-/// the system voters (here five).
+/// group commits, and every node reads it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn new_groups_vote_on_nodes_across_the_fleet() {
     let c = Cluster::start(5).await;
-    placement_on(&c).await;
     let (alice, mut pk) = signed_up(&c, 0, "alice").await;
     let made = orgs(&alice).await;
     assert_eq!(
@@ -172,7 +151,6 @@ async fn new_groups_vote_on_nodes_across_the_fleet() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_node_is_drained_of_its_votes_before_it_is_removed() {
     let c = Cluster::start(5).await;
-    placement_on(&c).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let made = orgs(&alice).await;
     let sys_leader = (0..5)
@@ -278,33 +256,6 @@ async fn a_node_is_drained_of_its_votes_before_it_is_removed() {
     }
 }
 
-/// Below the cluster version that brings placement (a node advertises rc.40), new
-/// organizations' groups are founded on, and keep, all the system voters, as before.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn below_the_feature_groups_stay_on_the_system_voters() {
-    let c = Cluster::start_with(5, |cfg| {
-        if cfg.node_id == 5 {
-            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0-rc.40"));
-        }
-    })
-    .await;
-    let (alice, _pk) = signed_up(&c, 0, "alice").await;
-    let made = orgs(&alice).await;
-    assert!(c.nodes.iter().flatten().all(|r| !r
-        .node
-        .sys(|s| s.cluster_brings(Feature::PlacedSystemGroups))));
-    let system: Vec<u64> = system_voters(&c).into_iter().collect();
-    for org in &made {
-        assert_eq!(voters_of(&c, org, system.len()).await, system, "{org}");
-    }
-    // Nor does any leader record its voters on root: an rc.40 node cannot decode the entry.
-    assert!(c
-        .nodes
-        .iter()
-        .flatten()
-        .all(|r| r.node.sys(|s| s.group_voters.is_empty())));
-}
-
 /// A node that holds no copy of an organization (here one told to read it as such a node does,
 /// `Node::read_org_remotely`) reads the standing a governance command carries (`Node::standing`:
 /// deployments and outbound approvals judge one across several organizations) from the
@@ -317,7 +268,6 @@ async fn a_node_without_a_copy_reads_standing_from_the_organizations_leader() {
     use calimero_node::types::OrgRole as Role;
 
     let c = Cluster::start(5).await;
-    placement_on(&c).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let org = alice
         .orgs()
@@ -379,7 +329,6 @@ async fn a_request_for_an_organization_a_node_holds_no_copy_of_is_relayed_to_one
     use calimero_client::types::OrgRole;
 
     let c = Cluster::start(5).await;
-    placement_on(&c).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let org = alice
         .orgs()
@@ -455,7 +404,6 @@ async fn a_request_for_an_organization_a_node_holds_no_copy_of_is_relayed_to_one
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_apps_request_through_a_node_without_its_organization_reaches_a_replica() {
     let c = Cluster::start(5).await;
-    placement_on(&c).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
         .packages()
@@ -517,7 +465,6 @@ async fn without_a_copy() -> (
     usize,
 ) {
     let c = Cluster::start(5).await;
-    placement_on(&c).await;
     let (alice, alice_pk) = signed_up(&c, 0, "alice").await;
     let org = alice
         .orgs()
@@ -535,7 +482,7 @@ async fn without_a_copy() -> (
         })
     })
     .await;
-    // From `TenantsOnReplicas` on, a node that neither votes in the group nor runs one of the
+    // A node that neither votes in the group nor runs one of the
     // organization's apps holds no copy of it.
     assert!(c.nodes[outside]
         .as_ref()
@@ -895,25 +842,12 @@ async fn a_client_following_holders_skips_the_relay_after_its_first_request() {
     );
 }
 
-/// From `TenantsOnReplicas` on, an organization's tenant group lives on its three voters and
-/// the replicas of its apps only: the group's leader adds an app's replicas as learners, every
-/// other node drops its copy, and once the app is gone its replicas that do not vote drop
-/// theirs too. Before, every node held every organization.
+/// An organization's tenant group lives on its three voters and the replicas of its apps only:
+/// the group's leader adds an app's replicas as learners, every other node drops its copy, and
+/// once the app is gone its replicas that do not vote drop theirs too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_organization_is_held_by_its_voters_and_its_apps_replicas_only() {
     let c = Cluster::start(5).await;
-    placement_on(&c).await;
-    harness::poll::until(
-        harness::poll::EVENTUALLY,
-        "the cluster version brings tenants on replicas",
-        || {
-            c.nodes
-                .iter()
-                .flatten()
-                .all(|r| r.node.sys(|s| s.cluster_brings(Feature::TenantsOnReplicas)))
-        },
-    )
-    .await;
     let (alice, _alice_pk) = signed_up(&c, 0, "alice").await;
     let org = alice
         .orgs()

@@ -315,6 +315,12 @@ impl Node {
         }
     }
 
+    /// The key this node proves its identified sealed handshakes to peers with.
+    #[must_use]
+    pub fn sealed_peer_proof(&self) -> calimero_sealed::PeerProofKey {
+        super::sealed_peer_proof(&self.cluster_key, &self.config.cluster)
+    }
+
     /// The secret peers present on internal routes (inside sealed channels).
     #[must_use]
     pub fn cluster_secret(&self) -> &str {
@@ -374,6 +380,7 @@ impl Node {
                 self.http.clone(),
                 Arc::new(attestor),
                 self.transport.static_key(),
+                self.sealed_peer_proof(),
             ))
         })
     }

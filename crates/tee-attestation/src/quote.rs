@@ -1,19 +1,22 @@
 //! TDX quotes: the serializable `Quote` attestation documents carry, and the
 //! parsing every other module reads raw quote bytes through.
 //!
-//! `Quote` mirrors `tdx_quote::Quote` with every byte field hex-encoded. Its
+//! `Quote` holds a parsed quote's fields (`raw`) with every byte field hex-encoded. Its
 //! JSON shape is a wire format: unchanged from v1's `calimero-server-primitives`
 //! (`admin::Quote`), and read by mero-kms and mero-tee.
 //!
 //! Spec: [The attestation document](https://calimero-network.github.io/core/protocol/tee-attestation/#the-attestation-document).
 
 use serde::{Deserialize, Serialize};
-use tdx_quote::{CertificationData as TdxCert, CertificationDataInner, TDXVersion};
 
 use crate::error::AttestationError;
 
+mod raw;
 #[cfg(test)]
 mod tests;
+
+use raw::RawCertification;
+pub(crate) use raw::RawQuote;
 
 /// A TDX quote, hex-encoded for transport.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,101 +118,85 @@ pub enum CertificationData {
     PlatformManifest(String),
 }
 
-impl TryFrom<tdx_quote::Quote> for Quote {
+impl TryFrom<RawQuote> for Quote {
     type Error = String;
 
-    fn try_from(quote: tdx_quote::Quote) -> Result<Self, Self::Error> {
+    fn try_from(quote: RawQuote) -> Result<Self, Self::Error> {
         let b = &quote.body;
+        let [rtmr0, rtmr1, rtmr2, rtmr3] = &b.rtmr;
         let body = QuoteBody {
-            tdx_version: match b.tdx_version {
-                TDXVersion::One => "1.0",
-                TDXVersion::OnePointFive => "1.5",
-            }
-            .to_owned(),
+            tdx_version: if b.td15 { "1.5" } else { "1.0" }.to_owned(),
             tee_tcb_svn: hex::encode(b.tee_tcb_svn),
             mrseam: hex::encode(b.mrseam),
             mrsignerseam: hex::encode(b.mrsignerseam),
             seamattributes: hex::encode(b.seamattributes),
             tdattributes: hex::encode(b.tdattributes),
             xfam: hex::encode(b.xfam),
-            mrtd: hex::encode(quote.mrtd()),
+            mrtd: hex::encode(b.mrtd),
             mrconfigid: hex::encode(b.mrconfigid),
             mrowner: hex::encode(b.mrowner),
             mrownerconfig: hex::encode(b.mrownerconfig),
-            rtmr0: hex::encode(quote.rtmr0()),
-            rtmr1: hex::encode(quote.rtmr1()),
-            rtmr2: hex::encode(quote.rtmr2()),
-            rtmr3: hex::encode(quote.rtmr3()),
-            reportdata: hex::encode(quote.report_input_data()),
+            rtmr0: hex::encode(rtmr0),
+            rtmr1: hex::encode(rtmr1),
+            rtmr2: hex::encode(rtmr2),
+            rtmr3: hex::encode(rtmr3),
+            reportdata: hex::encode(b.reportdata),
             tee_tcb_svn_2: b.tee_tcb_svn_2.map(hex::encode),
             mrservicetd: b.mrservicetd.map(hex::encode),
         };
-
-        // After the body: building the header moves fields out of `quote`.
+        let h = &quote.header;
         let header = QuoteHeader {
-            version: quote.header.version,
-            attestation_key_type: quote.header.attestation_key_type as u16,
-            tee_type: quote.header.tee_type as u32,
-            qe_vendor_id: hex::encode(quote.header.qe_vendor_id),
-            user_data: hex::encode(quote.header.user_data),
+            version: h.version,
+            attestation_key_type: h.attestation_key_type,
+            tee_type: h.tee_type,
+            qe_vendor_id: hex::encode(h.qe_vendor_id),
+            user_data: hex::encode(h.user_data),
         };
         Ok(Self {
             header,
             body,
-            signature: hex::encode(quote.signature.to_bytes()),
-            attestation_key: hex::encode(quote.attestation_key.to_sec1_bytes()),
-            certification_data: certification_data(quote.certification_data)?,
+            signature: hex::encode(quote.signature),
+            // SEC1 uncompressed: the `04` tag, then `x || y`.
+            attestation_key: format!("04{}", hex::encode(quote.attestation_key)),
+            certification_data: certification_data(&quote.certification_data)?,
         })
     }
 }
 
-fn certification_data(data: TdxCert) -> Result<CertificationData, String> {
+fn certification_data(data: &RawCertification) -> Result<CertificationData, String> {
+    let unknown = |kind| format!("certification data type {kind} is unknown");
     Ok(match data {
-        TdxCert::PckIdPpidPlainCpusvnPcesvn(d) => {
-            CertificationData::PckIdPpidPlainCpusvnPcesvn(hex::encode(d))
+        RawCertification::Plain { kind, data } => {
+            let data = hex::encode(data);
+            match raw::certification_kind_name(*kind).ok_or_else(|| unknown(*kind))? {
+                "PckIdPpidPlainCpusvnPcesvn" => CertificationData::PckIdPpidPlainCpusvnPcesvn(data),
+                "PckIdPpidRSA2048CpusvnPcesvn" => {
+                    CertificationData::PckIdPpidRSA2048CpusvnPcesvn(data)
+                }
+                "PckIdPpidRSA3072CpusvnPcesvn" => {
+                    CertificationData::PckIdPpidRSA3072CpusvnPcesvn(data)
+                }
+                "PckLeafCert" => CertificationData::PckLeafCert(data),
+                "PckCertChain" => CertificationData::PckCertChain(data),
+                "PlatformManifest" => CertificationData::PlatformManifest(data),
+                _ => return Err(unknown(*kind)),
+            }
         }
-        TdxCert::PckIdPpidRSA2048CpusvnPcesvn(d) => {
-            CertificationData::PckIdPpidRSA2048CpusvnPcesvn(hex::encode(d))
-        }
-        TdxCert::PckIdPpidRSA3072CpusvnPcesvn(d) => {
-            CertificationData::PckIdPpidRSA3072CpusvnPcesvn(hex::encode(d))
-        }
-        TdxCert::PckLeafCert(d) => CertificationData::PckLeafCert(hex::encode(d)),
-        TdxCert::PckCertChain(d) => CertificationData::PckCertChain(hex::encode(d)),
-        TdxCert::PlatformManifest(d) => CertificationData::PlatformManifest(hex::encode(d)),
-        TdxCert::QeReportCertificationData(qe) => {
-            let (certification_data_type, certification_data) =
-                inner_certification_data(&qe.certification_data)?;
-            CertificationData::QeReportCertificationData(QeReportCertificationDataInfo {
-                qe_report: hex::encode(&qe.qe_report),
-                signature: hex::encode(qe.signature.to_bytes()),
-                qe_authentication_data: hex::encode(&qe.qe_authentication_data),
-                certification_data_type: certification_data_type.to_owned(),
-                certification_data,
-            })
-        }
-        _ => return Err("Unknown CertificationData variant encountered".to_owned()),
-    })
-}
-
-/// The type name and hex bytes of the certification data nested in a QE report.
-fn inner_certification_data(
-    data: &CertificationDataInner,
-) -> Result<(&'static str, String), String> {
-    Ok(match data {
-        CertificationDataInner::PckIdPpidPlainCpusvnPcesvn(d) => {
-            ("PckIdPpidPlainCpusvnPcesvn", hex::encode(d))
-        }
-        CertificationDataInner::PckIdPpidRSA2048CpusvnPcesvn(d) => {
-            ("PckIdPpidRSA2048CpusvnPcesvn", hex::encode(d))
-        }
-        CertificationDataInner::PckIdPpidRSA3072CpusvnPcesvn(d) => {
-            ("PckIdPpidRSA3072CpusvnPcesvn", hex::encode(d))
-        }
-        CertificationDataInner::PckLeafCert(d) => ("PckLeafCert", hex::encode(d)),
-        CertificationDataInner::PckCertChain(d) => ("PckCertChain", hex::encode(d)),
-        CertificationDataInner::PlatformManifest(d) => ("PlatformManifest", hex::encode(d)),
-        _ => return Err("Unknown CertificationDataInner variant encountered".to_owned()),
+        RawCertification::QeReport {
+            qe_report,
+            signature,
+            qe_authentication_data,
+            inner_kind,
+            inner_data,
+        } => CertificationData::QeReportCertificationData(QeReportCertificationDataInfo {
+            qe_report: hex::encode(qe_report),
+            signature: hex::encode(signature),
+            qe_authentication_data: hex::encode(qe_authentication_data),
+            certification_data_type: raw::certification_kind_name(*inner_kind)
+                .ok_or_else(|| unknown(*inner_kind))?
+                .to_owned(),
+            certification_data: hex::encode(inner_data),
+        }),
     })
 }
 
@@ -265,29 +252,15 @@ impl Quote {
 
 /// Parse a TDX quote from bytes a peer chose.
 ///
-/// `tdx_quote` slices past a short input once its header parses, so a quote
-/// too short for its version's body is refused first, and a panic is caught
-/// and refused as a parse failure.
-pub(crate) fn parse_tdx_quote(quote_bytes: &[u8]) -> Result<tdx_quote::Quote, AttestationError> {
-    const HEADER_LEN: usize = 48;
-    let body_len = match quote_bytes.get(..2) {
-        Some([4, 0]) => 584,
-        Some([5, 0]) => 648,
-        _ => 0,
-    };
-    if quote_bytes.len() < HEADER_LEN + body_len {
-        return Err(AttestationError::QuoteParsingFailed(
-            "quote is too short".to_owned(),
-        ));
-    }
-    std::panic::catch_unwind(|| tdx_quote::Quote::from_bytes(quote_bytes))
-        .map_err(|_| AttestationError::QuoteParsingFailed("quote parser panicked".to_owned()))?
-        .map_err(|err| AttestationError::QuoteParsingFailed(format!("{err:?}")))
+/// Every length in the quote is checked against the bytes before it is read
+/// (`raw`), so a short or malformed quote is refused, never sliced past.
+pub(crate) fn parse_tdx_quote(quote_bytes: &[u8]) -> Result<RawQuote, AttestationError> {
+    raw::parse(quote_bytes).map_err(AttestationError::QuoteParsingFailed)
 }
 
 /// [`Quote::try_from`], as an [`AttestationError`].
-pub(crate) fn to_quote(tdx_quote: tdx_quote::Quote) -> Result<Quote, AttestationError> {
-    Quote::try_from(tdx_quote).map_err(AttestationError::QuoteConversionFailed)
+pub(crate) fn to_quote(quote: RawQuote) -> Result<Quote, AttestationError> {
+    Quote::try_from(quote).map_err(AttestationError::QuoteConversionFailed)
 }
 
 /// Whether `TDATTRIBUTES.DEBUG` (bit 0 of the little-endian field) is set.

@@ -33,8 +33,7 @@ pub enum Caller {
     /// An anonymous visitor through one of the instance's public links
     /// (a [`Grant::Link`] of the instance): the link's key and the visitor's Ed25519 public key
     /// (hex), which it proved it holds. It reaches only `#[app::public]` methods of that
-    /// instance. Written in an app's log only from the cluster version that brings
-    /// `Feature::PublicLinks`, so every replica decodes it.
+    /// instance.
     Visitor { link: String, key: String },
 }
 
@@ -109,11 +108,11 @@ pub enum Grant {
     /// token and only to public methods.
     Anyone,
     /// The sessions opened under one of the instance's own origin registrations
-    /// (`Feature::SiteGrants`), while it holds: a property of the session, not the account,
+    /// while it holds: a property of the session, not the account,
     /// so it admits no account ([`crate::system::SystemState::may_reach`]); judged by
     /// [`crate::system::SystemState::site_reaches`].
     Site,
-    /// A public link (`Feature::PublicLinks`): the holders of its token call the instance's
+    /// A public link: the holders of its token call the instance's
     /// `#[app::public]` methods as anonymous visitors (`Caller::Visitor`), nothing else. It
     /// admits no account ([`crate::system::SystemState::may_reach`]); visitors are judged by
     /// [`crate::system::SystemState::public_link_admits`]. Made and revoked only with their
@@ -486,8 +485,9 @@ pub struct AppRecord {
     pub executor: Executor,
     pub replicas: Vec<u64>,
     pub created_at: u64,
-    /// The arguments `init` ran with (JSON; `null` for none).
-    #[serde(default)]
+    /// The arguments `init` ran with (JSON; `null` for none, then left out as it is written,
+    /// as the API leaves it out for a member who does not manage the app).
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub init_args: serde_json::Value,
     /// The compute component of the release `bundle` came from, set with `bundle` at create
     /// and upgrade; `None` when that release ships none (or `bundle` is a raw upload).
@@ -862,9 +862,32 @@ pub struct Account {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub passkey_times: std::collections::BTreeMap<String, PasskeyTimes>,
     /// The site each passkey made on a package's frontend was registered on, by credential id
-    /// (`Feature::PasskeyScopes`): `origin:..`, `deployment:..` or `package:..` (`api::AppOrigin`).
+    /// `origin:..`, `deployment:..` or `package:..` (`api::AppOrigin`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub passkey_sites: std::collections::BTreeMap<String, String>,
+}
+
+impl Account {
+    /// What a tenant group keeps of a member's account: what its rules read (the passkeys,
+    /// which judge a member's consent, the name and when it was made) and what its backup
+    /// carries (`passkey_sites`), without what only root serves the account holder (passkey
+    /// labels and times, aliases). Every account a tenant holds is this view, so its replica
+    /// of root's directory is smaller and a change to those fields costs it no sync
+    /// ([`tenant_sync::root_diff`](crate::system::tenant_sync::root_diff)).
+    /// Design: [Cross-family flows are recorded, and fewer](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#4-cross-family-flows-are-recorded-and-fewer).
+    #[must_use]
+    pub fn tenant_view(&self) -> Self {
+        Self {
+            account_id: self.account_id.clone(),
+            name: self.name.clone(),
+            created_at: self.created_at,
+            passkeys: self.passkeys.clone(),
+            passkey_labels: std::collections::BTreeMap::new(),
+            aliases: std::collections::BTreeMap::new(),
+            passkey_times: std::collections::BTreeMap::new(),
+            passkey_sites: self.passkey_sites.clone(),
+        }
+    }
 }
 
 /// How many activity entries (`system::Accounts::activity`) an account keeps: the oldest goes
@@ -1681,6 +1704,20 @@ pub struct OutboundApproval {
 }
 
 impl Org {
+    /// A digest of the organization's member ids: SHA-256 over each id, length-prefixed, in
+    /// order, hex. Two copies with the same members have the same digest, so root can tell
+    /// its mirror holds every member a tenant does without either sending them
+    /// (`Node::unbind_if_spent`).
+    #[must_use]
+    pub fn members_digest(&self) -> String {
+        let mut input = Vec::new();
+        for id in self.members.keys() {
+            input.extend_from_slice(&(id.len() as u64).to_be_bytes());
+            input.extend_from_slice(id.as_bytes());
+        }
+        hex::encode(calimero_identity::sha256(&input))
+    }
+
     /// The part of this organization that judges `accounts`' standing in it:
     /// their roles and organization-wide capabilities ([`Self::role`],
     /// [`Self::org_caps`]), the default capabilities, and nothing else — no

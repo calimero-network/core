@@ -558,6 +558,29 @@ pub(crate) fn mirror_held(public_url: &str) -> bool {
         .is_ok_and(|h| h.iter().any(|u| u == public_url))
 }
 
+/// Nodes whose requests leave the invite's unbind to root's leader, by their public URL.
+static SKIPPED_UNBINDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the requests of the node at `public_url` skip the unbind they take once their invite
+/// may be spent (`Node::unbind_after_request`), as a node that failed right after the
+/// sign-up's account would, until `skip` is `false`. Root's leader still drives it
+/// (`Node::settle_sign_ups`).
+pub fn skip_request_unbind(public_url: &str, skip: bool) {
+    if let Ok(mut h) = SKIPPED_UNBINDS.lock() {
+        h.retain(|u| u != public_url);
+        if skip {
+            h.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Whether [`skip_request_unbind`] holds the node at `public_url`.
+pub(crate) fn request_unbind_skipped(public_url: &str) -> bool {
+    SKIPPED_UNBINDS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|u| u == public_url))
+}
+
 /// Sign-ups held between their organization invite's redemption and their account, by the
 /// node's public URL and the account name, each with whether one waits there now.
 static HELD_SIGN_UPS: Mutex<Vec<(String, String, bool)>> = Mutex::new(Vec::new());

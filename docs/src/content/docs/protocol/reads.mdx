@@ -471,7 +471,7 @@ handler read before the round, so a transfer or move committed elsewhere holds t
 
 ### An organization a node holds no copy of
 
-Once the cluster version brings `tenantsOnReplicas`, an organization's tenant group is held only
+An organization's tenant group is held only
 by its voters and the replicas of its apps
 ([Held where used](/protocol/replication/)); a node that holds no copy of an
 organization's tenant group reads the standing a governance command carries (`Node::standing`)

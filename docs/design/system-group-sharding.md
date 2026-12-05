@@ -899,8 +899,13 @@ governance slice), then more with the read and prejudge fixes. Then:
   binding and mirror base with the record, and root refuses a `MirrorTenant`
   for an organization it no longer binds: one computed before the deletion
   (a reconcile racing it) would otherwise put the record, apps and invites
-  back. An app moved to an organization root has since deleted is removed,
-  not re-homed. The node stops mirroring once the binding is gone.
+  back. A `MirrorTenant` names the tenant group it was read from, and root
+  refuses it unless it binds the organization to that group: an organization
+  created under a deleted one's id gets a group of its own, so a mirror of the
+  old one committed after it lands nowhere, though both start at mirror base
+  0. An app moved to an organization root has since deleted is removed,
+  not re-homed. The node stops mirroring once the binding is gone or names
+  another group.
 - **Root's per-app records follow the mirror.** An app deleted on its tenant is
   removed on root with root's own records of it (file bytes, delegations,
   released runs); one handed on or deleted loses its origins; one moved to

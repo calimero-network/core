@@ -42,7 +42,6 @@ use crate::error::ApiError;
 use crate::node::{CallRequest, Issuer, JobAttestError, Node, ViewRequest};
 use crate::packages::Via;
 use crate::report::{self, Reader, MAX_REPORT_PAGE};
-use crate::system::cluster_version::{scope_app_features, Feature};
 use crate::system::{
     deployment_id, deployment_name_fits, deployment_segment_fits, Deployer, Deployers, Deployment,
     Deployments, PackageRef, RefreshGrant, SignUp, SignUpInvite, SystemCmd, SystemState, OPERATOR,
@@ -136,7 +135,7 @@ pub(crate) use approvals::{
 // `POST /apps/{app}/egress`, routed beside its `GET` in `upgrades::routes`.
 use approvals::app_set_egress;
 pub(crate) use exports::ExportLimits;
-pub(crate) use internal::peer_only;
+pub(crate) use internal::peer;
 pub(crate) use limits::ApiLimits;
 pub(crate) use orgs::{
     create_invite, create_org, delete_org, redeem_invite, remove_member, remove_member_teams,
@@ -149,8 +148,8 @@ pub(crate) use sign_up::SignUpLimit;
 pub use sign_up::SIGN_UPS_PER_MINUTE;
 pub(crate) use update_policies::{approve_upgrade, approver_of, set_upgrade_policy};
 pub(crate) use upgrades::{
-    move_class, owner_approves, refuse_stalled, unclassified_gate, unit_plan, update_view,
-    upgrade_app, upgrade_refusal, upgrade_unit, UpgradeBody,
+    move_class, refuse_stalled, unit_plan, update_view, upgrade_app, upgrade_refusal, upgrade_unit,
+    UpgradeBody,
 };
 // The request bodies the OpenAPI registry names as `super::<Body>`.
 #[cfg(test)]
@@ -1710,10 +1709,29 @@ async fn attestation(
                 .and_then(|v| v.try_into().ok())
                 .unwrap_or([0; 32])
         }
-        (None, Some(h)) => hex::decode(h)
-            .ok()
-            .and_then(|v| v.try_into().ok())
-            .ok_or_else(|| ApiError::bad_request("BAD_HASH", "appHash must be 32 bytes hex"))?,
+        (None, Some(h)) => {
+            let hash: [u8; 32] = hex::decode(h)
+                .ok()
+                .and_then(|v| v.try_into().ok())
+                .ok_or_else(|| ApiError::bad_request("BAD_HASH", "appHash must be 32 bytes hex"))?;
+            // The quote binds a bundle this node runs, never one a caller names: a hash no
+            // app placed here runs is refused, so a quote naming it says the node runs it.
+            // Only a bundle's own hash, which only those who hold the bundle know, finds
+            // it; a guess learns nothing.
+            let _fresh = node.sys_fresh().await;
+            let wanted = hex::encode(hash);
+            let me = node.config.node_id;
+            let runs = node.sys(|s| {
+                s.apps
+                    .records
+                    .values()
+                    .any(|a| a.bundle == wanted && a.replicas.contains(&me))
+            });
+            if !runs {
+                return Err(ApiError::not_found("no app here runs this bundle"));
+            }
+            hash
+        }
         (None, None) => [0; 32],
     };
     if q.purpose.as_deref() == Some("jobs") {
@@ -2844,6 +2862,7 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     node.usage.render_egress(&mut out);
     crate::metrics::render_node(&mut out, node.config.node_id, disk);
     crate::metrics::render_process(&mut out);
+    crate::metrics::render_db_memory(&mut out, &node.engine.memory());
     crate::metrics::render(&mut out);
     let _r = writeln!(
         out,
@@ -2974,7 +2993,6 @@ async fn scope_report(
         .filter_map(|o| node.org_of(&o).map(|r| (o, r)))
         .collect();
     let mut out = node.sys(|s| {
-        let owner_approves = s.owner_approves(false);
         let keep = |a: &crate::types::AppRecord| {
             // An organization's apps, or (no `org`) the account's own,
             // wherever they are.
@@ -2984,7 +3002,7 @@ async fn scope_report(
             };
             in_scope
                 && (s.may_reach(a, Some(account), org_recs.get(&a.org))
-                    || s.may_upgrade(a, account, owner_approves))
+                    || s.may_upgrade(a, account))
                 && bound.is_none_or(|pkg| {
                     report::release_of_app(s, a, Reader::Account(account))
                         .is_some_and(|r| r.package == pkg)
@@ -2997,28 +3015,19 @@ async fn scope_report(
             .into_iter()
             .map(|a| report::app_json(s, a, &releases, &runtimes, Reader::Account(account)))
             .collect();
-        // The organization's set, or for the account's own apps its personal
-        // organization's before organizations are ordinary, after it its only
+        // The organization's set, or for the account's own apps its only
         // organization's (each app's own is in its entry).
         let approved = match org {
             Some(o) => s.approved_for(o),
-            None => s
-                .personal_org_of(account)
-                .or_else(|| match s.orgs_of(account).as_slice() {
-                    [one] => Some(*one),
-                    _ => None,
-                })
-                .and_then(|o| s.approved_for(o)),
+            None => match s.orgs_of(account).as_slice() {
+                [one] => s.approved_for(one),
+                _ => None,
+            },
         };
         let scope = match org {
             Some(o) => AppScope::Org {
                 org: o.to_owned(),
-                personal: s
-                    .orgs
-                    .records
-                    .get(o)
-                    .is_some_and(|o| s.acts_personal(o))
-                    .then_some(true),
+                personal: None,
             },
             None => AppScope::Account,
         };
@@ -3324,6 +3333,8 @@ pub fn router(node: Arc<Node>) -> Router {
         .route_layer(axum::middleware::from_fn(crate::metrics::track))
         // `Deprecation` on the routes `api-deprecations.toml` deprecates (docs: compatibility).
         .route_layer(axum::middleware::from_fn(deprecation::mark))
+        // A client's JSON body past `MAX_JSON_BODY_BYTES` is refused before a handler parses it.
+        .route_layer(axum::middleware::from_fn(cap_json_body))
         // Bundles (peer blob pushes, uploads) exceed axum's 2 MiB default; the sealed envelope caps requests at 64 MiB.
         .layer(axum::extract::DefaultBodyLimit::max(
             calimero_sealed::server::MAX_SEALED_BYTES,
@@ -3332,6 +3343,62 @@ pub fn router(node: Arc<Node>) -> Router {
         // once (clients retry it) rather than queueing without end.
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&node), admit))
         .with_state(node)
+}
+
+/// The largest JSON body a client route reads. Bundles, files and byte bodies are not JSON and
+/// keep the sealed envelope's limit; the cluster's own routes (`/internal/*`, `/job/*`) and the
+/// operator's (`/ops/*`, whose recovery imports list thousands of files) are not capped here.
+/// A handler parses its body before it knows the caller, and a JSON tree of small values holds
+/// tens of bytes per byte sent, so an uncapped body let anyone with a sealed session make a
+/// node hold gigabytes; the call and view routes also read `args` unparsed until the caller
+/// passed `gate` (`calls::Args`).
+pub const MAX_JSON_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+/// Refuse a client's JSON body past [`MAX_JSON_BODY_BYTES`] with `413 TOO_LARGE`, before any
+/// extractor parses it.
+async fn cap_json_body(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let path = req.uri().path();
+    let exempt = ["/internal/", "/job/", "/ops/"]
+        .iter()
+        .any(|p| path.starts_with(p));
+    let json = req
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| {
+            let t = t.trim_start().to_ascii_lowercase();
+            t.starts_with("application/json") || t.contains("+json")
+        });
+    if exempt || !json {
+        return next.run(req).await;
+    }
+    let too_large = || {
+        ApiError::new(
+            413,
+            "TOO_LARGE",
+            &format!("a JSON body is at most {MAX_JSON_BODY_BYTES} bytes"),
+        )
+        .into_response()
+    };
+    if req
+        .headers()
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<usize>().ok())
+        .is_some_and(|n| n > MAX_JSON_BODY_BYTES)
+    {
+        return too_large();
+    }
+    let (parts, body) = req.into_parts();
+    match axum::body::to_bytes(body, MAX_JSON_BODY_BYTES).await {
+        Ok(bytes) => {
+            next.run(axum::extract::Request::from_parts(
+                parts,
+                axum::body::Body::from(bytes),
+            ))
+            .await
+        }
+        Err(_) => too_large(),
+    }
 }
 
 /// Client requests a node serves at once by default (merod's

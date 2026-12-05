@@ -54,7 +54,6 @@ async fn actions_and_timed_out_calls_are_metered() {
         });
     })
     .await;
-    metered_runs_everywhere(&c).await;
     let (alice, mut pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
         .packages()
@@ -230,7 +229,6 @@ async fn a_timed_out_call_built_again_is_metered_for_every_run() {
         });
     })
     .await;
-    metered_runs_everywhere(&c).await;
     let (alice, mut pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
         .packages()
@@ -716,8 +714,6 @@ async fn an_actions_reported_usage_is_counted_on_the_leader_that_ran_it() {
         cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
     })
     .await;
-    // `reportedUsage` ships in the release that brings `meteredRuns`.
-    metered_runs_everywhere(&c).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
         .packages()

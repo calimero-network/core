@@ -7,18 +7,51 @@ use super::call_body::{
     clippy::wildcard_imports,
     reason = "the handlers moved here from `api.rs` read its items"
 )]
-use super::files::{files_gate_p, refuse_pipeline_key};
 use super::*;
 use crate::event_streams::Full;
 use crate::event_streams::StreamSlot;
 use axum::extract::FromRequest;
+
+/// A request's `args` as the bytes the client sent, read without building a JSON tree: a
+/// route parses them only after the caller passed `gate`, and refuses past
+/// [`MAX_RAW_ARGS_BYTES`] without parsing them at all. A tree of small values costs tens of
+/// bytes per byte of body (`serde_json`'s `preserve_order` map), so parsing a large body
+/// before knowing the caller let anyone with a sealed session run a node out of memory.
+#[derive(Default, Deserialize)]
+#[serde(transparent)]
+pub(super) struct Args(Option<Box<serde_json::value::RawValue>>);
+
+/// The longest `args` a route reads, as sent: [`crate::node::MAX_ARGS_BYTES`] of compact
+/// JSON, with room for a client's whitespace. The compact form is held to the limit itself
+/// once parsed.
+pub(super) const MAX_RAW_ARGS_BYTES: usize = 2 * crate::node::MAX_ARGS_BYTES;
+
+impl Args {
+    /// Args already parsed (a byte-body call's header).
+    pub(super) fn from_value(v: &Value) -> Self {
+        Self(serde_json::value::to_raw_value(v).ok())
+    }
+
+    /// The args as JSON (`null` when absent), refused `413 ARGS_TOO_LARGE` past
+    /// [`MAX_RAW_ARGS_BYTES`] before parsing.
+    pub(super) fn parse(self) -> Result<Value, ApiError> {
+        let Some(raw) = self.0 else {
+            return Ok(Value::Null);
+        };
+        if raw.get().len() > MAX_RAW_ARGS_BYTES {
+            return Err(crate::node::args_too_large());
+        }
+        serde_json::from_str(raw.get())
+            .map_err(|_| ApiError::bad_request("BAD_ARGS", "args are not JSON"))
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct IntentBody {
     method: String,
     #[serde(default)]
-    args: Value,
+    args: Args,
     #[serde(default)]
     idempotency_key: Option<String>,
     #[serde(default)]
@@ -128,6 +161,7 @@ async fn component_intents(
     mut body: IntentBody,
 ) -> Result<Response, ApiError> {
     crate::types::require_app_component(app)?;
+    let args = std::mem::take(&mut body.args).parse()?;
     let app_id = app.app_id.clone();
     let method = node
         .prepared_for(&node.running_bundle(app))
@@ -152,7 +186,7 @@ async fn component_intents(
             .view(&ViewRequest::new(
                 app_id.clone(),
                 body.method,
-                body.args,
+                args,
                 p.caller.clone(),
             ))
             .await?;
@@ -175,17 +209,19 @@ async fn component_intents(
     }
     // Confirm flags come from the running bundle's ABI, never from the app record.
     let consent_value = if method.as_ref().is_some_and(|m| m.confirm) {
-        Some(consent(node, &p, &app_id, &body.method, &body.args, body.confirm).await?)
+        Some(consent(node, &p, &app_id, &body.method, &args, body.confirm).await?)
     } else {
         None
     };
     let unconfirmed = consent_value.is_none();
-    let (method_name, args) = (body.method.clone(), body.args.clone());
+    let method_name = body.method.clone();
     let (call_body, _hold) = match body.body.take() {
         Some(bytes) => {
             let sent = hex::encode(calimero_identity::sha256(&bytes));
             let key = body.idempotency_key.as_deref();
-            if let Some(done) = recorded(node, &app_id, &p, key, &sent).await? {
+            if let Some(done) =
+                recorded(node, &app_id, &p, key, (&sent, &body.method, &args)).await?
+            {
                 return Ok(done);
             }
             let (call_body, hold) = store_body(node, app, &p, bytes, body.body_type.take()).await?;
@@ -200,7 +236,7 @@ async fn component_intents(
             sys_index: p.sys_index,
             site: p.site(),
             body: call_body,
-            ..CallRequest::new(app_id.clone(), body.method, body.args, p.caller.clone())
+            ..CallRequest::new(app_id.clone(), body.method, args.clone(), p.caller.clone())
         })
         .await
     {
@@ -303,7 +339,7 @@ pub(super) fn not_reserved(method: &str) -> Result<(), ApiError> {
 pub(super) struct ViewBody {
     method: String,
     #[serde(default)]
-    args: Value,
+    args: Args,
     #[serde(default)]
     consistency: Option<String>,
     #[serde(default)]
@@ -320,11 +356,12 @@ async fn views(
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, &body.method, false).await?;
+    let args = body.args.parse()?;
     let a = node
         .view_streamed(&ViewRequest {
             strong: body.consistency.as_deref() != Some("stale"),
             min_index: body.min_index,
-            ..ViewRequest::new(app_id.clone(), body.method, body.args, p.caller.clone())
+            ..ViewRequest::new(app_id.clone(), body.method, args, p.caller.clone())
         })
         .await?;
     node.egress_reads(&app_id, &p.caller, p.bound_app().is_some(), &a.opened, true)
@@ -570,7 +607,7 @@ async fn presence_stream(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct MethodBody {
     #[serde(default)]
-    pub(super) args: Value,
+    pub(super) args: Args,
     #[serde(default)]
     pub(super) idempotency_key: Option<String>,
     #[serde(default)]
@@ -663,30 +700,6 @@ async fn app_run(
     Ok(Json(answer.result))
 }
 
-/// Deprecated (`api-deprecations.toml`): `{ logs: [] }` for a run those who may handle the app's
-/// files can read. A run keeps no log, as an app's log lines may hold user data, and a log an
-/// earlier release kept is answered to no one.
-async fn app_run_logs(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Path((app_id, run)): Path<(String, String)>,
-) -> ApiResult<Json<RunLogs>> {
-    let (app, account, p) = files_gate_p(&node, &headers, &app_id, false).await?;
-    refuse_pipeline_key(&p)?;
-    let answer = node
-        .view(&ViewRequest::new(
-            app.app_id,
-            crate::node::RUN_VIEW.to_owned(),
-            json!({ "run": run, "files": true }),
-            Caller::Account { account },
-        ))
-        .await?;
-    if answer.result.is_null() {
-        return Err(ApiError::not_found("no such run"));
-    }
-    Ok(Json(RunLogs { logs: Vec::new() }))
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RunsQuery {
@@ -739,7 +752,6 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         )
         .route("/apps/{app}/runs", get(app_runs))
         .route("/apps/{app}/runs/{run}", get(app_run))
-        .route("/apps/{app}/runs/{run}/logs", get(app_run_logs))
         .route("/pipelines/validate", post(pipelines::validate))
         .route("/apps/{app}/pipelines/{name}/runs", post(pipelines::start))
         .route(
@@ -820,10 +832,4 @@ pub(super) struct MethodResult {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct PresenceList {
     present: Vec<crate::presence::PresenceDiff>,
-}
-
-/// `GET /apps/{app}/runs/{run}/logs` (deprecated): always empty, a run keeps no log.
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct RunLogs {
-    logs: Vec<Value>,
 }

@@ -408,7 +408,7 @@ pub async fn refresh_interval_quotes(
 pub enum Mode {
     /// Development: a mock quote with the same report-data layout.
     Mock,
-    /// A real TDX quote from the TDX module (configfs-tsm).
+    /// A real TDX quote from the TDX module (the kernel's TSM configfs interface).
     Tdx,
 }
 

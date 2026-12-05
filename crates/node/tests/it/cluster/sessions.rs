@@ -229,6 +229,76 @@ async fn a_reused_refresh_token_revokes_the_session_on_a_lagging_node() {
     }
 }
 
+/// A stolen refresh token replayed on a node whose replica of the token's session group has not
+/// applied even its sign-up still ends the session: the node knows neither the token nor its
+/// session, but the token names its shard (`rt_s<k>.`), so the reuse is logged in that group,
+/// not in root, which never held the token. The thief's node follows the group without leading
+/// it, and holds the group's applies until a while after the replay reached it.
+/// Spec: <https://calimero-network.github.io/core/protocol/sessions-and-authority/>
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stolen_token_replayed_where_its_session_is_unknown_ends_the_session() {
+    use calimero_node::system::shard;
+    let c = Cluster::start_with(3, |cfg| cfg.read_wait = Duration::ZERO).await;
+    for attempt in 0..20 {
+        let thief_at = 1 + attempt % 2;
+        let node = &c.nodes[thief_at].as_ref().unwrap().node;
+        let dir = node.config.data_dir.clone();
+        let held: Vec<_> = node
+            .session_leads()
+            .into_iter()
+            .filter_map(|(g, leads)| (!leads).then_some(g))
+            .collect();
+        for g in &held {
+            calimero_log::testing::hold_apply(&dir, *g);
+        }
+        let release = |held: &[u64]| {
+            for g in held {
+                calimero_log::testing::release_apply(&dir, *g);
+            }
+        };
+        let (owner, _pk) = signed_up(&c, 0, &format!("owner{attempt}")).await;
+        let stolen = owner.session().await.unwrap();
+        let group = shard::session_group(
+            shard::refresh_shard(&stolen.refresh_token).expect("a session token names its shard"),
+        );
+        if !held.contains(&group) {
+            // The thief's node leads the token's group: it knows the token.
+            release(&held);
+            continue;
+        }
+        let _rotated = owner.refresh().await.unwrap();
+        let releaser = {
+            let dir = dir.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                calimero_log::testing::release_apply(&dir, group);
+            })
+        };
+        let thief = c.client(thief_at);
+        thief.use_session(stolen).await;
+        let replayed = thief.refresh().await;
+        let _released = releaser.await;
+        release(&held);
+        let e = replayed.unwrap_err().to_string();
+        assert!(e.contains("already used"), "attempt {attempt}: {e}");
+        let owner = &owner;
+        harness::poll::eventually(
+            harness::poll::EVENTUALLY,
+            "the owner's session ends",
+            || async move {
+                match owner.auth().me().await {
+                    Ok(_) => Err("still signed in".to_owned()),
+                    Err(e) if e.to_string().starts_with("401") => Ok(()),
+                    Err(e) => Err(e.to_string()),
+                }
+            },
+        )
+        .await;
+        return;
+    }
+    panic!("no sign-in landed on a session group its thief's node follows without leading");
+}
+
 /// A node that forwards a client's system write to another node's leader answers once it applied
 /// that write itself, so the client's next request to it sees what it was told it wrote: the
 /// session a sign-in opened refreshes at once on the node it signed in through, with no

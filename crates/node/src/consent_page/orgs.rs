@@ -30,7 +30,6 @@ use crate::api::{
 };
 use crate::error::ApiError;
 use crate::node::Node;
-use crate::system::cluster_version::Feature;
 use crate::system::{SystemState, TeamRow};
 use crate::types::{caps, now_secs, Org, OrgRole, TeamRole};
 
@@ -448,15 +447,6 @@ pub(super) async fn request(
     account: &str,
     ask: OrgAsk,
 ) -> Result<(OrgAction, Value), ApiError> {
-    // The routes' own gates, before a page exists: a node that could not
-    // apply the entry refuses it anyway.
-    let features: &[Feature] = match &ask {
-        OrgAsk::Rename(_) => &[Feature::RenameOrg],
-        OrgAsk::SetAllApps(_) => &[Feature::AllApps],
-        OrgAsk::SetMemberTeams(_) | OrgAsk::RemoveMemberTeams(_) => &[Feature::TeamMembersBatch],
-        _ => &[],
-    };
-    node.require_features(features).await?;
     // An organization's invites live on its tenant group:
     // a revocation is judged where they are.
     if let OrgAsk::RevokeInvite(sub) = ask {
@@ -742,12 +732,9 @@ fn set_teams(
     }
     let (o, _role) = org_for(s, &org, actor)?;
     o.role(&account).ok_or_else(not_a_member)?;
-    let held = s.cluster_brings(crate::system::cluster_version::Feature::HeldTeamGrants);
-    crate::system::judge_team_rows(&o, &account, &teams, actor, held).map_err(|e| {
-        match e.kind() {
-            crate::system::RejectionKind::Rejected => refusal(e.message(), "BAD_TEAMS"),
-            _ => crate::node::rejected(e),
-        }
+    crate::system::judge_team_rows(&o, &account, &teams, actor).map_err(|e| match e.kind() {
+        crate::system::RejectionKind::Rejected => refusal(e.message(), "BAD_TEAMS"),
+        _ => crate::node::rejected(e),
     })?;
     let name = o.name.clone();
     let who = person(s, &o, actor, &account);

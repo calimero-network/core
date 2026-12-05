@@ -263,8 +263,8 @@ pub enum FailedReason {
     Lost,
     /// Acquiring a place was refused for good before any attempt.
     Refused,
-    /// No report by the deadline, or an attempt ran until its wall cap. From
-    /// `Feature::SignedTimeouts` the final of the latter carries the job node's signed
+    /// No report by the deadline, or an attempt ran until its wall cap. The final of the latter
+    /// carries the job node's signed
     /// `timeout` report and its usage, which is what is charged.
     Timeout,
     /// The outputs would pass the payer's stored-file quota.

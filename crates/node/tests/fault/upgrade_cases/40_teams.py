@@ -134,7 +134,7 @@ class AppTeams(DeepCase):
 class AppChannels(DeepCase):
     name = "app-channels"
     area = "Teams"
-    since = "1.0.0-rc.20"
+    since = "1.0.0"
     seeds = ("two packages' app teams in an organization; a channel an unbound session made under one; a "
              "session bound to that package's frontend makes a channel under its app team, renames it, adds a "
              "member, and makes and deletes another")

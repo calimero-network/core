@@ -163,8 +163,7 @@ async fn upgrades_through_intents_are_refused_for_everyone() {
 
 /// On the node's upgrade path, who
 /// may upgrade is judged where the system log applies `UpgradeApp`, on every replica
-/// (`SystemState::may_upgrade`: an owner or admin of the app's organization, from
-/// `Feature::OwnerApprovedUpgrades` on, which the logged cluster version brings here),
+/// (`SystemState::may_upgrade`: an owner or admin of the app's organization),
 /// and by the upgrade route before anything runs. Neither another account (on a
 /// personal component app) nor an org member (on an org component app) gets an upgrade through, by the route
 /// or by an `UpgradeApp` written straight into the system log past the front check,
@@ -283,13 +282,8 @@ async fn the_leader_checks_upgrade_authority_again() {
                     run: None,
                     consent,
                     release: None,
-                    owner_in_org: true,
-                    owner_in_team: true,
-                    in_deployment: false,
-                    owner_approves: false,
                     class: None,
                     auto: false,
-                    members_stay: false,
                     restore_point: None,
                 })
                 .await

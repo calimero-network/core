@@ -618,7 +618,7 @@ app's data moves only to nodes on a release approved for it.
   stops with "this node's storage key does not open its cluster key". Retire
   the old release's mero-kms only once no node of that release remains: a node
   of it that restarts afterwards cannot open its disk. A data directory from
-  before store format 2 is refused: start such a node on a new data directory.
+  a release before 1.0.0 is refused: start such a node on a new data directory.
 </Aside>
 
 ## Upgrade apps

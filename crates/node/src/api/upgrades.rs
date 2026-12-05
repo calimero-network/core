@@ -26,21 +26,9 @@ pub(crate) struct UpgradeBody {
     pub(crate) migrate: Option<String>,
 }
 
-/// Whether upgrades are judged by the rule only an organization's owner and admins
-/// approve ([`crate::system::cluster_version::Feature::OwnerApprovedUpgrades`]): once
-/// every node reads the flag the entries then carry (`owner_approves`). Before that, as
-/// an earlier release judges them, so no node refuses what another applies.
-pub(crate) async fn owner_approves(node: &Node) -> bool {
-    node.require_features(&[crate::system::cluster_version::Feature::OwnerApprovedUpgrades])
-        .await
-        .is_ok()
-}
-
 /// The class of `app_id`'s move to `release` alone (its members staying where they are),
-/// as `UpgradeApp` carries it: once every node judges a class
-/// ([`Feature::UpgradeClasses`]); `None` before that, for a raw bundle, a release of
-/// another package than the one it runs, or one the classifier could not read, which
-/// every rule takes as red.
+/// as `UpgradeApp` carries it: `None` for a raw bundle, a release of another package than
+/// the one it runs, or one the classifier could not read, which every rule takes as red.
 pub(crate) async fn move_class(
     node: &Node,
     app_id: &str,
@@ -92,13 +80,6 @@ async fn verdict_of(
     whole_unit: bool,
 ) -> Option<calimero_bundle::update::Classification> {
     let to = release?;
-    if node
-        .require_features(&[Feature::UpgradeClasses])
-        .await
-        .is_err()
-    {
-        return None;
-    }
     let app = node.sys(|s| s.apps.records.get(app_id).cloned())?;
     // The package it runs, named by its record even once its release is uninstalled.
     let runs = node
@@ -109,56 +90,12 @@ async fn verdict_of(
         return None;
     }
     match crate::egress::judged_update(node, &app, &to.version, whole_unit).await {
-        // Below `Feature::UnclassifiedUpdates` an rc.34 node cannot decode the
-        // `unclassified` reason: the move is logged without a class, as rc.34 logs it
-        // (taken as red by every rule; `unclassified_gate` refuses it where that needs an
-        // approval no node may log yet).
-        Ok(Some(c))
-            if crate::egress::unclassified(&c)
-                && node
-                    .require_features(&[Feature::UnclassifiedUpdates])
-                    .await
-                    .is_err() =>
-        {
-            None
-        }
         Ok(c) => c,
         Err(e) => {
             warn!(app = %app_id, status = e.status, code = %e.code, "the upgrade was not classified");
             None
         }
     }
-}
-
-/// A move the log cannot classify (a part's release no longer installed,
-/// `SystemState::unclassified`) is approved first and logged with its `unclassified`
-/// class only from [`Feature::UnclassifiedUpdates`] (rc.35), as an rc.34 node cannot
-/// decode it. Below that version, where `app`'s policy asks for a second approver, such a
-/// move could never be approved: `409 FEATURE_NOT_ACTIVE` (every node must run rc.35
-/// first), asked before any passkey by the approval, the upgrade, the unit's upgrade and
-/// the consent page. Without that policy it moves as rc.34 moved it, logged without a
-/// class.
-///
-/// # Errors
-/// `409 FEATURE_NOT_ACTIVE`, as [`Node::require_features`].
-pub(crate) async fn unclassified_gate(
-    node: &Node,
-    app: &crate::types::AppRecord,
-    to: Option<&PackageRef>,
-) -> Result<(), ApiError> {
-    let Some(to) = to else {
-        return Ok(());
-    };
-    let needs = node.sys(|s| {
-        s.upgrade_policy_of(app).0.second_approver
-            && s.running(app).is_some_and(|r| r.package == to.package)
-            && s.unclassified(app, (&to.package, &to.version), &BTreeMap::new())
-                .is_some()
-    });
-    if !needs {
-        return Ok(());
-    }
-    node.require_features(&[Feature::UnclassifiedUpdates]).await
 }
 
 /// The classifier's verdict as the log keeps it; `None` past `MAX_CLASS_REASONS`.
@@ -171,52 +108,23 @@ pub(crate) fn upgrade_class(
     })
 }
 
-/// Why `account` may not upgrade `app` under the rule in force (`owner_approves`), as
-/// `UpgradeApp` would refuse it: the API's `403` (or, before the rule, `409` for a
-/// package its publisher upgrades while its key is unbound), asked before any step-up.
+/// Why `account` may not upgrade `app`, as `UpgradeApp` would refuse it: only an owner or
+/// admin of its organization does (`403`), asked before any step-up.
 pub(crate) fn upgrade_refusal(
     s: &SystemState,
     app: &crate::types::AppRecord,
     account: &str,
-    owner_approves: bool,
 ) -> Option<ApiError> {
-    if !owner_approves && s.upgrades_unbound(app) {
-        return Some(ApiError::conflict(
-            "this app's package is upgraded by its publisher, and no organization has bound its key yet",
-        ));
-    }
-    if s.may_upgrade(app, account, owner_approves) {
-        return None;
-    }
-    Some(ApiError::forbidden(if owner_approves {
-        crate::system::NOT_AN_UPGRADE_APPROVER
-    } else {
-        "upgrading this app needs whoever its package names: its owner (or MANAGE_APPLICATION in its organization), or its publisher's MANAGE_APPLICATION holders"
-    }))
+    (!s.may_upgrade(app, account))
+        .then(|| ApiError::forbidden(crate::system::NOT_AN_UPGRADE_APPROVER))
 }
 
-/// Why `account` may not start an upgrade run in `org` (on `team`) under the rule in
-/// force: from [`crate::system::cluster_version::Feature::OwnerApprovedUpgrades`] on, an
-/// owner or admin of `org`; before it, whoever holds `MANAGE_APPLICATION` there.
-fn run_refusal(
-    node: &Node,
-    org: &str,
-    account: &str,
-    team: Option<&str>,
-    owner_approves: bool,
-) -> Result<(), ApiError> {
-    if owner_approves {
-        if !node.sys_with_org(org, |s, o| s.approves_upgrades_at(o, account)) {
-            return Err(ApiError::forbidden(
-                "only an owner or admin of the organization approves its apps' upgrades",
-            ));
-        }
-        return Ok(());
-    }
-    let org_rec = node.org_of(org);
-    if !node.sys(|s| s.manages_apps(org_rec.as_ref(), account, team)) {
+/// Why `account` may not start an upgrade run in `org`: only an owner or admin of `org`
+/// does.
+fn run_refusal(node: &Node, org: &str, account: &str) -> Result<(), ApiError> {
+    if !node.sys_with_org(org, |s, o| s.approves_upgrades_at(o, account)) {
         return Err(ApiError::forbidden(
-            "upgrading the organization's apps needs MANAGE_APPLICATION there",
+            "only an owner or admin of the organization approves its apps' upgrades",
         ));
     }
     Ok(())
@@ -301,8 +209,7 @@ pub(crate) async fn upgrade_app(
     // As of a round of its organization's tenant group, the record read after it.
     let app = node.app_caught_up(&app_id).await?;
     owner_holds(node, |g| g.app_upgrades, "app upgrades")?;
-    let owner_approves = owner_approves(node).await;
-    if let Some(e) = node.sys(|s| upgrade_refusal(s, &app, &account, owner_approves)) {
+    if let Some(e) = node.sys(|s| upgrade_refusal(s, &app, &account)) {
         return Err(super::apps::hidden_from(node, &app, Some(&account), e));
     }
     // A version alone means the app's own package and service: the release
@@ -415,9 +322,6 @@ pub(crate) async fn upgrade_app(
         &bundle,
     )
     .await?;
-    // A red update whose policy asks for a second approver waits for another owner's or
-    // admin's first approval: refused before the passkey, as `UpgradeApp` refuses it.
-    unclassified_gate(node, &app, release.as_ref()).await?;
     let class = move_class(node, &app_id, release.as_ref()).await;
     if let Err(why) = node.sys(|s| {
         s.update_gate(
@@ -469,7 +373,6 @@ pub(crate) async fn upgrade_app(
             by_operator: false,
             consent,
             run: None,
-            owner_approves,
             auto: false,
             from_release: None,
         },
@@ -488,9 +391,6 @@ struct Upgrader {
     consent: Value,
     /// The organization-wide run this belongs to.
     run: Option<String>,
-    /// Judged by the rule only an organization's owner and admins approve
-    /// ([`owner_approves`]): carried on its entries.
-    owner_approves: bool,
     /// An update applying on its own under the app's policy (`UpgradeApp::auto`), the
     /// system leader's (`node::auto_updates`): judged by the policy, not by who may.
     auto: bool,
@@ -546,24 +446,17 @@ async fn run_upgrade(
     let begun = crate::types::update_now();
     let has_compute = compute_bundle.is_some();
     let class = run_class(node, &app_id, release.as_ref(), who.run.as_deref()).await;
-    let members_stay = who.auto && members_stay_rule(node).await;
     // Who may, and where to: judged here, for every path (one app, an
     // organization's run, a publisher's run), before anything runs on the
     // app's group; `UpgradeApp` judges both again.
     let judge_upgrade = |s: &crate::system::SystemState| -> Option<ApiError> {
         let a = s.apps.records.get(&app_id)?;
         if who.auto {
-            if let Err(why) = s.auto_update_allows(
-                a,
-                release.as_ref(),
-                class.as_ref(),
-                begun,
-                s.members_stay(members_stay),
-            ) {
+            if let Err(why) = s.auto_update_allows(a, release.as_ref(), class.as_ref(), begun) {
                 return Some(crate::node::rejected(why));
             }
-        } else if !who.by_operator && !s.may_upgrade(a, &who.actor, who.owner_approves) {
-            return upgrade_refusal(s, a, &who.actor, who.owner_approves);
+        } else if !who.by_operator && !s.may_upgrade(a, &who.actor) {
+            return upgrade_refusal(s, a, &who.actor);
         }
         let to = s.governing(release.as_ref(), &bundle, begun);
         if !who.by_operator && !s.upgrade_keeps_authority(s.governing_release(a), to) {
@@ -715,7 +608,6 @@ async fn run_upgrade(
     // The app now runs the new bundle: the directory says so too. Catching up ran nothing,
     // and the snapshot is of the code it already ran, so it leaves no undo.
     let restore_point = restore_point.filter(|_| applied.result["caughtUp"] != json!(true));
-    let in_deployment = in_deployment_rule(node, &app_id).await;
     let _ok = node
         .sys_write(&SystemCmd::UpgradeApp {
             app_id,
@@ -727,13 +619,8 @@ async fn run_upgrade(
             run: who.run,
             consent: who.consent,
             release,
-            owner_in_org: true,
-            owner_in_team: true,
-            in_deployment,
-            owner_approves: who.owner_approves,
             class,
             auto: who.auto,
-            members_stay,
             restore_point,
         })
         .await?;
@@ -785,7 +672,6 @@ pub(crate) async fn auto_upgrade(
             by_operator: false,
             consent: Value::Null,
             run: None,
-            owner_approves: true,
             auto: true,
             from_release: node.sys(|s| s.auto_update_from(app)),
         },
@@ -793,35 +679,15 @@ pub(crate) async fn auto_upgrade(
     .await
 }
 
-/// Whether an update on its own carries `members_stay` (every node reads it,
-/// [`Feature::AutoUpdateMembersStay`]).
-async fn members_stay_rule(node: &Node) -> bool {
-    node.require_features(&[Feature::AutoUpdateMembersStay])
-        .await
-        .is_ok()
-}
-
-/// Whether upgrades take restore points ([`Feature::RestorePoints`]): once every node
-/// reads `UpgradeApp::restore_point`.
-pub(crate) async fn restore_points_rule(node: &Node) -> bool {
-    node.require_features(&[Feature::RestorePoints])
-        .await
-        .is_ok()
-}
-
-/// The restore point an upgrade of `app_id` to `bundle` takes before it runs, once every
-/// node reads it ([`restore_points_rule`]): none needed (`file: None`) where nothing runs
-/// on the app's group (a compute-only app, the bundle it runs already), else the group's
-/// snapshot on a replica (`Node::take_restore_point`). `Ok(None)` below the feature.
+/// The restore point an upgrade of `app_id` to `bundle` takes before it runs: none needed
+/// (`file: None`) where nothing runs on the app's group (a compute-only app, the bundle it
+/// runs already), else the group's snapshot on a replica (`Node::take_restore_point`).
 async fn take_restore_point(
     node: &Node,
     app_id: &str,
     bundle: &str,
     compute_only: bool,
 ) -> Result<Option<crate::types::TakenRestorePoint>, ApiError> {
-    if !restore_points_rule(node).await {
-        return Ok(None);
-    }
     // As of a round of its organization's tenant group, the record read after it.
     let app = node.app_caught_up(app_id).await?;
     if compute_only || app.bundle == bundle {
@@ -829,22 +695,6 @@ async fn take_restore_point(
     }
     let file = node.take_restore_point(&app).await?;
     Ok(Some(crate::types::TakenRestorePoint { file: Some(file) }))
-}
-
-/// Whether an `UpgradeApp` of `app_id` carries `in_deployment`: for an instance
-/// from a deployment, once every node reads the flag
-/// ([`Feature::UpgradeInDeployment`]); an earlier node would ignore it and move
-/// the instance where this one refuses. The API judges the rule either way.
-async fn in_deployment_rule(node: &Node, app_id: &str) -> bool {
-    node.sys(|s| {
-        s.apps
-            .records
-            .get(app_id)
-            .is_some_and(|a| a.deployment.is_some())
-    }) && node
-        .require_features(&[Feature::UpgradeInDeployment])
-        .await
-        .is_ok()
 }
 
 /// Refused `409 RELEASE_DEADLINE` when `app`, upgraded to `bundle` of
@@ -1004,9 +854,8 @@ async fn start_run(
     body: OrgUpgradeBody,
     apps: Vec<crate::types::AppRecord>,
     who: Upgrader,
-    by_release: bool,
 ) -> ApiResult {
-    start_run_with(node, org, body, apps, who, by_release, BTreeMap::new()).await
+    start_run_with(node, org, body, apps, who, BTreeMap::new()).await
 }
 
 /// [`start_run`], with a unit's member targets (`UpgradeRun::targets`).
@@ -1016,7 +865,6 @@ async fn start_run_with(
     body: OrgUpgradeBody,
     apps: Vec<crate::types::AppRecord>,
     who: Upgrader,
-    by_release: bool,
     targets: BTreeMap<String, crate::types::RunTarget>,
 ) -> ApiResult {
     let run_id = typed_id::<12>();
@@ -1036,16 +884,12 @@ async fn start_run_with(
     };
     // A publisher's run spans organizations its own tenant does not hold: the
     // apps root's mirror finds go with the entry.
-    let published = Some(
-        node.sys(|s| s.upgrade_run_apps(&org, &run, &who.consent, by_release, who.owner_approves)),
-    );
+    let published = Some(node.sys(|s| s.upgrade_run_apps(&org, &run, &who.consent)));
     let stored = node
         .sys_write(&SystemCmd::StartUpgradeRun {
             org: org.clone(),
             run: Box::new(run.clone()),
             consent: who.consent.clone(),
-            by_release,
-            owner_approves: who.owner_approves,
             published,
         })
         .await?;
@@ -1189,16 +1033,9 @@ async fn run_one(
                     run: who.run.clone(),
                     consent: who.consent.clone(),
                     release: t.release.clone(),
-                    owner_in_org: true,
-                    owner_in_team: true,
-                    in_deployment: in_deployment_rule(&node, &app.app_id).await,
-                    owner_approves: who.owner_approves,
                     class,
                     auto: false,
-                    members_stay: false,
-                    restore_point: restore_points_rule(&node)
-                        .await
-                        .then(crate::types::TakenRestorePoint::default),
+                    restore_point: Some(crate::types::TakenRestorePoint::default()),
                 })
                 .await;
             if let Err(e) = written {
@@ -1233,9 +1070,7 @@ async fn run_one(
 
 /// Upgrade every app of an organization (or a team, with `cascade` its
 /// subtree) that runs `package` to `version`: for the organization's owner or an
-/// admin (before [`crate::system::cluster_version::Feature::OwnerApprovedUpgrades`],
-/// whoever holds `MANAGE_APPLICATION` there), with one passkey assertion over the
-/// whole run, where owners hold app upgrades. Each app is still checked on its own
+/// admin, with one passkey assertion over the whole run, where owners hold app upgrades. Each app is still checked on its own
 /// (`UpgradeApp`).
 async fn org_upgrade(
     State(node): State<Arc<Node>>,
@@ -1246,8 +1081,7 @@ async fn org_upgrade(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     owner_holds(&node, |g| g.app_upgrades, "app upgrades")?;
-    let owner_approves = owner_approves(&node).await;
-    run_refusal(&node, &org, &account, body.team.as_deref(), owner_approves)?;
+    run_refusal(&node, &org, &account)?;
     // Installed from the registry first if the cluster lacks the release.
     let _bundle = node
         .resolve_release(
@@ -1285,11 +1119,10 @@ async fn org_upgrade(
         by_operator: false,
         consent,
         run: None,
-        owner_approves,
         auto: false,
         from_release: None,
     };
-    start_run(node, org, body, apps, who, false).await
+    start_run(node, org, body, apps, who).await
 }
 
 #[derive(Deserialize)]
@@ -1304,12 +1137,9 @@ pub(super) struct PublisherUpgradeBody {
 
 /// Upgrade the instances of `package` the starter may upgrade, with one passkey
 /// assertion over the run, kept on the publisher organization (`org`, which proved it
-/// holds the package's key); each app is still checked on its own. From
-/// [`crate::system::cluster_version::Feature::OwnerApprovedUpgrades`] on, for an owner
-/// or admin of `org`, over the instances of the organizations they are an owner or
-/// admin of (their own included), never another organization's; before it, for whoever
-/// holds `MANAGE_APPLICATION` in `org`, over every instance its publisher upgrades (its
-/// release declares `upgrades: publisher`), whoever owns it.
+/// holds the package's key); each app is still checked on its own. For an owner or admin
+/// of `org`, over the instances of the organizations they are an owner or admin of (their
+/// own included), never another organization's.
 async fn publisher_upgrade(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -1333,21 +1163,7 @@ async fn publisher_upgrade(
             "the organization publishes no such package",
         ));
     }
-    let owner_approves = owner_approves(&node).await;
-    if owner_approves {
-        run_refusal(&node, &org, &account, None, true)?;
-    } else if !{
-        let o = node.org_of(&org);
-        node.sys(|s| s.manages_apps(o.as_ref(), &account, None))
-    } {
-        return Err(ApiError::forbidden(
-            "upgrading a published package's instances needs MANAGE_APPLICATION in the publisher",
-        ));
-    }
-    // Before the passkey step-up: a node that could not apply the run's
-    // `by_release` would cover other instances than this node does.
-    node.require_features(&[crate::system::cluster_version::Feature::PublishedRunByRelease])
-        .await?;
+    run_refusal(&node, &org, &account)?;
     // Installed from the registry first if the cluster lacks the release.
     let _bundle = node
         .resolve_release(
@@ -1368,7 +1184,7 @@ async fn publisher_upgrade(
     )
     .await?;
     let apps: Vec<crate::types::AppRecord> = node.sys(|s| {
-        s.published_run_apps(&package, &account, true, owner_approves)
+        s.published_run_apps(&package, &account)
             .iter()
             .filter_map(|a| s.apps.records.get(a).cloned())
             .collect()
@@ -1381,7 +1197,6 @@ async fn publisher_upgrade(
         by_operator: false,
         consent,
         run: None,
-        owner_approves,
         auto: false,
         from_release: None,
     };
@@ -1394,7 +1209,7 @@ async fn publisher_upgrade(
         confirm: None,
         operator_proof: None,
     };
-    start_run(node, org, run, apps, who, true).await
+    start_run(node, org, run, apps, who).await
 }
 
 /// [`org_upgrade`] by the operator, where the deployment gave it app upgrades.
@@ -1433,11 +1248,10 @@ async fn ops_org_upgrade(
         by_operator: true,
         consent,
         run: None,
-        owner_approves: false,
         auto: false,
         from_release: None,
     };
-    start_run(node, org, body, apps, who, false).await
+    start_run(node, org, body, apps, who).await
 }
 
 /// An organization-wide upgrade's progress, cascade included.
@@ -1505,17 +1319,15 @@ async fn org_upgrade_retry(
             by_operator: true,
             consent,
             run: None,
-            owner_approves: false,
             auto: false,
             from_release: None,
         };
-        return start_run(node, org, retry, failed, who, false).await;
+        return start_run(node, org, retry, failed, who).await;
     }
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     owner_holds(&node, |g| g.app_upgrades, "app upgrades")?;
-    let owner_approves = owner_approves(&node).await;
-    run_refusal(&node, &org, &account, retry.team.as_deref(), owner_approves)?;
+    run_refusal(&node, &org, &account)?;
     let consent = consent(
         &node,
         &p,
@@ -1533,11 +1345,10 @@ async fn org_upgrade_retry(
         by_operator: false,
         consent,
         run: None,
-        owner_approves,
         auto: false,
         from_release: None,
     };
-    start_run(node, org, retry, failed, who, false).await
+    start_run(node, org, retry, failed, who).await
 }
 
 #[derive(Deserialize)]
@@ -1652,7 +1463,6 @@ async fn ops_upgrade(
             by_operator: true,
             consent,
             run: None,
-            owner_approves: false,
             auto: false,
             from_release: None,
         },
@@ -1695,8 +1505,6 @@ pub(crate) struct UnitPlan {
     pub target: PackageRef,
     pub targets: BTreeMap<String, crate::types::RunTarget>,
     pub members: Vec<crate::types::AppRecord>,
-    /// Judged by the rule only an organization's owner and admins approve ([`owner_approves`]).
-    pub owner_approves: bool,
 }
 
 /// [`UnitPlan`] for `app_id` to `version`, as `account` (who must be one who may upgrade
@@ -1716,8 +1524,7 @@ pub(crate) async fn unit_plan(
             "this app was created with no apps of its own: upgrade it with /apps/{app}/upgrade",
         ));
     }
-    let owner_approves = owner_approves(node).await;
-    if let Some(e) = node.sys(|s| upgrade_refusal(s, &app, account, owner_approves)) {
+    if let Some(e) = node.sys(|s| upgrade_refusal(s, &app, account)) {
         return Err(e);
     }
     let current = node
@@ -1790,7 +1597,6 @@ pub(crate) async fn unit_plan(
         target,
         targets,
         members,
-        owner_approves,
     })
 }
 
@@ -1805,12 +1611,6 @@ pub(crate) async fn upgrade_unit(
 ) -> ApiResult {
     let account = p.account()?;
     let plan = unit_plan(node, &account, app_id, version).await?;
-    // Before the passkey step-up: a node that could not apply the run's targets would
-    // refuse each member's upgrade.
-    if !plan.targets.is_empty() {
-        node.require_features(&[crate::system::cluster_version::Feature::UnitUpgrade])
-            .await?;
-    }
     unit_gate(node, &plan, &account).await?;
     let consent = consent(
         node,
@@ -1832,7 +1632,6 @@ pub(crate) async fn upgrade_unit(
         by_operator: false,
         consent,
         run: None,
-        owner_approves: plan.owner_approves,
         auto: false,
         from_release: None,
     };
@@ -1851,7 +1650,7 @@ pub(crate) async fn upgrade_unit(
     let org = plan.app.org.clone();
     let mut apps = vec![plan.app];
     apps.extend(plan.members);
-    start_run_with(node, org, run, apps, who, false, plan.targets).await
+    start_run_with(node, org, run, apps, who, plan.targets).await
 }
 
 /// A unit's run, judged once as a whole under its instance's policy, as its `UpgradeApp`s
@@ -1878,7 +1677,6 @@ pub(crate) async fn unit_gate(node: &Node, plan: &UnitPlan, account: &str) -> Re
         })
     })
     .map_err(crate::node::rejected)?;
-    unclassified_gate(node, &plan.app, Some(&plan.target)).await?;
     let class = class_of(node, &plan.app.app_id, Some(&plan.target), true).await;
     let now = now_secs();
     node.sys(|s| {
@@ -1966,11 +1764,9 @@ async fn refuse_off_unit_range(
 /// the caller sees (a session bound to the package sees them all) that is newer than
 /// the one it runs and that the upgrade would take (`report::newest_reachable`:
 /// authority and runtime; `source: release`). `mayApprove`: whether the caller may
-/// approve it under the rule in force ([`upgrade_refusal`]). `approvers`: `operator`
-/// where the cluster gives it app upgrades, `owner-and-admins` (the owner and admins of
-/// the app's organization) once `Feature::OwnerApprovedUpgrades` is in force, else
-/// `managers` (the rule before it: its owner or `MANAGE_APPLICATION` holders, or its
-/// publisher's).
+/// approve it ([`upgrade_refusal`]). `approvers`: `operator` where the cluster gives it
+/// app upgrades, else `owner-and-admins` (the owner and admins of the app's
+/// organization).
 async fn app_update(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -2012,7 +1808,6 @@ pub(crate) async fn update_view(
         }),
     };
     let runtimes = node.runtimes(&app.replicas).await;
-    let owner_approves = owner_approves(node).await;
     let by_operator =
         node.sys(|s| s.governance().app_upgrades == crate::system::Authority::Operator);
     let serve = app
@@ -2053,14 +1848,11 @@ pub(crate) async fn update_view(
         Some(json!({ "package": r.package, "version": v.version, "source": "release" }))
     });
     let may_approve = !by_operator
-        && account
-            .is_some_and(|a| node.sys(|s| upgrade_refusal(s, &app, a, owner_approves).is_none()));
+        && account.is_some_and(|a| node.sys(|s| upgrade_refusal(s, &app, a).is_none()));
     let approvers = if by_operator {
         "operator"
-    } else if owner_approves {
-        "owner-and-admins"
     } else {
-        "managers"
+        "owner-and-admins"
     };
     // The classifier's verdict on the available update: over the whole unit when the
     // instance has members (they move with it, `upgrade-unit`), else the app alone.

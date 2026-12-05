@@ -354,6 +354,67 @@ async fn an_admin_and_the_apps_team_manager_change_its_access_not_only_its_owner
 /// a token) to whoever may revoke them: an admin all, a team's lead those
 /// naming only their teams, a creator their own; a revoked invite redeems no
 /// more. Revoking takes the actor's passkey.
+/// A member the grants name, who does not manage them, reads the app's record without
+/// its `init` arguments and without the grants naming other people: who else reaches it,
+/// and what its owner started it with, are its managers' to see.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_who_does_not_manage_an_app_sees_only_their_own_grant() {
+    let c = Cluster::start(3).await;
+    let (alice, mut a) = signed_up(&c, 0, "alice").await;
+    let (bob, _b) = signed_up(&c, 1, "bob").await;
+    let (carol, _c) = signed_up(&c, 2, "carol").await;
+    let org = new_org(&alice).await;
+    for p in [&bob, &carol] {
+        join(
+            p,
+            &invite(&alice, &mut a, &org, "member", &[]).await.unwrap(),
+        )
+        .await;
+    }
+    let (bob_id, carol_id) = (id(&bob).await, id(&carol).await);
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let team = new_team(&alice, &org, "one").await;
+    let app = alice
+        .apps()
+        .create(typed(json!({
+            "name": "shared",
+            "bundle": &bundle,
+            "org": org,
+            // Not null, which the record leaves out for everyone.
+            "initArgs": {},
+            "grants": [
+                { "kind": "team", "team": team },
+                { "kind": "account", "account": bob_id },
+                { "kind": "account", "account": carol_id },
+            ],
+        })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+
+    let seen = bob.apps().get(&app).await.map(wire).unwrap();
+    assert_eq!(
+        seen["grants"],
+        json!([
+            { "kind": "team", "team": team },
+            { "kind": "account", "account": bob_id },
+        ]),
+        "a member sees no other person's grant: {seen}"
+    );
+    assert!(seen.get("initArgs").is_none(), "{seen}");
+    let all = alice.apps().get(&app).await.map(wire).unwrap();
+    assert_eq!(all["grants"].as_array().unwrap().len(), 3, "{all}");
+    assert!(
+        all.get("initArgs").is_some(),
+        "its manager reads them: {all}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn invites_are_listed_and_revoked_by_whoever_may_see_them() {
     let c = Cluster::start(3).await;

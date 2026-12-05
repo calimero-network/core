@@ -38,7 +38,7 @@ beside it) has its commands and detail. The same index, for agents, is
 
 | Crate | Package | What it is | Spec |
 | --- | --- | --- | --- |
-| `crates/tee-attestation` | `calimero-tee-attestation` | TDX quote generation (Linux, configfs-tsm) and DCAP verification; `mock-attestation` for tests; the `calimero-tee-verify` binary behind `cli`. | [TEE attestation](/protocol/tee-attestation/) |
+| `crates/tee-attestation` | `calimero-tee-attestation` | TDX quote generation (Linux, the kernel's configfs TSM report) and DCAP verification; `mock-attestation` for tests; the `calimero-tee-verify` binary behind `cli`. | [TEE attestation](/protocol/tee-attestation/) |
 | `crates/tee-release` | `calimero-tee-release` | Fetches and Sigstore-verifies signed mero-tee release assets (`published-mrtds.json`, KMS policies). | [What a node trusts its KMS on](/protocol/tee-attestation/#what-a-node-trusts-its-kms-on), [What the verifier checks](/protocol/tee-attestation/#what-the-verifier-checks) |
 
 ## Packages

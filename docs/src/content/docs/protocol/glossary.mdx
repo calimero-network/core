@@ -207,11 +207,9 @@ See [Upgrade keys](/protocol/identities/#upgrade-keys).
 roles `guest < member < admin < owner`, teams, approvals, metadata. Every app
 instance is in exactly one. [Namespace]
 
-**Personal organization** — Before cluster version 1.0.0-rc.32, the
-organization every account owned from sign-up (`CreateAccount { personalOrg }`,
-named `Personal`, `personal: true`), where an instance naming no organization
-went. From that version a sign-up makes none, and one made before is an
-organization like any other. See
+**Personal organization** — The organization a release candidate before
+1.0.0-rc.32 made with every sign-up. A 1.0 cluster has none: a sign-up makes no
+organization, and a person's own apps are in an ordinary one they own. See
 [Personal organizations](/protocol/organizations/#personal-organizations).
 
 **Instance mode** — Which organization an instance of a package is created in,

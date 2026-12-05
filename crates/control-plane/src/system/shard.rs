@@ -97,6 +97,48 @@ pub fn session_shard(session: &str) -> u32 {
     u32::try_from(u64::from_be_bytes(head) % u64::from(SESSION_SHARDS)).unwrap_or(0)
 }
 
+/// A family of control-plane records that [ranges] will split: each is keyed by a hash of
+/// its owner id ([`owner_hash`]), so a range of a family is a contiguous range of keys.
+///
+/// [ranges]: https://github.com/calimero-network/core/blob/master/docs/design/control-plane-at-scale.md#families-and-ranges
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    /// Organizations, their members, capabilities and member metadata.
+    Orgs,
+    /// Accounts, their activity and their passkeys' credentials.
+    Accounts,
+    /// Refresh tokens, exchanged tokens and revoked sessions.
+    Sessions,
+}
+
+impl Family {
+    /// The family's name in [`owner_hash`]'s domain.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Orgs => "orgs",
+            Self::Accounts => "accounts",
+            Self::Sessions => "sessions",
+        }
+    }
+}
+
+/// The 64-bit hash that leads the keys of `owner`'s rows in `family`: the first eight bytes,
+/// big-endian, of `SHA-256("calimero.range.v1\0" || family || "\0" || owner)`. The domain
+/// names the family, so one id hashes differently in each family, and the version, so a
+/// later hash is a new domain. The same on every node, for every release: changing it re-keys
+/// the family's rows. [`session_shard`] keeps its own domain: it chose a session's group
+/// before ranges were named, and a refresh token carries its result.
+pub fn owner_hash(family: Family, owner: &str) -> u64 {
+    let mut input = b"calimero.range.v1\0".to_vec();
+    input.extend_from_slice(family.name().as_bytes());
+    input.push(0);
+    input.extend_from_slice(owner.as_bytes());
+    let digest = calimero_identity::sha256(&input);
+    let mut head = [0u8; 8];
+    head.copy_from_slice(&digest[..8]);
+    u64::from_be_bytes(head)
+}
+
 /// The Raft group serving session shard `shard`.
 pub const fn session_group(shard: u32) -> GroupId {
     SESSION_GROUP_BASE + shard as GroupId
@@ -185,6 +227,22 @@ pub fn shard_for(tenant: Option<OrgId>) -> ShardId {
 mod tests {
     use super::SYSTEM_GROUP;
     use super::*;
+
+    /// The owner hash is the one the design note names: the first eight bytes, big-endian, of
+    /// SHA-256 over the domain, the family and the owner (these values were computed apart
+    /// from this code, with Python's `hashlib`). One id hashes differently in each family.
+    #[test]
+    fn an_owner_hashes_to_the_named_sha_256_prefix_in_its_family() {
+        assert_eq!(
+            owner_hash(Family::Accounts, "alice"),
+            523_459_639_369_187_825
+        );
+        assert_eq!(owner_hash(Family::Orgs, "alice"), 5_589_827_092_839_589_870);
+        assert_eq!(
+            owner_hash(Family::Sessions, "s1"),
+            6_525_366_730_570_228_529
+        );
+    }
 
     #[test]
     fn a_named_org_is_its_own_tenant_a_cluster_scope_has_none() {

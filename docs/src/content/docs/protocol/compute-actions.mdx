@@ -244,7 +244,6 @@ The sizes and hashes follow the same rule as the single run.
 A run keeps no log.
 A module's stdout, stderr and `log` lines may hold user data, which neither Calimero nor the operator may see, so the job node seals none and the leader asks for none; a report that names one does not hold up, and the attempt runs again elsewhere.
 Up to 1.0.0-rc.35 a run kept its final attempt's log as a file of the app; a final that earlier release logged still applies as it did, its log held with the last 256 run records and then collected, but no route answers it: the files export does not know it.
-`GET /apps/{app}/runs/{run}/logs` is deprecated and answers `{ logs: [] }`, to the app's owner and its organization's members only.
 To read a compute method's log lines, run it on your own machine with `meroctl local compute run`, which prints them on stderr as `log: <line>`, a failed run's included. A job node never collects them: its host drops every line as the module writes it.
 
 ## Restarts, cancel and caps
@@ -759,7 +758,7 @@ A report that names a log fails `report_is_valid`, so its attempt is lost.
 `Report::log` stays in the wire format and `report_message` so old finals replay identically.
 For such a final, `check_final` takes a log only when it is the report's, and `apply_compute_final` keeps it only within `MAX_RUN_LOG_BYTES` (`kept_log`).
 That log is a `FileSeal.log` file named by `RunRecord::log`, held until `finish_run` drops the record, counted toward the quota, and hidden from the app (`NodeFiles::sealed`).
-The export answers it `404`, and `GET /apps/{app}/runs/{run}/logs` answers `{ logs: [] }` behind `files_gate`.
+The export answers it `404`.
 
 #### The queue in the system group
 
@@ -947,7 +946,7 @@ The only caches are of immutable data: `Node::pipeline_by_hash` and `caps_of_com
 
 #### Usage budget
 
-`PipelineRun::usage` is a `UsageCap { maxUsage, worstCase }` (each a `Units { fuel, wallMs }`), written by the start route once `Feature::PipelineUsageBudget` is logged; the leader refuses a start entry that names one before.
+`PipelineRun::usage` is a `UsageCap { maxUsage, worstCase }` (each a `Units { fuel, wallMs }`), written by the start route.
 `PipelineRun::usage_so_far` sums what ended jobs charged (`charged_usage`, added in `settle_step_run`; `Final::carries_report` decides whether the last attempt is charged its report or its grant) and `usage_held` what running jobs hold: a grant when apply starts a wave, one more for each retry (`hold_retry`, refused with `BUDGET_EXHAUSTED` when the budget has none), all released in `settle_step_run` and zeroed when the run ends (`settle_pipeline`).
 `plan` cuts each wave with `Budget::afford`, then `Budget::spend` cuts each run's caps to what is left, and `Failed{BUDGET_EXHAUSTED}` is added for the step only when nothing is left and nothing is held.
 Apply refuses a `Start` or `More` whose granted caps pass what is left and takes `Failed{BUDGET_EXHAUSTED}` on a running step as `StepState::capped`.

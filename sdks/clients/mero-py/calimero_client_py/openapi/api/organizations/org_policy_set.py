@@ -105,7 +105,7 @@ def sync_detailed(
 
      The owner or an admin, with a step-up over `org:<org> / __set_upgrade_policy / { app: null, policy
     }`; `policy: null` (or left out) drops it (the defaults). `holdHours` outside 24 to 168 is `400
-    BAD_UPGRADE_POLICY` before the step-up. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+    BAD_UPGRADE_POLICY` before the step-up.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -146,7 +146,7 @@ def sync(
 
      The owner or an admin, with a step-up over `org:<org> / __set_upgrade_policy / { app: null, policy
     }`; `policy: null` (or left out) drops it (the defaults). `holdHours` outside 24 to 168 is `400
-    BAD_UPGRADE_POLICY` before the step-up. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+    BAD_UPGRADE_POLICY` before the step-up.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -182,7 +182,7 @@ async def asyncio_detailed(
 
      The owner or an admin, with a step-up over `org:<org> / __set_upgrade_policy / { app: null, policy
     }`; `policy: null` (or left out) drops it (the defaults). `holdHours` outside 24 to 168 is `400
-    BAD_UPGRADE_POLICY` before the step-up. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+    BAD_UPGRADE_POLICY` before the step-up.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -221,7 +221,7 @@ async def asyncio(
 
      The owner or an admin, with a step-up over `org:<org> / __set_upgrade_policy / { app: null, policy
     }`; `policy: null` (or left out) drops it (the defaults). `holdHours` outside 24 to 168 is `400
-    BAD_UPGRADE_POLICY` before the step-up. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+    BAD_UPGRADE_POLICY` before the step-up.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

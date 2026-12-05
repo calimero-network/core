@@ -139,6 +139,7 @@ async fn cluster() -> Cluster {
         election_max_ms: ELECTION_MAX_MS,
         snapshot_every: 1_000,
         snapshot_scale_bytes: None,
+        memory: Default::default(),
     };
     let net = Arc::new(Net::default());
     let (mut dirs, mut engines, mut replicas) = (BTreeMap::new(), BTreeMap::new(), HashMap::new());

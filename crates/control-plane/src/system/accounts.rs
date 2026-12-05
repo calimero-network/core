@@ -47,6 +47,10 @@ impl rows::Collection for AccountRows {
     const NAME: &'static str = "accounts";
     type Key = AccountId;
     type Value = Account;
+    const TRACKS_CHANGES: bool = true;
+    /// Every authenticated request reads its account.
+    const CACHED: usize = 1024;
+    const FAMILY: Option<shard::Family> = Some(shard::Family::Accounts);
 }
 
 /// [`Accounts::activity`]'s table.
@@ -55,17 +59,26 @@ impl rows::Collection for ActivityRows {
     const NAME: &'static str = "activity";
     type Key = AccountId;
     type Value = VecDeque<crate::types::ActivityEntry>;
+    const FAMILY: Option<shard::Family> = Some(shard::Family::Accounts);
 }
 
-/// [`Accounts::credentials`]'s table: credential id -> account, indexed by account.
+/// [`Accounts::credentials`]'s table: credential id -> account, indexed by account. A record is
+/// led by its credential id's hash, the key a sign-in reads it by; the index by its account's
+/// ([`rows::owned`]).
 pub struct CredentialRows;
 impl rows::Collection for CredentialRows {
     const NAME: &'static str = "credentials";
     type Key = String;
     type Value = AccountId;
-    const INDEXES: &'static [calimero_collections::table::FieldSet] = &[("account", &["account"])];
-    fn field(value: &AccountId, _field: &str) -> KeyPart {
-        KeyPart::Str(value.clone())
+    const INDEXES: &'static [calimero_collections::table::FieldSet] =
+        &[("account", &["account#", "account"])];
+    const FAMILY: Option<shard::Family> = Some(shard::Family::Accounts);
+    fn field(value: &AccountId, field: &str) -> KeyPart {
+        if field == "account#" {
+            rows::lead(shard::Family::Accounts, value)
+        } else {
+            KeyPart::Str(value.clone())
+        }
     }
 }
 
@@ -315,9 +328,8 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             invite,
             refresh,
             at,
-            personal_org,
             ..
-        } => create_account(state, account, invite, refresh, at, personal_org),
+        } => create_account(state, account, invite, refresh, at),
         SystemCmd::AddPasskey {
             account,
             credential,
@@ -339,21 +351,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             count,
             ..
         } => set_sign_count(state, &credential_id, count),
-        SystemCmd::CreateApiKey {
-            hash,
-            record,
-            owner_in_org,
-            owner_in_team,
-            owner_approves,
-            ..
-        } => create_api_key(
-            state,
-            hash,
-            record,
-            owner_in_org,
-            owner_in_team,
-            owner_approves,
-        ),
+        SystemCmd::CreateApiKey { hash, record, .. } => create_api_key(state, hash, record),
         SystemCmd::RevokeApiKey { key_id, actor, .. } => {
             let before = state.accounts.api_keys.len();
             state
@@ -385,7 +383,6 @@ fn create_account(
     invite: Option<SignUpRedemption>,
     mut refresh: Option<RefreshGrant>,
     at: u64,
-    personal_org: Option<PersonalOrgSeed>,
 ) -> Result<Value, Rejection> {
     // The first account waits for genesis: the rules it joins under are
     // fixed before anyone relies on them.
@@ -397,13 +394,10 @@ fn create_account(
     }
     // Judged before anything changes: a refusal leaves no trace.
     let admission = state.admits(invite.as_ref())?;
-    // Once organizations are ordinary a sign-up makes none, whatever the entry
-    // carries (one proposed below that version, applied after it).
-    let personal_org = personal_org.filter(|_| !state.ordinary_orgs());
     if state.accounts.records.len() >= state.fleet.quotas.max_accounts as usize {
         return Err(Rejection::quota("accounts"));
     }
-    check_new_sign_up(state, &account, refresh.as_ref(), personal_org.as_ref())?;
+    check_new_sign_up(state, &account, refresh.as_ref())?;
     for credential in &account.passkeys {
         let _prev = state
             .accounts
@@ -416,17 +410,9 @@ fn create_account(
     let signed_in = refresh.as_ref().and_then(|grant| sign_in_of(&grant.record));
     let id = account.account_id.clone();
     let _prev = state.accounts.records.insert(id.clone(), account);
-    if let Some(seed) = personal_org {
-        let org = super::orgs::new_org(
-            seed.org_id.clone(),
-            PERSONAL_ORG_NAME.to_owned(),
-            id.clone(),
-            seed.release,
-            true,
-        );
-        let org_id = seed.org_id.clone();
-        let _prev = state.orgs.records.insert(seed.org_id, org);
-        super::orgs::bind_tenant_group(state, &org_id);
+    state.orgs.account_made(&id);
+    if let Some(r) = &invite {
+        state.orgs.account_made_by_invite(&r.invite_key);
     }
     if let Some(entry) = signed_in {
         state.record_activity(&id, entry);
@@ -438,13 +424,11 @@ fn create_account(
     })
 }
 
-/// What a sign-up adds is new: its passkeys, its first refresh token and its
-/// personal organization.
+/// What a sign-up adds is new: its passkeys and its first refresh token.
 fn check_new_sign_up(
     state: &SystemState,
     account: &Account,
     refresh: Option<&RefreshGrant>,
-    personal_org: Option<&PersonalOrgSeed>,
 ) -> Result<(), Rejection> {
     for credential in &account.passkeys {
         if state.accounts.credentials.contains_key(&credential.id) {
@@ -453,9 +437,6 @@ fn check_new_sign_up(
     }
     if refresh.is_some_and(|grant| state.sessions.known(&grant.hash)) {
         return Err(REFRESH_ISSUED);
-    }
-    if personal_org.is_some_and(|seed| state.orgs.records.contains_key(&seed.org_id)) {
-        return Err(ORG_EXISTS);
     }
     Ok(())
 }
@@ -545,8 +526,6 @@ fn redeem_sign_up_invite(
             &redemption.invite_key,
             account_id,
             redemption.now,
-            false,
-            redemption.clamp_grants,
         )?)),
         (Admission::SignUpInvite, Some(redemption)) => {
             state.spend_sign_up_invite(&redemption.invite_key);
@@ -665,23 +644,15 @@ fn set_sign_count(
 }
 
 /// Create an API key within the account's room; an upgrade key also fits
-/// the upgrade rules its entry was judged by.
+/// the upgrade rules ([`SystemState::upgrade_key_fits`]).
 fn create_api_key(
     state: &mut SystemState,
     hash: String,
     record: ApiKeyRecord,
-    owner_in_org: bool,
-    owner_in_team: bool,
-    owner_approves: bool,
 ) -> Result<Value, Rejection> {
     state.api_key_room(&record.account)?;
     if let Some(scope) = &record.upgrades {
-        state.upgrade_key_fits_as_logged(
-            &record,
-            scope,
-            OwnerRule::logged(owner_in_org, owner_in_team),
-            state.owner_approves(owner_approves),
-        )?;
+        state.upgrade_key_fits(&record, scope)?;
     }
     let id = record.key_id.clone();
     let _prev = state.accounts.api_keys.insert(hash, record);

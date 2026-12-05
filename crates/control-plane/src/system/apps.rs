@@ -141,23 +141,17 @@ const UPGRADED_BY_OWNERS: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "this cluster's apps are upgraded by their owners",
 );
-/// An upgrade by someone the rule before `owner_approves` does not let upgrade.
-const NOT_AN_UPGRADER: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "upgrading this app needs its owner, or MANAGE_APPLICATION in its organization",
-);
 /// An upgrade run of that id exists already.
 const RUN_EXISTS: Rejection = Rejection::new(RejectionKind::Rejected, "that run exists");
 /// The organization keeps no run of that id.
 const NO_SUCH_RUN: Rejection = Rejection::new(RejectionKind::Rejected, "no such run");
-/// An alias outside 1 to [`MAX_LABEL_CHARS`] characters.
-const BAD_ALIAS: Rejection =
-    Rejection::new(RejectionKind::Rejected, "an alias is 1 to 64 characters");
+/// An alias that does not fit (`alias_fits`).
+const BAD_ALIAS: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "an alias is 1 to 64 ASCII letters, digits, `.`, `_` or `-`",
+);
 /// A new alias past [`MAX_ALIASES`].
 const TOO_MANY_ALIASES: Rejection = Rejection::new(RejectionKind::Rejected, "too many aliases");
-/// A transfer, judged by ownership alone, by someone other than the owner.
-const ONLY_OWNER_TRANSFERS: Rejection =
-    Rejection::new(RejectionKind::Rejected, "only the owner may transfer");
 /// A delete by someone neither the app's owner nor an admin of its organization.
 const ONLY_OWNER_OR_ADMIN_DELETES: Rejection = Rejection::new(
     RejectionKind::Rejected,
@@ -696,33 +690,21 @@ fn moved_in(
 /// A command with more fields than a function takes arguments (`UpgradeApp`,
 /// `UpgradeFailed`) goes whole to its function, which takes its fields by name.
 pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, Rejection> {
-    let index = m.index;
     let state = &mut *m.state;
     match cmd {
         SystemCmd::CreateApp {
             app,
             org,
             unit_offer,
-            offers_only,
-        } => create_app(state, *app, org.map(|o| *o), unit_offer, offers_only),
-        cmd @ SystemCmd::UpgradeApp { .. } => upgrade_app(state, index, cmd),
+        } => create_app(state, *app, org.map(|o| *o), unit_offer),
+        cmd @ SystemCmd::UpgradeApp { .. } => upgrade_app(state, cmd),
         cmd @ SystemCmd::UpgradeFailed { .. } => upgrade_failed(state, cmd),
         SystemCmd::StartUpgradeRun {
             org,
             run,
             consent,
-            by_release,
-            owner_approves,
             published,
-        } => start_upgrade_run(
-            state,
-            index,
-            org,
-            *run,
-            &consent,
-            (by_release, owner_approves),
-            published.as_deref(),
-        ),
+        } => start_upgrade_run(state, org, *run, &consent, published.as_deref()),
         SystemCmd::NoteRunOutcome {
             org,
             run_id,
@@ -759,28 +741,15 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             app_id,
             to,
             actor,
-            owner_in_org,
-            owner_in_team,
             org,
             ..
-        } => transfer_app(
-            state,
-            app_id,
-            to,
-            actor,
-            owner_in_org,
-            owner_in_team,
-            org.map(|o| *o),
-        ),
+        } => transfer_app(state, app_id, to, actor, org.map(|o| *o)),
         SystemCmd::MoveApp {
             app_id,
             to_org,
             actor,
             bring_members,
             nonce,
-            all_apps_rows,
-            accounts_in_app_team,
-            org_quotas,
             app,
             source,
             accounts,
@@ -796,17 +765,12 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
                     state.compute.runs.replace(p.compute),
                 )
             });
-            let rows = MoveRows {
-                all_apps_rows,
-                accounts_in_app_team,
-                org_quotas,
-            };
             // On the target's tenant group, judged against the app and its source
             // as their own tenant held them at propose: loaded for the judgment,
             // the source dropped after (its own tenant lets the app go,
             // `ReleaseApp`), the app kept where the move put it.
             let scratch = moved_in(state, &app_id, app, source, accounts);
-            let moved = state.move_app(&app_id, &to_org, bring_members, &nonce, &actor, rows);
+            let moved = state.move_app(&app_id, &to_org, bring_members, &nonce, &actor);
             if let Some((app_loaded, source_loaded)) = scratch {
                 if let Some(org) = source_loaded {
                     let _gone = state.orgs.records.remove(&org);
@@ -831,10 +795,8 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         SystemCmd::DeleteApp {
             app_id,
             actor,
-            owner_in_org,
-            owner_in_team,
             members,
-        } => delete_app(state, app_id, actor, owner_in_org, owner_in_team, members),
+        } => delete_app(state, app_id, actor, members),
         SystemCmd::SetReplicas {
             app_id, replicas, ..
         } => {
@@ -855,18 +817,8 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             app_id,
             access,
             actor,
-            owner_in_org,
-            owner_in_team,
             org,
-        } => set_access(
-            state,
-            app_id,
-            access,
-            actor,
-            owner_in_org,
-            owner_in_team,
-            org.map(|o| *o),
-        ),
+        } => set_access(state, app_id, access, actor, org.map(|o| *o)),
         SystemCmd::SetDelegation {
             account,
             source,
@@ -915,18 +867,8 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             app_id,
             metadata,
             actor,
-            owner_in_org,
-            owner_in_team,
             org,
-        } => set_app_metadata(
-            state,
-            app_id,
-            metadata,
-            actor,
-            owner_in_org,
-            owner_in_team,
-            org.map(|o| *o),
-        ),
+        } => set_app_metadata(state, app_id, metadata, actor, org.map(|o| *o)),
         // SAFETY: `SystemCmd::area` sends a command only to the module of
         // its area, and this match has an arm for each command of it.
         _ => unreachable!("a command of another area reached apps::apply"),
@@ -939,7 +881,6 @@ fn create_app(
     mut app: AppRecord,
     org: Option<Org>,
     unit_offer: Option<PackageRef>,
-    offers_only: bool,
 ) -> Result<Value, Rejection> {
     // The app's organization as its own shard (its tenant group) holds it,
     // baked into the entry at propose; apply cannot read another shard, so the
@@ -960,7 +901,7 @@ fn create_app(
     check_quota(state, &app)?;
     check_new_app_id(state, &app)?;
     check_deployment_offer(state, &app, unit_offer.as_ref())?;
-    check_outside_offers(state, &app, unit_offer.as_ref(), offers_only)?;
+    check_outside_offers(state, &app, unit_offer.as_ref())?;
     check_org_membership(org, &app)?;
     check_create_capability(org, &app)?;
     check_new_package_installer(state, org, &app)?;
@@ -1078,7 +1019,6 @@ fn check_outside_offers(
     state: &SystemState,
     app: &AppRecord,
     unit_offer: Option<&PackageRef>,
-    offers_only: bool,
 ) -> Result<(), Rejection> {
     if app.deployment.is_some() {
         return Ok(());
@@ -1086,9 +1026,7 @@ fn check_outside_offers(
     if unit_offer.is_some() {
         return Err(UNIT_OFFER_WITHOUT_DEPLOYMENT);
     }
-    if (offers_only || state.cluster_brings(cluster_version::Feature::OffersOnly))
-        && !state.creates_outside_offers(&app.owner, app.release.as_ref(), app.created_at)
-    {
+    if !state.creates_outside_offers(&app.owner, app.release.as_ref(), app.created_at) {
         return Err(NOT_A_DEPLOYER);
     }
     Ok(())
@@ -1144,7 +1082,7 @@ fn check_team_writes(org: Option<&Org>, app: &AppRecord) -> Result<(), Rejection
 
 /// Upgrade an app: the bundle and authority rules, the app's policy for an
 /// update on its own, who may upgrade it, then its new release and record.
-fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Value, Rejection> {
+fn upgrade_app(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Rejection> {
     let SystemCmd::UpgradeApp {
         app_id,
         bundle,
@@ -1155,13 +1093,8 @@ fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Va
         run,
         consent,
         release,
-        owner_in_org,
-        owner_in_team,
-        in_deployment,
-        owner_approves,
         class,
         auto,
-        members_stay,
         restore_point,
     } = cmd
     else {
@@ -1180,7 +1113,6 @@ fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Va
         return Err(COMPONENTS_CHANGED.into());
     }
     check_upgrade_authority(state, &app_id, release.as_ref(), &bundle, at, by_operator)?;
-    let owner_approves = state.owner_approves(owner_approves);
     // An update on its own is its app's policy's, judged from the log alone.
     if auto {
         let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
@@ -1191,7 +1123,6 @@ fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Va
             class.as_ref(),
             at,
             restore_point.as_ref(),
-            state.members_stay(members_stay),
         )?;
     }
     let allowed = if by_operator {
@@ -1199,39 +1130,28 @@ fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Va
     } else if auto {
         true
     } else {
-        state.apps.records.get(&app_id).is_some_and(|app| {
-            state.may_upgrade_as_logged(
-                app,
-                &actor,
-                OwnerRule::logged(owner_in_org, owner_in_team),
-                owner_approves,
-            )
-        })
+        state
+            .apps
+            .records
+            .get(&app_id)
+            .is_some_and(|app| state.may_upgrade(app, &actor))
     };
     if !allowed {
-        return Err(if owner_approves {
-            NOT_AN_UPGRADE_APPROVER.into()
-        } else {
-            NOT_AN_UPGRADER
-        });
+        return Err(NOT_AN_UPGRADE_APPROVER.into());
     }
     // Only a deployment's managers decide which release its instances
     // run: an owner, an organization's or publisher's run and a unit's
-    // upgrade alike move one only to the release it offers. Judged
-    // from the flag, or a cluster version that brings the rule to
-    // every node, so an earlier release's entry replays as it applied.
-    if in_deployment || state.cluster_brings(cluster_version::Feature::UpgradeInDeployment) {
-        if let Some(app) = state.apps.records.get(&app_id) {
-            state.within_deployment(app, release.as_ref(), run.as_deref())?;
-        }
+    // upgrade alike move one only to the release it offers.
+    if let Some(app) = state.apps.records.get(&app_id) {
+        state.within_deployment(app, release.as_ref(), run.as_deref())?;
     }
     // A pinned instance stays on its lineage, whoever moves it.
     if let Some(app) = state.apps.records.get(&app_id) {
         state.within_lineage(app, release.as_ref())?;
     }
     // An instance from no deployment enters another package only as its upgrader
-    // could create one there; read from the logged version alone.
-    if !by_operator && state.cluster_brings(cluster_version::Feature::OffersOnly) {
+    // could create one there.
+    if !by_operator {
         if let Some(app) = state.apps.records.get(&app_id) {
             if !state.upgrades_outside_offers(app, &actor, release.as_ref(), &bundle, at) {
                 return Err(NOT_A_DEPLOYER);
@@ -1241,7 +1161,7 @@ fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Va
     // A run moves each app it names once, along its package and
     // never back: its consent covers that, not whatever an entry
     // naming it says.
-    if let (Some(run_id), true) = (&run, state.holds_current_rules(index)) {
+    if let Some(run_id) = &run {
         let upgrade_run = state
             .orgs
             .records
@@ -1251,9 +1171,8 @@ fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Va
         let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
         state.run_may_move(upgrade_run, app)?;
     }
-    // A run moves an app only to a release its owner may use; entries logged below the
-    // version that brings private releases replay as they applied.
-    if run.is_some() && state.cluster_brings(cluster_version::Feature::PrivateReleases) {
+    // A run moves an app only to a release its owner may use.
+    if run.is_some() {
         if let (Some(app), Some(to)) = (state.apps.records.get(&app_id), release.as_ref()) {
             let usable = state.release_offered_to(app, to, run.as_deref()).is_some()
                 || state
@@ -1272,8 +1191,7 @@ fn upgrade_app(state: &mut SystemState, index: u64, cmd: SystemCmd) -> Result<Va
     // logged as green), and where the app's policy asks for a second approver, a
     // red or unclassified update needs another owner's or admin's first approval
     // (`SystemState::update_gate`); a unit's run is judged once, under its
-    // instance's policy (`SystemState::run_update_gate`). An entry without a class
-    // from before the policies replays as it applied: no policy existed yet.
+    // instance's policy (`SystemState::run_update_gate`).
     let approved_by = match state.apps.records.get(&app_id) {
         Some(app) if !by_operator => state.run_update_gate(
             app,
@@ -1407,8 +1325,6 @@ fn upgrade_failed(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Reje
     // An update on its own that lost to another move of the app (a pass on another
     // node after a failover, a person's upgrade) is not the release's failure: the
     // app runs the target already, or no longer runs what the update began from.
-    // Such entries exist only from the version that brings `Feature::AutoUpdates`,
-    // so every replica judges them by this rule.
     // The release it runs is judged as the candidates and the gate judge it
     // (`SystemState::running`: its record's, else the one its bundle is governed
     // by), so an app without `release` is judged alike. An entry without
@@ -1448,17 +1364,14 @@ fn upgrade_failed(state: &mut SystemState, cmd: SystemCmd) -> Result<Value, Reje
 /// run as the state derives it, kept with the organization's latest runs.
 fn start_upgrade_run(
     state: &mut SystemState,
-    index: u64,
     org: OrgId,
     mut run: crate::types::UpgradeRun,
     consent: &Value,
-    (by_release, owner_approves): (bool, bool),
     published: Option<&[AppId]>,
 ) -> Result<Value, Rejection> {
-    let owner_approves = state.owner_approves(owner_approves);
     // Only an owner or admin of the organization starts a run there; a
     // publisher's run then covers the organizations the starter is one of.
-    if owner_approves && run.by != OPERATOR && !state.approves_upgrades(&org, &run.by) {
+    if run.by != OPERATOR && !state.approves_upgrades(&org, &run.by) {
         return Err(NOT_AN_UPGRADE_APPROVER.into());
     }
     // Member targets are a unit's, stated by its consent (`__upgrade_unit`, held to
@@ -1471,33 +1384,25 @@ fn start_upgrade_run(
     if !unit_consent {
         run.targets.clear();
     }
-    if state.holds_current_rules(index) {
-        // What the run covers and how far it got are the state's,
-        // not the proposer's: its consent names only the package,
-        // version and scope. Its id names one run in the cluster,
-        // as `UpgradeApp { run }` finds it in any organization.
-        if !state.orgs.records.contains_key(&org) {
-            return Err(NO_SUCH_ORG);
-        }
-        if state
-            .orgs
-            .records
-            .values()
-            .any(|o| o.upgrade_runs.contains_key(&run.run_id))
-        {
-            return Err(RUN_EXISTS);
-        }
-        run.apps = state.upgrade_run_apps_with(
-            &org,
-            &run,
-            consent,
-            (by_release, owner_approves),
-            published,
-        );
-        run.done.clear();
-        run.failed.clear();
-        run.finished = false;
+    // What the run covers and how far it got are the state's, not the
+    // proposer's: its consent names only the package, version and scope. Its
+    // id names one run in the cluster, as `UpgradeApp { run }` finds it in any
+    // organization.
+    if !state.orgs.records.contains_key(&org) {
+        return Err(NO_SUCH_ORG);
     }
+    if state
+        .orgs
+        .records
+        .values()
+        .any(|o| o.upgrade_runs.contains_key(&run.run_id))
+    {
+        return Err(RUN_EXISTS);
+    }
+    run.apps = state.upgrade_run_apps_with(&org, &run, consent, published);
+    run.done.clear();
+    run.failed.clear();
+    run.finished = false;
     let organization = state.orgs.records.get_mut(&org).ok_or(NO_SUCH_ORG)?;
     if organization.upgrade_runs.contains_key(&run.run_id) {
         return Err(RUN_EXISTS);
@@ -1520,6 +1425,16 @@ fn start_upgrade_run(
     Ok(out)
 }
 
+/// An alias is a path segment (`/auth/aliases/{alias}`) a person types: 1 to
+/// [`MAX_LABEL_CHARS`] ASCII letters, digits, `.`, `_` and `-`, so no two read alike.
+pub(crate) fn alias_fits(alias: &str) -> bool {
+    !alias.is_empty()
+        && alias.len() <= MAX_LABEL_CHARS
+        && alias
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 /// Set or clear one of an account's aliases for an app.
 fn set_alias(
     state: &mut SystemState,
@@ -1527,7 +1442,7 @@ fn set_alias(
     alias: String,
     app: Option<AppId>,
 ) -> Result<Value, Rejection> {
-    if alias.is_empty() || alias.chars().count() > MAX_LABEL_CHARS {
+    if !alias_fits(&alias) {
         return Err(BAD_ALIAS);
     }
     let mut record = state
@@ -1549,15 +1464,12 @@ fn set_alias(
     Ok(Value::Null)
 }
 
-/// Transfer an app to a new owner, who keeps it in its organization (or, before
-/// organizations are ordinary, takes it into their personal one).
+/// Transfer an app to a new owner, who keeps it in its organization.
 fn transfer_app(
     state: &mut SystemState,
     app_id: AppId,
     to: AccountId,
     actor: AccountId,
-    owner_in_org: bool,
-    owner_in_team: bool,
     baked: Option<Org>,
 ) -> Result<Value, Rejection> {
     if !state.accounts.records.contains_key(&to) {
@@ -1574,55 +1486,18 @@ fn transfer_app(
     // at propose; `apply` cannot read it from root once org membership moved off
     // root (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     let organization = baked.as_ref().or_else(|| state.orgs.records.get(&org));
-    // An org's app stays with a member of the org (as `CreateApp`),
-    // except that, before organizations are ordinary
-    // (`SystemState::ordinary_orgs`), one in a personal organization handed
-    // to someone outside it goes to theirs, as a personal app went with its
-    // new owner.
-    let mut to_org = None;
+    // An org's app stays with a member of the org (as `CreateApp`).
     let role = organization.and_then(|o| o.role(&to));
     if !role.is_some_and(|r| r >= OrgRole::Member) {
-        match (
-            organization.is_some_and(|o| state.acts_personal(o)),
-            state.personal_org_of(&to),
-        ) {
-            (true, Some(theirs)) => to_org = Some(theirs.clone()),
-            (true, None) => return Err(NO_PERSONAL_ORG.into()),
-            _ => return Err(super::NEW_OWNER_NOT_A_MEMBER.into()),
-        }
+        return Err(super::NEW_OWNER_NOT_A_MEMBER.into());
     }
     let app = state.apps.records.get(&app_id).ok_or(NO_SUCH_APP)?;
-    if !owner_in_org && app.owner != actor {
-        return Err(ONLY_OWNER_TRANSFERS);
-    }
-    if owner_in_org
-        && !state.manages_app_as_logged(
-            app,
-            &actor,
-            OwnerRule::logged(true, owner_in_team),
-            organization,
-        )
-    {
+    if !state.manages_app(app, &actor, organization) {
         return Err(ONLY_MANAGERS_TRANSFER.into());
     }
-    // An app going to its new owner's personal organization takes its
-    // files to that organization's quota.
-    let held = state.apps.app_file_bytes.get(&app_id).copied().unwrap_or(0);
-    if let Some(new_payer) = &to_org {
-        if state.file_bytes(new_payer).saturating_add(held) > state.payer_quotas(new_payer).2 {
-            return Err(Rejection::quota("file bytes"));
-        }
-    }
-    state.set_app_file_bytes(&app_id, 0);
     if let Some(app) = state.apps.records.get_mut(&app_id) {
         app.owner = to;
-        if let Some(org) = to_org {
-            app.org = org;
-            // A team of the organization it left means nothing there.
-            app.access = app.access.teams_to_org();
-        }
     }
-    state.set_app_file_bytes(&app_id, held);
     state.forget_app_origins(&app_id);
     state.forget_operator_grants(&Grantee::App(app_id.clone()));
     let payer = state.apps.records.get(&app_id).map(crate::usage::payer);
@@ -1640,12 +1515,9 @@ fn delete_app(
     state: &mut SystemState,
     app_id: AppId,
     actor: AccountId,
-    owner_in_org: bool,
-    owner_in_team: bool,
-    members: Option<Vec<AppId>>,
+    members: Vec<AppId>,
 ) -> Result<Value, Rejection> {
-    let rule = OwnerRule::logged(owner_in_org, owner_in_team);
-    let unit = check_delete(state, &app_id, &actor, rule, members.as_deref())?;
+    let unit = check_delete(state, &app_id, &actor, &members)?;
     for member in &unit {
         state.remove_app(member);
     }
@@ -1658,23 +1530,18 @@ fn check_delete(
     state: &SystemState,
     app_id: &str,
     actor: &str,
-    rule: OwnerRule,
-    members: Option<&[AppId]>,
+    named: &[AppId],
 ) -> Result<Vec<AppId>, Rejection> {
     let may_delete = |app: &AppRecord| {
         // The app's organization is read from the apply machine's own shard
         // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
         let org = state.orgs.records.get(&app.org);
-        state.owner_acts_as_logged(app, actor, rule, org) || state.is_org_admin(org, actor)
+        state.manages_app(app, actor, org)
     };
     let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
     if !may_delete(app) {
         return Err(ONLY_OWNER_OR_ADMIN_DELETES);
     }
-    // An entry from before the whole-unit rule deletes the app alone.
-    let Some(named) = members else {
-        return Ok(Vec::new());
-    };
     if state.unit_parent(app_id).is_some() {
         return Err(UNIT_MEMBER);
     }
@@ -1775,12 +1642,9 @@ fn set_access(
     app_id: AppId,
     access: Access,
     actor: AccountId,
-    owner_in_org: bool,
-    owner_in_team: bool,
     baked: Option<Org>,
 ) -> Result<Value, Rejection> {
-    let rule = OwnerRule::logged(owner_in_org, owner_in_team);
-    let access = check_access(state, &app_id, access, &actor, rule, baked.as_ref())?;
+    let access = check_access(state, &app_id, access, &actor, baked.as_ref())?;
     let app = state.apps.records.get_mut(&app_id).ok_or(NO_SUCH_APP)?;
     app.access = access;
     Ok(Value::Null)
@@ -1795,14 +1659,11 @@ fn check_access(
     app_id: &str,
     access: Access,
     actor: &str,
-    rule: OwnerRule,
     baked: Option<&Org>,
 ) -> Result<Access, Rejection> {
     let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
     let org = baked.or_else(|| state.orgs.records.get(&app.org));
-    if !state.owner_acts_as_logged(app, actor, rule, org)
-        && !state.may_set_access(app, &access, actor, org)
-    {
+    if !state.owner_acts(app, actor, org) && !state.may_set_access(app, &access, actor, org) {
         return Err(ONLY_MANAGERS_SET_ACCESS);
     }
     // The instance's public links stay as they are: made and revoked with their own
@@ -1947,7 +1808,7 @@ fn create_public_link(
         return Err(BAD_LINK_RATE);
     }
     if link.label.as_ref().is_some_and(|l| {
-        l.chars().count() > super::MAX_PUBLIC_LINK_LABEL_CHARS || l.chars().any(char::is_control)
+        l.chars().count() > super::MAX_PUBLIC_LINK_LABEL_CHARS || l.chars().any(super::hidden_char)
     }) {
         return Err(BAD_LINK_LABEL);
     }
@@ -2042,13 +1903,10 @@ fn redeem_app_invite(
         .records
         .get(&invite.app)
         .ok_or(super::APP_INVITE_GONE)?;
-    // From the logged version that brings it, an instance invite gives only what its creator
-    // could still give, as an organization invite: one whose creator no longer manages the
+    // An instance invite gives only what its creator could still give, as an organization invite: one whose creator no longer manages the
     // instance's grants (removed, demoted, out of its team, or unknown) names nobody, so a
     // manager who lost the instance cannot hand it out through invites made before.
-    if state.cluster_brings(super::cluster_version::Feature::InviteCreatorStanding)
-        && !state.manages_grants_self(app, &invite.created_by)
-    {
+    if !state.manages_grants_self(app, &invite.created_by) {
         return Err(super::INVITE_CREATOR_LACKS);
     }
     // A member of its organization is named on it (a member grant); anyone else is a
@@ -2139,12 +1997,9 @@ fn set_app_metadata(
     app_id: AppId,
     metadata: Value,
     actor: AccountId,
-    owner_in_org: bool,
-    owner_in_team: bool,
     baked: Option<Org>,
 ) -> Result<Value, Rejection> {
-    let rule = OwnerRule::logged(owner_in_org, owner_in_team);
-    check_app_metadata(state, &app_id, &metadata, &actor, rule, baked.as_ref())?;
+    check_app_metadata(state, &app_id, &metadata, &actor, baked.as_ref())?;
     if let Some(app) = state.apps.records.get_mut(&app_id) {
         app.metadata = metadata;
     }
@@ -2159,13 +2014,17 @@ fn check_app_metadata(
     app_id: &str,
     metadata: &Value,
     actor: &str,
-    rule: OwnerRule,
     baked: Option<&Org>,
 ) -> Result<(), Rejection> {
     metadata_fits(metadata)?;
     let app = state.apps.records.get(app_id).ok_or(NO_SUCH_APP)?;
     let org = baked.or_else(|| state.orgs.records.get(&app.org));
-    if !state.owner_acts_as_logged(app, actor, rule, org) && !state.is_org_admin(org, actor) {
+    let manages = state.manages_app(app, actor, org);
+    // Someone it does not admit learns nothing of it: refused as an id nobody holds.
+    if !manages && !state.may_reach(app, Some(actor), org) {
+        return Err(NO_SUCH_APP);
+    }
+    if !manages {
         return Err(ONLY_OWNER_OR_ADMIN_SETS_METADATA);
     }
     Ok(())
@@ -2211,39 +2070,27 @@ pub(super) fn prejudge(s: &SystemState, cmd: &SystemCmd) -> Result<(), Rejection
             app_id,
             metadata,
             actor,
-            owner_in_org,
-            owner_in_team,
             org,
-        } => {
-            let rule = OwnerRule::logged(*owner_in_org, *owner_in_team);
-            (
-                app_id,
-                actor,
-                check_app_metadata(s, app_id, metadata, actor, rule, org.as_deref()),
-            )
-        }
+        } => (
+            app_id,
+            actor,
+            check_app_metadata(s, app_id, metadata, actor, org.as_deref()),
+        ),
         SystemCmd::SetAccess {
             app_id,
             access,
             actor,
-            owner_in_org,
-            owner_in_team,
             org,
         } => {
-            let rule = OwnerRule::logged(*owner_in_org, *owner_in_team);
-            let judged =
-                check_access(s, app_id, access.clone(), actor, rule, org.as_deref()).map(drop);
+            let judged = check_access(s, app_id, access.clone(), actor, org.as_deref()).map(drop);
             (app_id, actor, judged)
         }
         SystemCmd::DeleteApp {
             app_id,
             actor,
-            owner_in_org,
-            owner_in_team,
             members,
         } => {
-            let rule = OwnerRule::logged(*owner_in_org, *owner_in_team);
-            let judged = check_delete(s, app_id, actor, rule, members.as_deref()).map(drop);
+            let judged = check_delete(s, app_id, actor, members).map(drop);
             (app_id, actor, judged)
         }
         _ => return Ok(()),
@@ -2373,8 +2220,7 @@ impl SystemState {
     ///   `anyone` stay as they are; an instance only named people reach whose
     ///   package has a closed app team in the target is reached there only through
     ///   that team ([`Self::may_reach`]), so its owner and who it brings get
-    ///   a row on that team (`accounts_in_app_team`; none in an entry an
-    ///   earlier release logged). Any other team is refused
+    ///   a row on that team. Any other team is refused
     ///   ([`MOVE_NEEDS_APP_TEAM`]): its rows are grants of the source.
     /// - **Owner:** stays, and must be a member of the target once the move
     ///   is done ([`MOVE_OWNER_NOT_IN_TARGET`]); nobody's ownership changes
@@ -2399,15 +2245,8 @@ impl SystemState {
         bring_members: bool,
         nonce: &str,
         actor: &str,
-        rows: MoveRows,
     ) -> Result<Value, Rejection> {
         use crate::types::{caps, OrgMode};
-
-        let MoveRows {
-            all_apps_rows,
-            accounts_in_app_team,
-            org_quotas,
-        } = rows;
 
         let app = self.apps.records.get(app_id).ok_or("no such app")?;
         let from = app.org.clone();
@@ -2489,18 +2328,9 @@ impl SystemState {
             }
         }
 
-        // The target pays from here on: its quotas hold what the app holds.
-        // Its own override where it has one; an entry from before
-        // `org_quotas` judged the cluster's limits, and replays so.
-        let (max_runs, max_fuel, max_bytes) = if org_quotas {
-            self.payer_quotas(to_org)
-        } else {
-            (
-                self.fleet.quotas.max_concurrent_runs_per_org,
-                self.fleet.quotas.compute_fuel_per_org,
-                self.fleet.quotas.max_file_bytes_per_org,
-            )
-        };
+        // The target pays from here on: its quotas (its own override where it
+        // has one) hold what the app holds.
+        let (max_runs, max_fuel, max_bytes) = self.payer_quotas(to_org);
         let held = self.apps.app_file_bytes.get(app_id).copied().unwrap_or(0);
         if self.file_bytes(to_org).saturating_add(held) > max_bytes {
             return Err(Rejection::quota("file bytes"));
@@ -2539,13 +2369,12 @@ impl SystemState {
                 .and_then(|p| source?.app_team(p))
                 .map(|t| t.team_id.clone())
         });
-        let gated = self.cluster_brings(cluster_version::Feature::PrivateReleases);
         let team_name = package.as_deref().map(|p| {
             let name = self
                 .packages
                 .records
                 .get(p)
-                .and_then(|r| r.latest_where(|v| !gated || self.sees_release(v, actor)))
+                .and_then(|r| r.latest_where(|v| self.sees_release(v, actor)))
                 .and_then(|v| v.metadata.get("name"))
                 .and_then(Value::as_str)
                 .filter(|n| !n.trim().is_empty())
@@ -2565,17 +2394,13 @@ impl SystemState {
                 .all(|t| t.join == TeamJoin::Invite);
         // An app team made here is an app added to the target: whoever
         // there gets every app added later has a row on it.
-        let all_apps = if all_apps_rows {
-            target.all_apps_members()
-        } else {
-            Vec::new()
-        };
+        let all_apps = target.all_apps_members();
         // An instance only named people reach (a DM, a private list) of a package whose
         // app team in the target is closed is reached there only by those in
         // that team: who comes along, and its owner, get a row on it, as
         // they would on the app team an `org` or `team` instance goes to.
         let accounts_team = match (app.access.named_only(), package.as_deref()) {
-            (true, Some(p)) if accounts_in_app_team => target
+            (true, Some(p)) => target
                 .app_team(p)
                 .filter(|t| t.join == TeamJoin::Invite)
                 .map(|t| t.team_id.clone()),

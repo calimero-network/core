@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn an_unclassified_entry_touches_everything() {
-        let rename = cmd(json!({ "op": "requireSessionProofs" }));
-        assert_eq!(effect_of(&rename), SysEffect::All);
+        let remove = cmd(json!({ "op": "removeNode", "args": { "id": 1, "proof": null } }));
+        assert_eq!(effect_of(&remove), SysEffect::All);
     }
 }

@@ -20,8 +20,8 @@ not one app's own data:
 | `api_keys`, `refresh`, `rotated_refresh` | API-key hashes, live refresh tokens, and refresh tokens already exchanged |
 | `revoked_sessions`, `revoked_at` | Sessions that no longer verify, and when they were revoked |
 | `recovery_keys`, `account_recoveries` | Account recovery codes' public keys, and recoveries under way |
-| `used_proofs`, `proof_expiry`, `operator_key` | The consents and operator signatures already used, and from the `ExpireProofs` mark on, when each sign-in's proof is forgotten (the expiry of the session it opened, which its passkey signed; a sign-in that expired by the last one forgotten is refused); the operator's verify key |
-| `orgs`, `invites`, `sign_up_invites` | Organizations (members, roles, capabilities, teams, approvals, recovery key, metadata, upgrade runs; `personal` marks an account's own), org invites by token key, cluster sign-up invites |
+| `used_proofs`, `proof_expiry`, `operator_key` | The consents and operator signatures already used, and when each sign-in's proof is forgotten (the expiry of the session it opened, which its passkey signed; a sign-in that expired by the last one forgotten is refused); the operator's verify key |
+| `orgs`, `invites`, `sign_up_invites` | Organizations (members, roles, capabilities, teams, approvals, recovery key, metadata, upgrade runs), org invites by token key, cluster sign-up invites |
 | `quotas`, `org_quotas` | The cluster's limits and per-payer overrides |
 | `pools`, `price_table`, `compute`, `released_runs`, `run_served`, … | The compute queue: pools of job nodes, prices, each app's run slots, and the fairness counters ([Compute actions](/protocol/compute-actions/)) |
 | `app_file_bytes`, `payer_file_bytes` | Sealed-file bytes charged per app and per payer |
@@ -31,7 +31,7 @@ not one app's own data:
 | `publishers`, `unbound_publishers` | Package signing key → the organization it is bound to, and its binding generation, kept when the organization goes ([Publishers](/protocol/governance/#publishers)) |
 | `deployers`, `cluster_owner`, `deployments`, `deployment_secrets` | Deployer grants, the cluster's owner once named, owners' lists of offered apps, and the secret values each deployment's managers set for its instances (only the outbound gate reads a value; no answer carries one) ([Deployers](/protocol/governance/#deployers)) |
 | `backup_keys` | Each backup holder's X25519 public key for the recovery disk: the operator's, an organization's or an account's ([Encryption](/protocol/encryption/#the-recovery-disk)) |
-| `cluster_version`, `session_proofs_from`, `current_rules_from`, `attributes_by_release` | The logged [cluster version](/protocol/upgrades/#the-cluster-version), and the marks from which later rules hold (below) |
+| `cluster_version` | The logged [cluster version](/protocol/upgrades/#the-cluster-version) |
 
 The [release gate](/protocol/governance/#release-approvals) does not apply to
 this group (`Node::may_send`): every registered replica node, whatever its
@@ -147,25 +147,9 @@ Sessions carry their proofs too:
   `account:<a> / __revoke_api_key / { keyId }` (`412` first, as for removing
   a passkey).
 
-A cluster begun before these proofs replays what it logged then as it applied
-it: the first system leader on a release that makes them writes
-`RequireSessionProofs`, and they are required from that entry on (a new
-cluster requires them from genesis). The mark is written once and only
-tightens.
-
-Commands also carry flags that name an earlier release's rule when they are
-left `false` (`owner_in_org`, `owner_in_team`, `apps_need_consent`,
-`teams_seen`, `free_when_unchanged`, `subtree`, `accounts_in_app_team`,
-`member_child_teams`, `revoke_api_keys`, `by_release`, `close_drops_below`, `all_apps_rows`, `name_fits`), so a log that release wrote
-replays as it applied it. The first system leader on a release that requires
-the current rules writes `RequireCurrentRules` (the `currentRules` feature,
-so only once the [cluster version](/protocol/upgrades/#the-cluster-version)
-brings it); from that entry on, every such
-flag is read as set whatever the entry says, and an organization's upgrade run
-is derived from the state where it applies
-([Upgrades](/protocol/upgrades/#upgrade-runs)). Nodes keep
-setting the flags, so a replica on the release before applies these entries
-the same way.
+A cluster requires these proofs from genesis. Every rule a release candidate
+gated behind a flag or a mark applies from the first entry; 1.0.0 founds every
+cluster afresh, so no entry an earlier rule judged is replayed.
 
 Still without a proof: `RefreshReused`, `RevokeSession`, `RevokeAllSessions`,
 labels and aliases, and the rest of the account and app housekeeping
@@ -193,11 +177,7 @@ Genesis also carries the configured `--peers` as the first nodes, and records
 the operator's verify key (`--operator-key`) when one is configured; every
 later node is registered by the operator's signed `POST /ops/nodes`.
 
-A sign-up (`CreateAccount`) makes no organization once the logged cluster
-version brings `Feature::OrdinaryOrgs` (1.0.0-rc.32; apply drops a seed an
-entry carries then). Below it, a sign-up made the account's personal
-organization in the same entry (`personal_org`, named `Personal`, approving the
-release of the node it signed up through), and those entries replay so.
+A sign-up (`CreateAccount`) makes no organization.
 
 A cluster founded again from its backups (`--restore-from`) writes no
 genesis: its founder forms the system group alone and seeds it with the
@@ -234,9 +214,6 @@ kick, and every 500 ms). On the system leader it also:
 
 - writes `Genesis` if nothing has (the configured `--peers` come with it, as
   `Genesis { nodes }`; reconcile registers nobody after that);
-- writes the marks a newer release brings, once each (`RequireSessionProofs`,
-  `AttributeByRelease`, `RequireCurrentRules`, the last two only once the
-  cluster version has the feature);
 - adds every registered replica node that is not in the system group as a **learner**
   ([Replication](/protocol/replication/#joining-nodes)), once it attests its transport key as a cluster node (a job node registered as a replica never does, so it is never admitted) and supports the logged cluster version;
 - raises the [cluster version](/protocol/upgrades/#the-cluster-version) once every registered node supports a newer one (`SetClusterVersion`);
@@ -378,9 +355,9 @@ same command for the same reason:
 | `maxAppsPerAccount` | 100 | `CreateApp` |
 | `maxBundleBytesPerAccount` | 1 GiB | `PutBundle`, `InstallPackage` (operator installs count against no account) |
 | `maxApiKeysPerAccount` | 50 | `CreateApiKey` |
-| `maxOrgsPerAccount` | 20 (organizations owned; below cluster version 1.0.0-rc.32 the personal one does not count; from 1.0.0-rc.41 one deleted in the last 60 seconds still counts, while every node drops its tenant group) | `CreateOrg` |
+| `maxOrgsPerAccount` | 20 (organizations owned; one deleted in the last 60 seconds still counts, while every node drops its tenant group) | `CreateOrg` |
 | `maxAccounts` | 100 000 | `CreateAccount` (where sign-up is `open`, this bounds the cluster) |
-| `maxFileBytesPerOrg` | 50 000 000 000 | `ChargeFileBytes` (plaintext bytes of the files of an organization's apps; a personal organization is one like any other) |
+| `maxFileBytesPerOrg` | 50 000 000 000 | `ChargeFileBytes` (plaintext bytes of the files of an organization's apps) |
 | `maxConcurrentRunsPerOrg` | 4 | `AcquireRun`, `ReleaseRun` (compute runs of an organization's apps granted to job nodes at once; the rest wait, the payer served longest ago first) |
 | `computeFuelPerOrg` | 10 000 000 000 000 | `AcquireRun`, `ReleaseRun` (the declared fuel of an organization's granted runs, summed) |
 | `maxFuelPerDeveloperPerDay` | `"0"` (a decimal string; no limit) | not at apply: a client's call or an xcall delivery to any app of the developer, where it runs, against the developer's fuel today in its apps' usage books, refreshed from the peers every 5 s (Q20, D76). The developer is `usage::developer`'s, the identity usage is billed to: a deployment's owner for its instances, else the app's organization or owner (D78); `init`, timer ticks, event handlers and action attempts still run, and count, as does a timed-out call's or tick's fuel (from `meteredRuns`). Written only once every node runs a release that knows it (`409 UPGRADE_PENDING`) |
@@ -462,21 +439,7 @@ challenge is that of `session / __sign_in / system::sign_in_args` (`api::NewSess
 `proof::refresh_use_message`; a record without a key is not exchanged); `SetSignCount` carries the
 assertion whose counter it records (`calimero_identity::assertion_counter`); `RevokeApiKey` the
 account's consent (`__revoke_api_key { keyId }`).
-A cluster requires these session proofs from `SystemState::session_proofs_from` on: a genesis this
-release logs (`Genesis { session_proofs: true }`), or in a cluster begun before, the
-`RequireSessionProofs` its first system leader on this release writes (`reconcile`).
-An entry before it (what an earlier release logged, replayed on restart) applies as it did, so
-replicas never diverge on it.
-The flags that name an earlier release's rule (`owner_in_org`, `owner_in_team`, `apps_need_consent`,
-`teams_seen`, `free_when_unchanged`, `subtree`, `accounts_in_app_team`, `member_child_teams`,
-`revoke_api_keys`, `by_release`, `close_drops_below`, `all_apps_rows`, `name_fits`) work the same
-way: from `SystemState::current_rules_from` on (the `RequireCurrentRules` the first system leader on
-this release writes from `reconcile` once the logged cluster version brings
-`Feature::CurrentRules`), `SystemMachine::run` reads them as set whatever the entry says
-(`SystemCmd::hold_to_current_rules`), and an organization's upgrade run is derived at apply
-([upgrade runs](/protocol/upgrades/)); before it, an entry applies as it was logged.
-The API keeps setting every flag, so a replica on the release before applies this release's entries
-alike.
-It is independent of `AttributeByRelease` (release attribution,
-[governance](/protocol/governance/)): `reconcile` writes each mark once, and each gates only its own
+A cluster requires these session proofs from genesis, and every command's current rule applies
+from the first entry: 1.0.0 founds every cluster afresh, so no entry an earlier rule judged is
+replayed.
 rule from where it sits in the log.

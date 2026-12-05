@@ -11,7 +11,7 @@ use calimero_collections::encoding::key;
 use calimero_collections::KeyPart;
 
 use super::rows::{MemGroup, RowWrites, Store, Tracked};
-use super::SystemState;
+use super::{rows, shard, SystemState};
 use crate::types::{Account, ActivityEntry, Org, OrgRole, RefreshRecord};
 
 /// A group, and a state reading it.
@@ -159,11 +159,19 @@ fn a_credential_written_in_an_entry_reads_back_in_it_and_after() {
                 // The account index moved with the change: bob's entry went.
                 s.accounts
                     .credentials
-                    .find("account", &[KeyPart::Str("bob".into())], None, None)
+                    .find(
+                        "account",
+                        &rows::owned(shard::Family::Accounts, "bob"),
+                        None,
+                        None,
+                    )
                     .len(),
-                s.accounts
-                    .credentials
-                    .find("account", &[KeyPart::Str("carol".into())], None, None),
+                s.accounts.credentials.find(
+                    "account",
+                    &rows::owned(shard::Family::Accounts, "carol"),
+                    None,
+                    None,
+                ),
             )
         },
         &(
@@ -204,7 +212,12 @@ fn a_session_written_in_an_entry_reads_back_in_it_and_after() {
                 s.sessions.refresh.len(),
                 s.sessions
                     .refresh
-                    .find("account", &[KeyPart::Str("alice".into())], None, None)
+                    .find(
+                        "account",
+                        &rows::owned(shard::Family::Accounts, "alice"),
+                        None,
+                        None,
+                    )
                     .into_iter()
                     .map(|(h, _)| h)
                     .collect::<Vec<_>>(),
@@ -350,6 +363,9 @@ fn a_membership_change_writes_a_few_rows_however_large_the_organization() {
     let (group, mut state) = attached();
     let members: Vec<String> = (0..1000).map(|i| format!("m{i:04}")).collect();
     let names: Vec<&str> = members.iter().map(String::as_str).collect();
+    for m in &names {
+        let _new = state.accounts.records.insert((*m).into(), account(m));
+    }
     let _new = state.orgs.records.insert("o1".into(), org("o1", &names));
     commit(&group, &mut state);
     assert_eq!(reopened(&group).orgs.records["o1"].members.len(), 1000);
@@ -364,8 +380,9 @@ fn a_membership_change_writes_a_few_rows_however_large_the_organization() {
         .members
         .insert("newcomer".into(), OrgRole::Member);
     commit(&group, &mut state);
-    // The member's row and the members' count.
-    assert_eq!(store.handed() - before, 2);
+    // The member's row and the members' count, and root's row of the organization's
+    // members waiting for an account and that map's count: the newcomer has none yet.
+    assert_eq!(store.handed() - before, 4);
 
     let before = store.handed();
     let _gone = state
@@ -407,7 +424,12 @@ fn revoking_an_accounts_sessions_reads_only_its_sessions() {
     assert!(back
         .sessions
         .refresh
-        .find("account", &[KeyPart::Str("a7".into())], None, None)
+        .find(
+            "account",
+            &rows::owned(shard::Family::Accounts, "a7"),
+            None,
+            None
+        )
         .is_empty());
 }
 
@@ -453,6 +475,7 @@ fn a_row_that_does_not_decode_is_a_fault() {
     let row = key::encode(&[
         KeyPart::Str("accounts".into()),
         KeyPart::Str("r".into()),
+        rows::lead(shard::Family::Accounts, "alice"),
         KeyPart::Str("alice".into()),
     ]);
     let mut tx = group.tx();
@@ -481,7 +504,8 @@ fn added_rows(write: impl FnOnce(&mut SystemState)) -> Vec<(Vec<u8>, Vec<u8>)> {
 /// The sessions area's tables are stored under the names they had as `SystemState`'s own
 /// fields: a live token, an exchanged one, the exchange counter, a revoked session and when it
 /// was revoked are the same bytes as before the area owned them, so a store or snapshot written
-/// before reads back as it was. The digest was taken on the release before the move.
+/// before reads back as it was. Their keys are led by their owners' hash since the 1.0 cutover ([`shard::owner_hash`]), which
+/// changed them: the digest was taken then, and pins them from that release on.
 #[test]
 fn the_sessions_rows_are_the_bytes_they_were_before_the_area_owned_them() {
     let rows = added_rows(|s| {
@@ -504,15 +528,15 @@ fn the_sessions_rows_are_the_bytes_they_were_before_the_area_owned_them() {
         (rows.len(), hex::encode(digest.finish())),
         (
             17,
-            "42a672ce196951f8edd1d9481d26c07a922f40adaed4c3042cd4455dc9df5631".to_owned()
+            "c45100258159c3e7baf252d36d42216fc165181d16b74bc55f9ec2932ac00b47".to_owned()
         )
     );
 }
 
 /// The accounts area's tables are stored under the names they had as `SystemState`'s own
 /// fields: an account, its activity, a credential and an API key are the same bytes as before
-/// the area owned them, so a store or snapshot written before reads back as it was. The digest
-/// was taken on the release before the move.
+/// the area owned them, so a store or snapshot written before reads back as it was. Their keys are led by their owners' hash since the 1.0 cutover ([`shard::owner_hash`]), which
+/// changed them: the digest was taken then, and pins them from that release on.
 #[test]
 fn the_accounts_rows_are_the_bytes_they_were_before_the_area_owned_them() {
     let rows = added_rows(|s| {
@@ -548,7 +572,7 @@ fn the_accounts_rows_are_the_bytes_they_were_before_the_area_owned_them() {
         (rows.len(), hex::encode(digest.finish())),
         (
             12,
-            "5197a4c7f53b61ec7d0a41e0977de5bedb8982e4b68da4ad7796d6aa792838b5".to_owned()
+            "00575f8307675b9803358a33003c40bf61a62829940054481e1e6cdd1479359b".to_owned()
         )
     );
 }
@@ -633,7 +657,8 @@ fn the_sign_up_rows_are_the_bytes_they_were_before_the_area_owned_them() {
 /// The orgs area's maps are stored under the names they had as `SystemState`'s own fields: an
 /// organization with its members, an invite, the invite's directory entry and an organization
 /// deleted lately are the same bytes as before the area owned them, so a store or snapshot
-/// written before reads back as it was. The digest was taken on the release before the move.
+/// written before reads back as it was. Their keys are led by their owners' hash since the 1.0 cutover ([`shard::owner_hash`]), which
+/// changed them: the digest was taken then, and pins them from that release on.
 #[test]
 fn the_orgs_rows_are_the_bytes_they_were_before_the_area_owned_them() {
     let rows = added_rows(|s| {
@@ -668,7 +693,7 @@ fn the_orgs_rows_are_the_bytes_they_were_before_the_area_owned_them() {
         (rows.len(), hex::encode(digest.finish())),
         (
             11,
-            "86422e0e5d6aaed20c1b7d368b8939be47ef07c80f9477a1e9758e6c50c424b1".to_owned()
+            "cbf22fcd64ee621c429ba5a0a86a6502ec36b0ab9878fc836b10a403ba9dd979".to_owned()
         )
     );
 }
@@ -758,7 +783,8 @@ fn fill_remaining_areas(s: &mut SystemState) {
 /// The fleet, packages, apps, compute, approvals and deployments areas' fields are stored
 /// under the names they had as `SystemState`'s own: one entry in each map, and each small
 /// field set, are the same bytes as before the areas owned them, so a store or snapshot
-/// written before reads back as it was. The digest was taken on the code before the move.
+/// written before reads back as it was. The digest was taken on the code before the move, then
+/// once more for 1.0.0's hard cutover, whose app record leaves out a null `initArgs`.
 #[test]
 fn the_remaining_areas_rows_are_the_bytes_they_were_before_the_areas_owned_them() {
     let rows = added_rows(fill_remaining_areas);
@@ -773,7 +799,7 @@ fn the_remaining_areas_rows_are_the_bytes_they_were_before_the_areas_owned_them(
         (rows.len(), hex::encode(digest.finish())),
         (
             56,
-            "77817423d7f536cc9903c101d7ae5b2f5f3c1524550991249fd53b584c87e6ab".to_owned()
+            "7dd8a3c79d09d561fbb8aa2be17aff1fbbc82644407b8835a667b1a218c20e6d".to_owned()
         )
     );
 }
@@ -790,4 +816,242 @@ fn the_remaining_areas_read_back_from_json() {
     assert_eq!(serde_json::to_value(&restored).unwrap(), before);
     assert_eq!(restored.fleet.nodes.len(), 1);
     assert_eq!(restored.fleet.node_epoch.get(&7), Some(&2));
+}
+
+/// The rows of the families that ranges split are led by their owner's hash
+/// ([`shard::owner_hash`]): an account's record and activity, the account index of its
+/// passkeys, a session's revocation and the session index of its tokens, an organization's
+/// record and its members' rows. So the rows of one range of a family are one contiguous
+/// range of keys.
+#[test]
+fn the_families_rows_are_led_by_their_owners_hash() {
+    let rows = added_rows(|s| {
+        let _new = s.accounts.records.insert("alice".into(), account("alice"));
+        let _new = s.accounts.credentials.insert("cred".into(), "alice".into());
+        let _new = s
+            .sessions
+            .refresh
+            .insert("h1".into(), session("alice", "s1"));
+        s.sessions.revoke("s2", 7);
+        let _prev = s
+            .orgs
+            .records
+            .insert("acme".into(), org("acme", &["alice"]));
+    });
+    let keys: Vec<Vec<KeyPart>> = rows.iter().filter_map(|(k, _)| key::decode(k)).collect();
+    let has = |parts: &[KeyPart]| keys.iter().any(|k| k.as_slice() == parts);
+    let s = |v: &str| KeyPart::Str(v.into());
+    let (alice, s1, s2, acme) = (
+        rows::lead(shard::Family::Accounts, "alice"),
+        rows::lead(shard::Family::Sessions, "s1"),
+        rows::lead(shard::Family::Sessions, "s2"),
+        rows::lead(shard::Family::Orgs, "acme"),
+    );
+    assert_eq!(
+        alice,
+        KeyPart::Int(i128::from(shard::owner_hash(
+            shard::Family::Accounts,
+            "alice"
+        )))
+    );
+    assert!(has(&[s("accounts"), s("r"), alice.clone(), s("alice")]));
+    let cred = rows::lead(shard::Family::Accounts, "cred");
+    assert!(has(&[s("credentials"), s("r"), cred.clone(), s("cred")]));
+    assert!(has(&[
+        s("credentials"),
+        s("i"),
+        s("account"),
+        alice.clone(),
+        s("alice"),
+        cred,
+        s("cred")
+    ]));
+    let h1 = rows::lead(shard::Family::Sessions, "h1");
+    assert!(has(&[
+        s("refresh"),
+        s("i"),
+        s("session"),
+        s1,
+        s("s1"),
+        h1.clone(),
+        s("h1")
+    ]));
+    assert!(has(&[
+        s("refresh"),
+        s("i"),
+        s("account"),
+        alice,
+        s("alice"),
+        h1,
+        s("h1")
+    ]));
+    assert!(has(&[s("revokedAt"), s("r"), s2, s("s2")]));
+    assert!(has(&[s("orgs"), s("m"), acme.clone(), s("acme")]));
+    let org_key = KeyPart::Bytes(key::encode(&[s("acme")]));
+    assert!(has(&[
+        s("orgMembers"),
+        s("c"),
+        acme,
+        org_key,
+        s("m"),
+        s("alice")
+    ]));
+}
+
+/// A find on an index led by its owners' hash with the owner alone would find nothing; in a
+/// debug build it stops instead, so a caller that forgot the lead fails its tests.
+#[test]
+#[should_panic(expected = "led by its owner's hash")]
+fn a_find_on_a_led_index_without_its_lead_stops() {
+    let s = SystemState::default();
+    let _ = s
+        .accounts
+        .credentials
+        .find("account", &[KeyPart::Str("alice".into())], None, None);
+}
+
+/// Root keeps each organization's members that have no account ([`super::Orgs::waiting`])
+/// exact as entries change its records: a member added without an account waits, one with an
+/// account does not, the account's making ends the wait, a member who leaves waits no more,
+/// and a deleted organization has no entry.
+#[test]
+fn root_knows_which_members_still_wait_for_an_account() {
+    let (group, mut s) = attached();
+    let _new = s.accounts.records.insert("alice".into(), account("alice"));
+    let _prev = s
+        .orgs
+        .records
+        .insert("acme".into(), org("acme", &["alice"]));
+    commit(&group, &mut s);
+    assert!(s.orgs.none_waiting("acme"), "alice has an account");
+
+    let o = s.orgs.records.get_mut("acme").unwrap();
+    let _prev = o.members.insert("bob".into(), OrgRole::Member);
+    let _prev = o.members.insert("carol".into(), OrgRole::Member);
+    commit(&group, &mut s);
+    let waiting = |s: &SystemState| s.orgs.waiting.get("acme").cloned().unwrap_or_default();
+    assert_eq!(waiting(&s), ["bob".to_owned(), "carol".to_owned()].into());
+    assert_eq!(waiting(&reopened(&group)), waiting(&s), "stored");
+
+    let _new = s.accounts.records.insert("bob".into(), account("bob"));
+    s.orgs.account_made("bob");
+    commit(&group, &mut s);
+    assert_eq!(waiting(&s), ["carol".to_owned()].into());
+
+    let _gone = s
+        .orgs
+        .records
+        .get_mut("acme")
+        .unwrap()
+        .members
+        .remove("carol");
+    commit(&group, &mut s);
+    assert!(s.orgs.none_waiting("acme"), "carol left");
+    assert!(s.orgs.waiting.is_empty());
+
+    let _prev = s
+        .orgs
+        .records
+        .get_mut("acme")
+        .unwrap()
+        .members
+        .insert("dave".into(), OrgRole::Member);
+    commit(&group, &mut s);
+    assert!(!s.orgs.none_waiting("acme"));
+    let _gone = s.orgs.records.remove("acme");
+    commit(&group, &mut s);
+    assert!(s.orgs.waiting.is_empty(), "the organization went");
+    assert!(reopened(&group).orgs.waiting.is_empty());
+}
+
+/// A tenant keeps no waiting set: its accounts are those it was handed, not root's.
+#[test]
+fn a_tenant_keeps_no_waiting_set() {
+    let (group, mut s) = attached();
+    s.own_org = Some("acme".into());
+    let _prev = s.orgs.records.insert("acme".into(), org("acme", &["bob"]));
+    commit(&group, &mut s);
+    assert!(s.orgs.waiting.is_empty());
+}
+
+/// A read outside `apply` is served from the accounts table's cache once read
+/// ([`rows::Collection::CACHED`]): the second read reads no row. A committed write drops the
+/// cached record, and a write that has not committed is never cached.
+#[test]
+fn a_cached_record_is_dropped_by_a_committed_write() {
+    let (group, mut s) = attached();
+    let named = |name: &str| -> crate::types::Account {
+        serde_json::from_value(serde_json::json!({
+            "accountId": "alice", "name": name, "createdAt": 1, "passkeys": [],
+        }))
+        .unwrap()
+    };
+    let _new = s.accounts.records.insert("alice".into(), named("old"));
+    commit(&group, &mut s);
+    let store = s.store().unwrap().clone();
+    assert_eq!(s.accounts.records.get("alice").unwrap().name, "old");
+    let reads = store.reads();
+    assert_eq!(s.accounts.records.get("alice").unwrap().name, "old");
+    assert_eq!(store.reads(), reads, "served from the cache");
+    assert_eq!(s.accounts.records.cached(), 1);
+
+    let _new = s.accounts.records.insert("alice".into(), named("new"));
+    assert_eq!(s.accounts.records.cached(), 0, "the write dropped it");
+    let mut tx = group.tx();
+    s.flush(&mut tx);
+    // Written, not committed: read from the batch's rows, and not cached.
+    assert_eq!(s.accounts.records.get("alice").unwrap().name, "new");
+    assert_eq!(s.accounts.records.cached(), 0);
+    tx.commit();
+    s.committed();
+    assert_eq!(s.accounts.records.get("alice").unwrap().name, "new");
+    assert_eq!(s.accounts.records.cached(), 1);
+}
+
+/// A store opened again over rows that changed under it (a snapshot install) reads them, not
+/// what the cache held before.
+#[test]
+fn a_snapshot_install_drops_the_cached_records() {
+    let (group, mut s) = attached();
+    let named = |name: &str| -> crate::types::Account {
+        serde_json::from_value(serde_json::json!({
+            "accountId": "alice", "name": name, "createdAt": 1, "passkeys": [],
+        }))
+        .unwrap()
+    };
+    let _new = s.accounts.records.insert("alice".into(), named("old"));
+    commit(&group, &mut s);
+    assert_eq!(s.accounts.records.get("alice").unwrap().name, "old");
+    assert_eq!(s.accounts.records.cached(), 1);
+
+    // The snapshot: another replica's rows, put under this one.
+    let (other, mut theirs) = attached();
+    let _new = theirs
+        .accounts
+        .records
+        .insert("alice".into(), named("installed"));
+    commit(&other, &mut theirs);
+    let mut tx = group.tx();
+    for (k, v) in theirs.to_rows().unwrap() {
+        tx.put(k, v);
+    }
+    tx.commit();
+    s.attach(Store::new(std::sync::Arc::new(group.clone())));
+    assert_eq!(s.accounts.records.get("alice").unwrap().name, "installed");
+}
+
+/// While an entry applies, a read reads the rows and leaves the cache as it was.
+#[test]
+fn apply_reads_the_rows_not_the_cache() {
+    let (group, mut s) = attached();
+    let _new = s.accounts.records.insert("alice".into(), account("alice"));
+    commit(&group, &mut s);
+    let store = s.store().unwrap().clone();
+    store.applying(true);
+    let reads = store.reads();
+    let _ = s.accounts.records.get("alice");
+    let _ = s.accounts.records.get("alice");
+    assert!(store.reads() >= reads + 2, "each read reads the row");
+    assert_eq!(s.accounts.records.cached(), 0);
+    store.applying(false);
 }

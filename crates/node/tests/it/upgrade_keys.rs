@@ -438,13 +438,8 @@ async fn an_upgrade_keys_proof_is_judged_where_it_applies() {
                 secret, &key_id, statement
             )),
             release: None,
-            owner_in_org: true,
-            owner_in_team: true,
-            in_deployment: false,
-            owner_approves: false,
             class: None,
             auto: false,
-            members_stay: false,
             restore_point: None,
         })
         .unwrap()
@@ -465,8 +460,7 @@ async fn an_upgrade_keys_proof_is_judged_where_it_applies() {
     assert_ne!(running(&alice, &app).await, next);
 }
 
-/// An upgrade key is an owner's or admin's of the app's organization
-/// (`Feature::OwnerApprovedUpgrades`): a member holding `MANAGE_APPLICATION` may not make
+/// An upgrade key is an owner's or admin's of the app's organization: a member holding `MANAGE_APPLICATION` may not make
 /// one (`403`, before the passkey), an admin may, and the key's upgrades are judged by the
 /// same rule where they are made: once its account is no longer an admin, it upgrades
 /// nothing.

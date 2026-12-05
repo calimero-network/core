@@ -32,7 +32,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::system::cluster_version::Feature;
 use crate::system::{Deployment, Rejection, SystemState, OPERATOR};
 use crate::types::{AccountId, AppId};
 
@@ -331,13 +330,9 @@ impl SystemState {
         };
         match self.publisher_of_signer(&p.signer_id) {
             Some(org) => self.manages_apps_self(org, account, None),
-            // A first installer, only while a release of it is theirs to use (from the
-            // version that brings private releases, so earlier entries replay as they applied).
+            // A first installer, only while a release of it is theirs to use.
             None => {
-                p.owner == account
-                    && (!self
-                        .cluster_brings(crate::system::cluster_version::Feature::PrivateReleases)
-                        || p.versions.values().any(|v| self.sees_release(v, account)))
+                p.owner == account && p.versions.values().any(|v| self.sees_release(v, account))
             }
         }
     }
@@ -432,7 +427,7 @@ impl SystemState {
         if !self.manages_package(&package, &actor) {
             return Err("only the package's manager registers its origins: its publisher's MANAGE_APPLICATION holders, or whoever installed it first".into());
         }
-        if registration.is_empty() && self.cluster_brings(Feature::AppOrigins) {
+        if registration.is_empty() {
             return Err(NO_REGISTRATION.into());
         }
         let resolved = resolve_rp_id(&origin, Some(rp_id)).map_err(Refusal::message)?;

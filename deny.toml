@@ -27,7 +27,7 @@ unmaintained = "workspace"
 ignore = [
     { id = "RUSTSEC-2023-0071", reason = "rsa 0.9 (Marvin timing attack on decryption and signing), via dcap-qvl-webpki (dcap-qvl 0.5) and openidconnect 4 (sigstore 0.15); both only verify RSA signatures with public keys, no private-key operation runs; fixed in rsa 0.10, pending those upgrades" },
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1 (AVX-512 backend scalar multiplication), via snow 0.9 (calimero-sealed's Noise), ed25519-dalek 2 (dcap-qvl-webpki, libp2p-identity 0.2, openidconnect 4.0, x509-verify 0.4.8) and x25519-dalek 2 (hpke 0.13); 4.x builds that backend only with --cfg curve25519_dalek_backend=\"unstable_avx512\" on nightly, which no build of ours sets (stable toolchain); the 5.x copy is on 5.1.0, which fixes it; snow and dcap-qvl-webpki have no release off 4.x yet (calimero-network/core#5587)" },
-    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 (timing variability), via elliptic-curve 0.13 (p256/p384 in dcap-qvl-webpki, x509-verify, tdx-quote, openidconnect 4); used to verify ECDSA signatures over public data; fixed in 0.7, pending the elliptic-curve 0.14 upgrade of those crates" },
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 (timing variability), via elliptic-curve 0.13 (p256/p384 in dcap-qvl-webpki, x509-verify, openidconnect 4); used to verify ECDSA signatures over public data; fixed in 0.7, pending the elliptic-curve 0.14 upgrade of those crates" },
 ]
 
 [bans]
@@ -44,7 +44,7 @@ multiple-versions = "deny"
 # rand 0.10). The old one stays until these move, and moving them changes how
 # quotes, peer keys, Noise and HPKE are verified or encrypted, so it waits for
 # their upstream releases rather than a fork:
-#   dcap-qvl 0.5 / dcap-qvl-webpki / x509-verify / tdx-quote: TDX quote and
+#   dcap-qvl 0.5 / dcap-qvl-webpki / x509-verify: TDX quote and
 #     collateral verification (calimero-tee-attestation),
 #   libp2p-identity 0.2: node and peer identity keys,
 #   snow 0.9 (Noise, calimero-sealed) and hpke 0.13 (calimero-client, node),
@@ -84,7 +84,7 @@ skip = [
     { crate = "salsa20@0.10", reason = "crypto_secretbox 0.1 via sigstore 0.15" },
     { crate = "sha2@0.10", reason = "dcap-qvl 0.5, libp2p-identity 0.2, snow 0.9, hpke 0.13, p256/p384 0.13, rsa 0.9, cranelift-codegen 0.137" },
     { crate = "signature@2", reason = "dcap-qvl 0.5, ecdsa 0.16, rsa 0.9, ed25519 2, x509-verify" },
-    { crate = "spki@0.7", reason = "dcap-qvl's x509-cert 0.2, x509-verify, tdx-quote, rsa 0.9, ecdsa 0.16" },
+    { crate = "spki@0.7", reason = "dcap-qvl's x509-cert 0.2, x509-verify, rsa 0.9, ecdsa 0.16" },
     { crate = "universal-hash@0.5", reason = "poly1305 0.8 and polyval 0.6" },
     { crate = "x509-cert@0.2", reason = "dcap-qvl 0.5, x509-verify, x509-ocsp; calimero-tee-release is on 0.3 with sigstore 0.15" },
 
@@ -102,7 +102,7 @@ skip = [
     { crate = "base64@0.13", reason = "serde-human-bytes 0.1 via dcap-qvl 0.5" },
     { crate = "base64@0.21", reason = "openidconnect 4 via sigstore 0.15" },
     { crate = "base64@0.22", reason = "reqwest 0.12/0.13, dcap-qvl 0.5, oci-client 0.18, pem 3, prost-reflect 0.16" },
-    { crate = "pem@3", reason = "dcap-qvl 0.5, tdx-quote, rcgen 0.13, tough 0.24; sigstore 0.15 uses 4" },
+    { crate = "pem@3", reason = "dcap-qvl 0.5, rcgen 0.13, tough 0.24; sigstore 0.15 uses 4" },
 
     # --- Wasm tooling: one wasm-tools release per consumer. Our crates use the
     # one wasmtime 51 uses (0.263, also wat's), so a module we parse is parsed as
@@ -176,17 +176,6 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "CDLA-Permissive-2.0",
 ]
-
-# AGPL-3.0 is not blanket-allowed (MIT/Apache project). These two TDX
-# attestation crates (used by calimero-tee-attestation) are the only permitted
-# exceptions; a new accidental copyleft dependency still fails the check.
-[[licenses.exceptions]]
-name = "configfs-tsm"
-allow = ["AGPL-3.0-or-later"]
-
-[[licenses.exceptions]]
-name = "tdx-quote"
-allow = ["AGPL-3.0-or-later"]
 
 # Add exceptions for packages with complex licensing
 [[licenses.clarify]]

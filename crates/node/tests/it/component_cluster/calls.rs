@@ -87,13 +87,26 @@ async fn end_to_end() {
         .call(
             &app,
             "set",
-            Some(json!({ "key": "b", "value": "y" })),
+            Some(json!({ "key": "b", "value": "x" })),
             Some("op-1"),
             None,
         )
         .await
         .unwrap();
     assert_eq!(r1.index, r2.index);
+    // The same key for another call is refused, never answered with the first call's answer
+    // as if the second had run: other arguments, or another method.
+    for (method, args) in [
+        ("set", json!({ "key": "b", "value": "y" })),
+        ("remove", json!({ "key": "b" })),
+    ] {
+        let e = alice
+            .apps()
+            .call(&app, method, Some(args), Some("op-1"), None)
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), Some("IDEMPOTENCY_KEY_REUSED"), "{method}: {e}");
+    }
     let v = alice
         .apps()
         .view(
@@ -513,7 +526,8 @@ async fn methods_run_as_intents_and_views_and_the_openapi_document_lists_them() 
         .call(
             &app,
             "set",
-            Some(json!({ "key": "a", "value": "2" })),
+            // The same call: a key sent again with other arguments is refused.
+            Some(json!({ "key": "a", "value": "1" })),
             Some("k-1"),
             None,
         )
@@ -626,8 +640,8 @@ async fn methods_run_as_intents_and_views_and_the_openapi_document_lists_them() 
     );
 }
 
-/// A call that times out is not logged as a call and does not spend its key; once the
-/// cluster version brings `meteredRuns`, the one entry it leaves is what it used
+/// A call that times out is not logged as a call and does not spend its key; the one entry
+/// it leaves is what it used
 /// (`componentUnloggedRun`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn timeouts_are_not_logged() {
@@ -638,7 +652,6 @@ async fn timeouts_are_not_logged() {
         });
     })
     .await;
-    metered_runs_everywhere(&c).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
         .packages()

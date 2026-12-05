@@ -288,11 +288,6 @@ impl Node {
             return Ok(None);
         }
         let _caught_up = self.sys_fresh().await;
-        // Below the feature `record_release` drops the org, so none is asked for.
-        if !self.sys(|s| s.cluster_brings(crate::system::cluster_version::Feature::PrivateReleases))
-        {
-            return Ok(None);
-        }
         let Some(org) = named else {
             return crate::api::apps::only_org(self, actor).await;
         };
@@ -674,48 +669,9 @@ impl Node {
     /// nodes), then record it.
     async fn record_release(
         &self,
-        mut v: Verified,
+        v: Verified,
         upload: Option<Arc<[u8]>>,
     ) -> Result<PackageInstalled, ApiError> {
-        // An older node drops `uses`: they are recorded once every node keeps them, and an
-        // install of the same release after that fills them in. The release installs either
-        // way, as it did before they were kept.
-        if !v.release.uses.is_empty()
-            && self
-                .require_features(&[crate::system::cluster_version::Feature::DeploymentUsedSecrets])
-                .await
-                .is_err()
-        {
-            v.release.uses.clear();
-        }
-        // Likewise its instance mode: an older node drops it; the API then reads it from
-        // the `.mpk` (`api::apps::instance_org_of`).
-        if self
-            .require_features(&[crate::system::cluster_version::Feature::OrdinaryOrgs])
-            .await
-            .is_err()
-        {
-            v.release.instance_org = None;
-        }
-        // And whether it takes guests: an older node drops it, and apply takes a release
-        // without it as forbidding them.
-        if self
-            .require_features(&[crate::system::cluster_version::Feature::Guests])
-            .await
-            .is_err()
-        {
-            v.release.guests = None;
-        }
-        // And who may use it: an older node drops both, so the release keeps the rule from
-        // before; a later install the registry serves to anyone makes it public.
-        if self
-            .require_features(&[crate::system::cluster_version::Feature::PrivateReleases])
-            .await
-            .is_err()
-        {
-            v.release.visibility = None;
-            v.release.orgs.clear();
-        }
         self.refuse_stalled_install(&v.release.installed_by, &v.signer_id)?;
         // An older node drops `components` and would apply the release as an app's, and drops
         // `pipelines` and would hold none.
@@ -960,8 +916,9 @@ impl Node {
 
 /// `400 VERSION_REQUIRED`: `package` was named with no version, and no release of it that the
 /// caller may use is installed. `frontend_sees`: one is installed that a session its package's
-/// frontend opened may use (a release recorded before `Feature::PrivateReleases`,
-/// `SystemState::sees_release_from`), so the answer says so (`details.reason` `notVisible`).
+/// frontend opened may use (a release recorded with no visibility,
+/// `SystemState::sees_release_from`, which a 1.0 cluster never records), so the answer says so
+/// (`details.reason` `notVisible`).
 /// Otherwise `notInstalled`, the same words whether no one installed it or a private release
 /// the caller may not see is installed, so the answer shows nothing of such a release
 /// (<https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/applications.mdx>).

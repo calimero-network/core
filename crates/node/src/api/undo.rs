@@ -269,7 +269,6 @@ async fn app_undo(
     if !node.sys_with_org(&app.org, |s, o| s.approves_upgrades_at(o, &actor)) {
         return Err(ApiError::forbidden(crate::system::NOT_AN_UPGRADE_APPROVER));
     }
-    node.require_features(&[Feature::RestorePoints]).await?;
     let now = crate::types::update_now();
     let parts = plan(&node, &app, now).await?;
     // Each restore point is on its node and whole, and every node that will hold the
@@ -313,11 +312,6 @@ async fn app_undo(
         let _prev = apps.insert(a.app_id.clone(), replicas);
     }
     node.require_current_release("undoing an upgrade").await?;
-    // The API judges the rule either way; an older node would ignore the flag.
-    let release_installed = node
-        .require_features(&[Feature::UndoToInstalledRelease])
-        .await
-        .is_ok();
     let args = node.sys(|s| s.undo_args(apps.keys()));
     let consent = consent(
         &node,
@@ -336,7 +330,6 @@ async fn app_undo(
             actor,
             at: now,
             consent,
-            release_installed,
             standing,
         })
         .await?;

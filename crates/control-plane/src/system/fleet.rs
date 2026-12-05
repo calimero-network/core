@@ -162,25 +162,6 @@ const GOVERNANCE_FIXED: Rejection = Rejection::new(
 /// An operator key that is not 32 bytes of hex.
 const BAD_OPERATOR_KEY: Rejection =
     Rejection::new(RejectionKind::Rejected, "an operator key is 32 bytes, hex");
-/// `RequireSessionProofs` after its mark.
-const SESSION_PROOFS_REQUIRED: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "session proofs are required already",
-);
-/// `AttributeByRelease` after its mark.
-const ATTRIBUTED_BY_RELEASE: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "apps are judged by their release already",
-);
-/// `RequireCurrentRules` after its mark.
-const CURRENT_RULES_REQUIRED: Rejection = Rejection::new(
-    RejectionKind::Rejected,
-    "the current rules are required already",
-);
-/// `ExpireProofs` after its mark.
-const PROOFS_EXPIRE: Rejection =
-    Rejection::new(RejectionKind::Rejected, "sign-in proofs expire already");
-
 /// Judge the proof a command of this area carries ([`super::authorize`]):
 /// every change to the fleet carries the operator's signature.
 pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<String>, Rejection> {
@@ -242,7 +223,6 @@ fn register_node_args(node: &NodeRecord) -> Value {
 /// Apply a command of this area by its own rules, its proof already
 /// judged ([`SystemMachine::run_authorized`]).
 pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, Rejection> {
-    let index = m.index;
     let state = &mut *m.state;
     match cmd {
         SystemCmd::RegisterNode { node, .. } => register_node(state, node),
@@ -261,44 +241,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             release,
             operator_key,
             nodes,
-            session_proofs,
-        } => genesis(
-            state,
-            index,
-            governance,
-            release,
-            operator_key,
-            nodes,
-            session_proofs,
-        ),
-        SystemCmd::RequireSessionProofs => {
-            if state.session_proofs_from.is_some() {
-                return Err(SESSION_PROOFS_REQUIRED);
-            }
-            *state.session_proofs_from = Some(index);
-            Ok(Value::Null)
-        }
-        SystemCmd::AttributeByRelease => {
-            if *state.attributes_by_release {
-                return Err(ATTRIBUTED_BY_RELEASE);
-            }
-            *state.attributes_by_release = true;
-            Ok(Value::Null)
-        }
-        SystemCmd::RequireCurrentRules => {
-            if state.current_rules_from.is_some() {
-                return Err(CURRENT_RULES_REQUIRED);
-            }
-            *state.current_rules_from = Some(index);
-            Ok(Value::Null)
-        }
-        SystemCmd::ExpireProofs => {
-            if *state.expires_proofs {
-                return Err(PROOFS_EXPIRE);
-            }
-            *state.expires_proofs = true;
-            Ok(Value::Null)
-        }
+        } => genesis(state, governance, release, operator_key, nodes),
         SystemCmd::SetClusterVersion { version, nodes } => {
             cluster_version::apply(state, version, &nodes)
         }
@@ -450,16 +393,14 @@ fn pool_in_use(state: &SystemState, name: &str) -> bool {
 }
 
 /// The cluster's genesis, once and before any account: its governance, the
-/// operator's key, the nodes it starts with, and whether session proofs are
-/// required from here on.
+/// operator's key, the nodes it starts with, and the cluster version every
+/// 1.0 node supports ([`cluster_version::GENESIS_CLUSTER_VERSION`]).
 fn genesis(
     state: &mut SystemState,
-    index: u64,
     governance: Governance,
     release: Option<String>,
     operator_key: Option<crate::proof::OperatorKey>,
     nodes: Vec<NodeRecord>,
-    session_proofs: bool,
 ) -> Result<Value, Rejection> {
     if state.governance.is_some() || !state.accounts.records.is_empty() {
         return Err(GOVERNANCE_FIXED);
@@ -475,8 +416,8 @@ fn genesis(
     for node in nodes {
         let _prev = state.fleet.nodes.insert(node.id, node);
     }
-    if session_proofs {
-        *state.session_proofs_from = Some(index);
+    if state.cluster_version.is_none() {
+        *state.cluster_version = Some(cluster_version::GENESIS_CLUSTER_VERSION.to_owned());
     }
     Ok(json!({ "governance": governance }))
 }

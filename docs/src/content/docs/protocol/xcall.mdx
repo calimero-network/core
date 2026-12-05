@@ -79,7 +79,12 @@ The node that runs the target checks:
 2. **Boundary.** The two apps are in the same organization. Every app is in
    one, so an account's own apps reach each other when they share an
    organization, and apps of two different organizations never do.
-3. **Provenance.** The target sees the caller as `Caller::App(<source>)`, set by
+3. **Egress.** While the source's egress is off (its own switch, or its
+   organization's), the target must not be able to send data out: an app whose
+   egress is on and whose release declares outbound prefixes or `bytes.egress`
+   (`SystemState::sends_out`) is refused, for calls, views and the outbox alike, so
+   the switch is not bypassed through another app.
+4. **Provenance.** The target sees the caller as `Caller::App(<source>)`, set by
    the node; no argument can claim it. Only where the person the source's run serves
    granted it does the call run as that person instead
    ([As the person](#as-the-person)).
@@ -116,7 +121,7 @@ person's events works unchanged under a scheduling plugin.
   passkey confirmation is refused (`ConfirmRequired`); a plugin never confirms for
   them. A target that wants less for a call through an app reads `env::via()`.
 
-Grants exist only once every node runs 1.0.0-rc.31 (`Feature::Delegation`), and a
+Grants exist only once every node runs 1.0.0-rc.31, and a
 message's outbox row names its person from the logged cluster version that brings
 it, so every replica keeps the row alike.
 
@@ -308,7 +313,7 @@ The release the source runs lists, per reference in its signed `uses`, the metho
 person (`BundleUse::methods`); `PUT /apps/{app}/delegations/{target}` (`api::apps::app_delegate`)
 grants exactly those for the target's package, with the person's passkey over `<source> / __delegate
 / { target, methods }` (`system::delegation_args`), both apps reachable by them and in one
-organization (`Feature::Delegation`, rc.31); `DELETE` takes it back without a passkey; `GET
+organization; `DELETE` takes it back without a passkey; `GET
 /apps/{app}/delegations` lists the caller's own.
 Deleting either app drops the grant (`remove_app`).
 The grant route is `holder` (never a package-bound session); an app's frontend asks on the consent
@@ -317,8 +322,7 @@ page (`delegate { app, target }`, `consent_page::delegate_request`: both apps an
 `api::apps::delegate` after checking the methods are still those shown).
 A run whose caller is a person offers that person to the apps it calls (`forwarded`): a synchronous
 call or view (`NodeXcall::person`) and a message (`XcallOut::on_behalf_of` ->
-`Outgoing::on_behalf_of`, written only from the logged cluster version that brings
-`Feature::Delegation`, `Node::carries_person`, as the row is replicated state).
+`Outgoing::on_behalf_of`, as the row is replicated state).
 `caller_for` decides at the source, for a delivery when it is delivered: as the person, with
 `CallRequest::via` / `ViewRequest::via` = the source, where they granted the source that method of
 the target and still reach it; else as `Caller::App(source)` with no person named.
@@ -347,14 +351,12 @@ the system.
 `Node::app_xcalls`).
 The chain budget: the run's leader gives each `XcallOut` its `budget` in `Node::run_with`
 (`share_budget`, from `RunExtras::xcall_budget`, the delivered `XcallFrom::budget`; `None` starts a
-chain), only once `Feature::XcallBudget` is logged (`Node::shares_xcall_budget`); `Outgoing` and
+chain); `Outgoing` and
 `XcallFrom` carry it on, and `XcallHead::send` dead-letters a `Some(0)` without taking a sequence
 number. `Node::on_xcall_failed` passes the dead-lettered `Outgoing::budget` as
 `CallRequest::chain_budget`, which the handler's run takes as its `RunExtras::xcall_budget`.
-A full outbox: the run's leader sets `Outcome::keep_queue` on an entry that sends xcalls once
-`Feature::XcallKeepsQueue` is logged (`Node::keeps_xcall_queue`), and `XcallHead::send` then
-dead-letters one past `MAX_OUTBOX` without taking a sequence number; an entry without the flag
-replays as an earlier release applied it.
+A full outbox: the run's leader sets `Outcome::keep_queue` on an entry that sends xcalls, and
+`XcallHead::send` then dead-letters one past `MAX_OUTBOX` without taking a sequence number.
 
 ### Synchronous xcalls
 

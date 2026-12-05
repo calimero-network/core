@@ -794,6 +794,56 @@ async fn attestation_names_no_app_an_anonymous_caller_cannot_reach() {
     }
 }
 
+/// `GET /attestation?appHash=` bound whatever hash the caller named into the quote, so a
+/// quote could say a node runs a bundle it never held. It now binds only the bundle of an app
+/// placed on the node, and refuses any other hash.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn attestation_binds_only_a_bundle_the_node_runs() {
+    let c = ProxiedCluster::start().await;
+    let leader = c.system_leader();
+    let (alice, _a) = signed_up(&c, leader, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let created = alice
+        .apps()
+        .create(typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(wire)
+        .unwrap();
+    let replicas: Vec<u64> = alice
+        .apps()
+        .get(created["appId"].as_str().unwrap())
+        .await
+        .map(wire)
+        .unwrap()["replicas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_u64)
+        .collect();
+    let plain = reqwest::Client::new();
+    let status = |i: usize, hash: String| {
+        let url = format!(
+            "{}attestation?nonce={}&appHash={hash}",
+            c.direct[i],
+            hex::encode([7_u8; 32])
+        );
+        let plain = plain.clone();
+        async move { plain.get(url).send().await.unwrap().status().as_u16() }
+    };
+    let i = usize::try_from(replicas[0] - 1).unwrap();
+    assert_eq!(status(i, bundle.clone()).await, 200, "the bundle it runs");
+    assert_eq!(
+        status(i, hex::encode([9_u8; 32])).await,
+        404,
+        "a hash it never held"
+    );
+}
+
 /// A deployment deleted through the system leader is gone for an anonymous
 /// reader on a follower that has not applied the delete yet: the public read
 /// must not serve the copy that follower still holds (the intermittent

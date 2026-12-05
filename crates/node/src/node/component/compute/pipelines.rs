@@ -22,8 +22,7 @@ use crate::component::run_scope::RunScopeGrant;
 use crate::component::{
     cache_key, run_id, CachedRun, ComponentCmd, CostCap, FanOut, PipelineCancelEntry, PipelineRun,
     PipelineStartEntry, PipelineState, RunCaps, StepDecisionEntry, StepRun, StepStatus,
-    StepVerdict, Units, BUDGET_EXHAUSTED, BUDGET_NOT_ACTIVE, COST_CAP, MAX_CACHED_PER_DECISION,
-    MAX_STEP_RUNS,
+    StepVerdict, Units, BUDGET_EXHAUSTED, COST_CAP, MAX_CACHED_PER_DECISION, MAX_STEP_RUNS,
 };
 use crate::error::ApiError;
 use crate::node::component::entry_bytes;
@@ -772,8 +771,8 @@ fn run_file_ids(run: &PipelineRun) -> Vec<String> {
     taken.chain(made).cloned().collect()
 }
 
-/// Whether `step`'s results stay in the run: it started under `Feature::FinalOutputsOnly` and its
-/// `outputs` do not name the step.
+/// Whether `step`'s results stay in the run: the run names its final steps and its `outputs`
+/// do not name the step.
 fn hides_results(run: &PipelineRun, step: &str) -> bool {
     run.final_steps.as_ref().is_some_and(|f| !f.contains(step))
 }
@@ -1286,34 +1285,18 @@ impl Node {
         g: &Group<AppMachine>,
         req: &crate::node::CallRequest,
     ) -> Result<crate::app::Applied, WriteError> {
-        let retains = self.retains_files();
-        let scoped = retains && self.holds_run_scopes();
-        let own_uploads = self.names_own_uploads();
         let p = g
             .propose_led(|m, _, _| {
                 let ts_ms = self.stamp(m);
-                let budget_too_early = req.method == "__pipeline_start"
-                    && req.args["usage"].is_object()
-                    && !self.meters_usage();
-                if budget_too_early {
-                    let refusal = crate::component::host_answer(0, false, BUDGET_NOT_ACTIVE);
-                    return Proposal::Reply(crate::app::applied_bytes(0, &refusal));
-                }
                 let cmd = match req.method.as_str() {
                     "__pipeline_start" => {
                         serde_json::from_value::<PipelineStartEntry>(req.args.clone()).map(|e| {
-                            let final_steps =
-                                e.final_steps.clone().filter(|_| self.holds_run_files());
-                            let run_scope =
-                                (scoped && e.retention.is_some() && final_steps.is_some())
-                                    .then(|| Self::run_scope_grant(m, &e));
-                            let retention = e.retention.filter(|_| retains);
+                            let run_scope = (e.retention.is_some() && e.final_steps.is_some())
+                                .then(|| Self::run_scope_grant(m, &e));
                             ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
                                 ts_ms,
-                                final_steps,
-                                retention,
                                 run_scope,
-                                own_uploads,
+                                own_uploads: true,
                                 ..e
                             }))
                         })

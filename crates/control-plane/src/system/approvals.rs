@@ -501,9 +501,8 @@ fn set_outbound_approval(
     let record = state.packages.records.get(package).ok_or(NO_SUCH_PACKAGE)?;
     let signer = record.signer_id.clone();
     // The newest release the actor reads (the operator, holding the cluster's approvals,
-    // the newest of all); entries logged below private releases apply as they did.
-    let gated = state.cluster_brings(cluster_version::Feature::PrivateReleases)
-        && *scope != ReleaseScope::Cluster;
+    // the newest of all).
+    let gated = *scope != ReleaseScope::Cluster;
     // The release the actor reads comes with the entry,
     // as root's mirror of every organization found it.
     let newest = match reads_version {

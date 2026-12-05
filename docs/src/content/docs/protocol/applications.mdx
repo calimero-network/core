@@ -164,7 +164,6 @@ to: `(package, signer)`.
 Many organizations may share one cluster, and what one of them installed is
 not another's to list or run.
 An account installs a release for an organization it is a member of: the one it names (`org`), else its only one; an account in several must name one.
-Below the cluster version that brings `Feature::PrivateReleases` an install names no organization, as before, so a rolling upgrade breaks no install.
 The release is public when the registry serves it to anyone (fetched without the cluster's registry credential), and private otherwise: a private registry package (fetched with the credential and the installing account, `x-calimero-install-account`), or an upload.
 A release is visible, which is the right to use it (`SystemState::sees_release`), to:
 
@@ -206,8 +205,7 @@ name and author and the frontend origins it may return to come from that release
 too. An
 upgrade run, whoever starts it, moves an app only to a release the app's owner
 sees, or that the app's deployment still offers; the operator's run also to one
-it installed. From the cluster version that brings `Feature::PrivateReleases`,
-applying the move judges it again (`RELEASE_NOT_USABLE`), so no node moves an
+it installed. Applying the move judges it again (`RELEASE_NOT_USABLE`), so no node moves an
 app onto a release its owner may not use.
 
 Records from before `installers` existed read with none; every release has
@@ -285,8 +283,7 @@ uses `localhost`.
   signed manifest lists under `frontend.connect`, as the node recorded them at install
   (`PackageVersion::frontend_connect`; each `https://` and a DNS name,
   its leftmost label optionally `*`, no IP address, at most `MAX_FRONTEND_CONNECT`).
-  A release that declares any is installed only from `Feature::FrontendConnect`
-  (1.0.0-rc.40), so every node records and counts them. They count as the release's
+  They count as the release's
   egress, so one added by an update makes it red. A page is served per release, so
   they are not under an organization's outbound approvals or egress switch;
   `GET /apps/{app}/egress` names them while egress is off.
@@ -441,12 +438,12 @@ Code: `packages.rs`, `system::PackageRecord`.
 - `minRuntimeVersion` is compared with `CALIMERO_RELEASE_VERSION`, set by `build.rs`.
 - `Node::release_wasm` fetches a release this node does not hold: from the registry for a registry release, never a peer; from a peer for an upload.
 - `POST /packages/install { package, version, org? }` and `POST /packages?org=` pick the organization with `Node::install_org` and `api::apps::only_org` (`404` for a non-member's, `400 ORG_REQUIRED`).
-  `PackageVersion::orgs` gains it, and `InstallPackage` refuses a non-member's (`NOT_AN_ORG_MEMBER`); below `Feature::PrivateReleases`, `record_release` drops it.
-- Uninstall answers a release the actor may not use as missing (`api::packages::refuse_unusable`; `UninstallPackage` from `Feature::PrivateReleases`), and `manages_package` holds origins to the same rule.
+  `PackageVersion::orgs` gains it, and `InstallPackage` refuses a non-member's (`NOT_AN_ORG_MEMBER`).
+- Uninstall answers a release the actor may not use as missing (`api::packages::refuse_unusable`; `UninstallPackage` too), and `manages_package` holds origins to the same rule.
 
 #### Public and private releases
 
-`PackageVersion::visibility` (`Feature::PrivateReleases`) comes from `Node::fetch_for_install`:
+`PackageVersion::visibility` comes from `Node::fetch_for_install`:
 
 1. Without the registry URL's credential (userinfo): served is public; `401` or `403` (`RegistryStatus`) goes on to step 2; any other failure is `503`.
 2. With the credential and `INSTALL_ACCOUNT_HEADER` (none for the operator): private.
@@ -497,7 +494,7 @@ A named service declaring pipelines is `422 PIPELINES_NEED_ONE_SERVICE`.
 `InstallPackage` applies only while every pinned release is installed, and uninstalling a pinned one is `409 MODULE_IN_USE` (`SystemState::module_pinned`).
 The canonical JSON is a blob under its hash; `Node::pipeline_json(hash)` reads it, else recompiles from the `.mpk`.
 A release with pipelines also needs `409 CLUSTER_NOT_UPGRADED` cleared.
-`may_pin` judges the release as the install leaves it, and an install again resolves its existing pins; `InstallPackage` judges `may_pin_all` again from `Feature::PrivateReleases`.
+`may_pin` judges the release as the install leaves it, and an install again resolves its existing pins; `InstallPackage` judges `may_pin_all` again.
 
 #### Release reads
 
@@ -535,7 +532,7 @@ An org run writes such an `UpgradeApp` without running anything on the app's gro
 - `GET /packages[/{p}]` shows each release's kind (`PackageVersion::visibility_shown`; a catalog release is public) and, of a private one's `orgs`, only the reader's (`SystemState::release_orgs_of`).
 - For anyone else, `resolve_release` treats the release as missing and upgrade runs skip it (`api::upgrades::upgrade_release`).
 - `sees_bundle` hides its WASM; a raw bundle's uploader still names it, and a release's first installer counts only beside a release recorded before `visibility`.
-- Outbound approval picks the newest release the caller reads with `PackageRecord::latest_where`; `SetOutboundApproval` judges it again at apply from `Feature::PrivateReleases`.
+- Outbound approval picks the newest release the caller reads with `PackageRecord::latest_where`; `SetOutboundApproval` judges it again at apply.
 - An app team (`ScopeApps`, `MoveApp`, `createOrg`'s) is named after the newest release its maker may use (`latest_where`), else `no such package`, and `createOrg` offers no app team.
 - A sign-up's package name is `passkeys::app_name`.
 
@@ -549,13 +546,13 @@ Code: `DeploymentTables::records`, `system::Deployment`, `Offer`, `api/deploymen
 - `POST /apps { deployment, ... }` resolves through `api::offered_bundle`; `CreateApp` checks the offer again (`offers_bundle`).
 - An offer serves a create or an upgrade only while someone who `acts_for` the owner may use its release (`SystemState::offer_serves`), else `400 NOT_OFFERED`; instances made before keep running.
 - `upgrade_app` resolves a deployment instance's target with `api::apps::offered_bundle`; `node::outside_deployment` answers `409 OUTSIDE_DEPLOYMENT`.
-- At apply, `SystemState::within_deployment` judges `UpgradeApp` when its `in_deployment` flag is set (`Feature::UpgradeInDeployment`, `in_deployment_rule`) or `SystemState::cluster_brings` the rule.
-  Organization, publisher, operator and unit runs judge the same; from `Feature::PrivateReleases` only an offer that still serves counts, as in an automatic update (`auto_update_allows`).
+- At apply, `SystemState::within_deployment` judges every `UpgradeApp`.
+  Organization, publisher, operator and unit runs judge the same; only an offer that still serves counts, as in an automatic update (`auto_update_allows`).
 - The consent page's `upgrade` and `upgradeUnit` take `toVersion` as optional (`UpgradeSubject::to_version`) and resolve it in `consent_page::requested_release`.
   Another instance still names it (`400 VERSION_REQUIRED`).
 - `UninstallPackage` refuses an offered release (`offered`).
-- An organization owner holds a recovery key (`system::RECOVERY_KEY_REQUIRED`, `Feature::DeploymentNeedsRecovery`), judged in `api/deployments.rs` and `api/recovery.rs` before the passkey and again in `system/deployments.rs`.
-- A transfer is `OfferDeployment`, `AcceptDeployment` and `CancelDeploymentTransfer` (`Feature::DeploymentTransfer`), keeping one `PendingTransfer` on `Deployment::transfer`.
+- An organization owner holds a recovery key (`system::RECOVERY_KEY_REQUIRED`), judged in `api/deployments.rs` and `api/recovery.rs` before the passkey and again in `system/deployments.rs`.
+- A transfer is `OfferDeployment`, `AcceptDeployment` and `CancelDeploymentTransfer`, keeping one `PendingTransfer` on `Deployment::transfer`.
   `hands_over` decides who may offer (`NOT_HANDING_OVER`); an acceptance past `TRANSFER_TTL_SECS` is `TRANSFER_LAPSED`, and `Deployment::transferred` records the hand-over.
 - Until a person approves an update of an instance after the hand-over (`AppRecord::owner_seen_at`), `SystemState::handed_over_unseen` keeps updates from applying on their own.
 
@@ -566,10 +563,9 @@ Code: `DeploymentTables::deployment_secrets` (deployment id → name → `compon
 - `SetDeploymentSecret` and `ClearDeploymentSecret`; `authorize` recomputes the fingerprint from the value the entry carries, so no node swaps it.
 - Refused: `system::UNDECLARED_SECRET`.
 - Bounds: `component::MAX_SECRET_VALUE_BYTES` (shared with instance secrets), `MAX_SECRETS_PER_DEPLOYMENT`, `MAX_DEPLOYMENT_SECRETS`.
-- Gates: `Feature::DeploymentSecrets` and, for names reached through `uses`, `Feature::DeploymentUsedSecrets`.
-- The API sets `SetDeploymentSecret { used: true }` only when no offered release declares the name; apply then checks `SystemState::deployment_uses_declare` over `used_releases`.
-  From `Feature::PrivateReleases`, a used release counts only if someone acting for the owner may use it (`offer_serves`) or the offered package's signer signs it (`same_signer`).
-- `InstallPackage` records `uses` (`system::ReleaseUse`) only once the feature is active (`record_release` drops it before); reinstalling the same `.mpk` fills it in.
+- Apply takes a name an offered release declares, else one `SystemState::deployment_uses_declare` finds over `used_releases`.
+  A used release counts only if someone acting for the owner may use it (`offer_serves`) or the offered package's signer signs it (`same_signer`).
+- `InstallPackage` records `uses` (`system::ReleaseUse`).
 - `GET` adds `declaredBy` (`deployment_declarers`).
 - Lookup at run time: `Node::outbound_for` → `component::run_secrets`.
   The deployment's value comes from `SystemState::deployment_secrets_of` on this node's system state, not the app's log, and only where `SystemState::deployment_covers`.
@@ -597,9 +593,9 @@ Code: `api/apps.rs`: `create_instance`, `unit_members`; `api/upgrades.rs`: `app_
 - `unit_members` picks the newest installed release in range that the creator may use (`sees_release`), that the instance's own signer published, or, for a deployment instance, that `offer_serves` allows.
   Otherwise it is `409 USES_NOT_INSTALLED`, answered as for a package not installed.
 - The member's create runs exactly that release (`CreateAppBody::unit_release`, `serde(skip)`); a unit's preview (`egress::release_unit`) and upgrade (`unit_plan`, `egress::update`) pick by the same rule.
-- It records them in `AppRecord::links` (`Feature::AppLinks`) and passes their ids as `links` in `initArgs` when `init` takes them; a client's own `links` there is refused.
+- It records them in `AppRecord::links` and passes their ids as `links` in `initArgs` when `init` takes them; a client's own `links` there is refused.
 - A failure after a member was made leaves it in place.
-- With `Feature::WholeUnits`, members of a deployment instance carry its deployment, and their `CreateApp` names `unit_offer`, checked at apply in place of the member's own release.
+- Members of a deployment instance carry its deployment, and their `CreateApp` names `unit_offer`, checked at apply in place of the member's own release.
   `CreateAppBody::unit_offer` is `serde(skip)`: only the node sets it.
 - `DELETE /apps/{app}` of an instance deletes its unit (`SystemState::unit_of`, over `links` transitively) and answers it in `members`.
   `DeleteApp { members }` must match at apply (`UNIT_NOT_AS_NAMED`), and the actor must be allowed to delete each one.
@@ -609,7 +605,7 @@ Code: `api/apps.rs`: `create_instance`, `unit_members`; `api/upgrades.rs`: `app_
 
 #### Upgrading a unit
 
-- `POST /apps/{app}/upgrade-unit` starts a run whose consent (`org:<org> / __upgrade_unit / { app, package, version, targets }`) names each member's release (`UpgradeRun::targets`, `RunTarget`, `Feature::UnitUpgrade`).
+- `POST /apps/{app}/upgrade-unit` starts a run whose consent (`org:<org> / __upgrade_unit / { app, package, version, targets }`) names each member's release (`UpgradeRun::targets`, `RunTarget`).
 - Apply derives the apps from `links` (`upgrade_run_apps`); `run_may_move` and `UpgradeApp { run }` judge each by `UpgradeRun::target_of`.
 - A member upgraded alone outside its instance's range is `409 OUTSIDE_UNIT_RANGE` (`refuse_off_unit_range`).
 - `unit_plan` reads nothing of a target its account may not use: before any member, target or passkey it answers as `resolve_release` answers a missing release.
@@ -620,7 +616,7 @@ Code: `api/apps.rs`: `create_instance`, `unit_members`; `api/upgrades.rs`: `app_
 #### Attached apps
 
 - An `attach` reference is held in `AppRecord::attached`, apart from `links`, so unit upgrades and deletes never touch it.
-- `SystemCmd::LinkApp { app_id, name, target }` (`Feature::AttachApp`; consent `<app> / __link / { name, target }`, `system::link_app_args`) sets it; `target: null` detaches.
+- `SystemCmd::LinkApp { app_id, name, target }` (consent `<app> / __link / { name, target }`, `system::link_app_args`) sets it; `target: null` detaches.
 - Apply requires: whoever manages both apps, the same organization, a name (`calimero_bundle::is_use_name`) that is not a unit member's, and at most `MAX_ATTACHED`.
 - `PUT|DELETE /apps/{app}/links/{name}` (`app_link`, `app_unlink`) also need an `attach` reference of the running release (`release_uses`; `409 NOT_AN_ATTACH_REFERENCE`) and an app of that package (`409 WRONG_PACKAGE`).
   An app outside the range is attached and answered `inRange: false`.

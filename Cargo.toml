@@ -84,7 +84,6 @@ camino = "1.1.6"
 ciborium = "0.2.2"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 clap = "4.4.18"
-configfs-tsm = "0.0.2"
 curve25519-dalek = "5"
 dcap-qvl = "0.5"
 dirs = "7.0.0"
@@ -130,7 +129,6 @@ tantivy = { version = "0.27.0", default-features = false, features = ["lz4-compr
 tar = "0.4"
 tempfile = "3.10"
 windows-sys = "0.61"
-tdx-quote = "0.0.5"
 time = { version = "0.3.47", features = ["formatting", "parsing", "macros"] }
 thiserror = "2.0.20"
 tokio = "1.47.1"
