@@ -3240,6 +3240,7 @@ impl SystemState {
     /// `actor` may use that is not recorded private, the operator's, its own signer's, or a
     /// private one installed for every organization the installing release is private to, which
     /// must name at least one: the actor's own memberships never widen a release private to none.
+    /// One recorded before `visibility` pins only for the operator's install or its own signer.
     #[must_use]
     pub fn may_pin(
         &self,
@@ -3249,11 +3250,16 @@ impl SystemState {
         signer: &str,
         private_for: Option<&BTreeSet<OrgId>>,
     ) -> bool {
+        let own = m.installed_by_any(OPERATOR) || module.signer_id == signer;
         self.sees_release(m, actor)
-            && (m.visibility != Some(Visibility::Private)
-                || m.installed_by_any(OPERATOR)
-                || module.signer_id == signer
-                || private_for.is_some_and(|orgs| !orgs.is_empty() && orgs.is_subset(&m.orgs)))
+            && match m.visibility {
+                Some(Visibility::Public) => true,
+                Some(Visibility::Private) => {
+                    own || private_for
+                        .is_some_and(|orgs| !orgs.is_empty() && orgs.is_subset(&m.orgs))
+                }
+                None => own,
+            }
     }
 
     /// Whether `hash` is a release's compute component, which no app runs.
