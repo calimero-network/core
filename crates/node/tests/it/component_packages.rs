@@ -1999,7 +1999,9 @@ const NEEDS_RUNTIME: &str = "0.10.0";
 /// same mero-tee release, so release approvals let any of them hold an app:
 /// only the runtime tells them apart. `com.test.runtime` 1.0.0 needs any
 /// runtime, 1.1.0 needs [`NEEDS_RUNTIME`]; `owner` has two apps of 1.0.0, the
-/// first on nodes 1-3 and the second (placed by load) on node 4.
+/// first on nodes 1-3 and the second on nodes 1, 2 and 4. Placement puts both
+/// on the owner's organization's voters, so the operator moves each to its set
+/// (`POST /ops/apps/{app}/replicas`).
 async fn mixed_runtimes() -> (Cluster, Client, SoftAuthenticator, String, String) {
     let c = Cluster::start_with(4, |cfg| {
         cfg.allow_unsigned_bundles = false;
@@ -2045,17 +2047,27 @@ async fn mixed_runtimes() -> (Cluster, Client, SoftAuthenticator, String, String
             .unwrap();
         apps.push(created["appId"].as_str().unwrap().to_owned());
     }
-    // Sorted: these check which nodes hold each app, not the order, which
-    // `placement::order_for_leader` rotates to spread the initial leader.
-    assert_eq!(
-        sorted(node.app(&apps[0]).await.unwrap().replicas),
-        vec![1, 2, 3]
-    );
-    assert_eq!(
-        sorted(node.app(&apps[1]).await.unwrap().replicas),
-        vec![1, 2, 4],
-        "the least-loaded node holds the second app"
-    );
+    for (app, want) in apps.iter().zip([vec![1, 2, 3], vec![1, 2, 4]]) {
+        // Sorted: these check which nodes hold each app, not the order, which
+        // `placement::order_for_leader` rotates to spread the initial leader.
+        if sorted(node.app(app).await.unwrap().replicas) != want {
+            // A move is the app group's leader's to make.
+            let leader = crate::harness::poll::found(EVENTUALLY, "the app has a leader", || {
+                c.app_leader(app)
+            })
+            .await;
+            let ops = c.client(leader);
+            ops.use_api_key("ops-secret").await;
+            let _moved = common::ops_signed(
+                &ops,
+                &format!("ops/apps/{app}/replicas"),
+                json!({ "replicas": want }),
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(sorted(node.app(app).await.unwrap().replicas), want);
+    }
     let second = apps.pop().unwrap();
     let first = apps.pop().unwrap();
     (c, owner, pk, first, second)
@@ -2145,7 +2157,8 @@ async fn an_upgrade_needing_a_newer_runtime_than_a_replica_has_is_refused_and_re
 async fn placement_and_moves_keep_an_app_off_nodes_below_its_runtime() {
     let (c, owner, _pk, _on_new, _on_old) = mixed_runtimes().await;
     let node = &c.nodes[0].as_ref().unwrap().node;
-    // Loads are now 2, 2, 1, 1: by load alone the next app would take node 4.
+    // Loads are now 2, 2, 1, 1: by load alone the next app would take node 4, and node 4 may be
+    // one of the organization's voters, which placement prefers.
     let created = owner
         .apps()
         .create(typed(

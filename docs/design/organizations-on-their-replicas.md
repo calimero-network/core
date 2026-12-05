@@ -333,12 +333,20 @@ is the exception.
    organizations that still read root's mirror; a check that every route naming an organization or
    app relays or answers locally; the session groups, which every system member still holds; and
    measuring on separate machines (`scale_load --urls`).
+5. Done: a new app is placed on its organization's tenant group voters first
+   (`placement::choose` prefers them within its zone-first rule, `Node::place`), so an
+   organization with one app on three replicas is held by three nodes, not up to six. A voter is
+   passed over only for a zone the others leave uncovered or when it may not hold the app; apps
+   already placed stay where they are. Test: `an_organizations_first_app_lands_on_its_tenant_voters`.
+   Not done: a tenant group's voters, when they move, do not yet prefer nodes that run the
+   organization's apps.
 
 ## Open questions
 
 - **Organizations with apps everywhere.** An organization whose apps are on most nodes is held on
-  most nodes. That is the right cost (those nodes run its apps), but placement could prefer
-  putting an organization's apps on fewer nodes.
+  most nodes. That is the right cost (those nodes run its apps); placement puts a new app on its
+  organization's voters first (step 5), so only an organization with apps beyond them, or placed
+  before step 5, reaches more nodes.
 - **Invites looked up by key** (sign-up, `api/auth.rs`): root's `invite_org` maps the invite to
   its organization, so the node knows whom to ask. Confirm every invite path goes through it.
 - **Very large organizations:** an `OrgQuery::Record`, if added, would return the whole member list. A member cap,
