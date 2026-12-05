@@ -47,6 +47,216 @@ pub const CHOSEN_ORG_HEADER: &str = "x-calimero-relay-org";
 /// ([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
 pub const HOLDERS_HEADER: &str = "x-calimero-holders";
 
+/// The path parameters the route layer ([`relay`]) relays on: a route naming either is passed
+/// to a holder of the organization it names, or of the app's.
+pub(crate) const SUBJECT_PARAMS: [&str; 2] = ["org", "app"];
+
+/// How a route answers for an organization or app it names where the route layer does not
+/// see it (in its body or query, a path parameter other than [`SUBJECT_PARAMS`], or a second
+/// one beside them).
+#[cfg(test)]
+pub(crate) enum Answered {
+    /// Its handler relays it ([`for_subject`]).
+    Relayed,
+    /// Any node answers it: why that never judges on a copy the node may not hold.
+    Here(&'static str),
+}
+
+/// Each route that names an organization or an app where the route layer does not see it:
+/// `(method, path, where it names it, how it answers)`. The name is `{param}`, or a JSON field
+/// of the body or query (`body.upgrades.app`). A route left out of this list relays nothing
+/// for it, and on a node without a copy of that organization it judges on root's mirror or
+/// answers `503` (`Node::org_fresh`); the API's tests fail while a route names one and is not
+/// here, or is here and no longer names it
+/// ([An organization a node holds no copy of](https://calimero-network.github.io/core/protocol/reads/#an-organization-a-node-holds-no-copy-of)).
+#[cfg(test)]
+pub(crate) const NOT_SEEN_BY_THE_LAYER: &[(&str, &str, &str, Answered)] = &[
+    ("post", "/apps", "body.org", Answered::Relayed),
+    (
+        "post",
+        "/apps",
+        "body.newOrg",
+        Answered::Here("an organization the request makes, held nowhere yet"),
+    ),
+    (
+        "post",
+        "/consent/requests",
+        "body.scope.org",
+        Answered::Relayed,
+    ),
+    (
+        "post",
+        "/consent/requests",
+        "body.subject.org",
+        Answered::Relayed,
+    ),
+    (
+        "post",
+        "/consent/requests",
+        "body.subject.app",
+        Answered::Relayed,
+    ),
+    (
+        "post",
+        "/consent/requests",
+        "body.subject.newOrg",
+        Answered::Here("an organization the request makes, held nowhere yet"),
+    ),
+    (
+        "post",
+        "/auth/passkey/login/begin",
+        "body.then.approveOutbound.org",
+        Answered::Here(
+            "the outbound approval judges the account's standing through `Node::standing`, \
+             from the organization's leader on a node without a copy, and is kept on root",
+        ),
+    ),
+    (
+        "post",
+        "/auth/passkey/login/begin",
+        "body.then.approveOutbound.newOrg",
+        Answered::Here("an organization the sign-in makes, held nowhere yet"),
+    ),
+    (
+        "post",
+        "/deployers",
+        "body.deployer.org",
+        Answered::Here(
+            "the operator's grant to an organization, kept on root, which every node holds",
+        ),
+    ),
+    (
+        "post",
+        "/deployments",
+        "body.owner.org",
+        Answered::Here(
+            "deployments live on root; the actor's standing in the owning organization is read \
+             through `Node::standing`, from its leader on a node without a copy",
+        ),
+    ),
+    (
+        "post",
+        "/deployments/{id}/transfer",
+        "body.to.org",
+        Answered::Here(
+            "deployments live on root; the actor's standing in the organization is read \
+             through `Node::standing`, from its leader on a node without a copy",
+        ),
+    ),
+    (
+        "post",
+        "/deployments/{id}/transfer/accept",
+        "body.to.org",
+        Answered::Here(
+            "deployments live on root; the actor's standing in the organization is read \
+             through `Node::standing`, from its leader on a node without a copy",
+        ),
+    ),
+    (
+        "post",
+        "/apps/{app}/move",
+        "body.toOrg",
+        Answered::Here(
+            "the target's admin is read through `Node::standing`, from the target's leader on a \
+             node without a copy, and `MoveApp` is written on its holder (`Node::sys_write`)",
+        ),
+    ),
+    (
+        "put",
+        "/apps/{app}/links/{name}",
+        "body.app",
+        Answered::Here(
+            "the linked app must be of the path app's organization, which the node answering \
+             holds",
+        ),
+    ),
+    (
+        "post",
+        "/orgs/{org}/app-teams",
+        "body.apps",
+        Answered::Here("the apps of the path's organization, which the node answering holds"),
+    ),
+    (
+        "get",
+        "/attestation",
+        "query.app",
+        Answered::Here(
+            "this node's own quote; the app is judged as an anonymous caller is, on root's \
+             directory, which every node holds",
+        ),
+    ),
+    (
+        "put",
+        "/auth/aliases/{alias}",
+        "body.app",
+        Answered::Here(
+            "the account's alias, kept on root; it only names the app, whose own routes judge \
+             each use of it and relay",
+        ),
+    ),
+    (
+        "post",
+        "/auth/apikeys",
+        "body.apps",
+        Answered::Here(
+            "the key's scope, kept on root; each use of the key is judged on the app's own \
+             routes, which relay",
+        ),
+    ),
+    ("post", "/auth/apikeys", "body.then.app", Answered::Relayed),
+    (
+        "post",
+        "/auth/apikeys",
+        "body.upgrades.app",
+        Answered::Here(
+            "the key's upgrade scope, kept on root and judged again where the key is used, on \
+             the app's own routes, which relay",
+        ),
+    ),
+    (
+        "post",
+        "/packages",
+        "query.org",
+        Answered::Here(
+            "a release is recorded on root, which every node holds; the installer's membership \
+             is read from root's mirror",
+        ),
+    ),
+    (
+        "post",
+        "/packages/install",
+        "body.org",
+        Answered::Here(
+            "a release is recorded on root, which every node holds; the installer's membership \
+             is read from root's mirror",
+        ),
+    ),
+    (
+        "post",
+        "/invites/{token}/redeem",
+        "{token}",
+        Answered::Here(
+            "the invite's organization is read from root's directory, and `RedeemInvite` is \
+             written on its holder (`Node::sys_write`)",
+        ),
+    ),
+    (
+        "post",
+        "/recover/holder",
+        "body.apps",
+        Answered::Here("the operator's recovery of this node's own slice of the apps' data"),
+    ),
+    (
+        "post",
+        "/deployments/{id}/apps",
+        "body.app",
+        Answered::Here(
+            "the name a deployment offers a release under, not an app instance; deployments \
+             live on root",
+        ),
+    ),
+];
+
 /// How long a relayed request may wait for the holder's answer to begin: a write a passkey
 /// approved, or an upload, takes longer than a forwarded call.
 pub const RELAY_TIMEOUT: Duration = Duration::from_secs(120);
@@ -82,11 +292,12 @@ pub(super) async fn relay(
     }
     let mut org = None;
     let mut app = None;
+    let [org_param, app_param] = SUBJECT_PARAMS;
     for (name, value) in &params {
-        match name {
-            "org" => org = Some(value.to_owned()),
-            "app" => app = Some(value.to_owned()),
-            _ => {}
+        if name == org_param {
+            org = Some(value.to_owned());
+        } else if name == app_param {
+            app = Some(value.to_owned());
         }
     }
     let Some(holders) = placed_holders_for(&node, org.as_deref(), app.as_deref()).await else {
