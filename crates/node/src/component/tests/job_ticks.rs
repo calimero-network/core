@@ -206,6 +206,15 @@ fn a_step_run_is_outside_the_apps_active_cap_and_app_code_neither_lists_pages_no
 }
 
 #[test]
+fn app_code_never_takes_a_run_id_a_job_uses() {
+    let mut w = submitted(None);
+    for run in ["j1:t1", "j1:s0.0"] {
+        w.start(run);
+        assert!(w.r.machine.run_record(run).is_none(), "the app took {run}");
+    }
+}
+
+#[test]
 fn the_apps_runs_page_leaves_out_a_jobs_runs() {
     let mut w = submitted(None);
     w.start("r1");
