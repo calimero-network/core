@@ -645,7 +645,6 @@ pub(crate) fn unplaced(cluster: &str, id: u64) -> bool {
         .is_ok_and(|u| u.iter().any(|(c, ids)| c == cluster && ids.contains(&id)))
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
