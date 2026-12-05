@@ -916,8 +916,9 @@ impl Node {
 
 /// `400 VERSION_REQUIRED`: `package` was named with no version, and no release of it that the
 /// caller may use is installed. `frontend_sees`: one is installed that a session its package's
-/// frontend opened may use (a release recorded before `Feature::PrivateReleases`,
-/// `SystemState::sees_release_from`), so the answer says so (`details.reason` `notVisible`).
+/// frontend opened may use (a release recorded with no visibility,
+/// `SystemState::sees_release_from`, which a 1.0 cluster never records), so the answer says so
+/// (`details.reason` `notVisible`).
 /// Otherwise `notInstalled`, the same words whether no one installed it or a private release
 /// the caller may not see is installed, so the answer shows nothing of such a release
 /// (<https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/applications.mdx>).
