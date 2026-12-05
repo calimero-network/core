@@ -113,7 +113,7 @@ Generated from core's `docs/public/openapi.json`.
 | `alias_get(alias)` | `GET /auth/aliases/{alias}` | Resolve an alias |
 | `alias_list()` | `GET /auth/aliases` | The account's aliases |
 | `alias_set(alias, app)` | `PUT /auth/aliases/{alias}` | Set an alias. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
-| `apikey_create(label=…, apps=…, methods=…, pipelines=…, read_only=…, allow_confirm=…, ttl_secs=…, upgrades=…, then=…, confirm=None)` | `POST /auth/apikeys` | Make an API key. **passkey**. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_PIPELINE_SCOPE`, `400 BAD_UPGRADE_KEY`, `400 RESERVED_METHOD`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `413 ARGS_TOO_LARGE`, `415 UNSUPPORTED_MEDIA_TYPE`, `422 FOLLOW_UP_FAILED`, `429 QUOTA_EXCEEDED` |
+| `apikey_create(label=…, apps=…, methods=…, pipelines=…, read_only=…, allow_confirm=…, ttl_secs=…, upgrades=…, then=…, confirm=None)` | `POST /auth/apikeys` | Make an API key. **passkey**. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_PIPELINE_SCOPE`, `400 BAD_UPGRADE_KEY`, `400 RESERVED_METHOD`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `413 ARGS_TOO_LARGE`, `422 FOLLOW_UP_FAILED`, `429 QUOTA_EXCEEDED` |
 | `apikey_list()` | `GET /auth/apikeys` | The account's API keys |
 | `apikey_revoke(key, confirm=None)` | `DELETE /auth/apikeys/{key}` | Revoke an API key. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `login_begin(origin=…, holder_key=…, then=…)` | `POST /auth/passkey/login/begin` | Start a sign-in. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_HOLDER_KEY`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |

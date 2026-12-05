@@ -92,8 +92,8 @@ The sealed transport (wire format v2) between clients and the node.
   over. An inner header, so an older node passes it by and an older client
   resends as before. Residual: a node that ran the request and then restarted
   before the resend, or `gone` flushed past `MAX_GONE` sessions dropped early,
-  still runs it again. mero-js must send the same header on its resend to be
-  covered. Tests: `a_forged_unknown_session_does_not_run_a_request_twice`,
+  still runs it again. mero-js, mero-swift and mero-kotlin send the same
+  header on their resend (mero-py uses this client). Tests: `a_forged_unknown_session_does_not_run_a_request_twice`,
   `session::tests::a_resend_runs_only_if_its_live_original_did_not`,
   `session::tests::a_resend_from_a_dropped_session_runs_only_past_what_it_admitted`.
 

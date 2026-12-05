@@ -543,9 +543,9 @@ tree, with the same cases. In it, every request a case sends about one
 organization or app (a route under `orgs/{org}` or `apps/{app}`, or a meroctl
 command naming one) goes first to a node that holds no copy of that organization,
 when one is up (`upgrade_relay.py`'s `Holders`, which reads each node's
-`GET /ops/groups`; a request naming two, an app moved to another organization,
-goes to a node holding both: a node that holds one judges the other without a
-copy, a gap the cases list as not covered), so every case's data is written and read back through a relay
+`GET /ops/groups`; while nodes of the release rolled from run, a request naming
+two organizations, an app moved to another, goes to a node holding both, since
+1.0.0-rc.42 judges the second without a copy where it is relayed), so every case's data is written and read back through a relay
 on the old release, in the mixed cluster (a relay across releases), after the roll
 and after the restart. A case that passes `node=` keeps it. After each phase the
 runner reads every node's `calimero_relayed_requests_total` and

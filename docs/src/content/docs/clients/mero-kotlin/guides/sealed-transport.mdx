@@ -65,7 +65,10 @@ refusal (`404`, say), which is reported as a `SealedTransportException`; no othe
 
 Responses stream frame by frame, so server-sent events are sealed too. A restarted node
 (`stale_transport_key`) is attested again; a dropped session (`unknown_session`) is reopened and
-the request resent. `CalimeroClient` keeps one sealed channel per node.
+the request resent once, marked `x-calimero-sealed-resend-of`, so the node runs it only if the
+original cannot have run (that refusal comes in the clear and could be forged); a request whose
+session may have lapsed is not resent ([The sealed channel](/protocol/networking/#the-sealed-channel)).
+`CalimeroClient` keeps one sealed channel per node.
 
 A request about an organization or app (a route under `orgs/{org}` or `apps/{app}`, or a
 `POST apps` naming its `org`) goes to the node that holds it once a node has relayed one and named

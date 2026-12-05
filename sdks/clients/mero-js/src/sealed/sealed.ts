@@ -31,13 +31,17 @@
  *             nonce = request_id || frame index (u32 BE, from 0), aad = header, kind || data)
  *             kind 0 = head (JSON), 1 = body bytes, 2 = end; no end frame = cut short
  *   inner     u32 BE head length || head (JSON) || body
+ * resend      after a 409 unknown_session (in the clear, so possibly forged), once, in a
+ *             new session, with the inner header x-calimero-sealed-resend-of:
+ *             hex(session_id) "." request_id "." hex(AES-256-GCM tag of nothing, old req key,
+ *             nonce = request_id || 0xFFFFFFFF, aad = "calimero.sealed.resend.v1\0" || session_id)
  * ```
  *
  * `CalimeroClient` seals every request this way; {@link createSealedFetch} is
  * the same channel as a plain `fetch`.
  */
 
-import { concat } from '../crypto/internal.js';
+import { concat, hex } from '../crypto/internal.js';
 import { initiate } from './noise.js';
 import type { DcapCollateral } from './verify.js';
 
@@ -65,6 +69,16 @@ const MAX_FRAME_LEN = 1 + 64 * 1024 + 16;
 const MAX_HANDSHAKE_REPLY = 1024;
 /** Open a new session this long before the node would drop the current one. */
 const RENEW_BEFORE_MS = 60_000;
+/**
+ * The inner header that marks a resend after `unknown_session` and names the
+ * request it repeats, so the node runs it only if the original cannot have run.
+ * Core's `calimero_sealed::RESEND_OF_HEADER`; see
+ * [The sealed channel](https://calimero-network.github.io/core/protocol/networking/#the-sealed-channel).
+ */
+export const RESEND_OF_HEADER = 'x-calimero-sealed-resend-of';
+const RESEND_LABEL = new TextEncoder().encode('calimero.sealed.resend.v1\0');
+/** The nonce index a resend proof uses: no request or frame does. */
+const RESEND_INDEX = 0xffffffff;
 const TRANSPORT_BINDING_DOMAIN = 'calimero.tee-attest.transport-key.v1';
 const NULL_BODY_STATUSES = [101, 204, 205, 304];
 
@@ -216,8 +230,11 @@ export function createSealedFetch(options: SealedFetchOptions): typeof fetch {
     // abort no longer reaches the fetch, and an event stream never closes.
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
 
-    const send = async (open: Session): Promise<Response> => {
-      const { requestId, header, envelope } = await sealRequest(open, head, body);
+    /** The id the last {@link send} sealed its request under. */
+    let sent = 0;
+    const send = async (open: Session, sealedHead: RequestHead): Promise<Response> => {
+      const { requestId, header, envelope } = await sealRequest(open, sealedHead, body);
+      sent = requestId;
       const response = await baseFetch(`${nodeUrl}${SEALED_PATH}`, {
         method: 'POST',
         headers: { 'content-type': SEALED_CONTENT_TYPE },
@@ -232,12 +249,31 @@ export function createSealedFetch(options: SealedFetchOptions): typeof fetch {
 
     const [open, pending] = await currentSession();
     try {
-      return await send(open);
+      return await send(open, head);
     } catch (error) {
-      // The node refused the envelope before running anything in it, so the
-      // request can be sent again safely under a new session.
       if (!(error instanceof SealedTransportError) || error.code !== 'unknown_session') throw error;
-      return send(await renew(pending));
+      // The node forgot the session (it restarted, or dropped it to make
+      // room), so the request did not run. But that refusal travels in the
+      // clear: a relay can forge it after the node ran the request. So the
+      // resend names the request it repeats, and the node runs it only if the
+      // original cannot have run; and once the original session's lifetime may
+      // be over, when the node keeps nothing of it, it is not sent again at all.
+      if (Date.now() >= open.expiresAt) {
+        throw new SealedTransportError(
+          error.status,
+          error.code,
+          'The sealed session lapsed with a request in it, which may have run; it was not sent again',
+          error.retryAfterMs,
+        );
+      }
+      const resent: RequestHead = {
+        ...head,
+        headers: [
+          ...head.headers.filter(([name]) => name.toLowerCase() !== RESEND_OF_HEADER),
+          [RESEND_OF_HEADER, await open.resendOf(sent)],
+        ],
+      };
+      return send(await renew(pending), resent);
     }
   };
 }
@@ -253,7 +289,11 @@ export interface Session {
   responseKey: CryptoKey;
   nextRequestId: number;
   renewAt: number;
+  /** No later than the node ends the session's lifetime (ms since the epoch). */
+  expiresAt: number;
   header(requestId: number): Uint8Array;
+  /** The {@link RESEND_OF_HEADER} value of a resend of `requestId`, sent in this session. */
+  resendOf(requestId: number): Promise<string>;
 }
 
 async function handshake(
@@ -278,6 +318,7 @@ async function handshakeOnce(
   transportKey: Uint8Array,
 ): Promise<Session> {
   const noise = await initiate(transportKey, PROLOGUE);
+  const sentAt = Date.now();
   const response = await baseFetch(`${nodeUrl}${HANDSHAKE_PATH}`, {
     method: 'POST',
     headers: { 'content-type': SEALED_CONTENT_TYPE },
@@ -287,13 +328,18 @@ async function handshakeOnce(
     throw await envelopeRefusal(response);
   }
   const reply = await readAtMost(response, MAX_HANDSHAKE_REPLY);
-  return sessionFrom(noise, reply);
+  return sessionFrom(noise, reply, sentAt);
 }
 
-/** Finish the handshake with the node's reply. Exported for the published vectors. */
+/**
+ * Finish the handshake with the node's reply. Exported for the published
+ * vectors. `sentAt` is when the handshake was sent: the node's lifetime for
+ * the session started no earlier.
+ */
 export async function sessionFrom(
   noise: Awaited<ReturnType<typeof initiate>>,
   reply: Uint8Array,
+  sentAt: number = Date.now(),
 ): Promise<Session> {
   if (reply[0] !== VERSION) throw new Error('The handshake reply is malformed');
   let finished: Awaited<ReturnType<(typeof noise)['finish']>>;
@@ -317,12 +363,21 @@ export async function sessionFrom(
     responseKey,
     nextRequestId: 1,
     renewAt: Date.now() + lifetimeSecs * 1000 - RENEW_BEFORE_MS,
+    expiresAt: sentAt + lifetimeSecs * 1000,
     header(requestId) {
       const header = new Uint8Array(HEADER_LEN);
       header[0] = VERSION;
       header.set(sessionId, 1);
       new DataView(header.buffer).setBigUint64(1 + SESSION_ID_LEN, BigInt(requestId), false);
       return header;
+    },
+    async resendOf(requestId) {
+      const tag = await crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv: nonce(requestId, RESEND_INDEX), additionalData: concat(RESEND_LABEL, sessionId) },
+        requestKey,
+        new Uint8Array(),
+      );
+      return `${hex(sessionId)}.${requestId}.${hex(new Uint8Array(tag))}`;
     },
   };
 }

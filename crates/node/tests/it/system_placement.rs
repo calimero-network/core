@@ -807,6 +807,32 @@ async fn a_relayed_read_goes_on_to_the_next_holder_when_one_is_down() {
     assert_eq!(seen["orgId"], org.as_str(), "{seen}");
 }
 
+/// Wait until the running nodes agree on a leader of root, and the running holders of `org`'s
+/// tenant group on one of it, neither of them `stopped`. A quiet group notices a stopped leader
+/// only an election timeout after its last `Alive` notice and then elects, which can take
+/// most of `read_wait` ([quiet groups](https://github.com/calimero-network/core/blob/master/docs/design/quiet-groups.md)):
+/// a read made meanwhile answers `503`, and a test that reads at once races that election.
+async fn led_without(c: &Cluster, org: &str, stopped: u64) {
+    let agreed = |leaders: Vec<Option<u64>>| {
+        leaders
+            .first()
+            .copied()
+            .flatten()
+            .is_some_and(|l| l != stopped && leaders.iter().all(|x| *x == Some(l)))
+    };
+    harness::poll::until(FOUNDED, "root and the tenant group lead again", || {
+        let running = || c.nodes.iter().flatten().map(|r| &r.node);
+        agreed(running().map(|n| n.system.status().leader).collect())
+            && agreed(
+                running()
+                    .filter_map(|n| n.tenant_status(org))
+                    .map(|s| s.leader)
+                    .collect(),
+            )
+    })
+    .await;
+}
+
 /// A client sends its next requests about an
 /// organization to the node a relay named (`x-calimero-holders`), sparing the relay; when that
 /// node stops, a read goes through the relay again, to another holder. Before, every request
@@ -833,6 +859,9 @@ async fn a_client_following_holders_skips_the_relay_after_its_first_request() {
         s.group_voters.get(&group).unwrap()[0]
     });
     c.stop((named - 1) as usize).await;
+    // The stopped holder may have led the tenant group or root: until the survivors elect
+    // another, a fresh read answers `503`, as the test above shows. Read once they have.
+    led_without(&c, &org, named).await;
     let seen = harness::wire(reader.orgs().get(&org, None, None, None).await.unwrap());
     assert_eq!(seen["orgId"], org.as_str(), "{seen}");
     assert_eq!(
@@ -917,4 +946,84 @@ async fn an_organization_is_held_by_its_voters_and_its_apps_replicas_only() {
         || held(&voters) && learners() == Some(BTreeSet::new()),
     )
     .await;
+}
+
+/// `POST /apps/{app}/move` names the app in its path, so the relay sends it to a holder of the
+/// app's organization, and its target organization in its body (`toOrg`), which that node may
+/// hold no copy of. Moved through a replica of the app that holds no copy of the target, the
+/// app moves, the target's admin judged by its tenant group's leader. Before, the replica read
+/// the target fresh as if it held it, `Node::org_fresh` refused, and the move answered `503`
+/// (`calimero_org_fresh_reads_without_copy_total` went up).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_moves_through_its_replica_to_an_organization_the_replica_holds_no_copy_of() {
+    let c = Cluster::start(5).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let from = alice
+        .orgs()
+        .create("From", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let bundle = alice
+        .packages()
+        .bundle_put(harness::kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(harness::typed(
+            json!({ "name": "kv", "bundle": &bundle, "org": &from }),
+        ))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let replicas = c.nodes[0]
+        .as_ref()
+        .unwrap()
+        .node
+        .sys(|s| s.apps.records.get(&app).map(|a| a.replicas.clone()))
+        .unwrap();
+    // A target organization whose group votes apart from one of the app's replicas: three
+    // voters and three replicas of five nodes, so one of a few organizations has one.
+    let mut found = None;
+    for i in 0..ORGS {
+        let to = alice
+            .orgs()
+            .create(&format!("To {i}"), None, None)
+            .await
+            .unwrap()
+            .org_id;
+        let voters = voters_of(&c, &to, 3).await;
+        if let Some(r) = replicas.iter().find(|r| !voters.contains(r)) {
+            found = Some((to, (*r - 1) as usize));
+            break;
+        }
+    }
+    let (to, via) = found.expect("an organization voting apart from a replica of the app");
+    let node = &c.nodes[via].as_ref().unwrap().node;
+    harness::poll::until(FOUNDED, "the replica holds no copy of the target", || {
+        node.sys(|s| {
+            s.tenant_groups
+                .get(&to)
+                .is_some_and(|g| s.group_voters.contains_key(g))
+        }) && node.reads_org_remotely_for_test(&to)
+            && !node.reads_org_remotely_for_test(&from)
+    })
+    .await;
+    let on_replica = c.client(via);
+    on_replica.use_session(alice.session().await.unwrap()).await;
+
+    let without_copy = node.fresh_without_copy();
+    let moved = on_replica
+        .apps()
+        .app_move(&app, &to, Some(false), Some(&mut alice_pk))
+        .await
+        .unwrap_or_else(|e| panic!("moved through a replica without the target: {e}"));
+    assert_eq!(moved.org, to);
+    assert_eq!(
+        node.fresh_without_copy(),
+        without_copy,
+        "no fresh read without a copy"
+    );
 }

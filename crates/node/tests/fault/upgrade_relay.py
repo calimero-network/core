@@ -60,8 +60,9 @@ def _pages(fleet, path, node, key):
 class Holders:
     """Which running replica nodes hold a copy of each organization, and each app's organization."""
 
-    def __init__(self, fleet):
+    def __init__(self, fleet, ours=None):
         self.fleet = fleet
+        self.ours = ours  # this tree's release (`--tee-release`): its nodes judge a second organization where it is held
         self._lock = threading.Lock()
         self._at = 0.0
         self._orgs: dict[str, set[int]] = {}
@@ -131,10 +132,11 @@ class Holders:
         orgs = self.orgs_of(about)
         if not orgs:
             return nodes
-        if len(orgs) > 1:
+        if len(orgs) > 1 and self._older_up():
             # A request naming two organizations (an app moved to another: `apps/{app}/move { toOrg }`) is
-            # relayed by its path to a holder of the first, which judges the second without a copy (a gap
-            # `upgrade_cases/30_organizations.py` names as not covered): sent where both are held.
+            # relayed by its path to a holder of the first. A node of 1.0.0-rc.42 there judges the second
+            # without a copy and answers 503 (this tree reads it from its leader), so while such nodes run
+            # the request goes where both are held; once only this tree's run, it is relayed like any other.
             both = [n for n in nodes if all(n in self._orgs.get(o, set()) for o in orgs)]
             return both + [n for n in nodes if n not in both]
         held = self._orgs.get(orgs[0], set())
@@ -144,6 +146,13 @@ class Holders:
                 key = group or "(runner)"
                 self.steered[key] = self.steered.get(key, 0) + 1
         return first + [n for n in nodes if n in held]
+
+    def _older_up(self) -> bool:
+        """Whether a running replica node runs another release than this tree's."""
+        if self.ours is None:
+            return True
+        up = [i for i in self.fleet.members if i in self.fleet.running()]
+        return any(self.fleet.release.get(i) != self.ours for i in up)
 
     def without_copy(self, org: str) -> list[int]:
         """The running replica nodes that hold no copy of `org` now."""

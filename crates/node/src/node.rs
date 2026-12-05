@@ -6590,9 +6590,12 @@ impl Node {
     /// [retired](crate::system::SystemState::retired) at `now`, and whose
     /// runtime is not known to be older than `min_runtime` (its release's
     /// `minRuntimeVersion`, [`crate::runtime`]): spread over as many zones as
-    /// those nodes are in, least loaded first ([`crate::placement::replicas`]).
+    /// those nodes are in, organization `org`'s tenant group voters first, then
+    /// the least loaded ([`crate::placement::replicas`]), so the app adds no
+    /// node to those that hold its organization (`Node::meant_to_hold`).
     pub async fn place(
         &self,
+        org: &str,
         approved: Option<&std::collections::BTreeSet<String>>,
         now: u64,
         min_runtime: Option<&semver::Version>,
@@ -6616,7 +6619,16 @@ impl Node {
             let runtimes = self.runtimes(&allowed).await;
             allowed.retain(|id| runtimes.get(id).is_none_or(|rt| !rt.short_of(min)));
         }
-        self.sys(|s| crate::placement::replicas(s, &allowed, self.config.replicas))
+        // The voters root names for the organization's tenant group (`group_voters`, else the
+        // voters it is being founded on): none for an organization without one yet.
+        let voters = self.sys(|s| {
+            s.tenant_groups
+                .get(org)
+                .and_then(|g| s.group_voters.get(g).or_else(|| s.founding.get(g)))
+                .cloned()
+                .unwrap_or_default()
+        });
+        self.sys(|s| crate::placement::replicas(s, &allowed, &voters, self.config.replicas))
     }
 
     /// Write encrypted snapshots of the app groups this node leads, and of

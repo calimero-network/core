@@ -286,15 +286,16 @@ async fn org_get(
     let o = node
         .org_of(&org)
         .ok_or_else(|| ApiError::not_found("no such organization"))?;
-    if o.role(&account).is_none() {
+    if o.role(&account).is_none() || !node.sys(|s| p.reads_org(s, &o)) {
         return Err(ApiError::not_found("no such organization"));
     }
     // Teams a member does not see are left out, as if they did not exist,
     // and so are the people they do not see (`Org::sees_member`): in a shared
-    // organization a member has the people of their apps, a guest always.
+    // organization a member has the people of their apps, a guest always. A
+    // package-bound session sees its package's teams only (`Principal::reads_team`).
     let mut v = serde_json::to_value(&o).unwrap_or_default();
     if let Some(teams) = v.get_mut("teams").and_then(Value::as_object_mut) {
-        teams.retain(|id, _| o.sees_team(&account, id));
+        teams.retain(|id, _| o.sees_team(&account, id) && p.reads_team(&o, id));
         for team in teams.values_mut() {
             for field in ["members", "capabilities"] {
                 if let Some(m) = team.get_mut(field).and_then(Value::as_object_mut) {
@@ -992,6 +993,10 @@ async fn team_get(
         .sys_with_org(&org, |s, o| {
             let o = o?;
             o.role(&account)?;
+            // A package-bound session reads its package's teams only.
+            if !p.reads_team(o, &team) {
+                return None;
+            }
             team_view(s, o, &team, &account)
         })
         .ok_or_else(|| ApiError::not_found("no such team"))?;
@@ -1533,18 +1538,28 @@ async fn invite_list(
     crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let now = now_secs();
     let org_rec = node.org_of(&org);
+    // A package-bound session reads an organization of its package only, and
+    // there only the invites naming its package's teams alone.
+    let reads = node.sys(|s| org_rec.as_ref().is_some_and(|o| p.reads_org(s, o)));
+    let names_own_teams = |o: &crate::types::Org, i: &Invite| {
+        p.bound_app().is_none()
+            || (!i.teams.is_empty() && i.teams.iter().all(|t| p.reads_team(o, t)))
+    };
     // The invite records live in the organization's tenant group (written there
     // by `CreateInvite`), so list them from that shard; the membership check uses
     // the org record read from the same shard
     // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     let v = node
         .sys_org(&org, |s| {
-            org_rec.as_ref()?.role(&account)?;
+            let o = org_rec.as_ref().filter(|_| reads)?;
+            o.role(&account)?;
             let invites = s
                 .orgs
                 .invites
                 .iter()
-                .filter(|(_, i)| i.org == org && s.sees_invite(i, &account, org_rec.as_ref()))
+                .filter(|(_, i)| {
+                    i.org == org && s.sees_invite(i, &account, Some(o)) && names_own_teams(o, i)
+                })
                 .map(|(k, i)| invite_json(k, i, now))
                 .collect();
             Some(InviteList { invites })
@@ -1618,10 +1633,15 @@ async fn app_team_list(
         .sys(|s| {
             let o = s.orgs.records.get(&org)?;
             let role = o.role(&account)?;
+            // A package-bound session reads its own package's app team only.
+            if !p.reads_org(s, o) {
+                return None;
+            }
             let app_teams = o
                 .teams
                 .values()
                 .filter_map(|t| Some((t.app_package()?, t)))
+                .filter(|(package, _)| p.bound_app().is_none_or(|b| b == *package))
                 .filter(|(_, t)| role >= OrgRole::Member || o.in_team(&account, &t.team_id))
                 .map(|(package, t)| {
                     let count = o

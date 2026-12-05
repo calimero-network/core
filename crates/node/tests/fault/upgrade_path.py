@@ -577,7 +577,7 @@ def main(argv=None):
                   meroctl=old_meroctl, release=FROM_RELEASE, registry=registry, n=args.nodes,
                   **({"release_approvals": "owner", "deployers": "owner"} if args.governance == "granted" else {}))
     # Three nodes each hold every organization; on more, requests go first to one that holds no copy.
-    fleet.holders = upgrade_relay.Holders(fleet) if args.nodes > 3 else None
+    fleet.holders = upgrade_relay.Holders(fleet, ours=TO_RELEASE) if args.nodes > 3 else None
 
     def built():
         if args.build_status:

@@ -401,6 +401,15 @@ class Holders(unittest.TestCase):
                          [3, 5, 4, 2, 1])
         self.assertEqual(h.steered, {})
 
+    def test_once_only_this_trees_nodes_run_a_request_naming_two_organizations_is_relayed(self):
+        fleet = HoldingFleet()
+        fleet.release = {n: "new" for n in fleet.members}
+        h = upgrade_relay.Holders(fleet, ours="new")
+        move = ("raw", "post", f"apps/{APP_A}/move", f'{{"toOrg": "{ORG_B}"}}')
+        self.assertEqual(h.order([1, 2, 3, 4, 5], move, "g"), [4, 5, 1, 2, 3])
+        fleet.release[1] = "old"
+        self.assertEqual(h.order([1, 2, 3, 4, 5], move, "g"), [3, 1, 2, 4, 5])
+
     def test_a_request_naming_nothing_keeps_the_accounts_order(self):
         h = self.holders()
         for about in (None, "auth/me", ("whoami",), "orgs/" + "Z" * 22):

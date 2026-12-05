@@ -7,6 +7,13 @@
 //! node from `--peers`) share a single unknown zone, since nothing says they
 //! are apart: a node in a named zone is preferred over a second zoneless one.
 //! A cluster with no zones at all is therefore placed by load alone, as before.
+//!
+//! Within that, a new app prefers its organization's tenant group voters: the
+//! organization is held by its voters and its apps' replicas (`Node::meant_to_hold`),
+//! so an app on the voters adds no holder, where one placed by load alone made up to
+//! six ([organizations on their replicas](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+//! A voter is skipped only for a zone it would leave uncovered or when it may not
+//! hold the app (an unapproved release, a runtime too old, draining).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,20 +21,28 @@ use calimero_log::NodeId;
 
 use crate::system::SystemState;
 
-/// A node placement may choose: its id, its zone (empty: unknown) and how
-/// many apps it holds a replica of.
+/// A node placement may choose: its id, its zone (empty: unknown), how
+/// many apps it holds a replica of, and whether it is preferred (one of the
+/// app's organization's tenant voters), which [`choose`] weighs before load.
 #[derive(Clone, Debug)]
 pub struct Candidate<'a> {
     pub id: NodeId,
     pub zone: &'a str,
     pub load: usize,
+    pub preferred: bool,
 }
 
 /// Picks `count` replicas among `allowed` (the registered nodes on a release
-/// the app's owner approved), from the zones and loads `state` records. A node being drained
-/// for its removal (`Fleet::draining_nodes`) is never picked.
+/// the app's owner approved), from the zones and loads `state` records,
+/// `prefer` (the app's organization's tenant voters) before the rest. A node
+/// being drained for its removal (`Fleet::draining_nodes`) is never picked.
 #[must_use]
-pub fn replicas(state: &SystemState, allowed: &[NodeId], count: usize) -> Vec<NodeId> {
+pub fn replicas(
+    state: &SystemState,
+    allowed: &[NodeId],
+    prefer: &[NodeId],
+    count: usize,
+) -> Vec<NodeId> {
     let candidates: Vec<Candidate<'_>> = allowed
         .iter()
         .filter(|id| !state.fleet.draining_nodes.contains(id))
@@ -41,6 +56,7 @@ pub fn replicas(state: &SystemState, allowed: &[NodeId], count: usize) -> Vec<No
                     .values()
                     .filter(|a| a.replicas.contains(id))
                     .count(),
+                preferred: prefer.contains(id),
             })
         })
         .collect();
@@ -49,14 +65,15 @@ pub fn replicas(state: &SystemState, allowed: &[NodeId], count: usize) -> Vec<No
 
 /// Picks `count` of `candidates` (all of them when fewer), sorted by id.
 ///
-/// Taken least loaded first (ties by lower id), skipping a node whose zone an
-/// earlier pick already covers while a candidate of an uncovered zone is left;
-/// once every zone is covered the rest fill by load the same way. So the picks
-/// cover `min(count, zones)` zones, and within that the least-loaded nodes.
+/// Taken preferred first, then least loaded (ties by lower id), skipping a node
+/// whose zone an earlier pick already covers while a candidate of an uncovered
+/// zone is left; once every zone is covered the rest fill the same way. So the
+/// picks cover `min(count, zones)` zones, and within that the preferred nodes,
+/// then the least-loaded.
 #[must_use]
 pub fn choose(candidates: &[Candidate<'_>], count: usize) -> Vec<NodeId> {
     let mut by_load: Vec<&Candidate<'_>> = candidates.iter().collect();
-    by_load.sort_unstable_by_key(|c| (c.load, c.id));
+    by_load.sort_unstable_by_key(|c| (!c.preferred, c.load, c.id));
     let mut covered: BTreeSet<&str> = BTreeSet::new();
     let mut picked: Vec<NodeId> = Vec::with_capacity(count);
     // First a node of each zone, least loaded first; then the rest by load.
@@ -114,6 +131,7 @@ pub fn family_voters(
             id: *id,
             zone: zone(id),
             load: load.get(id).copied().unwrap_or(0),
+            preferred: false,
         })
         .collect();
     // Zones the kept voters do not cover come first; within them and then the rest, `choose`.
@@ -284,7 +302,12 @@ mod set_tests {
 
     fn nodes<'a>(spec: &[(u64, &'a str, usize)]) -> Vec<Candidate<'a>> {
         spec.iter()
-            .map(|&(id, zone, load)| Candidate { id, zone, load })
+            .map(|&(id, zone, load)| Candidate {
+                id,
+                zone,
+                load,
+                preferred: false,
+            })
             .collect()
     }
 
@@ -292,6 +315,22 @@ mod set_tests {
     fn one_replica_per_zone_before_a_second_in_any() {
         let n = nodes(&[(1, "a", 0), (2, "a", 0), (3, "b", 5), (4, "c", 9)]);
         assert_eq!(choose(&n, 3), vec![1, 3, 4]);
+    }
+
+    #[test]
+    fn preferred_nodes_come_before_load_but_never_before_a_zone() {
+        // The organization's voters (2, 4, 5) win over less-loaded nodes...
+        let mut n = nodes(&[(1, "", 0), (2, "", 3), (3, "", 0), (4, "", 3), (5, "", 3)]);
+        for c in &mut n {
+            c.preferred = [2, 4, 5].contains(&c.id);
+        }
+        assert_eq!(choose(&n, 3), vec![2, 4, 5]);
+        // ...but voters 1 and 2 share zone a: zone b's node is still taken, and of zone a a voter.
+        let mut n = nodes(&[(1, "a", 5), (2, "a", 5), (3, "a", 0), (4, "b", 0)]);
+        for c in &mut n {
+            c.preferred = [1, 2].contains(&c.id);
+        }
+        assert_eq!(choose(&n, 3), vec![1, 2, 4]);
     }
 
     #[test]
@@ -356,9 +395,9 @@ mod set_tests {
                 },
             );
         }
-        assert_eq!(replicas(&state, &[1, 2, 3], 3), vec![1, 3]);
+        assert_eq!(replicas(&state, &[1, 2, 3], &[], 3), vec![1, 3]);
         // Nor a node being drained for its removal.
         let _new = state.fleet.draining_nodes.insert(3);
-        assert_eq!(replicas(&state, &[1, 2, 3], 3), vec![1]);
+        assert_eq!(replicas(&state, &[1, 2, 3], &[], 3), vec![1]);
     }
 }

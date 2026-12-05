@@ -457,3 +457,42 @@ async fn a_read_only_member_is_refused_before_the_passkey() {
     .unwrap_err();
     assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
 }
+
+/// A key's follow-ups are judged as calls of their app (`gate`, on the app's organization).
+/// Through a node that holds no copy of that organization (here one told to read it as such a
+/// node does), the key is made on a replica of the app, and the node reads nothing of the
+/// organization fresh. Before, the node judged the follow-ups on root's mirror of the
+/// organization, and `Node::org_fresh` refused and counted the read
+/// (`calimero_org_fresh_reads_without_copy_total`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_with_follow_ups_through_a_node_without_a_copy_is_made_on_a_replica() {
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let app = notes(&alice, "notes").await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let org = node
+        .sys(|s| s.apps.records.get(&app).map(|a| a.org.clone()))
+        .unwrap();
+    node.read_org_remotely(&org, true);
+
+    let (without_copy, relayed) = (node.fresh_without_copy(), node.relayed_requests());
+    let body = json!({
+        "label": "store",
+        "apps": [app],
+        "then": [set(&app, "n1", "key:$key", "relayed")],
+    });
+    let asked = create(&alice, &body).await.unwrap_err();
+    let made = create(&alice, &approved(&body, &asked, &mut pk))
+        .await
+        .unwrap();
+    assert_eq!(made["then"][0]["receipt"]["app"], json!(app), "{made}");
+    assert_eq!(
+        node.fresh_without_copy(),
+        without_copy,
+        "no fresh read without a copy"
+    );
+    assert!(
+        node.relayed_requests() > relayed,
+        "made on a replica through the relay"
+    );
+}

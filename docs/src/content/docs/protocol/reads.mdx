@@ -498,7 +498,15 @@ the organization, or once the node chose it (the account's only or personal orga
 new one), with the organization it chose (`x-calimero-relay-org`, taken only from an identified
 peer). A sign-up with an organization invite keeps its passkey ceremony where it began and asks
 the organization's leader for the invite (`internal/org-read` with `invite`), as does unbinding a
-spent invite (with `members`). `Node::org_fresh` never judges such an organization on root's
+spent invite (with `members`). Moving an app (`POST /apps/{app}/move`) is relayed on the app and
+names its target in the body: a node without a copy of the target asks its leader for the
+mover's standing there. An API key made with follow-ups (`POST /auth/apikeys { then }`) is
+judged as its first follow-up's app is, so it goes to a replica of that app. Every route that
+names an organization or an app where the route layer does not see it (its body, its query,
+another path parameter) is listed in `relay::NOT_SEEN_BY_THE_LAYER`, as relayed by its handler or
+answered on any node with why, and
+the API's test `every_route_naming_an_organization_or_an_app_relays_or_answers_here` fails while
+a route names one and is not listed. `Node::org_fresh` never judges such an organization on root's
 mirror: it fails at once and is counted (`Node::fresh_without_copy`). A system write about such
 an organization is written by a node that holds it (`internal/system/write`). Whether a node holds
 an organization is settled before a request decides: one made a moment ago, whose group root does
@@ -510,8 +518,10 @@ not name voters for yet, is waited for (`Node::await_org_placed`). Regressions:
 `a_consent_request_and_an_invite_through_a_node_without_a_copy`,
 `an_invite_accepted_or_spent_through_a_node_without_a_copy`,
 `a_client_cannot_choose_the_organization_a_relaying_node_chose`,
-`a_relayed_read_goes_on_to_the_next_holder_when_one_is_down` and
-`a_fresh_read_through_a_node_without_a_copy_fails_at_once_and_is_counted` and
+`a_relayed_read_goes_on_to_the_next_holder_when_one_is_down`,
+`a_fresh_read_through_a_node_without_a_copy_fails_at_once_and_is_counted`,
+`an_app_moves_through_its_replica_to_an_organization_the_replica_holds_no_copy_of`,
+`a_key_with_follow_ups_through_a_node_without_a_copy_is_made_on_a_replica` and
 `an_organization_is_held_by_its_voters_and_its_apps_replicas_only`.
 
 ### Read-your-writes across nodes

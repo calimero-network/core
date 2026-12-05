@@ -656,7 +656,7 @@ async fn create_instance(
     // Nor a node whose runtime is older than the release needs.
     let min_runtime = node.min_runtime_of(release.as_ref(), &bundle).await;
     let mut replicas = node
-        .place(approved.as_ref(), now, min_runtime.as_ref())
+        .place(&org, approved.as_ref(), now, min_runtime.as_ref())
         .await;
     if replicas.is_empty() {
         if let Some(min) = &min_runtime {
@@ -1564,8 +1564,21 @@ async fn app_move(
     let actor = p.account()?;
     let app = node.app(&app_id).await?;
     // Both organizations' own state is judged below: as of rounds begun now, root's included.
+    // The relay chose this node for the app's organization; the target's this node may hold no
+    // copy of, and then asks its tenant group's leader for the actor's standing in it
+    // ([An organization a node holds no copy of](https://calimero-network.github.io/core/protocol/reads/#an-organization-a-node-holds-no-copy-of)).
     node.require_fresh(Some(&app.org)).await?;
-    node.require_fresh(Some(&body.to_org)).await?;
+    node.await_org_placed(&body.to_org).await;
+    let to_org = if node.reads_org_remotely(&body.to_org) {
+        node.org_from_leader(&body.to_org, &[actor.as_str()])
+            .await
+            .ok_or_else(|| {
+                ApiError::unavailable("the target organization's leader did not answer")
+            })?
+    } else {
+        node.require_fresh(Some(&body.to_org)).await?;
+        node.org_of(&body.to_org)
+    };
     if !{
         let org = node.org_of(&app.org);
         node.sys(|s| {
@@ -1575,7 +1588,6 @@ async fn app_move(
         let refused = ApiError::forbidden(crate::system::ONLY_MANAGERS_MOVE);
         return Err(hidden_from(&node, &app, Some(&actor), refused));
     }
-    let to_org = node.org_of(&body.to_org);
     if !node.sys(|s| s.is_org_admin(to_org.as_ref(), &actor)) {
         return Err(ApiError::forbidden(crate::system::ONLY_ADMINS_MOVE_IN));
     }
