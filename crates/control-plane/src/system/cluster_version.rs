@@ -36,13 +36,19 @@ use super::{compare_versions, SystemCmd, SystemState, MAX_RELEASE_VERSION_BYTES}
 pub enum Feature {
     /// `SetClusterVersion` itself.
     ClusterVersion,
+    /// Root keeps a system-family group's founding voters (`SystemState::founding`) once it
+    /// is formed (`MarkGroupsFormed`), until its leader records its voters
+    /// (`NoteGroupVoters`), so a group just formed still weighs on its voters when the next
+    /// one is placed. An apply rule, judged at the entry's position
+    /// (`SystemState::cluster_brings`); no command is refused for it.
+    FoundingUntilVoters,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: &[Feature] = &[Feature::ClusterVersion];
+pub const FEATURES: &[Feature] = &[Feature::ClusterVersion, Feature::FoundingUntilVoters];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
 /// every node of a 1.0 cluster supports it, so a proposal is judged on a
@@ -56,6 +62,7 @@ impl Feature {
     pub const fn name(self) -> &'static str {
         match self {
             Self::ClusterVersion => "clusterVersion",
+            Self::FoundingUntilVoters => "foundingUntilVoters",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -66,7 +73,7 @@ impl Feature {
     #[must_use]
     pub const fn since(self) -> &'static str {
         match self {
-            Self::ClusterVersion => "1.0.0",
+            Self::ClusterVersion | Self::FoundingUntilVoters => "1.0.0",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }

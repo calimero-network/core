@@ -4773,8 +4773,9 @@ impl Node {
                 *load.entry(v).or_default() += 1;
             }
         }
-        // Groups placed but not formed yet (or not yet formed here) count by the voters root
-        // recorded for them, so a group placed a moment ago weighs on the next one.
+        // Groups placed but whose voters root has not recorded yet (not formed, or formed and
+        // not yet noted by their leader) count by the voters root founded them with, so a group
+        // placed a moment ago weighs on the next one.
         let founding = self.sys(|s| s.founding.clone().into_inner());
         for (group, voters) in founding {
             if !counted.contains(&group) {
