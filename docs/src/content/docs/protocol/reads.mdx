@@ -88,7 +88,8 @@ leaders of their own.
 
 An app names the text fields to index on a table (`#[table(search = [..])]`),
 and a view asks with `Table::search(text, SearchOpts)`, which goes to the host
-through the WIT `search` interface (`words`, `prefix`, `substring` or `fuzzy`;
+through the WIT `search` interface (`words`, `prefix`, `substring` or `fuzzy`,
+or `query-any` for records holding at least some of the words;
 20 hits by default, at most 100, a query of at most 256 bytes). The node keeps
 the indexes (`calimero-search`'s tantivy `ContextIndex`, one per app) in
 memory, built from the table's records and the ABI's `state.search`

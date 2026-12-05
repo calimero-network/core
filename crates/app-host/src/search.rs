@@ -7,13 +7,18 @@ pub const MAX_SEARCH_LIMIT: u32 = 100;
 /// Bytes of a query's text.
 pub const MAX_SEARCH_QUERY_BYTES: usize = 256;
 
-/// How the query text is matched; mirrors the WIT `search-mode`.
+/// How the query text is matched: the WIT `search-mode` of `search.query`, or `Any` for
+/// `search.query-any`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchMode {
     Words,
     Prefix,
     Substring,
     Fuzzy,
+    /// At least `min_match` of the words (any one for 0 or 1).
+    Any {
+        min_match: u32,
+    },
 }
 
 /// One query of a table's index.
