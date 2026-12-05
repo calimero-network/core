@@ -331,7 +331,10 @@ async fn within(limit: Duration, done: impl Fn() -> bool) -> bool {
 /// every write waited for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_new_organization_is_usable_while_the_voter_that_would_found_its_group_is_down() {
-    let mut c = Cluster::start(3).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it stops the founder it finds among three
+    // system voters by index, where a sparse cluster has six and founds no group on the first
+    // three.
+    let mut c = Cluster::start_dense(3).await;
     let node = |c: &Cluster, i: usize| std::sync::Arc::clone(&c.nodes[i].as_ref().unwrap().node);
     let n0 = node(&c, 0);
     let gid = n0.sys(|s| s.next_tenant_group.max(1 << 32));
