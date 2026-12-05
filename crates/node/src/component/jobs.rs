@@ -590,10 +590,12 @@ pub fn job_file_id(job: &str, id: &str) -> String {
     ))
 }
 
-/// Whether `id` may name a job: `j`, then at most its byte limit with no `.` or `/`, which a job's
-/// run ids use.
+/// Whether `id` may name a job: `j`, then at most its byte limit with no `.`, `/` or the mark a
+/// job's run ids use.
 fn job_id_fits(id: &str) -> bool {
-    id.starts_with('j') && id.len() <= host::MAX_JOB_ID_BYTES && !id.contains(['.', '/'])
+    id.starts_with('j')
+        && id.len() <= host::MAX_JOB_ID_BYTES
+        && !id.contains(['.', '/', super::job_ticks::JOB_RUN_MARK])
 }
 
 /// How many of the `open` jobs `account` submitted; none when a record is missing, which the host
