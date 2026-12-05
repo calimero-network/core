@@ -1082,7 +1082,14 @@ fn public_links(alice: &Meroctl, org: &str, pk: &str) {
         pk,
     ]);
     let asked = alice
-        .try_run(&["instance", "public-link", "create", "notes", "--label", "Survey"])
+        .try_run(&[
+            "instance",
+            "public-link",
+            "create",
+            "notes",
+            "--label",
+            "Survey",
+        ])
         .unwrap_err();
     assert!(asked.contains("CONFIRM_REQUIRED"), "{asked}");
     let out = alice

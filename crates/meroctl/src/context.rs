@@ -197,6 +197,48 @@ pub enum ContextCmd {
     /// the owner or an admin of its organization.
     #[command(subcommand)]
     Origins(InstanceOriginsCmd),
+    /// The instance's public links: a link's token lets anonymous visitors call its public
+    /// methods. Its managers' (whoever may change its access), where its organization allows
+    /// public links.
+    #[command(subcommand)]
+    PublicLink(PublicLinkCmd),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PublicLinkCmd {
+    /// Make a link, approved with a passkey (`--dev-passkey` on a development cluster). Its
+    /// token is printed this once: no command shows it again.
+    Create {
+        #[arg(value_name = "INSTANCE")]
+        context: String,
+        /// A name for the link, shown in the list.
+        #[arg(long)]
+        label: Option<String>,
+        /// When it stops working, in Unix seconds; default never.
+        #[arg(long)]
+        expires_at: Option<u64>,
+        /// Calls a visitor may make a minute; default the node's.
+        #[arg(long)]
+        rate_per_minute: Option<u64>,
+        #[arg(long)]
+        dev_passkey: Option<PathBuf>,
+    },
+    /// The instance's links, without their tokens.
+    #[command(alias = "ls")]
+    List {
+        #[arg(value_name = "INSTANCE")]
+        context: String,
+    },
+    /// Revoke a link: its visitors are refused from then on. Approved as `create`.
+    #[command(alias = "rm")]
+    Revoke {
+        #[arg(value_name = "INSTANCE")]
+        context: String,
+        /// The link's id, as `create` and `list` show it.
+        link: String,
+        #[arg(long)]
+        dev_passkey: Option<PathBuf>,
+    },
 }
 
 /// A `--grant`: `org`, `anyone`, `site`, `team:<TEAM>`, `account:<ACCOUNT>[=<SCOPE JSON>]`.
@@ -519,6 +561,47 @@ pub async fn run(cmd: ContextCmd, env: &Env) -> eyre::Result<Value> {
             let app = env.app(&context).await?;
             let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
             let out = apps.origin_remove(&app, &origin, pk.get()).await;
+            pk.save()?;
+            to_json(&out?)?
+        }
+        ContextCmd::PublicLink(PublicLinkCmd::Create {
+            context,
+            label,
+            expires_at,
+            rate_per_minute,
+            dev_passkey,
+        }) => {
+            let app = env.app(&context).await?;
+            let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
+            let out = apps
+                .public_link_create(
+                    &app,
+                    label.as_deref(),
+                    expires_at,
+                    rate_per_minute,
+                    pk.get(),
+                )
+                .await;
+            pk.save()?;
+            let made = out?;
+            // The node keeps only the token's public key, so this answer is its one copy.
+            eprintln!(
+                "public link {}: its token is shown once, here; keep it (`public-link list` never shows it):\n\n    {}\n",
+                made.link, made.token
+            );
+            to_json(&made)?
+        }
+        ContextCmd::PublicLink(PublicLinkCmd::List { context }) => {
+            to_json(&apps.public_link_list(&env.app(&context).await?).await?)?
+        }
+        ContextCmd::PublicLink(PublicLinkCmd::Revoke {
+            context,
+            link,
+            dev_passkey,
+        }) => {
+            let app = env.app(&context).await?;
+            let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
+            let out = apps.public_link_revoke(&app, &link, pk.get()).await;
             pk.save()?;
             to_json(&out?)?
         }
