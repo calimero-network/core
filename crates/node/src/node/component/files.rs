@@ -1369,6 +1369,7 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::component::jobs::job_file_id;
     use crate::component::{CallBody, FileMark};
 
     #[test]
@@ -1580,6 +1581,18 @@ mod tests {
             opened: Arc::default(),
         };
         (files, mark.id)
+    }
+
+    #[test]
+    fn app_code_opens_no_job_file_even_by_its_exact_key() {
+        let (_segments, mark) = sealed(b"plain");
+        let key = parse_hex32(&job_file_id("j1", &mark.id)).unwrap();
+        let (_, mut record) = BlobRecord::sealed(&mark, 0).unwrap();
+        (record.file.held, record.file.final_refs) = (true, 0);
+        let (mut files, _) = files_with(false, 0);
+        files.blobs = Arc::new(std::collections::BTreeMap::from([(key, record)]));
+        assert!(files.info(&hex::encode(key)).is_none());
+        assert!(files.open(&hex::encode(key)).is_err());
     }
 
     #[test]
