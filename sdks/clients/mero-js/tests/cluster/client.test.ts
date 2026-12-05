@@ -55,8 +55,11 @@ describe('Calimero 1.0 cluster', () => {
     const r = await alice.apps.call({ app, method: 'set', args: { key: 'a', value: '1' }, idempotencyKey: 'k1' });
     expect(r.index).toBeGreaterThan(0);
     expect(r.events).toHaveLength(1);
-    const replay = await alice.apps.call({ app, method: 'set', args: { key: 'a', value: 'other' }, idempotencyKey: 'k1' });
+    const replay = await alice.apps.call({ app, method: 'set', args: { key: 'a', value: '1' }, idempotencyKey: 'k1' });
     expect(replay.index).toBe(r.index);
+    // The key spent on other arguments is refused.
+    await expect(alice.apps.call({ app, method: 'set', args: { key: 'a', value: 'other' }, idempotencyKey: 'k1' }))
+      .rejects.toMatchObject({ code: 'IDEMPOTENCY_KEY_REUSED' });
 
     expect((await again.apps.view({ app, method: 'get', args: { key: 'a' } })).result).toBe('1');
     expect((await again.apps.view({ app, method: 'get', args: { key: 'a' }, consistency: { stale: true, minIndex: r.index }.stale ? 'stale' : undefined, minIndex: { stale: true, minIndex: r.index }.minIndex })).result).toBe('1');

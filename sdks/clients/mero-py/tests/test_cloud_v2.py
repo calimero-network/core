@@ -187,9 +187,18 @@ def test_sign_up_deploy_call_view_confirm(cluster, wasm):
     assert r["index"] > 0
     assert len(r["events"]) == 1
     replay = alice.json.apps.call(
-        app=app, method="set", args={"key": "a", "value": "other"}, idempotency_key="k1"
+        app=app, method="set", args={"key": "a", "value": "1"}, idempotency_key="k1"
     )
     assert replay["index"] == r["index"]
+    # The key spent on other arguments is refused.
+    with pytest.raises(CloudError) as e:
+        alice.json.apps.call(
+            app=app,
+            method="set",
+            args={"key": "a", "value": "other"},
+            idempotency_key="k1",
+        )
+    assert code(e.value) == "IDEMPOTENCY_KEY_REUSED"
 
     assert (
         again.json.apps.view(app=app, method="get", args={"key": "a"})["result"] == "1"
