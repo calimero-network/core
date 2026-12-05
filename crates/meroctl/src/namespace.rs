@@ -35,17 +35,19 @@ impl Role {
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum Join {
-    /// Whoever reaches the parent is a member (v1's open subgroup).
-    Open,
-    /// Only the members added (v1's restricted subgroup).
-    Restricted,
+    /// An open team: whoever reaches the parent is a member (v1's open subgroup).
+    #[value(alias = "open")]
+    Everyone,
+    /// A restricted team: only the members added (v1's restricted subgroup).
+    #[value(alias = "restricted")]
+    Invite,
 }
 
 impl Join {
     pub fn wire(self) -> TeamJoin {
         match self {
-            Self::Open => TeamJoin::Everyone,
-            Self::Restricted => TeamJoin::Invite,
+            Self::Everyone => TeamJoin::Everyone,
+            Self::Invite => TeamJoin::Invite,
         }
     }
 }
@@ -114,7 +116,7 @@ pub enum NamespaceCmd {
         /// Nest it under this team.
         #[arg(long)]
         parent: Option<String>,
-        #[arg(long, value_enum, default_value = "restricted")]
+        #[arg(long, value_enum, default_value = "invite")]
         join: Join,
     },
     #[command(subcommand)]
@@ -675,4 +677,38 @@ pub async fn approve_release(
         .await;
     pk.save()?;
     to_json(&out?)
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    #[derive(Debug, Parser)]
+    struct Cli {
+        #[arg(long, value_enum)]
+        join: Join,
+    }
+
+    fn join(word: &str) -> Result<TeamJoin, clap::Error> {
+        Ok(Cli::try_parse_from(["x", "--join", word])?.join.wire())
+    }
+
+    /// `--join` takes the API's words (`join: everyone | invite`); the earlier
+    /// `open` and `restricted` still parse, hidden from the help.
+    #[test]
+    fn team_join_modes_are_the_apis_words() {
+        assert_eq!(join("everyone").unwrap(), TeamJoin::Everyone);
+        assert_eq!(join("invite").unwrap(), TeamJoin::Invite);
+        assert_eq!(join("open").unwrap(), TeamJoin::Everyone);
+        assert_eq!(join("restricted").unwrap(), TeamJoin::Invite);
+        let possible: Vec<String> = Join::value_variants()
+            .iter()
+            .filter_map(|v| v.to_possible_value())
+            .filter(|v| !v.is_hide_set())
+            .map(|v| v.get_name().to_owned())
+            .collect();
+        assert_eq!(possible, ["everyone", "invite"]);
+    }
 }

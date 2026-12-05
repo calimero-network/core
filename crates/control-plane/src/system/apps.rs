@@ -150,6 +150,12 @@ const BAD_ALIAS: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "an alias is 1 to 64 ASCII letters, digits, `.`, `_` or `-`",
 );
+/// A new alias that starts with `.` ([`prejudge`]): `..` or `.x` reads as a relative
+/// path to a client that builds `/auth/aliases/{alias}` without escaping it.
+const DOT_ALIAS: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "an alias is 1 to 64 ASCII letters, digits, `.`, `_` or `-`, starting with a letter, digit, `_` or `-`",
+);
 /// A new alias past [`MAX_ALIASES`].
 const TOO_MANY_ALIASES: Rejection = Rejection::new(RejectionKind::Rejected, "too many aliases");
 /// A delete by someone neither the app's owner nor an admin of its organization.
@@ -2066,6 +2072,13 @@ pub(super) fn named_nowhere(s: &SystemState, cmd: &SystemCmd) -> bool {
 
 pub(super) fn prejudge(s: &SystemState, cmd: &SystemCmd) -> Result<(), Rejection> {
     let (app_id, actor, judged) = match cmd {
+        // Judged before it is proposed, not at apply, so an alias an entry logged before
+        // still applies (and is removed) as it did.
+        SystemCmd::SetAlias {
+            alias,
+            app: Some(_),
+            ..
+        } if alias.starts_with('.') => return Err(DOT_ALIAS),
         SystemCmd::SetAppMetadata {
             app_id,
             metadata,
