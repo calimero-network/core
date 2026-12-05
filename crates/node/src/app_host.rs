@@ -1089,6 +1089,35 @@ mod tests {
         assert_eq!(resolve(&f, "missing.js", true), None);
     }
 
+    /// A multi-page frontend's directory serves its own `index.html`; an
+    /// entry that redirects to `console/` would otherwise get itself back and
+    /// loop (`console/console/...`).
+    #[test]
+    fn a_directory_path_serves_its_own_index() {
+        let f = Frontend::new(
+            "index.html".into(),
+            [
+                ("index.html".to_owned(), Arc::from(&b"<html>"[..])),
+                ("console/index.html".to_owned(), Arc::from(&b"<html>"[..])),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        assert_eq!(
+            resolve(&f, "console/", true),
+            Some(("console/index.html".into(), false))
+        );
+        assert_eq!(
+            resolve(&f, "console/", false),
+            Some(("console/index.html".into(), false))
+        );
+        // A directory with no index of its own is still a client route.
+        assert_eq!(
+            resolve(&f, "docs/", true),
+            Some(("index.html".into(), true))
+        );
+    }
+
     #[test]
     fn labels_are_v1_shaped_and_per_package() {
         let a = label("com.calimero.kv");
