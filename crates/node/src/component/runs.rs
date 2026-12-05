@@ -534,7 +534,7 @@ impl AppMachine {
     }
 
     /// Up to `limit` records older than `before` `(start_ts_ms, run)`, newest first, and the key to
-    /// continue from. Reads every kept record: at most `MAX_ACTIVE_RUNS` + `FINISHED_RUNS_KEPT`.
+    /// continue from; a job's runs are seen only through its status. Reads every kept record: at most `MAX_ACTIVE_RUNS` + `FINISHED_RUNS_KEPT`.
     #[must_use]
     pub fn runs_page(
         &self,
@@ -547,6 +547,7 @@ impl AppMachine {
             .iter()
             .chain(&head.finished_runs)
             .filter_map(|run| self.run_record(run))
+            .filter(|r| r.job.is_none())
             .filter(|r| before.is_none_or(|(ts, run)| (r.start_ts_ms, &r.run) < (*ts, run)))
             .collect();
         all.sort_by(|a, b| (b.start_ts_ms, &b.run).cmp(&(a.start_ts_ms, &a.run)));
