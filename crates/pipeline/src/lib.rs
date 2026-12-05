@@ -7,10 +7,12 @@
 //! [Sealed files and pipelines](https://calimero-network.github.io/core/build/guides/files-and-pipelines/).
 //! Crate guide: [`crates/pipeline/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/pipeline/AGENTS.md).
 
+mod bind;
 mod check;
 mod compile;
 mod model;
 
+pub use bind::{check_inputs, check_params, MAX_PARAM_STRING_BYTES};
 pub use check::{
     check, estimate, priced_cost, run_cost, worst_case_cost, worst_case_fuel, worst_case_wall_ms,
     Estimate, StepEstimate,

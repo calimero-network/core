@@ -11,8 +11,10 @@ publish = false
 [dependencies]
 calimero-cbor.workspace = true
 calimero-pipeline.workspace = true
+hex.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+sha2.workspace = true
 
 [lints]
 workspace = true

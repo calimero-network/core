@@ -61,6 +61,8 @@ pub(crate) struct MockHost {
     pub room_cap: Option<u32>,
     /// The next starts are refused with these, in order.
     pub refuse: VecDeque<Refusal>,
+    /// The next group create is refused with this.
+    pub refuse_group: Option<Refusal>,
     /// `(method, args)` the memo answers.
     pub memo: BTreeSet<(String, Vec<u8>)>,
     /// Result callbacks not yet delivered, in final order; a test delivers or drops each.
@@ -225,6 +227,9 @@ impl Host for MockHost {
     }
 
     fn create_group(&mut self, policy: &Policy) -> Result<String, Refusal> {
+        if let Some(r) = self.refuse_group.take() {
+            return Err(r);
+        }
         self.next_group += 1;
         let id = format!("g{}", self.next_group);
         let group = MockGroup {

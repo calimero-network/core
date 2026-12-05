@@ -1,5 +1,5 @@
 use calimero_pipeline::{
-    canonical_json, compile, SpecError, MAX_NAME_BYTES, MAX_SOURCE_BYTES, MAX_STEPS,
+    canonical_json, compile, from_canonical, SpecError, MAX_NAME_BYTES, MAX_SOURCE_BYTES, MAX_STEPS,
 };
 use proptest::prelude::*;
 
@@ -352,6 +352,10 @@ proptest! {
             steps.push_str(&format!("  s{i}: {{ method: r, needs: [{}] }}\n", needs.join(", ")));
         }
         let result = compile(&doc(&steps));
+        if let Ok(p) = &result {
+            let back = from_canonical(&canonical_json(p)).expect("canonical JSON reads back");
+            prop_assert_eq!(canonical_json(&back), canonical_json(p));
+        }
         if has_cycle(n, &edge) {
             let errs = result.expect_err("a cycle must not compile");
             prop_assert!(errs.iter().any(|e| e.code == "CYCLE"), "{:?}", errs);
@@ -359,4 +363,31 @@ proptest! {
             prop_assert!(result.is_ok(), "{:?}", result);
         }
     }
+}
+
+#[test]
+fn canonical_json_reads_back_as_the_same_pipeline() {
+    let src = doc("params:\n  lang: { type: string, default: en, enum: [en, fr] }\n\
+                   inputs:\n  docs: { kind: files, maxItems: 100 }\n\
+                   steps:\n  each: { method: r, forEach: inputs.docs, maxItems: 100, batch: 4, maxParallel: 8, allowFailures: 5%, args: { lang: params.lang, f: item }, limits: { fuel: 9 } }\n\
+                   \x20 all: { method: r, collect: each.outputs, inputs: [inputs.docs], cache: false }\n\
+                   outputs: [all.outputs]\nfailFast: true\n");
+    let p = compile(&src).unwrap();
+    let back = from_canonical(&canonical_json(&p)).unwrap();
+    assert_eq!(canonical_json(&back), canonical_json(&p));
+}
+
+#[test]
+fn canonical_json_gets_every_structural_check() {
+    let mut p = compile(&doc(
+        "steps:\n  a: { method: r }\n  b: { method: r, needs: [a] }\n",
+    ))
+    .unwrap();
+    p.steps.get_mut("a").unwrap().needs = vec!["b".into()];
+    let errs = from_canonical(&canonical_json(&p)).unwrap_err();
+    assert!(errs.iter().any(|e| e.code == "CYCLE"), "{errs:?}");
+    let errs = from_canonical(b"{").unwrap_err();
+    assert_eq!(errs[0].code, "INVALID_TYPE");
+    let errs = from_canonical(&vec![b' '; MAX_SOURCE_BYTES + 1]).unwrap_err();
+    assert_eq!(errs[0].code, "TOO_LARGE");
 }

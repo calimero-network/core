@@ -1,13 +1,11 @@
 //! Pipelines run inside an app: the step machine drives the node's run groups and reconciles
 //! with their ended runs. It never sees a run's files or results.
 
-// Opening a run has no caller outside tests until start lands.
-#![cfg_attr(not(test), allow(dead_code))]
-
 pub mod host;
 mod machine;
 mod reconcile;
 pub mod rows;
+mod start;
 mod wave;
 
 #[cfg(test)]
@@ -17,6 +15,7 @@ mod testkit;
 
 pub use machine::FINISHED_PIPELINE_RUNS_KEPT;
 pub use reconcile::MAX_RECONCILE_PER_CALL;
+pub use start::{RunStarted, StartRequest, MAX_ACTIVE_PIPELINE_RUNS, MAX_IDEMPOTENCY_KEY_BYTES};
 pub use wave::{CALLBACK_START_BYTES, DECISION_START_BYTES, MAX_ARGS_BYTES, MAX_RUN_INPUTS};
 
 /// A refusal or failure, with a stable code a client matches on.
