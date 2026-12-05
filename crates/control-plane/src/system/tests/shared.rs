@@ -226,8 +226,15 @@ fn only_a_write_that_may_change_a_registry_moves_the_registries_epoch() {
     assert_eq!(m.registries_epoch(), epoch, "a sign-up moved the epoch");
     // What it kept the epoch for: no registry a tenant replicates changed.
     assert!(
-        super::tenant_sync::root_diff(&before, &m.state, "elsewhere", &Default::default(), true)
-            .is_empty(),
+        super::tenant_sync::root_diff(
+            &before,
+            &m.state,
+            "elsewhere",
+            &Default::default(),
+            true,
+            None
+        )
+        .is_empty(),
         "a sign-up without an invite changed a registry"
     );
     register(&mut m, 7, "replica");

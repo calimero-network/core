@@ -47,6 +47,7 @@ impl rows::Collection for AccountRows {
     const NAME: &'static str = "accounts";
     type Key = AccountId;
     type Value = Account;
+    const TRACKS_CHANGES: bool = true;
     const FAMILY: Option<shard::Family> = Some(shard::Family::Accounts);
 }
 

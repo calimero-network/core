@@ -58,8 +58,8 @@ pub struct Orgs {
     pub held_deleted: TrackedMap<OrgId, HeldDeletedOrg>,
     /// Root only: each organization's members root holds no account for, the sign-ups an
     /// invite admitted whose `CreateAccount` has not committed. Kept exact as root's records
-    /// change ([`SystemState::settle_waiting`]) and as accounts are made
-    /// ([`Orgs::account_made`]), so `Node::unbind_if_spent` reads one entry where it read
+    /// change (`SystemState::settle_waiting`) and as accounts are made
+    /// (`Orgs::account_made`), so `Node::unbind_if_spent` reads one entry where it read
     /// every member's account. Left out when empty.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub waiting: TrackedMap<OrgId, BTreeSet<AccountId>>,

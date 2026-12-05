@@ -1295,6 +1295,9 @@ pub trait Collection {
     /// its own (named `<field>#` by convention) that [`Collection::field`] answers with
     /// [`lead`].
     const FAMILY: Option<Family> = None;
+    /// Whether [`Rows`] notes each key it writes, for [`Rows::take_touched`]: what a machine
+    /// learns changed without diffing the table.
+    const TRACKS_CHANGES: bool = false;
 
     /// The key part of `value`'s field `field`, one an index names.
     fn field(_value: &Self::Value, _field: &str) -> KeyPart {
@@ -1389,6 +1392,9 @@ impl<C: Collection> Record for Row<C> {
 pub struct Rows<C: Collection> {
     store: Store,
     table: Table<Row<C>, Store>,
+    /// The keys written since [`Rows::take_touched`], as key parts, when the collection
+    /// [tracks changes](Collection::TRACKS_CHANGES).
+    touched: BTreeSet<Vec<KeyPart>>,
 }
 
 impl<C: Collection> Default for Rows<C> {
@@ -1422,6 +1428,7 @@ impl<C: Collection> Rows<C> {
         Self {
             table: Table::with_store(C::NAME, store.clone()),
             store,
+            touched: BTreeSet::new(),
         }
     }
 
@@ -1477,8 +1484,25 @@ impl<C: Collection> Rows<C> {
             .unwrap_or(false)
     }
 
+    /// Note `parts` written, when the collection tracks changes.
+    fn touch(&mut self, parts: Vec<KeyPart>) {
+        if C::TRACKS_CHANGES {
+            let _new = self.touched.insert(parts);
+        }
+    }
+
+    /// The keys written since the last call, in key order (none unless the collection
+    /// [tracks changes](Collection::TRACKS_CHANGES)).
+    pub fn take_touched(&mut self) -> Vec<C::Key> {
+        std::mem::take(&mut self.touched)
+            .iter()
+            .filter_map(|parts| C::Key::from_key(parts))
+            .collect()
+    }
+
     /// Set `k` to `v`: whether `k` was new.
     pub fn insert(&mut self, k: C::Key, v: C::Value) -> bool {
+        self.touch(k.to_key());
         let new = !self.contains_key(&k);
         let r = self.table.upsert(Row { key: k, value: v });
         let _ = self.failed(r.map_err(|e| match e {
@@ -1494,6 +1518,7 @@ impl<C: Collection> Rows<C> {
         Q: ToKey + ?Sized,
     {
         let old = self.get(k)?;
+        self.touch(k.to_key());
         let parts = led(C::FAMILY, k.to_key());
         let removed = self.table.remove(parts.as_slice());
         let _ = self.failed(removed);

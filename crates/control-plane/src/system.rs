@@ -21,6 +21,7 @@ use crate::types::{
     TeamJoin, TeamRole,
 };
 
+pub mod account_log;
 mod accounts;
 mod approvals;
 mod apps;
@@ -8377,6 +8378,9 @@ pub struct SystemMachine {
     /// once root's registries may have moved. Local to this process, never
     /// logged or snapshotted: apply reads nothing from it.
     registries_epoch: u64,
+    /// The accounts root's entries changed ([`account_log`]), for `Node::sync_tenant`. Local
+    /// to this process, as `registries_epoch`.
+    accounts_log: account_log::AccountLog,
     /// Unit tests only: a machine made with `default()` applies every shard's
     /// commands, so one machine exercises every area's rules; one made with
     /// [`Self::new`] checks its role as a node's does.
@@ -8485,6 +8489,22 @@ impl SystemMachine {
     #[must_use]
     pub const fn registries_epoch(&self) -> u64 {
         self.registries_epoch
+    }
+
+    /// Where this machine's log of changed accounts stands ([`account_log`]).
+    #[must_use]
+    pub const fn accounts_mark(&self) -> account_log::AccountMark {
+        self.accounts_log.mark()
+    }
+
+    /// The accounts this machine's entries changed after `mark`, or `None` when it cannot
+    /// tell ([`account_log::AccountLog::since`]).
+    #[must_use]
+    pub fn accounts_changed_since(
+        &self,
+        mark: account_log::AccountMark,
+    ) -> Option<BTreeSet<AccountId>> {
+        self.accounts_log.since(mark)
     }
 
     /// Drop what [`Self::app_of_group`], [`Self::apps_on`] and
@@ -8813,6 +8833,10 @@ impl SystemMachine {
         if let Some(fault) = self.state.store().and_then(rows::Store::take_fault) {
             tx.fail(&format_args!("system entry {index}: {fault}"));
         }
+        let touched = self.state.accounts.records.take_touched();
+        if self.state.own_org.is_none() {
+            self.accounts_log.note(touched);
+        }
         self.state.flush(tx);
         out
     }
@@ -8838,6 +8862,7 @@ impl SystemMachine {
         self.state.own_org = self.role.tenant_org();
         self.routing.forget();
         self.registries_epoch = next_registries_epoch();
+        self.accounts_log = account_log::AccountLog::default();
         Ok(())
     }
 

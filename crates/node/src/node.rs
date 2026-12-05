@@ -669,6 +669,11 @@ pub struct Node {
     /// matching root's (`Node::sync_tenant`): until an entry that may change a
     /// registry applies, they are not scanned again.
     registries_checked: Mutex<HashMap<crate::types::OrgId, u64>>,
+    /// Per organization, where root's log of changed accounts stood
+    /// (`SystemMachine::accounts_mark`) when this node found its tenant's copies of its
+    /// members' accounts matching root's (`Node::sync_tenant`): only the accounts changed
+    /// since are read again.
+    accounts_checked: Mutex<HashMap<crate::types::OrgId, crate::system::account_log::AccountMark>>,
     /// The client requests this node serves at once (`Config::max_inflight_requests`;
     /// `None`: no bound), taken by `api::admit`.
     pub(crate) inflight: Option<Arc<tokio::sync::Semaphore>>,
@@ -1304,6 +1309,7 @@ impl Node {
             sessions: RwLock::new(BTreeMap::new()),
             tenant_restores: Mutex::new(BTreeMap::new()),
             registries_checked: Mutex::new(HashMap::new()),
+            accounts_checked: Mutex::new(HashMap::new()),
             session_reads: (0..crate::system::shard::SESSION_SHARDS)
                 .map(|_| ReadRounds::default())
                 .collect(),
@@ -4335,19 +4341,29 @@ impl Node {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(org)
                 .copied();
-            let (base, through, epoch, records) = g.read_local(|m, _| {
+            // Likewise the members' accounts: those root changed since they last matched.
+            let accounts_checked = self
+                .accounts_checked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(org)
+                .copied();
+            let (base, through, epoch, accounts_mark, records) = g.read_local(|m, _| {
                 self.system.read_local(|root, index| {
                     let epoch = root.registries_epoch();
+                    let changed = accounts_checked.and_then(|c| root.accounts_changed_since(c));
                     (
                         *m.state.root_through,
                         index,
                         epoch,
+                        root.accounts_mark(),
                         tenant_sync::root_diff(
                             &m.state,
                             &root.state,
                             org,
                             named,
                             checked != Some(epoch),
+                            changed.as_ref(),
                         ),
                     )
                 })
@@ -4358,6 +4374,11 @@ impl Node {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(org.to_owned(), epoch);
+                let _prev = self
+                    .accounts_checked
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(org.to_owned(), accounts_mark);
             };
             if records.is_empty() {
                 mark();
