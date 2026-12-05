@@ -87,7 +87,10 @@ An error answer has an HTTP status and a JSON body:
 ```
 
 with `details` when there is more to say (for example `leaderUrl` with
-`421 NOT_LEADER`). The codes an operator meets most:
+`421 NOT_LEADER`). A request refused before its route reads it has the same
+shape: a body that is not the JSON the route reads (a value of the wrong type, an unknown
+field or variant, bytes that are no JSON) or a query or path parameter that does not parse is
+`400 BAD_REQUEST`, a path no route has is `404 NOT_FOUND`, and `message` says what was wrong. The codes an operator meets most:
 
 | Status | `error` | Means |
 | --- | --- | --- |
@@ -98,12 +101,14 @@ with `details` when there is more to say (for example `leaderUrl` with
 | 401 | `PASSKEY_UNKNOWN_HERE` | A sign-in or step-up with a passkey no account of this cluster has: one from another cluster under the same rp-id, or a removed one. |
 | 403 | `FORBIDDEN` | The credential may not do this (scope, role, governance, read-only). |
 | 404 | `NOT_FOUND` | No such object, or one the caller may not see. |
+| 405 | `METHOD_NOT_ALLOWED` | The path's route does not take this method (`Allow` names those it takes). |
 | 409 | `CONFLICT`, `UPGRADE_PENDING`, `FEATURE_NOT_ACTIVE` | The state does not allow it now; a fuel cap waits for every node to run this release; a command or field waits for every node to support its [cluster version](/protocol/upgrades/#the-cluster-version) (`details: { feature, needs, active }`). |
 | 409 | `APP_RESTORING` | The app is being restored from a backup; retry once the restore answers. |
 | 410 | `UNSUPPORTED_ENGINE` | The app is an SDK 0.12 (wasmer) app: listed and deletable, nothing runs. |
 | 412 | `CONFIRM_REQUIRED` | A passkey assertion is needed; `details` carries the challenge. |
 | 428 | `OPERATOR_SIGNATURE_REQUIRED` | An operator decision: `details` names the statement and a nonce; send the request again with `operatorProof`, the operator key's signature over them. |
-| 413 | `TOO_LARGE` | Over a size limit (a bundle over 16 MiB, a log entry over 1 MiB). |
+| 413 | `TOO_LARGE` | Over a size limit (a bundle over 16 MiB, a log entry over 1 MiB, a JSON body over 4 MiB, any body over 64 MiB). |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | A route that reads a JSON body was sent one without `Content-Type: application/json`. |
 | 421 | `NOT_LEADER` | Send it to the leader named in `details.leaderUrl`. |
 | 422 | `INIT_FAILED`, `APP_ERROR`, `UPGRADE_FAILED` | The app's code refused. |
 | 422 | `COMPILE_TIMEOUT` | A package install or raw bundle upload: a component did not compile within 60 s (`details` names the service, as `BAD_BUNDLE`'s do). |
