@@ -142,6 +142,7 @@ impl Fixture {
                 Some(json!({ "len": len.to_string(), "seed": seed.to_string() })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -394,6 +395,7 @@ async fn a_failing_call_stores_no_bytes_and_no_mark() {
             Some(json!({ "len": "100000" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -425,6 +427,7 @@ async fn a_failing_call_keeps_a_segment_another_writer_stored_first() {
                 Some(json!({ "len": len.to_string() })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap_err();
@@ -444,6 +447,7 @@ async fn a_failing_call_keeps_a_segment_another_writer_stored_first() {
             &f.app,
             "putAndFail",
             Some(json!({ "len": "100000" })),
+            None,
             None,
             None,
         )
@@ -469,6 +473,7 @@ impl Fixture {
                 &self.app,
                 "putUnkept",
                 Some(json!({ "len": "8", "seed": seed.to_string() })),
+                None,
                 None,
                 None,
             )
@@ -511,6 +516,7 @@ async fn a_file_finished_but_never_stored_is_collected_on_every_replica() {
             Some(json!({ "len": "100000", "seed": "5" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -535,7 +541,14 @@ async fn a_file_whose_last_reference_is_removed_is_collected_on_every_replica() 
     f.read_on(2, &id, index).await.unwrap();
     let _forgot = f.clients[0]
         .apps()
-        .call(&f.app, "forgetFile", Some(json!({ "id": id })), None, None)
+        .call(
+            &f.app,
+            "forgetFile",
+            Some(json!({ "id": id })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     // Still held until its idle time passes, then forgotten in the same entry everywhere.
@@ -623,7 +636,14 @@ async fn a_call_fails_retryably_when_a_majority_cannot_take_the_files() {
     let args = json!({ "len": "100000", "seed": "1" });
     let e = f.clients[0]
         .apps()
-        .call(&f.app, "putFile", Some(args.clone()), Some("k1"), None)
+        .call(
+            &f.app,
+            "putFile",
+            Some(args.clone()),
+            Some("k1"),
+            None,
+            None,
+        )
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("FILES_UNAVAILABLE"), "{e}");
@@ -641,7 +661,7 @@ async fn a_call_fails_retryably_when_a_majority_cannot_take_the_files() {
     }
     let r = f.clients[0]
         .apps()
-        .call(&f.app, "putFile", Some(args), Some("k1"), None)
+        .call(&f.app, "putFile", Some(args), Some("k1"), None, None)
         .await
         .unwrap();
     assert!(r.index > applied);
@@ -689,6 +709,7 @@ async fn an_entry_replaced_as_too_large_stores_no_files() {
             Some(json!({ "len": "100000", "seed": "2", "pad": PAD })),
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -707,6 +728,7 @@ async fn a_dropped_reference_in_an_entry_replaced_as_too_large_keeps_the_file() 
             &f.app,
             "forgetPadded",
             Some(json!({ "id": id, "pad": PAD })),
+            None,
             None,
             None,
         )
@@ -1154,6 +1176,7 @@ async fn a_snapshot_install_carries_the_marks() {
             Some(json!({ "len": "70000", "seed": "4" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1166,6 +1189,7 @@ async fn a_snapshot_install_carries_the_marks() {
                 &f.app,
                 "putFile",
                 Some(json!({ "len": "1", "seed": "1" })),
+                None,
                 None,
                 None,
             )
@@ -1235,6 +1259,7 @@ async fn the_ciphertext_runs_hold_before_their_entries_is_bounded_and_returned()
             Some(json!({ "len": "400000", "seed": "51" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -1283,7 +1308,7 @@ impl Fixture {
             let args = json!({ "len": len.to_string(), "seed": seed.to_string() });
             let done = self.clients[via]
                 .apps()
-                .call(&self.app, "putBig", Some(args), None, None)
+                .call(&self.app, "putBig", Some(args), None, None, None)
                 .await;
             done.map(|c| {
                 use sha2::Digest;
@@ -1464,6 +1489,7 @@ async fn a_call_creating_a_file_past_the_quota_fails_and_logs_nothing() {
             Some(json!({ "len": "6000", "seed": "2" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -1543,7 +1569,7 @@ async fn the_file_commands_are_not_methods_anyone_can_call() {
     let args = json!({ "mark": mark });
     let e = f.clients[0]
         .apps()
-        .call(&f.app, "__file", Some(args.clone()), None, None)
+        .call(&f.app, "__file", Some(args.clone()), None, None, None)
         .await
         .unwrap_err();
     assert_ne!(e.code(), None, "{e}");
@@ -1775,6 +1801,7 @@ impl Fixture {
                     &self.app,
                     "forgetFile",
                     Some(json!({ "id": id })),
+                    None,
                     None,
                     None,
                 )

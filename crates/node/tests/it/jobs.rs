@@ -1,0 +1,132 @@
+//! Jobs through a cluster: the budget a call states over HTTP reaches the call's entry and the job
+//! app code submits, and every bad budget is refused before anything runs.
+
+#![allow(
+    clippy::result_large_err,
+    reason = "the helper passes on calimero_client::Error as the client returns it"
+)]
+
+use calimero_client::types::ViewsRequestConsistency;
+use calimero_client::{Client, Request};
+use calimero_node::component::jobs::job_file_id;
+use calimero_node::Node;
+use serde_json::{json, Value};
+
+use crate::common;
+use common::UploadBytes as _;
+use common::{home_org, mpk_with, signed_up, typed, wire, Cluster, PUBLISHER};
+
+async fn cluster_with_app() -> (Cluster, Client, String) {
+    let both = common::components("fixture-compute");
+    let c = Cluster::start_with(3, |cfg| cfg.allow_unsigned_bundles = false).await;
+    let (owner, _pk) = signed_up(&c, 0, "owner").await;
+    let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
+    let compute = both.compute.expect("a compute component");
+    let _installed = owner
+        .packages()
+        .upload(
+            mpk_with("com.test.compute", "1.0.0", &both.app, Some(&compute), &key),
+            Some(&home_org(&owner).await),
+        )
+        .await
+        .unwrap();
+    let created = owner
+        .apps()
+        .create(typed(
+            json!({ "name": "compute", "package": "com.test.compute", "version": "1.0.0" }),
+        ))
+        .await
+        .map(wire)
+        .unwrap();
+    let app = created["appId"].as_str().unwrap().to_owned();
+    (c, owner, app)
+}
+
+async fn intent(owner: &Client, app: &str, body: Value) -> calimero_client::Result<Value> {
+    owner
+        .transport()
+        .json(
+            Request::new(
+                reqwest::Method::POST,
+                format!("apps/{app}/intents").as_str(),
+            )
+            .json(body),
+        )
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_budget_a_call_states_over_http_is_the_budget_of_the_job_it_submits() {
+    let (c, owner, app) = cluster_with_app().await;
+    let mut ids = Vec::new();
+    for plain in [&b"steps: []"[..], b"input"] {
+        let up = owner.upload_bytes(&app, plain.to_vec()).await.unwrap();
+        ids.push(up["id"].as_str().unwrap().to_owned());
+    }
+    let (yaml, input) = (&ids[0], &ids[1]);
+    let stated = json!({ "fuel": "1000", "wallMs": "60000" });
+    let args = json!({ "runner": "digest", "yaml": yaml, "inputs": [input], "fuel": "10" });
+    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
+    let answer = intent(&owner, &app, body).await.unwrap();
+    let job = answer["result"].as_str().unwrap().to_owned();
+    assert!(job.starts_with('j'), "{answer}");
+
+    let leader = c.app_leader(&app).unwrap();
+    let node: &Node = &c.nodes[leader].as_ref().unwrap().node;
+    let record = node
+        .hosted(&app)
+        .unwrap()
+        .read_local(|m, _| m.job(&job).unwrap());
+    assert_eq!(
+        (record.budget.max.fuel, record.budget.max.wall_ms),
+        (10, 60_000)
+    );
+    assert_eq!(record.yaml.id, job_file_id(&job, yaml));
+    assert_eq!(record.inputs[0].id, job_file_id(&job, input));
+    let state = owner
+        .apps()
+        .view(
+            &app,
+            "jobState",
+            Some(json!({ "job": job })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(state.result, "running");
+
+    let unstated = json!({ "method": "submitJob", "args": args });
+    let answer = intent(&owner, &app, unstated).await.unwrap();
+    assert_eq!(answer["result"], "refused:MAX_USAGE_REQUIRED", "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_bad_budget_is_refused_at_the_route_before_anything_runs() {
+    let (_c, owner, app) = cluster_with_app().await;
+    for bad in [
+        json!({ "fuel": "0", "wallMs": "1" }),
+        json!({ "fuel": "-1", "wallMs": "1" }),
+        json!({ "fuel": "1.5", "wallMs": "1" }),
+        json!({ "fuel": 5, "wallMs": "1" }),
+        json!({ "fuel": "99999999999999999999999", "wallMs": "1" }),
+        json!({ "fuel": "1" }),
+    ] {
+        let body = json!({ "method": "submitJob", "args": {}, "maxUsage": bad });
+        let e = intent(&owner, &app, body).await.unwrap_err();
+        assert_eq!(e.code(), Some("BAD_MAX_USAGE"), "{bad}: {e}");
+    }
+    // A view reached through `/methods` judges the budget too, though it starts nothing.
+    let view = owner
+        .transport()
+        .json(
+            Request::new(
+                reqwest::Method::POST,
+                format!("apps/{app}/methods/outcome").as_str(),
+            )
+            .json(json!({ "args": { "run": "r" }, "maxUsage": { "fuel": "0", "wallMs": "1" } })),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(view.code(), Some("BAD_MAX_USAGE"), "{view}");
+}

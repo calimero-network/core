@@ -66,6 +66,7 @@ async fn registry_rig() -> RegistryRig {
             Some(json!({ "key": "k", "value": "v1" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -332,6 +333,7 @@ async fn a_registry_release_upgrades_in_place_and_uninstalls_once_nothing_runs_i
             Some(json!({ "key": "k", "value": "x" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -373,6 +375,7 @@ async fn an_uploaded_package_is_verified_and_reaches_the_other_nodes() {
             &app,
             "set",
             Some(json!({ "key": "a", "value": "b" })),
+            None,
             None,
             None,
         )

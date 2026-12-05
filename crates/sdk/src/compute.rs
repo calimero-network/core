@@ -61,6 +61,14 @@ mod backend {
     pub fn cancel(_run: &str) -> Result<(), String> {
         core::arch::wasm32::unreachable()
     }
+
+    pub fn submit_job(_job: super::JobSubmit<'_>) -> Result<String, String> {
+        core::arch::wasm32::unreachable()
+    }
+
+    pub fn job_status(_id: &str) -> Result<super::JobStatus, String> {
+        core::arch::wasm32::unreachable()
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", not(calimero_compute)))]
@@ -84,6 +92,31 @@ mod backend {
     pub fn cancel(run: &str) -> Result<(), String> {
         runs::cancel(run)
     }
+
+    pub fn submit_job(job: super::JobSubmit<'_>) -> Result<String, String> {
+        use crate::bindings::calimero::app::jobs;
+        jobs::submit(&jobs::Submission {
+            runner: job.runner.to_owned(),
+            yaml: job.yaml.id(),
+            inputs: job.inputs.iter().map(crate::blob::BlobRef::id).collect(),
+            max_usage: (job.max_usage).map(|(fuel, wall_ms)| jobs::Units { fuel, wall_ms }),
+        })
+    }
+
+    pub fn job_status(id: &str) -> Result<super::JobStatus, String> {
+        use crate::bindings::calimero::app::jobs;
+        let s = jobs::status(id)?;
+        Ok(super::JobStatus {
+            state: match s.state {
+                jobs::JobState::Running => super::JobState::Running,
+                jobs::JobState::Finished => super::JobState::Finished,
+                jobs::JobState::Failed => super::JobState::Failed,
+                jobs::JobState::Cancelled => super::JobState::Cancelled,
+            },
+            used: (s.used.fuel, s.used.wall_ms),
+            delivered: s.delivered,
+        })
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -104,6 +137,14 @@ mod backend {
 
     pub fn cancel(_run: &str) -> Result<(), String> {
         Err("compute runs need a node".to_owned())
+    }
+
+    pub fn submit_job(_job: super::JobSubmit<'_>) -> Result<String, String> {
+        Err("jobs need a node".to_owned())
+    }
+
+    pub fn job_status(_id: &str) -> Result<super::JobStatus, String> {
+        Err("jobs need a node".to_owned())
     }
 }
 
@@ -137,6 +178,44 @@ pub fn start<A: Serialize + ?Sized>(method: &str, args: &A, inputs: &[BlobRef]) 
     backend::start(method, &args, &inputs)
         .map(RunId)
         .map_err(fail)
+}
+
+/// A job to submit: `runner` names a compute method of this app, `yaml` and `inputs` are files
+/// it holds, and `max_usage` (fuel, wall milliseconds) lowers the budget the call's caller stated.
+#[derive(Clone, Copy, Debug)]
+pub struct JobSubmit<'a> {
+    pub runner: &'a str,
+    pub yaml: &'a BlobRef,
+    pub inputs: &'a [BlobRef],
+    pub max_usage: Option<(u64, u64)>,
+}
+
+/// Where a job is in its life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobState {
+    Running,
+    Finished,
+    Failed,
+    Cancelled,
+}
+
+/// A job's state, what its runs used (fuel, wall milliseconds) and the files it delivered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JobStatus {
+    pub state: JobState,
+    pub used: (u64, u64),
+    pub delivered: u32,
+}
+
+/// Submits a job under the budget the call's caller stated; answers its id once the call
+/// commits, or the node's refusal code.
+pub fn submit_job(job: JobSubmit<'_>) -> std::result::Result<String, String> {
+    backend::submit_job(job)
+}
+
+/// Job `id`'s status, or the node's refusal code.
+pub fn job_status(id: &str) -> std::result::Result<JobStatus, String> {
+    backend::job_status(id)
 }
 
 /// Asks for an active run to end: its result method then receives a cancelled outcome.

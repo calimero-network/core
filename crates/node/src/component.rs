@@ -32,6 +32,7 @@ pub mod action;
 pub mod blobs;
 pub mod budget;
 mod holds;
+pub mod jobs;
 mod pipelines;
 mod proofs;
 pub mod run_scope;
@@ -132,6 +133,9 @@ pub struct Outcome {
     /// The active runs the run asked to cancel; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compute_cancels: Vec<String>,
+    /// The jobs the run submitted; empty unless `Ok`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub job_changes: Vec<jobs::JobChange>,
     /// Whether an xcall past a full outbox goes to the dead letters alone, the messages
     /// queued before it staying queued; the leader sets it for a run that sent any. An entry
     /// without it skips every queued message
@@ -388,6 +392,7 @@ impl Outcome {
         let files = out.new_files;
         let stream = out.stream;
         let (starts, cancels) = (out.compute_starts, out.compute_cancels);
+        let job_changes = out.job_changes;
         let mut outcome = match out.status {
             host::Status::Ok => Self::ok(out.result, out.diff, out.events, out.xcalls, out.actions),
             host::Status::AppError { code, message } => Self {
@@ -405,6 +410,7 @@ impl Outcome {
             outcome.files = files.into_iter().map(FileMark::from).collect();
             outcome.compute_starts = starts.into_iter().map(ComputeStart::from).collect();
             outcome.compute_cancels = cancels;
+            outcome.job_changes = job_changes.into_iter().map(Into::into).collect();
             outcome.stream = stream.into_iter().map(|p| (p.id, p.range)).collect();
         }
         outcome.usage = RunUsage {
@@ -521,6 +527,7 @@ impl Outcome {
             stream: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
+            job_changes: Vec::new(),
             keep_queue: false,
             peak_memory: None,
         }
@@ -602,6 +609,13 @@ pub struct CallEntry {
     /// record keeps it, so a spent key answers only the body it was spent on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_hash: Option<String>,
+    /// The app a person's call came through (`CallRequest::via`), as the leader ran it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// The budget the caller stated for the compute this call starts (`CallRequest::max_usage`),
+    /// as the leader ran it; no xcall the call sends carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_usage: Option<budget::Units>,
 }
 
 /// A timer tick as recorded in the log
@@ -1122,6 +1136,9 @@ pub struct ComponentHead {
     /// The last finished runs, oldest first; their records are kept until they leave it.
     #[serde(default)]
     pub finished_runs: VecDeque<String>,
+    /// The ids of the jobs that are open (at most `MAX_OPEN_JOBS`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub open_jobs: BTreeSet<String>,
     /// The ids of the pipeline runs that are running (at most `MAX_ACTIVE_PIPELINE_RUNS`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub active_pipelines: BTreeSet<String>,
@@ -1419,8 +1436,14 @@ impl AppMachine {
         base_index: u64,
         ts_ms: u64,
         outcome: &Outcome,
-        (starter, body, received, taint): (&Caller, Option<&CallBody>, &[CallBody], &[String]),
+        (acting, body, received, taint): (
+            jobs::Acting<'_>,
+            Option<&CallBody>,
+            &[CallBody],
+            &[String],
+        ),
     ) -> Applied {
+        let starter = acting.caller;
         let caller = starter.account();
         if base_index != self.state.last_index {
             return Applied::conflict(index, "conflict: retry");
@@ -1477,6 +1500,7 @@ impl AppMachine {
                 }
             }
             self.apply_run_changes(tx, ts_ms, starter, outcome);
+            self.apply_job_changes(tx, ts_ms, acting, &outcome.job_changes);
             self.note_touched(index, touched);
             if !outcome.xcalls.is_empty() {
                 let c = &mut self.state.component;
@@ -1600,7 +1624,7 @@ impl AppMachine {
             tick.base_index,
             tick.ts_ms,
             &tick.outcome,
-            (&Caller::System, None, &[], &[]),
+            (jobs::Acting::SYSTEM, None, &[], &[]),
         );
         if !a.conflict {
             self.state
@@ -1801,7 +1825,7 @@ impl AppMachine {
                         base_index,
                         ts_ms,
                         &outcome,
-                        (&Caller::System, None, &[], &[]),
+                        (jobs::Acting::SYSTEM, None, &[], &[]),
                     );
                     if a.conflict {
                         self.state.bundle = before;
@@ -1833,7 +1857,7 @@ impl AppMachine {
                     base_index,
                     0,
                     &Outcome::default(),
-                    (&Caller::System, None, &[], &[]),
+                    (jobs::Acting::SYSTEM, None, &[], &[]),
                 );
                 if !a.conflict {
                     // Taken before `init` applied: the entry names the executor.
@@ -1857,7 +1881,21 @@ impl AppMachine {
                         call.base_index,
                         call.ts_ms,
                         &call.outcome,
-                        (&call.caller, call.body.as_ref(), &call.received, &[]),
+                        (
+                            jobs::Acting {
+                                caller: &call.caller,
+                                via: call.via.as_deref(),
+                                // An xcall, delivered (`xcall`) or synchronous (`via`, or an
+                                // app caller), never funds a job from a recorded budget.
+                                max_usage: call
+                                    .max_usage
+                                    .filter(|_| call.xcall.is_none() && call.via.is_none()),
+                                result_method: false,
+                            },
+                            call.body.as_ref(),
+                            &call.received,
+                            &[],
+                        ),
                     )
                 };
                 if !a.conflict {
@@ -2445,6 +2483,7 @@ mod tests {
         crate::stored::read(&entry[1..]).unwrap()
     }
 
+    mod jobs;
     mod pipelines;
     mod runs;
     mod xcall_refs;
@@ -2529,6 +2568,7 @@ mod tests {
             new_files: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
+            job_changes: Vec::new(),
             usage: host::Usage {
                 fuel: 123_456,
                 cpu: std::time::Duration::from_millis(17),
@@ -2606,6 +2646,8 @@ mod tests {
                     body: None,
                     received: Vec::new(),
                     body_hash: None,
+                    via: None,
+                    max_usage: None,
                     method: "addNote".into(),
                     args: serde_json::from_slice(args).expect("json"),
                     caller: caller.clone(),
@@ -2763,6 +2805,7 @@ mod tests {
             new_files: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
+            job_changes: Vec::new(),
             usage: host::Usage::default(),
             read_set: None,
         });
@@ -2792,6 +2835,7 @@ mod tests {
             http: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
+            job_changes: Vec::new(),
             new_files: vec![host::NewFile {
                 content_type: None,
                 id: fid(1),
@@ -2835,6 +2879,7 @@ mod tests {
             new_files: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
+            job_changes: Vec::new(),
             usage: host::Usage::default(),
             read_set: None,
         };
@@ -2856,6 +2901,8 @@ mod tests {
                 body: None,
                 received: Vec::new(),
                 body_hash: None,
+                via: None,
+                max_usage: None,
                 method: "m".into(),
                 args: Value::Null,
                 caller: Caller::Account {
@@ -3097,6 +3144,8 @@ mod tests {
             body: None,
             received: Vec::new(),
             body_hash: None,
+            via: None,
+            max_usage: None,
             method: "m".into(),
             args: Value::Null,
             caller: Caller::Account {

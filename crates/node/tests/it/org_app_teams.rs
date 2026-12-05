@@ -867,6 +867,7 @@ async fn writes(c: &Client, app: &str) -> Result<(), Error> {
             Some(json!({ "key": "k", "value": "v" })),
             None,
             None,
+            None,
         )
         .await
         .map(drop)

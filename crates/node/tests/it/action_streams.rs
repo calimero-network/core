@@ -42,6 +42,7 @@ async fn start_stream(cl: &Client, app: &str, prompt: &str, chunk: u32, pace_ms:
             Some(json!({ "prompt": prompt, "chunk": chunk, "paceMs": pace_ms })),
             None,
             None,
+            None,
         )
         .await
         .unwrap()

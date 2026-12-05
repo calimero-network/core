@@ -96,6 +96,7 @@ pub async fn run(a: CallArgs, env: &Env) -> eyre::Result<Value> {
             &a.method,
             args,
             a.idempotency_key.as_deref(),
+            None,
             pk.get(),
         )
         .await;

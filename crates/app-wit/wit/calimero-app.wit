@@ -1,4 +1,4 @@
-package calimero:app@1.0.0;
+package calimero:app@1.0.1;
 
 interface types {
   type account-id = string;
@@ -168,6 +168,25 @@ interface runs {
   cancel: func(run: action-id) -> result<_, string>;   // an active run only; recorded with the run's outcome, applied with its entry
 }
 
+// 1.0.1: jobs, a pipeline a runner method drives in sealed job nodes under the budget its caller
+// stated (https://calimero-network.github.io/core/protocol/compute-actions/#jobs). `submit` is for
+// logged writes, never a result method; the node records the caller as the job's submitter.
+interface jobs {
+  use types.{blob-id};
+  // Fuel and the job nodes' own wall time, in milliseconds.
+  record units { fuel: u64, wall-ms: u64 }
+  record submission {
+    runner: string,           // a compute method of the app's compute component
+    yaml: blob-id,            // the pipeline, a file the app holds
+    inputs: list<blob-id>,    // files the app holds, at most 1,024, each once
+    max-usage: option<units>, // only lowers the budget the caller stated
+  }
+  enum job-state { running, finished, failed, cancelled }
+  record job-status { state: job-state, used: units, delivered: u32 }
+  submit: func(s: submission) -> result<string, string>;  // the job id
+  status: func(id: string) -> result<job-status, string>;
+}
+
 // What a compute component sees of its run; the app world does not import it.
 interface job {
   use types.{blob-id, action-id};
@@ -217,6 +236,7 @@ world app {
   import xcall;
   import action;
   import runs;
+  import jobs;
 
   // WASI 0.2.12, what wasmtime 50 and componentize-js 0.23 ship, each served by the host
   // (https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run).

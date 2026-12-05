@@ -212,7 +212,7 @@ async fn a_failing_tick_counts_as_applied() {
     // The next two slots fail (the beat returns an AppError).
     let _r = alice
         .apps()
-        .call(&app, "failBeats", Some(json!({ "n": 2 })), None, None)
+        .call(&app, "failBeats", Some(json!({ "n": 2 })), None, None, None)
         .await
         .unwrap();
     for _ in 0..2 {
@@ -264,6 +264,7 @@ async fn a_timed_out_tick_is_not_logged_and_its_slot_runs_again() {
             &app,
             "stallBeats",
             Some(json!({ "ms": (HOUR + 1500).to_string() })),
+            None,
             None,
             None,
         )

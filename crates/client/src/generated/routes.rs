@@ -168,6 +168,7 @@ impl Apps<'_> {
         method: &str,
         args: Option<Value>,
         idempotency_key: Option<&str>,
+        max_usage: Option<IntentsRequestMaxUsage>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<IntentResult> {
         let idempotency_key = Some(idempotency_key.map_or_else(route::new_key, str::to_owned));
@@ -175,6 +176,7 @@ impl Apps<'_> {
         route::put(&mut fields, "method", &method)?;
         route::put_some(&mut fields, "args", args)?;
         route::put_some(&mut fields, "idempotencyKey", idempotency_key)?;
+        route::put_some(&mut fields, "maxUsage", max_usage)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,

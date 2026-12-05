@@ -119,6 +119,7 @@ async fn answers_carry_receipts_from_attested_replicas() {
             Some(json!({ "key": "k", "value": "v" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
