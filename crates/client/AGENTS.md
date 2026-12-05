@@ -6,6 +6,10 @@ signs in with a `Passkey` (feature `testing`: `SoftAuthenticator`) or an API key
 and calls every route of the node through a route layer generated from its OpenAPI
 document (`client.orgs().get(..)`, `client.apps().call(..)`; below).
 
+`calimero_client::limits` re-exports `calimero_primitives::limits`, the size limits the node
+holds a client to (`MAX_ARGS_BYTES`, `MAX_ENTRY_BYTES`, `MAX_BLOB_BYTES`, `MAX_SEALED_BYTES`):
+size batches and uploads by them. `tests/limits.rs` pins them to the node's.
+
 The attestation check (`attest::verify`) is the one place clients and peers decide
 trust: quote genuine (or an allowed mock), report data =
 `nonce || SHA-256("calimero.tee-attest.transport-key.v1" | app_hash | transport_key)`.

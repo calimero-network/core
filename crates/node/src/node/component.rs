@@ -113,8 +113,10 @@ pub const BAD_BUNDLE: &str = "BAD_BUNDLE";
 pub const RUN_NEEDS_RESULT_METHOD: &str = "RunNeedsResultMethod";
 
 /// The largest call or `init` arguments a component runs: well under
-/// `MAX_ENTRY_BYTES`, so the entry that logs a refused run always fits.
-pub const MAX_ARGS_BYTES: usize = 512 * 1024;
+/// `MAX_ENTRY_BYTES`, so the entry that logs a refused run always fits. Defined once in
+/// `calimero_primitives::limits`, which clients import
+/// ([Limits](https://calimero-network.github.io/core/protocol/limits/)).
+pub use calimero_primitives::limits::MAX_ARGS_BYTES;
 
 /// How often an app group's leader looks for due timer ticks
 /// ([Timers](https://calimero-network.github.io/core/protocol/execution/#timers)).

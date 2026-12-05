@@ -9,6 +9,13 @@ sidebar:
 Every figure here comes from a named constant; when the code and this page
 disagree, the code wins.
 
+The four a client sizes its calls and uploads by (call and view arguments
+`MAX_ARGS_BYTES`, a log entry `MAX_ENTRY_BYTES`, a blob `MAX_BLOB_BYTES`, a
+sealed request `MAX_SEALED_BYTES`) are public in `calimero_primitives::limits`,
+which `calimero_client::limits` and the SDK's test harness
+(`calimero_sdk::testing::limits`) re-export; the node runs on those values and
+fails to build if its own differ.
+
 ## Execution limits
 
 One run of a `calimero:app` component is bounded by the host core
