@@ -9,13 +9,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use calimero_app_host::{
-    Abi, ActiveRun, Caller, Directory, HostCore, Invocation, InvocationKind, JobChange, JobState,
-    JobStatus, MemoryFiles, OpenJobs, OrgRole, Runs, Status, Submission, TimerCtx, Units, Usage,
-    BAD_MAX_USAGE, BAD_RUNNER, FUEL_STATE_ACCESS, JOB_FILE_MISSING, JOB_FILE_SCOPED,
-    JOB_INPUT_TWICE, JOB_SUBMITTER_UNKNOWN, MAX_JOB_ID_BYTES, MAX_JOB_INPUTS, MAX_OPEN_JOBS,
-    MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RUNNER_BYTES, MAX_USAGE_REQUIRED, NOT_A_COMPUTE_METHOD,
-    NOT_IN_RESULT_METHOD, NO_COMPUTE_COMPONENT, NO_SUCH_JOB, ONE_JOB_PER_CALL, TOO_MANY_JOBS,
-    TOO_MANY_JOB_INPUTS,
+    Abi, ActiveRun, Caller, ComputeCaps, Directory, HostCore, Invocation, InvocationKind,
+    JobChange, JobState, JobStatus, MemoryFiles, OpenJobs, OrgRole, Runs, Status, Submission,
+    TimerCtx, Units, Usage, BAD_MAX_USAGE, BAD_RUNNER, FUEL_STATE_ACCESS, JOB_FILE_MISSING,
+    JOB_FILE_SCOPED, JOB_INPUT_TWICE, JOB_SUBMITTER_UNKNOWN, MAX_JOB_ID_BYTES, MAX_JOB_INPUTS,
+    MAX_JOB_METHODS, MAX_OPEN_JOBS, MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RUNNER_BYTES,
+    MAX_USAGE_REQUIRED, NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NO_COMPUTE_COMPONENT,
+    NO_SUCH_JOB, ONE_JOB_PER_CALL, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
 };
 use serde_json::json;
 
@@ -313,7 +313,16 @@ fn a_submit_reaches_the_outcome_with_a_fresh_id_only_if_the_run_ends_ok() {
         out.job_changes,
         [JobChange::Submit {
             job: ja,
-            submission: submission(Some(BUDGET))
+            submission: submission(Some(BUDGET)),
+            methods: BTreeMap::from([(
+                "runner".to_owned(),
+                ComputeCaps {
+                    fuel: 5,
+                    memory_mib: 64,
+                    wall_secs: 7,
+                    result: "onDone".to_owned()
+                }
+            )]),
         }]
     );
     let mut failed = host(InvocationKind::Call, person(), Ok(0));
@@ -476,4 +485,41 @@ fn any_run_reads_a_jobs_status_and_the_read_is_charged() {
     }
     let mut broken = host(InvocationKind::View, person(), Err("bad row".to_owned()));
     broken.job_status("j1").unwrap_err();
+}
+
+#[test]
+fn a_job_records_at_most_its_limit_of_compute_methods() {
+    let with = |n: usize| {
+        let methods: serde_json::Map<String, serde_json::Value> = (0..n)
+            .map(|i| {
+                let name = if i == 0 {
+                    "runner".to_owned()
+                } else {
+                    format!("m{i}")
+                };
+                let caps = json!({ "kind": "compute",
+                    "compute": { "fuel": 5, "memoryMib": 64, "wallSecs": 7, "result": "onDone" } });
+                (name, caps)
+            })
+            .chain([(
+                "onDone".to_owned(),
+                json!({ "kind": "call", "computeResult": true }),
+            )])
+            .collect();
+        let abi = Abi::from_json(&json!({ "abiVersion": 1, "methods": methods })).unwrap();
+        host(InvocationKind::Call, person(), Ok(0))
+            .with_compute(abi, Arc::new(Jobs(Ok(OpenJobs::default()))))
+    };
+    let mut over = with(MAX_JOB_METHODS + 1);
+    assert_eq!(
+        submit(&mut over, None).unwrap_err(),
+        TOO_MANY_COMPUTE_METHODS
+    );
+    let mut at = with(MAX_JOB_METHODS);
+    submit(&mut at, None).unwrap();
+    let out = at.finish(Status::Ok, Vec::new(), Usage::default());
+    let [JobChange::Submit { methods, .. }] = &out.job_changes[..] else {
+        panic!("one submit")
+    };
+    assert_eq!(methods.len(), MAX_JOB_METHODS);
 }

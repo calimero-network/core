@@ -2,17 +2,18 @@
 //! the budget its caller stated ([jobs](https://calimero-network.github.io/core/protocol/compute-actions/#jobs)).
 //!
 //! A job is submitted by a logged run's outcome (`Outcome::job_changes`). Apply judges every
-//! submit again from the entry alone: the submitter is the caller the entry records, never a field
-//! of the change, so a leader cannot name another.
+//! submit again: the submitter is the caller the entry records, never a field of the change, so a
+//! leader cannot name another; the `owner` and `methods` the leader records are trusted as its
+//! compute starts are.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use calimero_app_host as host;
 use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
 use super::budget::{Budget, Units};
-use super::runs::RunInputRef;
+use super::runs::{RunCaps, RunInputRef};
 use super::tables::AppTables;
 use crate::app::AppMachine;
 use crate::types::Caller;
@@ -51,6 +52,48 @@ pub struct Job {
     pub inputs: Vec<RunInputRef>,
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub delivered: u32,
+    /// The account its runs are billed to: the app's owner when it was submitted.
+    #[serde(default)]
+    pub owner: String,
+    /// The compute methods of the component it pins, with their caps.
+    pub methods: BTreeMap<String, RunCaps>,
+    /// The next tick's number.
+    #[serde(default, skip_serializing_if = "super::is_zero_u32")]
+    pub ticks: u32,
+    /// Runs started for it, ticks and steps (at most `MAX_JOB_RUNS`).
+    #[serde(default, skip_serializing_if = "super::is_zero_u32")]
+    pub runs: u32,
+    /// The runner's state, one of its last tick's outputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_file: Option<RunInputRef>,
+    /// The steps the last tick started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<JobStep>,
+    /// Files the runner delivered, queued for the submitter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deliveries: Vec<Delivery>,
+    /// Why it failed: a node code, or the runner's own reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// A step a tick started.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobStep {
+    pub step: String,
+    pub run: String,
+    pub method: String,
+    pub args: calimero_log::Bytes,
+    pub inputs: Vec<RunInputRef>,
+}
+
+/// A file the runner delivered, under the name it gave.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Delivery {
+    pub file: RunInputRef,
+    pub name: String,
 }
 
 /// What a submit named, as the outcome carries it.
@@ -65,18 +108,41 @@ pub struct Submission {
     pub max_usage: Option<Units>,
 }
 
-/// A change a logged run made to the app's jobs.
+/// A change a logged run made to the app's jobs. `methods` are the pinned component's compute
+/// methods, read off its ABI by the leader; `owner` the app's owner, which the leader names.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum JobChange {
-    Submit { job: String, submission: Submission },
+    Submit {
+        job: String,
+        submission: Submission,
+        #[serde(default)]
+        methods: BTreeMap<String, RunCaps>,
+        #[serde(default)]
+        owner: String,
+    },
 }
 
 impl From<host::JobChange> for JobChange {
     fn from(change: host::JobChange) -> Self {
         match change {
-            host::JobChange::Submit { job, submission: s } => Self::Submit {
+            host::JobChange::Submit {
                 job,
+                submission: s,
+                methods,
+            } => Self::Submit {
+                job,
+                methods: (methods.into_iter())
+                    .map(|(name, c)| {
+                        let caps = RunCaps {
+                            fuel: c.fuel,
+                            memory_mib: c.memory_mib,
+                            wall_secs: c.wall_secs,
+                        };
+                        (name, caps)
+                    })
+                    .collect(),
+                owner: String::new(),
                 submission: Submission {
                     runner: s.runner,
                     yaml: s.yaml,
@@ -137,9 +203,17 @@ impl AppMachine {
         changes: &[JobChange],
     ) {
         // A call submits at most one job; any further submit in the outcome is dropped.
-        let Some(JobChange::Submit { job, submission }) = changes.first() else {
+        let Some(JobChange::Submit {
+            job,
+            submission,
+            methods,
+            owner,
+        }) = changes.first()
+        else {
             return;
         };
+        let pinned =
+            methods.len() <= host::MAX_JOB_METHODS && methods.contains_key(&submission.runner);
         let component = &self.state.component;
         let max = submit_budget(
             &component.tables,
@@ -148,7 +222,8 @@ impl AppMachine {
             job,
             submission,
         );
-        let (Some(max), Some((yaml, inputs))) = (max, self.submitted_files(submission)) else {
+        let files = self.submitted_files(submission);
+        let (true, Some(max), Some((yaml, inputs))) = (pinned, max, files) else {
             return;
         };
         let record = Job {
@@ -165,14 +240,17 @@ impl AppMachine {
                 .map(|input| self.job_copy(tx, job, input, ts_ms))
                 .collect(),
             delivered: 0,
+            owner: owner.clone(),
+            methods: methods.clone(),
+            ticks: 0,
+            runs: 0,
+            state_file: None,
+            steps: Vec::new(),
+            deliveries: Vec::new(),
+            reason: None,
         };
-        let _new = self
-            .state
-            .component
-            .tables
-            .jobs()
-            .insert(job.clone(), record);
         let _new = self.state.component.head.open_jobs.insert(job.clone());
+        self.start_tick(tx, ts_ms, record);
     }
 
     /// The refs of a submit's yaml and inputs: each a file the app holds, not a log, that may

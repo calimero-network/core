@@ -293,10 +293,37 @@ A submit in a run whose caller stated none is refused (`MAX_USAGE_REQUIRED`), a 
 A job belongs to an account: a caller without one (an app, the system, the public, a visitor) submits none (`JOB_SUBMITTER_UNKNOWN`).
 A call submits at most one job (`ONE_JOB_PER_CALL`), so one stated budget funds one job.
 The submission's `maxUsage` may only lower it: the job's budget is the lower of each figure (`BAD_MAX_USAGE` for a zero one).
-An account, with all its API keys, has at most `MAX_OPEN_JOBS_PER_ACCOUNT` (4) jobs open in an app, and an app at most `MAX_OPEN_JOBS` (256) (`TOO_MANY_JOBS`); no job closes yet, so the limits hold for the app's life.
+An account, with all its API keys, has at most `MAX_OPEN_JOBS_PER_ACCOUNT` (4) jobs open in an app, and an app at most `MAX_OPEN_JOBS` (256) (`TOO_MANY_JOBS`); a job that finished or failed no longer counts.
 A job's id is `j` and the call's unique id with `-` for `.`: at most 64 bytes, with no `.` or `/`, which apply checks too.
 Apply judges a submit again from the entry and drops one that breaks a rule, so a job exists on every replica or on none.
 `jobs.status(id)`, from any run of the app, answers the job's state (`running`, `finished`, `failed` or `cancelled`), the units its runs used and the files it delivered, or `NO_SUCH_JOB`; the read is charged.
+
+**Ticks.** The runner drives the job in ticks, each a compute run `<job>.t<n>` of the runner on a job node, started by the node: tick 0 when the submit applies, each next one when the last ended with nothing to wait on.
+A tick is granted the runner's caps cut to what the job's budget has left, held while it runs and settled when it ends; a retry holds one more grant only while the budget has it, else the tick ends `timeout`.
+A job starts at most `MAX_JOB_RUNS` (20,000) runs, ticks and steps together, so a runner that never ends stops there even with budget left (`TOO_MANY_RUNS`); one the budget cannot grant ends the job `BUDGET_EXHAUSTED`.
+A tick reads the job's yaml and, after the first, the state file the last tick kept; its arguments are `{ "tick": n, "state": bool, "steps": [] }`.
+No result method runs for a job's run, its outputs are the job's own files (keyed like its copies), never the app's, and neither its log nor its failure message is kept; an export leaves out the job's records and runs.
+The run view names no input, output, message or progress of a job's run to anyone, and app code neither lists nor cancels one; nor does a job's run count toward the app's active runs.
+
+A tick's result is its command list, which apply judges from the result, the job's record and its files alone:
+
+```json
+{ "v": 1,
+  "state": "<content id of one of this tick's outputs>",
+  "commands": [
+    { "start":   { "step": "s1", "method": "m", "args": {}, "inputs": ["<content id>"] } },
+    { "deliver": { "file": "<content id>", "name": "report.csv" } },
+    { "finish":  {} } ] }
+```
+
+`v` is 1 and no field is unknown; `state`, when given, is one of the tick's own outputs, kept for the next tick.
+A tick starts at most 256 steps and delivers at most 256 files, and a job delivers at most `MAX_JOB_DELIVERIES` (4,096).
+A step's name is 1 to 128 bytes with no `.` or `/`, once per tick; its method is a compute method of the pinned component; its arguments at most 64 KiB as the node writes them; its inputs at most 64, each named once.
+A delivered file's name is 1 to 255 bytes with no `/` or NUL.
+Every file named is a file of the job by its content id, and a tick looks up at most `MAX_TICK_LOOKUPS` (4,096) in all.
+`finish` or `fail { reason }` comes last, at most once, and never in a tick that starts a step; a reason is 1 to 128 bytes of printable ASCII.
+A list that breaks a rule fails the job with `BAD_COMMANDS` and starts nothing; a tick that does not end done fails it with `RUNNER_FAILED`.
+A valid list records its steps as the job's (`<job>.s<n>.<step>`) and queues its deliveries; `finish` ends the job `finished`, `fail` ends it `failed` with the runner's reason, and a list with neither and no step starts the next tick.
 
 ## Pipeline runs
 

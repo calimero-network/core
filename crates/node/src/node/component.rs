@@ -1169,9 +1169,7 @@ impl Node {
                 let blobs: Vec<Blob> = out.new_files.iter_mut().flat_map(blobs_of).collect();
                 files.forget_made(&blobs);
                 let mut outcome = Outcome::from_host(out);
-                if !outcome.compute_starts.is_empty() {
-                    outcome.name_owner(&owner);
-                }
+                outcome.name_owner(&owner);
                 // An outbox row names the person its run served, and carries its chain's
                 // budget.
                 for x in &mut outcome.xcalls {
@@ -4642,6 +4640,8 @@ mod tests {
             job_changes: vec![crate::component::jobs::JobChange::Submit {
                 job: "j1".into(),
                 submission: crate::component::jobs::Submission::default(),
+                methods: std::collections::BTreeMap::new(),
+                owner: String::new(),
             }],
             ..Outcome::default()
         };

@@ -251,6 +251,7 @@ Neither runs app code, and neither depends on the egress declaration or the swit
   The answering node must host the app, else `503`.
 - **What is in it.** Every row of the app's state except its secrets and its run scopes, and every file the app's records list whose bytes may leave.
   A run's log, a file a pipeline run holds and a run-scoped file are left out with their records, as a backup leaves the run-scoped ones out; one file's export refuses them too.
+  A job's records and its runs, which hold what its runner wrote, are left out too; a job's own files are held, so they never leave.
   The egress log and the export log are rows of the state, so they are in the export, as in a backup.
 - **Limits.** An export takes one of the 30 a minute of the account, after it has one of the account's 4 export slots, so a refused slot costs no budget.
   An export is not held to the node's or the app's share of view streams, so other tenants' slow readers do not keep it waiting.
