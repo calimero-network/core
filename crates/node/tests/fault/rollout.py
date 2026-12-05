@@ -403,7 +403,8 @@ def _try_remove(fleet, i):
         return True
     except rv2.CliError as e:
         # The last voter, or a leader still promoting: kept, retried as mdma retries.
-        print(f"    remove {i} refused, retrying: {e.stderr.strip()[-200:]}", flush=True)
+        said = next((ln for ln in e.stderr.splitlines() if "Error" in ln), e.stderr.strip()[:300])
+        print(f"    remove {i} refused, retrying: {said[:300]}", flush=True)
         return e.stderr
 
 
@@ -423,6 +424,7 @@ def _remove_draining(fleet, i, every=2.0):
             fewest = int(m.group(1))
             deadline = time.time() + STEP_TIMEOUT_S  # still draining: the groups are moving off it
         if time.time() > deadline:
+            said = next((ln for ln in (got or "").splitlines() if "Error" in ln), (got or "").strip()[:300])
             raise RolloutError(f"node {i} removed: not within {STEP_TIMEOUT_S}s of its drain's last progress "
-                               f"(last: {(got or '').strip()[-300:]!r})")
+                               f"(last: {said[:300]!r})")
         time.sleep(every)
