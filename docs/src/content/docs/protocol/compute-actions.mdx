@@ -301,12 +301,16 @@ A job's id is `j` and the call's unique id with `-` for `.`: at most 64 bytes, w
 Apply judges a submit again from the entry and drops one that breaks a rule, so a job exists on every replica or on none.
 `jobs.status(id)`, from any run of the app, answers the job's state (`running`, `finished`, `failed` or `cancelled`), the units its runs used and the files it delivered, or `NO_SUCH_JOB`; the read is charged.
 
-**Ticks.** The runner drives the job in ticks, each a compute run `<job>.t<n>` of the runner on a job node, started by the node: tick 0 when the submit applies, each next one when the last ended with nothing to wait on.
+**Ticks.** The runner drives the job in ticks, each a compute run `<job>:t<n>` of the runner on a job node, started by the node: tick 0 when the submit applies, each next one when the last ended with nothing to wait on or when the last of its steps ended.
 A tick is granted the runner's caps cut to what the job's budget has left, held while it runs and settled when it ends; a retry holds one more grant only while the budget has it, else the tick ends `timeout`.
 A job starts at most `MAX_JOB_RUNS` (20,000) runs, ticks and steps together, so a runner that never ends stops there even with budget left (`TOO_MANY_RUNS`); one the budget cannot grant ends the job `BUDGET_EXHAUSTED`.
-A tick reads the job's yaml and, after the first, the state file the last tick kept; its arguments are `{ "tick": n, "state": bool, "steps": [] }`.
+A tick reads the job's yaml, after the first the state file the last tick kept, and then the files the last tick's steps made in start order, at most 64 inputs in all.
+Its arguments are `{ "tick": n, "state": bool, "steps": [{ "status", "reason", "outputs" }] }`, one entry per step of the last tick in start order, with no step name: `status` is `done`, `failed` or `cancelled`; `reason` is `null` or a fixed code (`fuel`, `memory`, `trap`, `appError`, `integrity`, `lost`, `refused`, `timeout`, `quota`, `notGranted`, `tooLarge`, `budget`, `tooManyOutputs`), never text a step wrote; `outputs` are the content ids of a done step's files, each a file of the job, also those past the 64th input.
+A tick's steps forward at most `MAX_TICK_STEP_OUTPUTS` (512) outputs, counted in start order; a done step that would pass it is `failed` with `tooManyOutputs` and forwards none.
+A step's result reaches no one.
 No result method runs for a job's run, its outputs are the job's own files (keyed like its copies), never the app's, and neither its log nor its failure message is kept; an export leaves out the job's records and runs.
-The run view names no input, output, message or progress of a job's run to anyone, and app code neither lists nor cancels one; nor does a job's run count toward the app's active runs.
+The run view names no input, output, message or progress of a job's run to anyone, and app code neither lists nor cancels one.
+A job's runs are records of `jobRuns` alone: they are never among the app's active or finished runs, take none of its room for runs or pipeline runs, and end with the job's own rows.
 
 A tick's result is its command list, which apply judges from the result, the job's record and its files alone:
 
@@ -329,7 +333,7 @@ A list that breaks a rule fails the job with `BAD_COMMANDS` and starts nothing; 
 The leader pins the packages a tick's starts name for the first time when it builds the tick's final, from its own system state, and the final carries them; apply reads no installed package, so every replica judges the same.
 Apply takes the final's pins only when each is a well-formed release (a refused one carries no component), new to the job and named by a start of the list, and the job then holds at most 16 (`MAX_JOB_MODULES`), each with at most 256 methods; else it takes none of them.
 A start whose package has no pin fails the job with `MODULE_UNAVAILABLE`, and one whose pin is refused with `MODULE_NOT_ALLOWED`.
-A valid list records its steps as the job's (`<job>.s<n>.<step>`) and queues its deliveries; `finish` ends the job `finished`, `fail` ends it `failed` with the runner's reason, and a list with neither and no step starts the next tick.
+A valid list starts its steps as the job's runs (`<job>:s<tick>.<index>`, by place in start order, so no step name reaches a run id; no other run id holds `:`, so no run of the app's takes one), each granted in start order from what the budget has left past the runner's caps, which the job keeps for the next tick until it starts (a step with no grant ends `failed` with reason `budget`, unstarted, and a step's retry never takes that reserve), and queues its deliveries; `finish` ends the job `finished`, `fail` ends it `failed` with the runner's reason, and a list with neither and no step starts the next tick.
 
 ## Pipeline runs
 

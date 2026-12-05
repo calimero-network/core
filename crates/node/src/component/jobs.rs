@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use calimero_app_host as host;
+use calimero_collections::encoding::key::KeyPart;
 use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
@@ -59,24 +60,27 @@ pub struct Job {
     pub owner: String,
     /// The compute methods of the app's own component, with their caps.
     pub methods: BTreeMap<String, RunCaps>,
-    /// The packages it pinned, each at the release first pinned for the rest of its life.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pins: Vec<JobPin>,
+    /// How many packages it pinned, each in `jobPins` at the release first pinned for its life.
+    #[serde(default, skip_serializing_if = "super::is_zero_u32")]
+    pub pin_count: u32,
     /// The next tick's number.
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub ticks: u32,
     /// Runs started for it, ticks and steps (at most `MAX_JOB_RUNS`).
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub runs: u32,
+    /// Steps of the last tick not yet ended; the next tick starts when none is left.
+    #[serde(default, skip_serializing_if = "super::is_zero_u32")]
+    pub open_steps: u32,
+    /// What the budget keeps for the next tick while the last tick's steps run: the runner's caps.
+    #[serde(default, skip_serializing_if = "Units::is_zero")]
+    pub reserve: Units,
     /// The runner's state, one of its last tick's outputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_file: Option<RunInputRef>,
-    /// The steps the last tick started.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub steps: Vec<JobStep>,
-    /// Files the runner delivered, queued for the submitter.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub deliveries: Vec<Delivery>,
+    /// How many files the runner delivered, each in `jobDeliveries`, queued for the submitter.
+    #[serde(default, skip_serializing_if = "super::is_zero_u32")]
+    pub delivery_count: u32,
     /// Why it failed: a node code, or the runner's own reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -134,8 +138,17 @@ pub struct Resolved {
 }
 
 impl Job {
+    /// What another attempt of its run `run` may hold: a step's leaves the next tick's reserve.
+    #[must_use]
+    pub fn retry_room(&self, run: &str) -> Units {
+        match super::job_ticks::step_of(&self.id, run) {
+            Some(_) => self.budget.left().minus(self.reserve),
+            None => self.budget.left(),
+        }
+    }
+
     /// What `reference` runs for this job: a method of the app's own component, or of a package
-    /// it pinned. Err is the code a run of it fails the job with.
+    /// among `pins`, the job's and a tick's new ones. Err is the code a run of it fails the job with.
     pub fn resolve(&self, reference: &str, pins: &[JobPin]) -> Result<Resolved, &'static str> {
         match host::module_ref(reference) {
             Some(host::ModuleRef::Own(method)) => {
@@ -151,7 +164,7 @@ impl Job {
                 version,
                 method,
             }) => {
-                let pin = (self.pins.iter().chain(pins))
+                let pin = (pins.iter())
                     .find(|p| p.names(package, version))
                     .ok_or(host::MODULE_UNAVAILABLE)?;
                 if pin.refused {
@@ -169,15 +182,46 @@ impl Job {
     }
 }
 
-/// A step a tick started.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// A step a tick's command list starts: `method` as written, `resolved` what it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobStep {
     pub step: String,
     pub run: String,
     pub method: String,
+    pub resolved: Resolved,
     pub args: calimero_log::Bytes,
     pub inputs: Vec<RunInputRef>,
+}
+
+/// A step of tick `tick`, by `(job, tick, index)` in `jobSteps`, `index` its place in start order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepRow {
+    pub step: String,
+    /// Its run's id; a step that never started names the run it would have been.
+    pub run: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<StepEnd>,
+}
+
+/// How a step ended, as the next tick reads it: a fixed status and code, never a step's text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepEnd {
+    pub status: StepStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Content ids of the job files it made, in order: none unless it ended done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepStatus {
+    Done,
+    Failed,
+    Cancelled,
 }
 
 /// A file the runner delivered, under the name it gave.
@@ -303,6 +347,43 @@ impl AppMachine {
         self.state.component.tables.jobs().get(id)
     }
 
+    /// The packages job `id` pinned, in package and version order.
+    #[must_use]
+    pub fn job_pins(&self, id: &str) -> Vec<JobPin> {
+        let rows = self.state.component.tables.job_pins();
+        rows.under(&[KeyPart::Str(id.to_owned())])
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect()
+    }
+
+    /// The files job `id` delivered, in delivery order.
+    #[must_use]
+    pub fn job_deliveries(&self, id: &str) -> Vec<Delivery> {
+        let rows = self.state.component.tables.job_deliveries();
+        rows.under(&[KeyPart::Str(id.to_owned())])
+            .into_iter()
+            .map(|(_, d)| d)
+            .collect()
+    }
+
+    /// Tick `tick`'s steps of job `id`, in start order.
+    #[must_use]
+    pub fn job_steps(&self, id: &str, tick: u32) -> Vec<StepRow> {
+        let prefix = [KeyPart::Str(id.to_owned()), KeyPart::Int(i128::from(tick))];
+        let rows = self.state.component.tables.job_steps().under(&prefix);
+        rows.into_iter().map(|(_, row)| row).collect()
+    }
+
+    /// Records `pins` as job `job`'s, each for the rest of its life.
+    pub(super) fn add_job_pins(&mut self, job: &mut Job, pins: Vec<JobPin>) {
+        for pin in pins {
+            let key = (job.id.clone(), pin.package.clone(), pin.version.clone());
+            let _new = self.state.component.tables.job_pins().insert(key, pin);
+            job.pin_count += 1;
+        }
+    }
+
     /// Applies the job changes of a run that ended `Ok`; a submit that breaks a rule is dropped.
     pub(super) fn apply_job_changes(
         &mut self,
@@ -336,7 +417,7 @@ impl AppMachine {
         let (true, Some(max), Some((yaml, inputs))) = (pinned, max, files) else {
             return;
         };
-        let record = Job {
+        let mut record = Job {
             id: job.clone(),
             principal: acting.caller.clone(),
             via: acting.via.map(str::to_owned),
@@ -352,14 +433,16 @@ impl AppMachine {
             delivered: 0,
             owner: owner.clone(),
             methods: methods.clone(),
-            pins: modules.clone(),
+            pin_count: 0,
             ticks: 0,
             runs: 0,
             state_file: None,
-            steps: Vec::new(),
-            deliveries: Vec::new(),
+            open_steps: 0,
+            reserve: Units::default(),
+            delivery_count: 0,
             reason: None,
         };
+        self.add_job_pins(&mut record, modules.clone());
         let _new = self.state.component.head.open_jobs.insert(job.clone());
         self.start_tick(tx, ts_ms, record);
     }
@@ -507,10 +590,12 @@ pub fn job_file_id(job: &str, id: &str) -> String {
     ))
 }
 
-/// Whether `id` may name a job: `j`, then at most its byte limit with no `.` or `/`, which a job's
-/// run ids use.
+/// Whether `id` may name a job: `j`, then at most its byte limit with no `.`, `/` or the mark a
+/// job's run ids use.
 fn job_id_fits(id: &str) -> bool {
-    id.starts_with('j') && id.len() <= host::MAX_JOB_ID_BYTES && !id.contains(['.', '/'])
+    id.starts_with('j')
+        && id.len() <= host::MAX_JOB_ID_BYTES
+        && !id.contains(['.', '/', super::job_ticks::JOB_RUN_MARK])
 }
 
 /// How many of the `open` jobs `account` submitted; none when a record is missing, which the host
