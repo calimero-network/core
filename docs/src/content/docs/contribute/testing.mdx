@@ -479,10 +479,11 @@ the latest published one, against this tree:
    organization with members, a team, an invite not yet redeemed and an app
    team; the release's signed kv package (`kv-store-test-fixture.mpk`) installed
    and an app of it with a history of writes, overwrites, removals and a note;
-   plain blobs, one referenced from the app's state; the compute fixture, built
-   from the release's tag and signed with its own tools
-   (`scripts/build-release-fixtures.sh`), with a file of three segments
-   and a compute run finished on the job node.
+   files the kv app keeps from calls' byte bodies, one named in its state; the
+   compute fixture, built from the release's tag and signed with its own tools
+   (`scripts/build-release-fixtures.sh`), with files of its own and a compute
+   run finished on the job node, whose output has three segments. Files are
+   read back as exports (`POST /apps/{app}/export/{ref}`).
    This tree's `merod` and `meroctl` build in the background meanwhile
    (`scripts/upgrade-path.sh`), since the seed needs only the release; the
    roll waits for that build (and the pipeline case, which seeds from this
@@ -501,7 +502,7 @@ the latest published one, against this tree:
    back on the new nodes, the saved sessions included (issued by a node that is
    gone, refreshed by the client); then new data is written: an account, a key,
    the old invite redeemed, a team, the app upgraded to this tree's kv (signed as
-   kv 2.0.0, its history kept), a blob, a new file, and compute runs on a
+   kv 2.0.0, its history kept), new files, and compute runs on a
    new job node over the old files and the new one. One new node is
    restarted from its data directory and everything is read again.
 

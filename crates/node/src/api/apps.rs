@@ -656,7 +656,7 @@ async fn create_instance(
     // Nor a node whose runtime is older than the release needs.
     let min_runtime = node.min_runtime_of(release.as_ref(), &bundle).await;
     let mut replicas = node
-        .place(approved.as_ref(), now, min_runtime.as_ref())
+        .place(&org, approved.as_ref(), now, min_runtime.as_ref())
         .await;
     if replicas.is_empty() {
         if let Some(min) = &min_runtime {

@@ -427,8 +427,14 @@ unless another crate is named. The design and its reasons are above; a module's 
 Code: `Node::place`, `placement::choose`, `placement::order_for_leader`.
 
 Among the approved nodes, a new app's `--replicas` span as many zones (`NodeRecord::zone`, from
-`POST /ops/nodes`) as they are in, least loaded (then lower id) first within that; zoneless nodes
-share one unknown zone, so a cluster without zones is placed by load as before.
+`POST /ops/nodes`) as they are in, its organization's tenant group voters (root's
+`group_voters`, else the voters it is founded on) first within that, then least loaded (then
+lower id); zoneless nodes share one unknown zone, so a cluster without zones is placed by voters
+and load. An organization is held by its voters and its apps' replicas (see "Held where used"
+below), so an app on its voters adds no node to hold it, where one placed by load alone made up
+to six. A voter is passed over only for a zone the others would leave uncovered, or when it may
+not hold the app (an unapproved release, a runtime too old, draining). Apps already placed are
+not moved for this: a replica move costs a snapshot.
 
 The set `choose` returns is sorted by id, so recording it as is would make the lowest id the first
 replica of every app — and so the initial leader of every app, concentrating the leader work

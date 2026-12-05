@@ -28,6 +28,7 @@ def settled_days(old, new):
 @case
 class History(DeepCase):
     name = "app-state-history"
+    since = "1.0.0-rc.42"
     area = "Apps"
     seeds = "an app with 40 writes (sets, overwrites, removals) and app metadata"
     verifies = ("every entry through each node, the length, the full event history from index 0 (the event "
@@ -82,7 +83,7 @@ class History(DeepCase):
 class AccessKinds(DeepCase):
     name = "app-access-kinds"
     area = "Apps"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = "an organization's app with each kind of grant alone: none (the owner), the organization, a named account, anyone, a team"
     verifies = ("who reads and writes each (the owner, a member, the named account, an outsider, no credential), "
                 "allowed and refused as before (`anyone` admits the outsider, never a caller without an account); "
@@ -142,7 +143,7 @@ class AccessKinds(DeepCase):
 class AccessGrants(DeepCase):
     name = "app-access-grants"
     area = "Apps"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("an organization's instance whose access is a list of grants: a team, a member outside it named with "
              "an app-defined scope, and an outsider named (a guest, whom the release does not allow)")
     verifies = ("who reads and writes it (the owner, the team's member, the named member, the guest, a member "
@@ -198,7 +199,7 @@ class AccessGrants(DeepCase):
 class TeamDeletedKeepingApps(DeepCase):
     name = "team-deleted-keeping-apps"
     area = "Teams"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("an organization's two instances only a team admits, one also naming a member outside the team; the "
              "team deleted with `keepApps`")
     verifies = ("both instances kept with their data: the one naming a member keeps that grant alone, the other an "
@@ -292,7 +293,7 @@ class Visitor:
 class PublicLinks(DeepCase):
     name = "public-links"
     area = "Apps"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("an organization's private instance with a public link (label, rate) and a revoked one; a visitor "
              "with a key of its own signed the guestbook (a `#[app::public]` method) through the link")
     verifies = ("the instance's links as its owner lists them (never the token); the visitor, named by link and key "
@@ -362,6 +363,7 @@ def _nonempty(v):
 @case
 class Xcall(DeepCase):
     name = "xcall"
+    since = "1.0.0-rc.42"
     area = "Apps"
     seeds = ("two apps of an organization; writes relayed from one to the other (xcall), one refused by the "
              "callee, one dead-lettered")
@@ -416,7 +418,7 @@ class Xcall(DeepCase):
 class XcallBatch(DeepCase):
     name = "xcall-batch"
     area = "Apps"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("three apps of an organization; a run that calls two of them together (`app::join!`, one `xcall.batch`) "
              "twice")
     verifies = ("each target's count and the answers of the joined calls; the batch runs again in the mixed cluster "
@@ -453,6 +455,7 @@ class XcallBatch(DeepCase):
 @case
 class Search(DeepCase):
     name = "full-text-search"
+    since = "1.0.0-rc.42"
     area = "Apps"
     seeds = "notes in an app's full-text index (title and body), one dropped"
     verifies = ("each search answers the same notes through every node (each rebuilds its index); a note "
@@ -495,7 +498,7 @@ class SearchAny(DeepCase):
 
     def populate(self, w):
         quinn = person(w, "quinn")
-        app = quinn.deploy(kv_wasm(w), "search-any")
+        app = quinn.deploy(kv_wasm(w, self.since), "search-any")
         for i, (t, b) in {"a1": ("Reset your password", "we email you a reset link"),
                           "a2": ("Change your email", "update the address we write to"),
                           "a3": ("Billing", "invoices and refunds")}.items():
@@ -513,15 +516,19 @@ class SearchAny(DeepCase):
                 eq(got, want, f"any-word search (at least {m}) on node {n}")
 
     def exercise(self, w, s):
-        person(w, "quinn").call(s["app"], "note", {"id": "a4", "title": "Email never came?", "body": "check spam"})
-        s["found"]["1"] = person(w, "quinn").result(s["app"], "findAnyNotes", {"text": self.TEXT, "minMatch": 1})
-        check("a4" in s["found"]["1"], f"the new note is found: {s['found']['1']}")
+        quinn = person(w, "quinn")
+        quinn.call(s["app"], "note", {"id": "a4", "title": "Email never came?", "body": "check spam"})
+        # "email", "never" and "came": three of the query's words, so both searches find it.
+        s["found"] = {m: quinn.result(s["app"], "findAnyNotes", {"text": self.TEXT, "minMatch": int(m)})
+                      for m in s["found"]}
+        check(all("a4" in got for got in s["found"].values()), f"the new note is found: {s['found']}")
         self.check(w, s)
 
 
 @case
 class Presence(DeepCase):
     name = "presence"
+    since = "1.0.0-rc.42"
     area = "Apps"
     seeds = "presence published in an app (ephemeral: it expires by design, so nothing is carried)"
     verifies = "presence publishes and reads back through every node, in the mixed cluster and after"
@@ -544,6 +551,7 @@ class Presence(DeepCase):
 @case
 class TransferMove(DeepCase):
     name = "app-transfer-move"
+    since = "1.0.0-rc.42"
     area = "Apps"
     seeds = ("an app handed to another member of its organization (transfer); an app moved to another "
              "organization with its members")
@@ -611,6 +619,7 @@ USAGE_VOLATILE = VOLATILE | {"developerFuelToday", "developerWritesToday", "toda
 @case
 class Usage(DeepCase):
     name = "usage-and-storage"
+    since = "1.0.0-rc.42"
     area = "Metering"
     seeds = "an organization's app with writes; the account's and the organization's usage"
     verifies = ("the app's per-day usage history (earlier days unchanged, today's figures only grow), the "
@@ -648,7 +657,7 @@ class Usage(DeepCase):
 class AppOrigins(DeepCase):
     name = "app-origins"
     area = "Apps"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = "a web origin registered for one instance by its owner"
     verifies = ("the owner's list as they read it; a stranger refused the list and the registration; on every "
                 "node a sign-in begun from the origin names its host as its rp-id; on the new release the origin "

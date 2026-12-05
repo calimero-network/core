@@ -807,6 +807,32 @@ async fn a_relayed_read_goes_on_to_the_next_holder_when_one_is_down() {
     assert_eq!(seen["orgId"], org.as_str(), "{seen}");
 }
 
+/// Wait until the running nodes agree on a leader of root, and the running holders of `org`'s
+/// tenant group on one of it, neither of them `stopped`. A quiet group notices a stopped leader
+/// only an election timeout after its last `Alive` notice and then elects, which can take
+/// most of `read_wait` ([quiet groups](https://github.com/calimero-network/core/blob/master/docs/design/quiet-groups.md)):
+/// a read made meanwhile answers `503`, and a test that reads at once races that election.
+async fn led_without(c: &Cluster, org: &str, stopped: u64) {
+    let agreed = |leaders: Vec<Option<u64>>| {
+        leaders
+            .first()
+            .copied()
+            .flatten()
+            .is_some_and(|l| l != stopped && leaders.iter().all(|x| *x == Some(l)))
+    };
+    harness::poll::until(FOUNDED, "root and the tenant group lead again", || {
+        let running = || c.nodes.iter().flatten().map(|r| &r.node);
+        agreed(running().map(|n| n.system.status().leader).collect())
+            && agreed(
+                running()
+                    .filter_map(|n| n.tenant_status(org))
+                    .map(|s| s.leader)
+                    .collect(),
+            )
+    })
+    .await;
+}
+
 /// A client sends its next requests about an
 /// organization to the node a relay named (`x-calimero-holders`), sparing the relay; when that
 /// node stops, a read goes through the relay again, to another holder. Before, every request
@@ -833,6 +859,9 @@ async fn a_client_following_holders_skips_the_relay_after_its_first_request() {
         s.group_voters.get(&group).unwrap()[0]
     });
     c.stop((named - 1) as usize).await;
+    // The stopped holder may have led the tenant group or root: until the survivors elect
+    // another, a fresh read answers `503`, as the test above shows. Read once they have.
+    led_without(&c, &org, named).await;
     let seen = harness::wire(reader.orgs().get(&org, None, None, None).await.unwrap());
     assert_eq!(seen["orgId"], org.as_str(), "{seen}");
     assert_eq!(

@@ -77,6 +77,7 @@ def _deployers(w, node=None):
 @case
 class GrantedGovernance(DeepCase):
     name = "granted-governance"
+    since = "1.0.0-rc.42"
     governance = ("granted",)
     area = "Governance"
     seeds = ("a cluster deployed with `--release-approvals owner --deployers owner`: the operator grants an account "
@@ -124,6 +125,7 @@ class GrantedGovernance(DeepCase):
 @case
 class GrantedInstalls(DeepCase):
     name = "granted-installs"
+    since = "1.0.0-rc.42"
     governance = ("granted",)
     area = "Deployments"
     seeds = ("a granted account's install (`POST /packages/install`) and app of it; an ungranted admin of its "
@@ -175,6 +177,7 @@ class GrantedInstalls(DeepCase):
 @case
 class OwnerDeployers(DeepCase):
     name = "owner-deployers"
+    since = "1.0.0-rc.42"
     governance = ("granted",)
     area = "Deployments"
     seeds = ("the cluster owner's grants (`POST /deployers`, its passkey): an organization's until a date, whose "
@@ -222,6 +225,7 @@ class OwnerDeployers(DeepCase):
 @case
 class OwnerReleaseApprovals(DeepCase):
     name = "owner-release-approvals"
+    since = "1.0.0-rc.42"
     governance = ("granted",)
     area = "Governance"
     seeds = ("an organization's own release approvals (`POST /orgs/{org}/releases`, passkey): an older release "
@@ -270,6 +274,7 @@ def _approved(w, org):
 @case
 class ReleaseDeadlines(DeepCase):
     name = "release-deadlines"
+    since = "1.0.0-rc.42"
     governance = ("granted",)
     area = "Governance"
     seeds = (f"the operator's release deadlines (`POST /ops/releases/{{version}}/deadline`): a passed one on the "
