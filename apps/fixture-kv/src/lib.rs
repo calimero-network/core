@@ -1,8 +1,8 @@
 //! The cluster tests' key-value fixture (v1's `apps/kv-store`, cut to what the
 //! cluster tests call). Method names and arguments are the ABI's camelCase ones.
 
-use calimero_sdk::pipeline as pipeline_runs;
 use calimero_sdk::files;
+use calimero_sdk::pipeline as pipeline_runs;
 use calimero_sdk::prelude::*;
 use calimero_sdk::Request;
 
@@ -355,12 +355,7 @@ impl Kv {
 
     /// `method` of app `app` with `{ id }`, read through a synchronous `xcall.view`.
     #[app::view]
-    pub async fn xview_id(
-        &self,
-        app: String,
-        method: String,
-        id: String,
-    ) -> app::Result<String> {
+    pub async fn xview_id(&self, app: String, method: String, id: String) -> app::Result<String> {
         let seen: calimero_sdk::__private::serde_json::Value =
             env::xcall_view(&app, &method, &IdArg { id: &id }).await?;
         Ok(seen.to_string())
@@ -955,6 +950,17 @@ impl Kv {
     #[app::view]
     pub fn find_notes(&self, text: String) -> app::Result<Vec<String>> {
         let found = self.notes.search(&text, SearchOpts::default().limit(50))?;
+        Ok(found.items.into_iter().map(|f| f.record.id).collect())
+    }
+
+    /// The ids of the notes holding at least `min_match` of the words of `text` (any one of
+    /// them for 0 or 1), best first.
+    #[app::view]
+    pub fn find_any_notes(&self, text: String, min_match: u32) -> app::Result<Vec<String>> {
+        let opts = SearchOpts::default()
+            .mode(SearchMode::Any { min_match })
+            .limit(50);
+        let found = self.notes.search(&text, opts)?;
         Ok(found.items.into_iter().map(|f| f.record.id).collect())
     }
 

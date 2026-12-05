@@ -471,6 +471,7 @@ impl SearchHost for RunSearch {
                 SearchMode::Prefix => IndexMode::Prefix,
                 SearchMode::Substring => IndexMode::Substring,
                 SearchMode::Fuzzy => IndexMode::Fuzzy,
+                SearchMode::Any { min_match } => IndexMode::Any { min_match },
             },
             filters: Vec::new(),
             order: SearchOrder::Relevance,

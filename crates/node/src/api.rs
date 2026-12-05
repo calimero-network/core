@@ -3342,7 +3342,59 @@ pub fn router(node: Arc<Node>) -> Router {
         // Past its bound of client requests at once, a node answers `503` at
         // once (clients retry it) rather than queueing without end.
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&node), admit))
+        // Outermost, so what axum's extractors and router answer is the API's error too.
+        .layer(axum::middleware::from_fn(json_rejections))
         .with_state(node)
+}
+
+/// The most of a rejection's plain-text body kept as the message of its JSON error.
+const MAX_REJECTION_MESSAGE_BYTES: usize = 4 * 1024;
+
+/// The status and code of the API error an extractor's or the router's refusal with `status`
+/// becomes. A JSON body of the wrong shape (axum's `422`) is `400 BAD_REQUEST`, as a body a
+/// handler parses itself is.
+fn rejection_code(status: axum::http::StatusCode) -> (u16, &'static str) {
+    match status.as_u16() {
+        404 => (404, "NOT_FOUND"),
+        405 => (405, "METHOD_NOT_ALLOWED"),
+        413 => (413, "TOO_LARGE"),
+        415 => (415, "UNSUPPORTED_MEDIA_TYPE"),
+        s if s >= 500 => (s, "INTERNAL"),
+        _ => (400, "BAD_REQUEST"),
+    }
+}
+
+/// Answer an error that never went through [`ApiError`] (an extractor's rejection, a path or
+/// method no route has, the body limit), which axum sends as plain text or with no body, as
+/// the API's JSON error: `{ status, error, message }`, the plain text as the message.
+/// Spec: [Errors](https://calimero-network.github.io/core/operate/admin-api/#errors)
+async fn json_rejections(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let response = next.run(req).await;
+    let status = response.status();
+    let plain = response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .is_none_or(|t| t.as_bytes().starts_with(b"text/plain"));
+    if !(status.is_client_error() || status.is_server_error()) || !plain {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let text = axum::body::to_bytes(body, MAX_REJECTION_MESSAGE_BYTES)
+        .await
+        .map(|b| String::from_utf8_lossy(&b).trim().to_owned())
+        .unwrap_or_default();
+    let message = if text.is_empty() {
+        status.canonical_reason().unwrap_or("refused").to_owned()
+    } else {
+        text
+    };
+    let (status, code) = rejection_code(status);
+    let mut answer = ApiError::new(status, code, &message).into_response();
+    parts.headers.remove(axum::http::header::CONTENT_TYPE);
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    answer.headers_mut().extend(parts.headers);
+    answer.extensions_mut().extend(parts.extensions);
+    answer
 }
 
 /// The largest JSON body a client route reads. Bundles, files and byte bodies are not JSON and
