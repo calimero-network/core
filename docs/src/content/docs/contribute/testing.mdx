@@ -528,6 +528,38 @@ the next release PR (CONTRIBUTING.md, "Cutting a release"); the job warns when
 a newer version is tagged. A pinned tag that does not exist yet is reported and
 not run; a tag whose release lacks an artifact fails the job.
 
+### Five nodes: organizations held elsewhere
+
+On three nodes every node is a voter of every group, so each holds every
+organization and nothing is relayed. Since organizations moved onto their
+replicas, an organization lives only on its tenant group's three voters and the
+replicas of its apps, and any other node relays a request naming it, or one of
+its apps, whole to a holder
+([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
+So the job runs a second leg beside the first, `NODES=5 scripts/upgrade-path.sh`
+(`upgrade_path.py --nodes 5`): five nodes on the release, rolled onto five on this
+tree, with the same cases. In it, every request a case sends about an
+organization or app (a route under `orgs/{org}` or `apps/{app}`, or a meroctl
+command naming one) goes first to a node that holds no copy of that organization,
+when one is up (`upgrade_relay.py`'s `Holders`, which reads each node's
+`GET /ops/groups`), so every case's data is written and read back through a relay
+on the old release, in the mixed cluster (a relay across releases), after the roll
+and after the restart. A case that passes `node=` keeps it. After each phase the
+runner reads every node's `calimero_relayed_requests_total` and
+`calimero_org_fresh_reads_without_copy_total`: a reading phase that relayed
+nothing fails (requests stopped reaching nodes without a copy), and so does any
+node that judged an organization on root's mirror instead of relaying it. The
+results (`target/upgrade-path.json`'s `relays`, and the job summary) say how many
+requests each phase relayed and which case groups sent requests to a node without
+a copy. The `org-held-elsewhere` case checks the placement itself: every node
+hosting the organization's group names the same three voters, each node without a
+copy answers as a voter does with `x-calimero-holders` naming them, and following
+that hint reaches a holder that answers without relaying.
+
+The two legs run at once on their own runners, so the five-node leg adds runner
+time, not time to the `Rust` check. Locally, `check-like-ci.py` runs the
+three-node leg; run the other with `NODES=5 scripts/upgrade-path.sh`.
+
 ### The granted run (nightly)
 
 Governance is fixed at genesis, so the run above (a cluster deployed as Calimero Cloud deploys one) never meets a cluster whose owners hold release approvals or whose installs need a grant.

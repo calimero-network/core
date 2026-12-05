@@ -21,6 +21,7 @@ import rollout  # noqa: E402
 import rv2  # noqa: E402
 import upgrade_deep  # noqa: E402
 import upgrade_path  # noqa: E402
+import upgrade_relay  # noqa: E402
 
 
 def world(jobs):
@@ -344,6 +345,61 @@ class ViewRetry(unittest.TestCase):
         timeout = rv2.HttpError(503, {"error": "TIMEOUT"})
         with mock.patch.object(upgrade_deep.time, "sleep"), self.assertRaises(rv2.HttpError):
             self.person([timeout] * upgrade_deep.VIEW_TRIES).view("app", "m")
+
+
+ORG_A, ORG_B, APP_A = "A" * 22, "B" * 22, "a" * 22
+
+
+class HoldingFleet:
+    """Five replica nodes: `ORG_A` held by 1-3, `ORG_B` by 3-5, app `APP_A` in `ORG_A`."""
+
+    members = [1, 2, 3, 4, 5]
+    paused: set = set()
+    held = {ORG_A: {1, 2, 3}, ORG_B: {3, 4, 5}}
+
+    def running(self):
+        return self.members
+
+    def ops_get(self, path, node=None):
+        if path.startswith("ops/groups"):
+            return {"groups": [{"family": "tenant", "key": org, "role": "voter"}
+                               for org, nodes in self.held.items() if node in nodes]
+                    + [{"family": "root", "key": "", "role": "voter"}], "next": None}
+        if path.startswith("ops/apps"):
+            return {"apps": [{"app": APP_A, "scope": {"kind": "org", "org": ORG_A}}], "next": None}
+        raise AssertionError(path)
+
+
+class Holders(unittest.TestCase):
+    """The five-node leg sends a request about an organization first to a node holding no copy."""
+
+    def holders(self):
+        return upgrade_relay.Holders(HoldingFleet())
+
+    def test_an_organizations_route_goes_first_to_a_node_without_a_copy(self):
+        h = self.holders()
+        self.assertEqual(h.order([1, 2, 3, 4, 5], f"orgs/{ORG_A}/members", "g"), [4, 5, 1, 2, 3])
+        self.assertEqual(h.order([3, 4, 5, 1, 2], f"orgs/{ORG_B}", "g"), [1, 2, 3, 4, 5])
+        self.assertEqual(h.steered, {"g": 2})
+
+    def test_an_apps_route_goes_to_a_node_without_its_organization(self):
+        self.assertEqual(self.holders().order([2, 3, 4, 5, 1], f"apps/{APP_A}/views", None), [4, 5, 2, 3, 1])
+
+    def test_meroctl_arguments_naming_an_id_are_steered(self):
+        h = self.holders()
+        self.assertEqual(h.order([1, 2, 3, 4, 5], ("app", "export", APP_A, "--ref", "x"), "g"), [4, 5, 1, 2, 3])
+        self.assertEqual(h.order([1, 2, 3, 4, 5], ("raw", "get", f"orgs/{ORG_B}/teams"), "g"), [1, 2, 3, 4, 5])
+
+    def test_a_request_naming_nothing_keeps_the_accounts_order(self):
+        h = self.holders()
+        for about in (None, "auth/me", ("whoami",), "orgs/" + "Z" * 22):
+            self.assertEqual(h.order([3, 4, 5, 1, 2], about, "g"), [3, 4, 5, 1, 2])
+        self.assertEqual(h.steered, {})
+
+    def test_relays_count_from_zero_after_a_restart_and_name_a_node_judging_without_a_copy(self):
+        before = {1: (10, 0), 2: (5, 0), 3: (7, 1)}
+        after = {1: (12, 0), 2: (1, 0), 3: (7, 3)}  # node 2 restarted
+        self.assertEqual(upgrade_relay.since(before, after), (3, {3: 2}))
 
 
 if __name__ == "__main__":

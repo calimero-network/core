@@ -837,12 +837,20 @@ jobs:
   # (crates/node/tests/fault/upgrade_path.py, scripts/upgrade-path.sh). A change that
   # breaks it ships a reader or migration, or declares a hard cutover in
   # .github/upgrade-from (docs: contribute/testing, "Upgrade path").
+  # Two legs at once: three nodes (each holds every organization) and five rolled onto
+  # five, where an organization lives on its tenant group's voters and its apps' replicas
+  # only and every request about one goes first to a node that holds no copy, so each
+  # case's data is read through a relay before, during and after the roll.
   upgrade-path:
-    name: Upgrade path (from the pinned release)
+    name: Upgrade path (from the pinned release, ${{ matrix.nodes }} nodes)
     needs: [scope, rust-quick]
     if: needs.scope.outputs.upgrade_path != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        nodes: [3, 5]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -870,13 +878,14 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          NODES: ${{ matrix.nodes }}
         run: scripts/upgrade-path.sh
 
       - name: Upload the results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: upgrade-path
+          name: upgrade-path-${{ matrix.nodes }}-nodes
           # A failed run keeps its work directory: each node's nodeN.log and data.
           path: |
             target/upgrade-path.json
