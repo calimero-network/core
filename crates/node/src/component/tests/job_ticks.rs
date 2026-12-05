@@ -426,11 +426,9 @@ fn a_ticks_steps_are_granted_in_start_order_and_leave_the_next_ticks_reserve() {
 fn a_budget_with_no_room_past_the_reserve_starts_no_step_and_runs_the_next_tick() {
     let w = steps_granted(105, &["a"]);
     assert!(w.r.machine.run_record("j1.s0.0").is_none());
-    let rows = w.r.machine.job_steps("j1", 0);
-    let end = rows[0].end.as_ref().unwrap();
     assert_eq!(
-        (end.status, end.reason.as_deref()),
-        (StepStatus::Failed, Some(STEP_BUDGET))
+        args_of(&w, "j1.t1")["steps"],
+        json!([{ "status": "failed", "reason": STEP_BUDGET, "outputs": [] }])
     );
     let j = job(&w);
     assert_eq!((j.state, j.open_steps), (JobState::Running, 0));
