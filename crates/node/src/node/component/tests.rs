@@ -372,8 +372,17 @@ fn compute_and_compute_result_methods_are_refused_to_every_caller() {
     for caller in [account, Caller::System, Caller::Public] {
         for (view, from_action) in [(false, false), (true, false), (false, true)] {
             for method in ["digest", "onDone"] {
-                let refused = abi_check(&prepared, method, &caller, view, true, from_action, false)
-                    .unwrap_err();
+                let refused = abi_check(
+                    &prepared,
+                    method,
+                    &caller,
+                    view,
+                    true,
+                    from_action,
+                    false,
+                    false,
+                )
+                .unwrap_err();
                 assert_eq!(refused.details["code"], "WrongKind", "{method} {caller:?}");
             }
         }
@@ -384,6 +393,7 @@ fn compute_and_compute_result_methods_are_refused_to_every_caller() {
         &Caller::System,
         false,
         true,
+        false,
         false,
         false
     )
@@ -467,7 +477,7 @@ fn the_anonymous_caller_reaches_a_public_view_only_through_the_public_route() {
         inner: std::sync::Arc::new(()),
     };
     let check = |method: &str, caller: &Caller, view: bool, route: bool| {
-        abi_check(&prepared, method, caller, view, true, false, route)
+        abi_check(&prepared, method, caller, view, true, false, route, false)
     };
     let account = Caller::Account {
         account: "alice".to_owned(),
