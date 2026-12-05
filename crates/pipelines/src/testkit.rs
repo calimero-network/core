@@ -224,7 +224,7 @@ impl Sim {
             steps: steps.iter().map(|(n, _)| (*n).to_owned()).collect(),
             ..Head::default()
         };
-        self.lib.put_head(&mut self.host, &head);
+        self.lib.put_head(&mut self.host, &head).unwrap();
         for (name, fan) in steps {
             let row = StepRow {
                 status: StepStatus::Running,
@@ -232,14 +232,16 @@ impl Sim {
                 started: fan.total,
                 ..StepRow::default()
             };
-            self.lib.put_step(&mut self.host, &group, name, &row);
+            self.lib
+                .put_step(&mut self.host, &group, name, &row)
+                .unwrap();
             for index in 0..fan.total.min(crate::mock::MAX_ACTIVE_RUNS) {
                 self.start(&group, name, index);
             }
         }
         let mut meta = self.lib.meta(&self.host).unwrap();
         meta.active.push(group.clone());
-        self.lib.put_meta(&mut self.host, &mut meta);
+        self.lib.put_meta(&mut self.host, &mut meta).unwrap();
         group
     }
 }

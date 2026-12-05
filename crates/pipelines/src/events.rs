@@ -5,14 +5,14 @@ use serde_json::json;
 
 use crate::host::Host;
 use crate::machine::Run;
-use crate::rows::{RunState, StepRow, StepStatus};
+use crate::rows::{RowError, RunState, StepRow, StepStatus};
 
 pub const RUN_EVENT: &str = "pipelineRun"; // the run started, was asked to cancel, or changed state
 pub const STEP_EVENT: &str = "pipelineStep"; // a step's status or counters moved
 pub const END_EVENT: &str = "pipelineEnd"; // the run ended
 
 /// The events of what `run` changed since it was loaded.
-pub(crate) fn emit(host: &mut impl Host, run: &Run) {
+pub(crate) fn emit(host: &mut impl Host, run: &Run) -> Result<(), RowError> {
     let (old, old_steps) = &run.loaded;
     let h = &run.head;
     let new = old.id != h.id;
@@ -24,7 +24,7 @@ pub(crate) fn emit(host: &mut impl Host, run: &Run) {
             "endTsMs": h.end_ts_ms,
             "cancelRequested": h.cancel_requested,
         });
-        host.emit(RUN_EVENT, &data);
+        host.emit(RUN_EVENT, &data)?;
     }
     for (name, s) in &run.steps {
         let shown = |r: &StepRow| (r.status, r.finished, r.failed_items, r.cached_items);
@@ -42,12 +42,13 @@ pub(crate) fn emit(host: &mut impl Host, run: &Run) {
                 "failedItems": s.failed_items,
                 "cachedItems": s.cached_items,
             });
-            host.emit(STEP_EVENT, &data);
+            host.emit(STEP_EVENT, &data)?;
         }
     }
     if h.state != RunState::Running && (new || old.state == RunState::Running) {
-        host.emit(END_EVENT, &json!({ "run": h.id, "state": h.state }));
+        host.emit(END_EVENT, &json!({ "run": h.id, "state": h.state }))?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
