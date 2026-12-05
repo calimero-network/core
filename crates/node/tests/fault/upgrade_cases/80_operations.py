@@ -153,34 +153,55 @@ class ControlGroups(DeepCase):
     name = "ops-control-groups"
     area = "Ops"
     since = "1.0.0-rc.42"
-    seeds = "an organization, so each node hosts its tenant group beside root and the session groups"
-    verifies = ("`GET /ops/groups` on every node lists root, the organization's tenant group and the four "
-                "session groups, and each of them has exactly one leader across the nodes")
+    seeds = "an organization, so its voters host its tenant group beside root and the session groups"
+    verifies = ("`GET /ops/groups` (every page) on every node lists root and the four session groups, the "
+                "organization's tenant group is listed by the nodes that hold it (its voters, at least one), and each "
+                "group has exactly one leader across the nodes")
 
     def populate(self, w):
         return {"org": new_org(person(w, "grouper"), "Grouped Org")}
 
     def check(self, w, s):
         until("every control-plane group listed, one leader each",
-              lambda: check(_one_leader_each(w, s["org"]), "a group missing or not led once"))
+              lambda: check(*_one_leader_each(w, s["org"])))
 
     def exercise(self, w, s):
         self.check(w, s)
 
 
+def _ops_groups(w, node):
+    """Every control-plane group `node` hosts, `GET /ops/groups` page by page."""
+    groups, after = [], None
+    while True:
+        page = ops(w, "GET", "ops/groups" + (f"?after={after}" if after else ""), node=node)
+        groups += page["groups"]
+        after = page.get("next")
+        if not after:
+            return groups
+
+
 def _one_leader_each(w, org):
-    leaders = {}
+    """`(ok, what is wrong)`: root and the session groups on every node, the organization's tenant group on
+    the nodes that hold it (a tenant group lives on its voters and its organization's apps' replicas only, so a
+    cluster of more than three nodes, as one mid-roll, has nodes without it), and one leader per group."""
+    leaders, tenant_on, wrong = {}, [], []
     for n in w.members():
-        groups = ops(w, "GET", "ops/groups", node=n)["groups"]
+        groups = _ops_groups(w, n)
         families = [g["family"] for g in groups]
         if families.count("root") != 1 or families.count("session") != 4:
-            return False
-        if not any(g["family"] == "tenant" and g["key"] == org for g in groups):
-            return False
+            wrong.append(f"node {n} lists root {families.count('root')}x, session {families.count('session')}x")
+        if any(g["family"] == "tenant" and g["key"] == org for g in groups):
+            tenant_on.append(n)
         for g in groups:
+            leaders.setdefault(g["group"], [])
             if g["role"] == "leader":
-                leaders[g["group"]] = leaders.get(g["group"], 0) + 1
-    return len(leaders) >= 6 and all(v == 1 for v in leaders.values())
+                leaders[g["group"]].append(n)
+    if not tenant_on:
+        wrong.append(f"no node lists the tenant group of {org}")
+    many = {g: ns for g, ns in leaders.items() if len(ns) != 1}
+    if many:
+        wrong.append(f"groups without exactly one leader: {many}")
+    return not wrong, "; ".join(wrong)
 
 
 OPERATOR_SCOPE = {"packages": ["com.calimero.upgrade.kv-secret"],
