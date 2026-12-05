@@ -276,6 +276,27 @@ impl Pipelines {
         self.put(host, &self.key(&["key", key]), row);
     }
 
+    /// The refs each input of a run was bound to, as the caller gave them; a retry declares them
+    /// again.
+    pub(crate) fn inputs(
+        &self,
+        host: &impl Host,
+        run: &str,
+    ) -> Result<BTreeMap<String, Vec<String>>, RowError> {
+        Ok(self
+            .get(host, &self.key(&["inputs", run]))?
+            .unwrap_or_default())
+    }
+
+    pub(crate) fn put_inputs(
+        &self,
+        host: &mut impl Host,
+        run: &str,
+        inputs: &BTreeMap<String, Vec<String>>,
+    ) {
+        self.put(host, &self.key(&["inputs", run]), inputs);
+    }
+
     /// A run's bound params, each as its JSON.
     pub(crate) fn params(
         &self,
@@ -338,6 +359,7 @@ impl Pipelines {
             host.remove(&self.key(&["step", &head.id, name]));
         }
         host.remove(&self.key(&["params", &head.id]));
+        host.remove(&self.key(&["inputs", &head.id]));
         if let Some(key) = &head.key {
             host.remove(&self.key(&["key", key]));
         }

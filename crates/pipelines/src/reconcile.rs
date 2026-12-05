@@ -340,7 +340,7 @@ mod tests {
         let _i = sim.finish(&g, "a", 0, ItemState::Failed);
         sim.deliver();
         assert!(sim.head(&g).stopping);
-        assert!(sim.host.active(&g).is_empty());
+        assert!(sim.all_flagged(&g));
         sim.deliver_all();
         let b = sim.step(&g, "b");
         assert_eq!(

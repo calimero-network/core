@@ -68,7 +68,7 @@ fn valid_name(name: &str) -> bool {
 
 impl Pipelines {
     /// The release's definition of `name`: parsed, in canonical form, and its hash.
-    fn definition(
+    pub(crate) fn definition(
         &self,
         host: &impl Host,
         name: &str,
@@ -98,8 +98,9 @@ impl Pipelines {
         Ok((pipeline, json, hash))
     }
 
-    /// The definition checked against what the node offers: modules, methods, limits, pools.
-    fn checked(&self, host: &impl Host, p: &Pipeline) -> Result<(), PipelineError> {
+    /// What the node offers a definition: the release's own methods, each pinned module's, and
+    /// the pools.
+    pub(crate) fn env(&self, host: &impl Host, p: &Pipeline) -> Env {
         let mut modules = BTreeMap::new();
         let _own = modules.insert(
             SELF_MODULE.to_owned(),
@@ -115,26 +116,16 @@ impl Pipelines {
                 let _prev = modules.insert(module.clone(), methods);
             }
         }
-        let modules = modules
-            .into_iter()
-            .map(|(name, methods)| {
-                let caps = methods.into_iter().map(|(m, c)| {
-                    let caps = calimero_pipeline::Caps {
-                        fuel: c.fuel,
-                        memory_mib: c.memory_mib,
-                        wall_secs: c.wall_secs,
-                    };
-                    (m, caps)
-                });
-                (name, caps.collect())
-            })
-            .collect();
-        let env = Env {
+        Env {
             default_module: Some(SELF_MODULE.to_owned()),
             modules,
             pools: host.pools(),
-        };
-        check(p, &env).map_err(|errs| {
+        }
+    }
+
+    /// The definition checked against what the node offers: modules, methods, limits, pools.
+    fn checked(&self, host: &impl Host, p: &Pipeline) -> Result<(), PipelineError> {
+        check(p, &self.env(host, p)).map_err(|errs| {
             errs.first()
                 .map_or_else(|| PipelineError::new("BAD_PIPELINE", ""), spec_error)
         })
