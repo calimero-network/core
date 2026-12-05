@@ -26,6 +26,15 @@ pub(crate) struct Sim {
     /// Whether a decision keeps a copy to drop a failed one with; a large fan-out turns it off,
     /// and a decision that fails then fails the test.
     pub snapshots: bool,
+    /// The most rows one decision read and wrote, and runs it started.
+    pub peak: Peak,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Peak {
+    pub reads: u64,
+    pub writes: u64,
+    pub starts: u64,
 }
 
 impl Sim {
@@ -39,6 +48,7 @@ impl Sim {
             lib: Pipelines::new("p"),
             budget: None,
             snapshots: true,
+            peak: Peak::default(),
         }
     }
 
@@ -49,18 +59,22 @@ impl Sim {
         f: impl FnOnce(&Pipelines, &mut MockHost) -> Result<(), PipelineError>,
     ) -> Result<(), PipelineError> {
         self.host.new_call();
-        if !self.snapshots {
-            let result = f(&self.lib, &mut self.host);
-            assert!(
+        let c = &self.host.counts;
+        let at = (c.reads.get(), c.writes, c.starts);
+        let before = self.snapshots.then(|| self.host.clone());
+        let result = f(&self.lib, &mut self.host);
+        let c = &self.host.counts;
+        let p = &mut self.peak;
+        p.reads = p.reads.max(c.reads.get() - at.0);
+        p.writes = p.writes.max(c.writes - at.1);
+        p.starts = p.starts.max(c.starts - at.2);
+        match before {
+            Some(before) if result.is_err() => self.host = before,
+            None => assert!(
                 result.is_ok(),
                 "a decision failed with no snapshot to drop it: {result:?}"
-            );
-            return result;
-        }
-        let before = self.host.clone();
-        let result = f(&self.lib, &mut self.host);
-        if result.is_err() {
-            self.host = before;
+            ),
+            Some(_) => {}
         }
         result
     }
