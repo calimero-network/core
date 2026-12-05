@@ -46,6 +46,8 @@ pub struct Method {
     pub allow_system: bool,
     /// `#[app::allow(app = "..")]`: apps whose delivered xcalls it accepts.
     pub allow_apps: &'static [&'static str],
+    /// `#[app::job_delivery]`: only the node's delivery of a job's file runs it.
+    pub job_delivery: bool,
 }
 
 /// The invocation kind of `handle`, mirroring the WIT `invocation-kind`.
@@ -93,7 +95,8 @@ fn bad_args(message: impl Display) -> AppError {
 /// then run it.
 ///
 /// A view may be invoked as a call; a call, timer or init method invoked as a view is
-/// `NotAView`; any other kind mismatch is `WrongKind`. A `System` caller needs
+/// `NotAView`; any other kind mismatch, and a job delivery method run as anything but the system's
+/// call, is `WrongKind`. A `System` caller needs
 /// `allow(system)`, a `Public` one `public`, an `App` one `allow(app = ..)`; `init` runs as
 /// the owner and is not checked.
 pub fn handle<D: Dispatch>(kind: Kind, method: &str, args: &[u8]) -> Result<Vec<u8>> {
@@ -114,6 +117,10 @@ pub fn handle<D: Dispatch>(kind: Kind, method: &str, args: &[u8]) -> Result<Vec<
         (Kind::View, _) => return Err(AppError::new("NotAView")),
         _ => return Err(AppError::new("WrongKind")),
     }
+    // Only the node's delivery of a job's file, the system's call, runs a job delivery method.
+    if m.job_delivery && (kind != Kind::Call || env::caller() != Caller::System) {
+        return Err(AppError::new("WrongKind"));
+    }
     let args = if kind == Kind::Timer {
         let tick: Tick = decode_args(args)?;
         env::set_timer(Some(TimerInfo {
@@ -128,7 +135,7 @@ pub fn handle<D: Dispatch>(kind: Kind, method: &str, args: &[u8]) -> Result<Vec<
     if kind != Kind::Init && m.kind != MethodKind::Compute {
         match env::caller() {
             Caller::Account(_) | Caller::ApiKey { .. } => {}
-            Caller::System if m.allow_system => {}
+            Caller::System if m.allow_system || m.job_delivery => {}
             Caller::Public | Caller::Visitor { .. } if m.public => {}
             // `allow(app = "*")`: any app the platform delivers from (its own organization).
             Caller::App(app) if m.allow_apps.iter().any(|a| *a == "*" || *a == app) => {}

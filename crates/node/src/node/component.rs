@@ -274,6 +274,10 @@ fn action_wall_secs(prepared: &Prepared, method: &str) -> Option<u32> {
 }
 
 /// The ABI checks of [`Node::abi_gate`] against `prepared`, the bundle that runs.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each flag is one fact of the invocation the checks read; the call sites name them"
+)]
 fn abi_check(
     prepared: &Prepared,
     method: &str,
@@ -282,6 +286,7 @@ fn abi_check(
     consented: bool,
     from_action: bool,
     public_view: bool,
+    delivery: bool,
 ) -> Result<(), ApiError> {
     if super::reserved_method(method) {
         return Err(app_refusal("UnknownMethod"));
@@ -289,6 +294,16 @@ fn abi_check(
     let Some(m) = prepared.abi.methods.get(method) else {
         return Err(app_refusal("UnknownMethod"));
     };
+    // A job delivery method runs only for the node's delivery, as the system's call, and a
+    // delivery runs no other method.
+    if m.job_delivery != delivery
+        || delivery && (!matches!(caller, Caller::System) || view || from_action)
+    {
+        return Err(app_refusal("WrongKind"));
+    }
+    if delivery {
+        return Ok(());
+    }
     // A call of an action starts it (logged as started, run later by the leader's action
     // runner); an action never runs as a view, nor is it started by an action, an xcall
     // or the system.
@@ -2236,6 +2251,7 @@ impl Node {
                 req.consent.is_some(),
                 req.action.is_some(),
                 false,
+                false,
             ) {
                 refused = Some(e);
                 return Staged::Done(Proposal::Reply(Vec::new()));
@@ -2589,6 +2605,7 @@ impl Node {
             consented,
             from_action,
             false,
+            false,
         )?;
         self.public_rate(&prepared, app, method, caller)
     }
@@ -2641,6 +2658,7 @@ impl Node {
             false,
             from_action,
             req.public_view,
+            false,
         )?;
         self.public_rate(&prepared, app, method, caller)
     }
@@ -2937,6 +2955,7 @@ impl Node {
             false,
             req.action.is_some(),
             req.public_view,
+            false,
         )?;
         if record
             && !prepared
@@ -4832,9 +4851,17 @@ mod tests {
         for caller in [account, Caller::System, Caller::Public] {
             for (view, from_action) in [(false, false), (true, false), (false, true)] {
                 for method in ["digest", "onDone"] {
-                    let refused =
-                        abi_check(&prepared, method, &caller, view, true, from_action, false)
-                            .unwrap_err();
+                    let refused = abi_check(
+                        &prepared,
+                        method,
+                        &caller,
+                        view,
+                        true,
+                        from_action,
+                        false,
+                        false,
+                    )
+                    .unwrap_err();
                     assert_eq!(refused.details["code"], "WrongKind", "{method} {caller:?}");
                 }
             }
@@ -4845,6 +4872,7 @@ mod tests {
             &Caller::System,
             false,
             true,
+            false,
             false,
             false
         )
@@ -4928,7 +4956,7 @@ mod tests {
             inner: std::sync::Arc::new(()),
         };
         let check = |method: &str, caller: &Caller, view: bool, route: bool| {
-            abi_check(&prepared, method, caller, view, true, false, route)
+            abi_check(&prepared, method, caller, view, true, false, route, false)
         };
         let account = Caller::Account {
             account: "alice".to_owned(),

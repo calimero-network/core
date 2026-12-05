@@ -678,9 +678,9 @@ fn run_arm(index: usize, m: &Method, state: &Type) -> TokenStream {
             None => quote! { #sdk::__private::encode(&__out) },
         }
     };
-    if m.attrs.compute_result {
+    if m.attrs.compute_result || m.attrs.job_delivery {
         if let [(name, ty)] = m.params.as_slice() {
-            // The node's outcome is one JSON object that the parameter takes whole.
+            // The node's outcome or delivery is one JSON object that the parameter takes whole.
             return quote! {
                 #index => {
                     let #name: #ty = #sdk::__private::decode_args::<#ty>(args)?;
@@ -882,6 +882,7 @@ fn dispatch(state: &Type, methods: &[&Method]) -> TokenStream {
         // The node admits the anonymous caller to a public view only through its own route.
         let public = m.attrs.public || m.attrs.public_view;
         let allow_system = m.attrs.allow_system;
+        let job_delivery = m.attrs.job_delivery;
         let apps = &m.attrs.allow_apps;
         quote! {
             #sdk::__private::Method {
@@ -890,6 +891,7 @@ fn dispatch(state: &Type, methods: &[&Method]) -> TokenStream {
                 public: #public,
                 allow_system: #allow_system,
                 allow_apps: &[#(#apps),*],
+                job_delivery: #job_delivery,
             }
         }
     });
