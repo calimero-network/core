@@ -1336,11 +1336,16 @@ impl Fixture {
             .unwrap();
     }
 
-    /// The file records the replicas hold, summed.
+    /// The file records the replicas hold, summed: the app's replicas are three of the
+    /// cluster's nodes, whichever placement chose.
     fn marks(&self) -> usize {
-        (0..3)
-            .map(|i| {
-                let g = self.node(i).hosted(&self.app).unwrap();
+        let replicas = self
+            .node(0)
+            .sys(|s| s.apps.records[&self.app].replicas.clone());
+        replicas
+            .iter()
+            .map(|id| {
+                let g = self.node(*id as usize - 1).hosted(&self.app).unwrap();
                 g.read_local(|m, _| m.state.component.blobs.records.len())
             })
             .sum()

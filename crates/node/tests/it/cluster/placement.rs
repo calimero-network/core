@@ -53,11 +53,13 @@ async fn placed(cl: &Client, bundle: &str, name: &str) -> Vec<u64> {
     replicas
 }
 
-/// A new app's replicas span as many zones as the cluster has, the least
-/// loaded node first within a zone: with nodes in zones a, a, b and c, an app
-/// lands on one node of a, the node of b and the node of c, never on both of
-/// a; the next app takes the a node the first one left empty. Before, placement
-/// took the three least-loaded nodes whatever their zone ([1, 2, 3]: both of a).
+/// A new app's replicas span as many zones as the cluster has: with nodes in zones a, a, b and
+/// c, an app lands on one node of a, the node of b and the node of c, never on both of a. Before,
+/// placement took the three least-loaded nodes whatever their zone ([1, 2, 3]: both of a). Every
+/// app here is in alice's organization, whose tenant group's voters span the three zones too, so
+/// each later app stays on the same three nodes rather than moving to the a node the first left
+/// empty: an organization's apps go on its voters before load
+/// ([placement](https://calimero-network.github.io/core/protocol/replication/#placement)).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_new_app_is_placed_across_zones() {
     let c = Cluster::start(4).await;
@@ -70,13 +72,15 @@ async fn a_new_app_is_placed_across_zones() {
         .map(|b| b.hash)
         .unwrap();
 
-    // Nothing is placed yet: node 1 (lower id) for zone a, then b and c.
-    assert_eq!(placed(&alice, &bundle, "first").await, vec![1, 3, 4]);
-    // Node 2 holds nothing, node 1 one app: zone a's replica goes to node 2.
-    assert_eq!(placed(&alice, &bundle, "second").await, vec![2, 3, 4]);
-    // Zones before load: b and c hold two apps each, a's nodes one each, and
-    // the third app still takes b and c rather than both of a.
-    assert_eq!(placed(&alice, &bundle, "third").await, vec![1, 3, 4]);
+    let first = placed(&alice, &bundle, "first").await;
+    let in_a = first.iter().filter(|id| **id <= 2).count();
+    assert!(
+        in_a == 1 && first.contains(&3) && first.contains(&4),
+        "one replica in each of a, b and c: {first:?}"
+    );
+    for name in ["second", "third"] {
+        assert_eq!(placed(&alice, &bundle, name).await, first, "{name}");
+    }
 }
 
 /// Spreading across zones never places a replica on a node whose release the
@@ -140,4 +144,66 @@ async fn answers_carry_receipts_from_attested_replicas() {
     assert_eq!(receipt.index, view.index);
     assert!(receipt.verify(&keys[&receipt.node], &view.result));
     assert!(!receipt.verify(&keys[&receipt.node], &json!("forged")));
+}
+
+/// The voters root records for organization `org`'s tenant group (`group_voters`, else the
+/// voters it was founded on), sorted, once node 1 knows three.
+async fn org_voters(c: &Cluster, org: &str) -> Vec<u64> {
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    harness::poll::eventually(
+        harness::poll::EVENTUALLY,
+        "root names the organization's voters",
+        || {
+            let voters = node.sys(|s| {
+                let g = s.tenant_groups.get(org)?;
+                s.group_voters.get(g).or_else(|| s.founding.get(g)).cloned()
+            });
+            std::future::ready(match voters {
+                Some(mut v) if v.len() == 3 => {
+                    v.sort_unstable();
+                    Ok(v)
+                }
+                other => Err(format!("{org}: {other:?}")),
+            })
+        },
+    )
+    .await
+}
+
+/// An organization's first app lands on its tenant group's voters, so the organization is held
+/// by those three nodes and no more. On five nodes each organization's voters are three of them,
+/// spread by group; placed by load alone, every organization's first app took the least-loaded
+/// nodes whatever its voters, and the organization was held by up to six nodes (its voters and
+/// its app's replicas)
+/// ([organizations on their replicas](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_organizations_first_app_lands_on_its_tenant_voters() {
+    let c = Cluster::start(5).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    for i in 0..3 {
+        let org = alice
+            .orgs()
+            .create(&format!("Org {i}"), None, None)
+            .await
+            .unwrap()
+            .org_id;
+        let voters = org_voters(&c, &org).await;
+        let created = alice
+            .apps()
+            .create(typed(
+                json!({ "name": format!("kv{i}"), "bundle": bundle, "org": org }),
+            ))
+            .await
+            .map(wire)
+            .unwrap();
+        let mut replicas: Vec<u64> = serde_json::from_value(created["replicas"].clone()).unwrap();
+        replicas.sort_unstable();
+        assert_eq!(replicas, voters, "org {i}'s app is not on its voters");
+    }
 }
