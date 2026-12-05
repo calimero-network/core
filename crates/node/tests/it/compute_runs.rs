@@ -345,6 +345,7 @@ impl Rig {
             id_term: 0,
             id_seq: 0,
             origins: Default::default(),
+            pins: Vec::new(),
         }))
     }
 
@@ -583,6 +584,7 @@ async fn a_final_not_signed_by_the_assigned_job_node_changes_nothing() {
         id_term: 0,
         id_seq: 0,
         origins: Default::default(),
+        pins: Vec::new(),
     }));
     let (_index, answer) = g
         .write(calimero_node::component::encode_entry(&forged))

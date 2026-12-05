@@ -3,8 +3,8 @@
 //!
 //! A job is submitted by a logged run's outcome (`Outcome::job_changes`). Apply judges every
 //! submit again: the submitter is the caller the entry records, never a field of the change, so a
-//! leader cannot name another; the `owner` and `methods` the leader records are trusted as its
-//! compute starts are.
+//! leader cannot name another; the `owner`, `methods` and module pins the leader records are
+//! trusted as its compute starts are, and apply checks only their shape and that a pin is new.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,10 +13,12 @@ use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
 use super::budget::{Budget, Units};
+use super::job_ticks::BAD_COMMANDS;
 use super::runs::{RunCaps, RunInputRef};
 use super::tables::AppTables;
 use crate::app::AppMachine;
-use crate::types::Caller;
+use crate::system::{SystemState, Visibility};
+use crate::types::{AppRecord, Caller};
 
 /// Where a job is in its life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,8 +57,11 @@ pub struct Job {
     /// The account its runs are billed to: the app's owner when it was submitted.
     #[serde(default)]
     pub owner: String,
-    /// The compute methods of the component it pins, with their caps.
+    /// The compute methods of the app's own component, with their caps.
     pub methods: BTreeMap<String, RunCaps>,
+    /// The packages it pinned, each at the release first pinned for the rest of its life.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<JobPin>,
     /// The next tick's number.
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub ticks: u32,
@@ -75,6 +80,93 @@ pub struct Job {
     /// Why it failed: a node code, or the runner's own reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// A package release pinned for a job, as the leader resolved it; a refused one names only the
+/// release, so the step naming it fails the job `MODULE_NOT_ALLOWED`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobPin {
+    pub package: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
+    /// The release's compute component, as a bundle hash.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub compute: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub methods: BTreeMap<String, RunCaps>,
+}
+
+impl JobPin {
+    /// Whether it names `package@version`.
+    #[must_use]
+    pub fn names(&self, package: &str, version: &str) -> bool {
+        self.package == package && self.version == version
+    }
+
+    /// Whether apply may take it: a release the reference grammar accepts, and a bundle hash
+    /// with 1 to `MAX_JOB_METHODS` methods, or nothing for a refused one.
+    #[must_use]
+    pub fn fits(&self) -> bool {
+        let reference = format!("{}@{}:m", self.package, self.version);
+        let named = matches!(
+            host::module_ref(&reference),
+            Some(host::ModuleRef::Package { package, version, .. })
+                if package == self.package && version == self.version
+        );
+        let pinned = if self.refused {
+            self.compute.is_empty() && self.methods.is_empty()
+        } else {
+            super::parse_hex32(&self.compute).is_some_and(|h| hex::encode(h) == self.compute)
+                && (1..=host::MAX_JOB_METHODS).contains(&self.methods.len())
+        };
+        named && pinned
+    }
+}
+
+/// What a job's run of method `reference` runs: the method, its caps and the compute component.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    pub method: String,
+    pub caps: RunCaps,
+    pub bundle: Option<String>,
+}
+
+impl Job {
+    /// What `reference` runs for this job: a method of the app's own component, or of a package
+    /// it pinned. Err is the code a run of it fails the job with.
+    pub fn resolve(&self, reference: &str, pins: &[JobPin]) -> Result<Resolved, &'static str> {
+        match host::module_ref(reference) {
+            Some(host::ModuleRef::Own(method)) => {
+                let caps = *self.methods.get(method).ok_or(BAD_COMMANDS)?;
+                Ok(Resolved {
+                    method: method.to_owned(),
+                    caps,
+                    bundle: self.compute_bundle.clone(),
+                })
+            }
+            Some(host::ModuleRef::Package {
+                package,
+                version,
+                method,
+            }) => {
+                let pin = (self.pins.iter().chain(pins))
+                    .find(|p| p.names(package, version))
+                    .ok_or(host::MODULE_UNAVAILABLE)?;
+                if pin.refused {
+                    return Err(host::MODULE_NOT_ALLOWED);
+                }
+                let caps = *pin.methods.get(method).ok_or(BAD_COMMANDS)?;
+                Ok(Resolved {
+                    method: method.to_owned(),
+                    caps,
+                    bundle: Some(pin.compute.clone()),
+                })
+            }
+            None => Err(BAD_COMMANDS),
+        }
+    }
 }
 
 /// A step a tick started.
@@ -108,8 +200,9 @@ pub struct Submission {
     pub max_usage: Option<Units>,
 }
 
-/// A change a logged run made to the app's jobs. `methods` are the pinned component's compute
-/// methods, read off its ABI by the leader; `owner` the app's owner, which the leader names.
+/// A change a logged run made to the app's jobs. `methods` are the app's own component's compute
+/// methods, read off its ABI by the leader; `owner` the app's owner, which the leader names;
+/// `modules` the runner's package pin, when it names one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum JobChange {
@@ -120,6 +213,8 @@ pub enum JobChange {
         methods: BTreeMap<String, RunCaps>,
         #[serde(default)]
         owner: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        modules: Vec<JobPin>,
     },
 }
 
@@ -130,19 +225,20 @@ impl From<host::JobChange> for JobChange {
                 job,
                 submission: s,
                 methods,
+                modules,
             } => Self::Submit {
                 job,
-                methods: (methods.into_iter())
-                    .map(|(name, c)| {
-                        let caps = RunCaps {
-                            fuel: c.fuel,
-                            memory_mib: c.memory_mib,
-                            wall_secs: c.wall_secs,
-                        };
-                        (name, caps)
+                methods: run_caps(methods),
+                owner: String::new(),
+                modules: (modules.into_iter())
+                    .map(|m| JobPin {
+                        package: m.package,
+                        version: m.version,
+                        refused: false,
+                        compute: m.compute,
+                        methods: run_caps(m.methods),
                     })
                     .collect(),
-                owner: String::new(),
                 submission: Submission {
                     runner: s.runner,
                     yaml: s.yaml,
@@ -155,6 +251,19 @@ impl From<host::JobChange> for JobChange {
             },
         }
     }
+}
+
+fn run_caps(methods: BTreeMap<String, host::ComputeCaps>) -> BTreeMap<String, RunCaps> {
+    (methods.into_iter())
+        .map(|(name, c)| {
+            let caps = RunCaps {
+                fuel: c.fuel,
+                memory_mib: c.memory_mib,
+                wall_secs: c.wall_secs,
+            };
+            (name, caps)
+        })
+        .collect()
 }
 
 /// Who a logged run acted for, as its entry records it.
@@ -208,12 +317,13 @@ impl AppMachine {
             submission,
             methods,
             owner,
+            modules,
         }) = changes.first()
         else {
             return;
         };
         let pinned =
-            methods.len() <= host::MAX_JOB_METHODS && methods.contains_key(&submission.runner);
+            methods.len() <= host::MAX_JOB_METHODS && runner_pinned(submission, methods, modules);
         let component = &self.state.component;
         let max = submit_budget(
             &component.tables,
@@ -242,6 +352,7 @@ impl AppMachine {
             delivered: 0,
             owner: owner.clone(),
             methods: methods.clone(),
+            pins: modules.clone(),
             ticks: 0,
             runs: 0,
             state_file: None,
@@ -315,11 +426,76 @@ fn submit_budget(
         && max.wall_ms > 0
         && !acting.result_method
         && job_id_fits(job)
-        && host::runner_method(&s.runner).is_some()
         && open.len() < host::MAX_OPEN_JOBS
         && submitted_by(tables, open, account)? < host::MAX_OPEN_JOBS_PER_ACCOUNT
         && !tables.jobs().contains_key(job);
     fits.then_some(max)
+}
+
+/// Whether the runner is one of the app's own `methods` and `modules` is empty, or `modules` pins
+/// exactly the runner's package with the runner's method in it.
+fn runner_pinned(s: &Submission, methods: &BTreeMap<String, RunCaps>, modules: &[JobPin]) -> bool {
+    match (host::module_ref(&s.runner), modules) {
+        (Some(host::ModuleRef::Own(method)), []) => methods.contains_key(method),
+        (
+            Some(host::ModuleRef::Package {
+                package,
+                version,
+                method,
+            }),
+            [pin],
+        ) => {
+            pin.fits()
+                && !pin.refused
+                && pin.names(package, version)
+                && pin.methods.contains_key(method)
+        }
+        _ => false,
+    }
+}
+
+/// The pin of `package@version` for a job of `app`, from this node's system state: none when no
+/// such release ships a compute component with recorded methods; refused unless it is the app's
+/// own release or `SystemState::may_pin` allows it for the app's owner, release signer and orgs.
+#[must_use]
+pub fn pin_for(s: &SystemState, app: &AppRecord, package: &str, version: &str) -> Option<JobPin> {
+    let record = s.packages.records.get(package)?;
+    let release = record.versions.get(version)?;
+    let compute = release.own_compute()?.clone();
+    if release.compute_methods.is_empty() {
+        return None;
+    }
+    let own = (app.release.as_ref())
+        .and_then(|r| Some((s.packages.records.get(&r.package)?, r)))
+        .and_then(|(p, r)| Some((p, p.versions.get(&r.version)?)));
+    let signer = own.map_or("", |(p, _)| p.signer_id.as_str());
+    let private_for = own
+        .map(|(_, v)| v)
+        .filter(|v| v.visibility == Some(Visibility::Private))
+        .map(|v| &v.orgs);
+    let same = own.is_some_and(|(p, v)| p.name == package && v.version == version);
+    let mut pin = JobPin {
+        package: package.to_owned(),
+        version: version.to_owned(),
+        refused: true,
+        compute: String::new(),
+        methods: BTreeMap::new(),
+    };
+    if same || s.may_pin(record, release, &app.owner, signer, private_for) {
+        pin.refused = false;
+        pin.compute = compute;
+        pin.methods = (release.compute_methods.iter())
+            .map(|(name, c)| {
+                let caps = RunCaps {
+                    fuel: c.fuel,
+                    memory_mib: c.memory_mib,
+                    wall_secs: c.wall_secs,
+                };
+                (name.clone(), caps)
+            })
+            .collect();
+    }
+    Some(pin)
 }
 
 /// The key of a job's own record of file `id`: never an app file's, so nothing the job does to

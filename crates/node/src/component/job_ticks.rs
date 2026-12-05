@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use super::blobs::BlobRecord;
 use super::budget::Units;
-use super::jobs::{job_file_id, Delivery, Job, JobState, JobStep};
+use super::jobs::{job_file_id, Delivery, Job, JobPin, JobState, JobStep};
 use super::pipelines::BUDGET_EXHAUSTED;
 use super::runs::{ComputeStart, RunInputRef, RunRecord, RunState};
 use super::{parse_hex32, FileMark, FinalEntry};
@@ -90,22 +90,68 @@ pub struct Tick {
     pub delivers: Vec<Delivery>,
     /// `Ok` for `finish`, the runner's reason for `fail`.
     pub end: Option<Result<(), String>>,
+    /// The packages its starts pinned, new to the job.
+    pub pins: Vec<JobPin>,
 }
 
-/// Judges tick `tick`'s `result` for `job`: `outputs` are the tick's own, and `file` answers the
-/// job's file of a content id. Any broken rule is the code the job fails with; the result is no
-/// larger than `MAX_COMPUTE_RESULT_BYTES`, as a final is refused past it.
+/// The packages `result`'s starts name, as `(package, version)`, each once and in order: what the
+/// leader pins for a tick before its final, read with apply's own parser.
+#[must_use]
+pub fn named_packages(result: &[u8]) -> Vec<(String, String)> {
+    let Ok(list) = serde_json::from_slice::<CommandList>(result) else {
+        return Vec::new();
+    };
+    let mut named = Vec::new();
+    for command in &list.commands {
+        if let Command::Start(s) = command {
+            if let Some(host::ModuleRef::Package {
+                package, version, ..
+            }) = host::module_ref(&s.method)
+            {
+                let release = (package.to_owned(), version.to_owned());
+                if !named.contains(&release) {
+                    named.push(release);
+                }
+            }
+        }
+    }
+    named
+}
+
+/// The leader's new `pins` for a tick, if apply takes them: each fits, is new to `job` and named
+/// by one of `named`, within `MAX_JOB_MODULES` in all. Apply takes none of a list that breaks one.
+fn new_pins(job: &Job, pins: &[JobPin], named: &[(String, String)]) -> Vec<JobPin> {
+    let mut seen: Vec<&JobPin> = job.pins.iter().collect();
+    let fits = job.pins.len() + pins.len() <= host::MAX_JOB_MODULES
+        && pins.iter().all(|pin| {
+            let new = !seen.iter().any(|p| p.names(&pin.package, &pin.version));
+            seen.push(pin);
+            new && pin.fits() && named.iter().any(|(p, v)| pin.names(p, v))
+        });
+    if fits {
+        pins.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Judges tick `tick`'s `result` for `job`: `outputs` are the tick's own, `pins` the packages the
+/// leader pinned for it, and `file` answers the job's file of a content id. Any broken rule is the
+/// code the job fails with; the result is no larger than `MAX_COMPUTE_RESULT_BYTES`, as a final is
+/// refused past it.
 pub fn judge_commands(
     result: &[u8],
     job: &Job,
     tick: u32,
     outputs: &[FileMark],
+    pins: &[JobPin],
     file: impl Fn(&str) -> Option<RunInputRef>,
 ) -> Result<Tick, &'static str> {
     let list: CommandList = serde_json::from_slice(result).map_err(|_| BAD_COMMANDS)?;
     if list.v != 1 {
         return Err(BAD_COMMANDS);
     }
+    let pins = new_pins(job, pins, &named_packages(result));
     let mut lookups = 0;
     let mut look = |cid: &str| {
         lookups += 1;
@@ -128,7 +174,6 @@ pub fn judge_commands(
                 let fits = tick_out.starts.len() < MAX_TICK_STARTS
                     && step_name_fits(&s.step)
                     && names.insert(s.step.clone())
-                    && job.methods.contains_key(&s.method)
                     && s.inputs.len() <= host::MAX_RUN_INPUTS
                     && s.inputs.iter().collect::<BTreeSet<_>>().len() == s.inputs.len();
                 let args = match s.args {
@@ -138,6 +183,7 @@ pub fn judge_commands(
                 if !fits || args.len() > host::MAX_COMPUTE_ARGS_BYTES {
                     return Err(BAD_COMMANDS);
                 }
+                let _resolved = job.resolve(&s.method, &pins)?;
                 let inputs = (s.inputs.iter())
                     .map(|cid| look(cid))
                     .collect::<Option<Vec<_>>>();
@@ -166,6 +212,7 @@ pub fn judge_commands(
     if tick_out.end.is_some() && !tick_out.starts.is_empty() {
         return Err(BAD_COMMANDS);
     }
+    tick_out.pins = pins.into_iter().filter(|p| !p.refused).collect();
     Ok(tick_out)
 }
 
@@ -187,8 +234,8 @@ impl AppMachine {
     /// Starts `job`'s next tick, granted from its budget, and keeps the record; a tick it cannot
     /// start ends the job failed.
     pub(super) fn start_tick(&mut self, tx: &mut StateTx<'_>, ts_ms: u64, mut job: Job) {
-        let caps = job.methods.get(&job.runner).copied();
-        let grant = caps.and_then(|caps| job.budget.grant(caps));
+        let runner = job.resolve(&job.runner, &[]).ok();
+        let grant = (runner.as_ref()).and_then(|r| job.budget.grant(r.caps));
         let refused = if job.runs >= MAX_JOB_RUNS {
             Some(TOO_MANY_RUNS)
         } else if grant.is_none() {
@@ -196,13 +243,13 @@ impl AppMachine {
         } else {
             None
         };
-        let (Some(grant), None) = (grant, refused) else {
+        let (Some(runner), Some(grant), None) = (runner, grant, refused) else {
             return self.end_job(job, JobState::Failed, refused);
         };
         let n = job.ticks;
         let start = ComputeStart {
             run: format!("{}.t{n}", job.id),
-            method: job.runner.clone(),
+            method: runner.method,
             args: Bytes(
                 json!({ "tick": n, "state": job.state_file.is_some(), "steps": [] })
                     .to_string()
@@ -216,7 +263,7 @@ impl AppMachine {
             result_method: String::new(),
             owner: job.owner.clone(),
         };
-        let pin = (Some(job.id.as_str()), job.compute_bundle.clone());
+        let pin = (Some(job.id.as_str()), runner.bundle);
         let principal = job.principal.clone();
         if !self.start_run(tx, ts_ms, &principal, &start, pin) {
             return self.end_job(job, JobState::Failed, Some(TICK_NOT_STARTED));
@@ -254,7 +301,7 @@ impl AppMachine {
         }
         let result = entry.report.as_ref().map_or(&[][..], |r| &r.result[..]);
         let tick = job.ticks.saturating_sub(1);
-        let judged = judge_commands(result, &job, tick, &entry.outputs, |cid| {
+        let judged = judge_commands(result, &job, tick, &entry.outputs, &entry.pins, |cid| {
             self.job_file(id, cid)
         });
         let commands = match judged {
@@ -263,6 +310,7 @@ impl AppMachine {
         };
         job.state_file = commands.state;
         job.deliveries.extend(commands.delivers);
+        job.pins.extend(commands.pins);
         match commands.end {
             Some(Ok(())) => self.end_job(job, JobState::Finished, None),
             Some(Err(reason)) => {
