@@ -533,6 +533,7 @@ const ERROR_DETAILS: &[(&str, &str)] = &[
     ("UPGRADE_FAILED", "Applied"),
     ("UPGRADE_PENDING", "UpgradePending"),
     ("UPLOAD_INCOMPLETE", "UploadPosition"),
+    ("VERSION_REQUIRED", "VersionRequired"),
 ];
 
 /// `x-calimero-details` of these codes: each code's `details` schema, by reference.
@@ -1898,6 +1899,11 @@ fn components() -> Vec<Component> {
             "RuntimeTooOld",
             "`details` of a `409 RUNTIME_TOO_OLD`: the runtime the release needs and the replicas known to fall short of it, each with what it runs (a version, or `{ before }`: a release older than that one).",
             "{ minRuntimeVersion: string, nodes: { node: uint, runtime: string | { before: string } }[] }",
+        ),
+        component(
+            "VersionRequired",
+            "`details` of a `400 VERSION_REQUIRED` for a package named with no version and no release of it the caller may use (other `VERSION_REQUIRED` answers carry none): `notVisible`, one is installed that a session the package's frontend opened may use (a release recorded before releases were public or private), so open it from there or install it yourself; `notInstalled`, none is, or only a private release the caller may not see, which answers the same so nothing of it shows.",
+            r#"{ reason: "notInstalled" | "notVisible" }"#,
         ),
         component(
             "ReleaseDeadline",
@@ -4927,6 +4933,8 @@ mod tests {
             not_active(None),
             not_active(Some("0.0.1")),
             crate::runtime::refusal("x", &min, short),
+            crate::packages::version_required("p", false),
+            crate::packages::version_required("p", true),
             crate::node::stalled(&crate::system::Stall {
                 release: "1.0.0".to_owned(),
                 after: 5,

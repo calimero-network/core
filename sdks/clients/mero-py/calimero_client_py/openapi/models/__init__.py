@@ -803,6 +803,8 @@ from .upload_position import UploadPosition
 from .usage_day import UsageDay
 from .use_mode import UseMode
 from .version_deadline import VersionDeadline
+from .version_required import VersionRequired
+from .version_required_reason import VersionRequiredReason
 from .view_result import ViewResult
 from .views_body import ViewsBody
 from .views_body_consistency import ViewsBodyConsistency
@@ -1559,6 +1561,8 @@ __all__ = (
     "UsageDay",
     "UseMode",
     "VersionDeadline",
+    "VersionRequired",
+    "VersionRequiredReason",
     "ViewResult",
     "ViewsBody",
     "ViewsBodyConsistency",
