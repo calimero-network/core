@@ -1903,10 +1903,13 @@ impl AppMachine {
                 // Followers hold no ABI, so the head's method is what keeps a delivery and its method paired.
                 let delivery_mismatch = call.delivery.is_some()
                     != (self.state.component.head.job_delivery.as_ref() == Some(&call.method));
+                let delivery = call.delivery.as_ref().filter(|_| !delivery_mismatch);
                 let a = if built_elsewhere {
                     Applied::conflict(index, "conflict: retry")
                 } else if delivery_mismatch {
                     host_answer(index, false, "WrongKind")
+                } else if delivery.is_some_and(|from| !self.is_delivery(from, &call)) {
+                    Applied::conflict(index, "conflict: not the delivery")
                 } else {
                     self.apply_component_outcome(
                         tx,
@@ -1954,6 +1957,10 @@ impl AppMachine {
                 // is a final answer, never retried.
                 if let (Some(from), false) = (&call.xcall, a.conflict) {
                     self.state.component.head.xcall.delivered(from);
+                }
+                if let (Some(from), false) = (delivery, a.conflict) {
+                    let refused = (a.status != Status::Ok).then_some(job_deliveries::APP_REFUSED);
+                    let _pending = self.end_delivery(from, refused, call.ts_ms);
                 }
                 a
             }
@@ -2088,7 +2095,23 @@ impl AppMachine {
                 head.usage.note(ts_ms, &usage);
                 host_answer(index, true, "")
             }
-            Ok(ComponentCmd::JobDeliveryDone { .. }) => host_answer(index, false, ""),
+            Ok(ComponentCmd::JobDeliveryDone {
+                job,
+                index: delivery,
+                code,
+                ts_ms,
+            }) => {
+                let from = job_deliveries::DeliveryFrom {
+                    job,
+                    index: delivery,
+                };
+                let done = self.apply_delivery_done(&from, &code, ts_ms);
+                host_answer(
+                    index,
+                    done,
+                    "not a pending delivery, or not a delivery's code",
+                )
+            }
             Ok(ComponentCmd::XcallDone { seq, dead, ts_ms }) => {
                 let c = &mut self.state.component;
                 let head = c.tables.outbox().get(&seq);
