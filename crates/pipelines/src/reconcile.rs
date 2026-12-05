@@ -9,6 +9,7 @@ use crate::wave::Decision;
 use crate::{PipelineError, Pipelines};
 
 pub const MAX_RECONCILE_PER_CALL: u32 = 256; // finals one decision records from the node's list
+const ITEMS_UNREADABLE: &str = "ITEMS_UNREADABLE"; // a step whose settled bits cannot be read
 
 impl Pipelines {
     /// The groups' result method: records `item` and moves its run on.
@@ -98,7 +99,17 @@ impl Pipelines {
         if item.seq == run.head.lw + 1 {
             run.head.lw = item.seq;
         }
-        if !self.settle_bit(host, &run.head.id, &item.label, item.index)? {
+        let fresh = match self.settle_bit(host, &run.head.id, &item.label, item.index) {
+            Ok(fresh) => fresh,
+            // A step whose item rows cannot be read fails rather than count its runs again.
+            Err(RowError::Corrupt) if step.status == StepStatus::Running => {
+                self.fail_running(host, run, &item.label, ITEMS_UNREADABLE);
+                return Ok(());
+            }
+            Err(RowError::Corrupt) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        if !fresh {
             return Ok(());
         }
         step.usage = plus(step.usage, item.usage);
@@ -443,15 +454,17 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_bitmap_drops_the_decision_whole() {
+    fn a_bitmap_of_a_newer_format_drops_the_decision_whole() {
         let mut sim = Sim::new();
         let g = sim.open_running(&[("a", fan(2, 0))]);
         let key = format!("p/bits/{g}/a/0").into_bytes();
-        let _prev = sim.host.rows.insert(key, vec![0, 1, 2]);
+        let mut newer = (crate::rows::FORMAT + 1).to_be_bytes().to_vec();
+        newer.extend([0; 512]);
+        let _prev = sim.host.rows.insert(key, newer);
         let _i = sim.finish(&g, "a", 0, ItemState::Done);
         let (group, item) = sim.host.outbox.pop_front().unwrap();
         let failed = sim.decide(|lib, host| lib.on_result(host, &group, &item));
-        assert_eq!(failed.unwrap_err().code, "ROW_UNREADABLE");
+        assert_eq!(failed.unwrap_err().code, "UNSUPPORTED_FORMAT");
         assert_eq!(sim.step(&g, "a").finished, 0);
         assert_eq!(sim.head(&g).lw, 0);
     }

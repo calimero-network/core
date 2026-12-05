@@ -23,6 +23,9 @@ pub(crate) struct Sim {
     pub lib: Pipelines,
     /// The budget the next `open` gives its run.
     pub budget: Option<Units>,
+    /// Whether a decision keeps a copy to drop a failed one with; a large fan-out turns it off,
+    /// and a decision that fails then fails the test.
+    pub snapshots: bool,
 }
 
 impl Sim {
@@ -35,6 +38,7 @@ impl Sim {
             host,
             lib: Pipelines::new("p"),
             budget: None,
+            snapshots: true,
         }
     }
 
@@ -44,8 +48,16 @@ impl Sim {
         &mut self,
         f: impl FnOnce(&Pipelines, &mut MockHost) -> Result<(), PipelineError>,
     ) -> Result<(), PipelineError> {
-        let before = self.host.clone();
         self.host.new_call();
+        if !self.snapshots {
+            let result = f(&self.lib, &mut self.host);
+            assert!(
+                result.is_ok(),
+                "a decision failed with no snapshot to drop it: {result:?}"
+            );
+            return result;
+        }
+        let before = self.host.clone();
         let result = f(&self.lib, &mut self.host);
         if result.is_err() {
             self.host = before;
@@ -106,6 +118,8 @@ impl Sim {
     ) -> Result<String, PipelineError> {
         let pipeline = calimero_pipeline::compile(yaml).unwrap();
         let json = String::from_utf8(calimero_pipeline::canonical_json(&pipeline)).unwrap();
+        let secret = pipeline.params.iter().filter(|(_, p)| p.secret);
+        let secret_params = secret.map(|(name, _)| name.clone()).collect();
         let new = NewRun {
             pipeline,
             hash: hash_of(&json),
@@ -128,7 +142,7 @@ impl Sim {
             limits: BTreeMap::new(),
             retry_of: None,
             key: None,
-            secret_params: Default::default(),
+            secret_params,
         };
         let mut id = String::new();
         self.decide(|lib, host| {

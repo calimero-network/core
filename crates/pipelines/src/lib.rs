@@ -14,6 +14,8 @@ mod wave;
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
+mod parity;
+#[cfg(test)]
 mod testkit;
 
 pub use machine::FINISHED_PIPELINE_RUNS_KEPT;
