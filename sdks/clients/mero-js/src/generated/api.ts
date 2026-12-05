@@ -6380,6 +6380,11 @@ export interface components {
                 };
             }[];
         };
+        /** @description `details` of a `400 VERSION_REQUIRED` for a package named with no version and no release of it the caller may use (other `VERSION_REQUIRED` answers carry none): `notVisible`, one is installed that a session the package's frontend opened may use (a release recorded before releases were public or private), so open it from there or install it yourself; `notInstalled`, none is, or only a private release the caller may not see, which answers the same so nothing of it shows. */
+        VersionRequired: {
+            /** @enum {string} */
+            reason: "notInstalled" | "notVisible";
+        };
         /** @description `details` of a `409 RELEASE_DEADLINE`: the mero-tee release whose deadline passed, and the deadline (`after` RFC 3339, `afterSecs` Unix seconds). Approving that release (or a newer one) lifts it. */
         ReleaseDeadline: {
             release: string;
@@ -7703,7 +7708,7 @@ export interface operations {
                     "application/json": components["schemas"]["AppCreated"];
                 };
             };
-            /** @description `ACCESS_REMOVED`; `AMBIGUOUS_COMPUTE`; `BAD_REQUEST`: the request is malformed; `NOT_OFFERED`; `NO_SUCH_SERVICE`; `ORG_INSTANCE`; `ORG_REQUIRED`; `STANDALONE_INSTANCE`; `VERSION_REQUIRED` */
+            /** @description `ACCESS_REMOVED`; `AMBIGUOUS_COMPUTE`; `BAD_REQUEST`: the request is malformed; `NOT_OFFERED`; `NO_SUCH_SERVICE`; `ORG_INSTANCE`; `ORG_REQUIRED`; `STANDALONE_INSTANCE`; `VERSION_REQUIRED`. `details` of `VERSION_REQUIRED`: a `VersionRequired`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12181,7 +12186,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpgradeApplied"];
                 };
             };
-            /** @description `AMBIGUOUS_COMPUTE`; `BAD_BUNDLE`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `VERSION_REQUIRED`. `details` of `BAD_BUNDLE`: a `ServiceRefused`. */
+            /** @description `AMBIGUOUS_COMPUTE`; `BAD_BUNDLE`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `VERSION_REQUIRED`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `VERSION_REQUIRED`: a `VersionRequired`. */
             400: {
                 headers: {
                     [name: string]: unknown;

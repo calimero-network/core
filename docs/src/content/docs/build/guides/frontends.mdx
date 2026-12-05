@@ -145,7 +145,7 @@ is 52 base32 characters of the package's hashed name
 | Path | Serves |
 | --- | --- |
 | `/` | redirects to `/{newest version}/` |
-| `/{version}/{path}` | that release's file; any other path under the version is the entry, for client-side routes |
+| `/{version}/{path}` | that release's file; a path ending in `/` is that directory's `index.html` when the frontend has one, so a multi-page frontend can link to `console/`; any other path under the version is the entry, for client-side routes |
 | `/app/{app}/{path}` | redirects to `/{version}/{path}` of the release that instance runs, so a link you give a customer keeps opening the frontend that matches their instance |
 | `/d/{deployment}/{path}` | redirects to `/{version}/{path}?deployment={id}`, the release that deployment offers |
 | `/.well-known/calimero.json` | `{ package, cluster, versions, deployments, api }`: the cluster serving the page (its name, for display and routing, never trust), the releases, the deployments offering the package and the cluster's API URLs |

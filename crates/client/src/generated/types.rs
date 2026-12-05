@@ -4336,6 +4336,50 @@ pub struct RuntimeTooOld {
     pub nodes: Vec<RuntimeTooOldNodesItem>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum VersionRequiredReason {
+    /// `notInstalled`.
+    NotInstalled,
+    /// `notVisible`.
+    NotVisible,
+    /// A value this client does not know yet.
+    Other(String),
+}
+
+impl VersionRequiredReason {
+    /// The value on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::NotInstalled => "notInstalled",
+            Self::NotVisible => "notVisible",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl Serialize for VersionRequiredReason {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for VersionRequiredReason {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(d)?.as_str() {
+            "notInstalled" => Self::NotInstalled,
+            "notVisible" => Self::NotVisible,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+}
+
+/// `details` of a `400 VERSION_REQUIRED` for a package named with no version and no release of it the caller may use (other `VERSION_REQUIRED` answers carry none): `notVisible`, one is installed that a session the package's frontend opened may use (a release recorded before releases were public or private), so open it from there or install it yourself; `notInstalled`, none is, or only a private release the caller may not see, which answers the same so nothing of it shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VersionRequired {
+    pub reason: VersionRequiredReason,
+}
+
 /// `details` of a `409 RELEASE_DEADLINE`: the mero-tee release whose deadline passed, and the deadline (`after` RFC 3339, `afterSecs` Unix seconds). Approving that release (or a newer one) lifts it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReleaseDeadline {

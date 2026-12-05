@@ -622,3 +622,85 @@ fn local_refuses_another_node_count_than_its_cluster_has() {
         "the refused start touched the cluster"
     );
 }
+
+/// `OPTIONS /auth/me` from `origin` on 127.0.0.1:port: whether the node allows
+/// it (`Access-Control-Allow-Origin` names it).
+fn cors_allows(port: u16, origin: &str) -> bool {
+    let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = write!(
+        s,
+        "OPTIONS /auth/me HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {origin}\r\n\
+         Access-Control-Request-Method: POST\r\nConnection: close\r\n\r\n"
+    );
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    out.lines().any(|l| {
+        l.split_once(':').is_some_and(|(k, v)| {
+            k.eq_ignore_ascii_case("access-control-allow-origin") && v.trim() == origin
+        })
+    })
+}
+
+/// A page served on another port or host than the defaults (`localhost:3000`,
+/// `localhost:5173`) calls a development cluster started with its origin, and
+/// passkeys there are bound to `--rp-id`, with frontends under `--apps-domain`.
+#[test]
+fn local_answers_cors_for_its_origins_and_takes_the_rp_id_and_apps_domain() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = free_port() - 1;
+    let port = base + 1;
+    let child = merod(tmp.path())
+        .args([
+            "local",
+            "--nodes",
+            "1",
+            "--base-port",
+            &base.to_string(),
+            "--origins",
+            "http://localhost:8080",
+            "--rp-id",
+            "localhost",
+            "--apps-domain",
+            "apps.localhost",
+            "--dir",
+        ])
+        .arg(tmp.path().join("cluster"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while health(port).is_none() {
+        assert!(Instant::now() < deadline, "merod local did not start");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let allowed = cors_allows(port, "http://localhost:8080");
+    let default = cors_allows(port, "http://localhost:5173");
+    interrupt(child);
+    assert!(allowed, "http://localhost:8080 was refused CORS");
+    assert!(!default, "--origins replaces the defaults");
+
+    // An origin the rp id does not cover is refused before anything starts.
+    let out = merod(tmp.path())
+        .args([
+            "local",
+            "--nodes",
+            "1",
+            "--base-port",
+            &base.to_string(),
+            "--origins",
+            "http://app.example.com",
+            "--rp-id",
+            "localhost",
+            "--dir",
+        ])
+        .arg(tmp.path().join("other"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "a mismatched --rp-id started");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--rp-id"), "{err}");
+}

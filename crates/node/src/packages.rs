@@ -861,21 +861,24 @@ impl Node {
         let extra = self.release_org_view(package);
         let version = match version {
             Some(v) => v.to_owned(),
-            None => self
-                .sys(|s| {
-                    let p = s.packages.records.get(package)?;
-                    p.versions
-                        .values()
-                        .filter(|v| via.sees_with(s, v, actor, &extra))
-                        .max_by(|a, b| compare_versions(&a.version, &b.version))
-                        .map(|v| v.version.clone())
-                })
-                .ok_or_else(|| {
-                    ApiError::bad_request(
-                        "VERSION_REQUIRED",
-                        &format!("{package} is not installed; name the version to install"),
-                    )
-                })?,
+            None => self.sys(|s| {
+                let versions = s.packages.records.get(package).map(|p| &p.versions);
+                versions
+                    .into_iter()
+                    .flat_map(|v| v.values())
+                    .filter(|v| via.sees_with(s, v, actor, &extra))
+                    .max_by(|a, b| compare_versions(&a.version, &b.version))
+                    .map(|v| v.version.clone())
+                    .ok_or_else(|| {
+                        // A release open to any session its frontend opened is no secret.
+                        let frontend_sees = via == Via::Account
+                            && versions.is_some_and(|vs| {
+                                vs.values()
+                                    .any(|v| Via::Frontend.sees_with(s, v, actor, &extra))
+                            });
+                        version_required(package, frontend_sees)
+                    })
+            })?,
         };
         let seen = |s: &SystemState| {
             s.packages
@@ -909,6 +912,33 @@ impl Node {
             .map(|b| (b, compute.get(key).cloned(), release));
         found.ok_or_else(|| no_such_service(package, &version, key, &services))
     }
+}
+
+/// `400 VERSION_REQUIRED`: `package` was named with no version, and no release of it that the
+/// caller may use is installed. `frontend_sees`: one is installed that a session its package's
+/// frontend opened may use (a release recorded before `Feature::PrivateReleases`,
+/// `SystemState::sees_release_from`), so the answer says so (`details.reason` `notVisible`).
+/// Otherwise `notInstalled`, the same words whether no one installed it or a private release
+/// the caller may not see is installed, so the answer shows nothing of such a release
+/// (<https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/applications.mdx>).
+pub(crate) fn version_required(package: &str, frontend_sees: bool) -> ApiError {
+    let (reason, message) = if frontend_sees {
+        (
+            "notVisible",
+            format!(
+                "{package} is installed but not visible to this account: open it from the package's frontend, or install it yourself (name the version)"
+            ),
+        )
+    } else {
+        (
+            "notInstalled",
+            format!(
+                "no release of {package} that this account may use is installed: name the version to install it from the registry, or upload the package"
+            ),
+        )
+    };
+    ApiError::bad_request("VERSION_REQUIRED", &message)
+        .with_details(serde_json::json!({ "reason": reason }))
 }
 
 /// `404`: the registry does not serve `package@version` to this account.

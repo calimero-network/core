@@ -561,3 +561,102 @@ async fn an_install_names_its_organization() {
         .await
         .unwrap();
 }
+
+/// `400 VERSION_REQUIRED` for a package named without a version says why
+/// (<https://github.com/calimero-network/core/issues/5410>). A release recorded before
+/// `Feature::PrivateReleases` is open to any session its package's frontend opened
+/// (`SystemState::sees_release_from`), so for another account outside that frontend the
+/// answer says it is installed and how to reach it (`details.reason` `notVisible`). A
+/// release recorded private stays as a missing one: no release this account may use
+/// (`notInstalled`), the same answer word for word, so nothing of it shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn version_required_says_whether_the_package_is_installed_but_not_visible() {
+    let c = Cluster::start_with(3, |cfg| {
+        if cfg.node_id == 3 {
+            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0-rc.37"));
+        }
+    })
+    .await;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+    let (alice, _a) = signed_up(&c, 0, "alice").await;
+    let (bob, _b) = signed_up(&c, 1, "bob").await;
+    let _acme = new_org(&alice, "Acme").await;
+    let _bobco = new_org(&bob, "Bobco").await;
+    let dice = |p: &str, v: &str| mpk(p, v, &variant(&kv_wasm(), p), &publisher);
+    let create = |package: &str| {
+        bob.apps()
+            .create(typed(json!({ "name": "x", "package": package })))
+    };
+    let refusal = |e: Error| match e {
+        Error::Api {
+            status,
+            code,
+            message,
+            details,
+        } => (status, code, message, details),
+        other => panic!("not a refusal: {other}"),
+    };
+
+    // Below the feature: Alice's upload records no visibility.
+    let feature = calimero_node::system::cluster_version::Feature::PrivateReleases;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    assert!(!node.sys(|s| s.cluster_brings(feature)), "held below rc.38");
+    let _ = alice
+        .packages()
+        .upload(dice("com.example.dice", "1.0.0"), None)
+        .await
+        .unwrap();
+    let (status, code, message, details) = refusal(create("com.example.dice").await.unwrap_err());
+    assert_eq!(
+        (status, code.as_str()),
+        (400, "VERSION_REQUIRED"),
+        "{message}"
+    );
+    assert_eq!(details, json!({ "reason": "notVisible" }), "{message}");
+    assert!(
+        message.contains("installed but not visible to this account")
+            && message.contains("frontend")
+            && message.contains("install it yourself"),
+        "{message}"
+    );
+
+    // A package no one installed.
+    let missing = refusal(create("com.never.installed").await.unwrap_err());
+    assert_eq!((missing.0, missing.1.as_str()), (400, "VERSION_REQUIRED"));
+    assert_eq!(
+        missing.3,
+        json!({ "reason": "notInstalled" }),
+        "{}",
+        missing.2
+    );
+    assert!(
+        !missing.2.contains("is not installed"),
+        "names no release it may not see: {}",
+        missing.2
+    );
+
+    // Once releases are recorded private, Alice's next one is as missing to Bob.
+    calimero_node::testing::advertise_cluster_version(&c.urls[2], None);
+    let deadline = tokio::time::Instant::now() + EVENTUALLY_DEADLINE;
+    while !node.sys(|s| s.cluster_brings(feature)) {
+        assert!(tokio::time::Instant::now() < deadline, "never raised");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let _ = alice
+        .packages()
+        .upload(dice("com.acme.secret", "1.0.0"), None)
+        .await
+        .unwrap();
+    let hidden = refusal(create("com.acme.secret").await.unwrap_err());
+    let missing = refusal(create("com.never.installed").await.unwrap_err());
+    assert_eq!(
+        hidden,
+        (
+            missing.0,
+            missing.1,
+            missing.2.replace("com.never.installed", "com.acme.secret"),
+            missing.3
+        ),
+        "a private release answers as a missing one"
+    );
+}

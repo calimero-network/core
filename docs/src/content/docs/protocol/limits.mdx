@@ -9,6 +9,13 @@ sidebar:
 Every figure here comes from a named constant; when the code and this page
 disagree, the code wins.
 
+The four a client sizes its calls and uploads by (call and view arguments
+`MAX_ARGS_BYTES`, a log entry `MAX_ENTRY_BYTES`, a blob `MAX_BLOB_BYTES`, a
+sealed request `MAX_SEALED_BYTES`) are public in `calimero_primitives::limits`,
+which `calimero_client::limits` and the SDK's test harness
+(`calimero_sdk::testing::limits`) re-export; the node runs on those values and
+fails to build if its own differ.
+
 ## Execution limits
 
 One run of a `calimero:app` component is bounded by the host core
@@ -108,10 +115,10 @@ the same way. Compute runs on job nodes have their own caps
 | Heartbeats in one batch to a peer | 1024 (`413 TOO_MANY_HEARTBEATS` past it); only empty appends | `calimero_log::MAX_HEARTBEATS_PER_BATCH` |
 | Wait for a tick's other heartbeats before a batch goes | 5 ms (a heartbeat has `heartbeat_ms`, 200 ms, to be answered) | `calimero_log::HEARTBEAT_BATCH_WINDOW` |
 | One sealed request, one HTTP body | 64 MiB | `MAX_SEALED_BYTES`, `DefaultBodyLimit` |
-| A raw development bundle | 16 MiB | `bundle_put` |
+| A raw development bundle | 16 MiB | `MAX_RAW_BUNDLE_BYTES` |
 | One blob (a package `.mpk`, uploaded or fetched from a registry) | 47 MiB: it reaches the other nodes base64-encoded in one sealed request | `MAX_BLOB_BYTES`, `MAX_MPK_BYTES` |
 | Metadata (organization, member, team, app) | 16 KiB of JSON | `MAX_METADATA_BYTES` |
-| Passkeys per account | 10 | `AddPasskey` |
+| Passkeys per account | 10 | `MAX_PASSKEYS` |
 | Registered web origins | 8 per package, 4 per instance, 64 per organization's instances, 4096 packages' and 4096 instances' per cluster, 255 bytes each | `MAX_ORIGINS_PER_PACKAGE`, `MAX_ORIGINS_PER_APP`, `MAX_APP_ORIGINS_PER_ORG`, `MAX_PACKAGE_ORIGINS`, `MAX_APP_ORIGINS`, `MAX_ORIGIN_BYTES` |
 | Aliases per account | 1000, each 1–64 characters | `MAX_ALIASES` |
 | Passkey label | 64 characters | `MAX_LABEL_CHARS` |

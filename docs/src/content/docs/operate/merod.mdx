@@ -188,13 +188,13 @@ A boolean flag takes an optional value: `--dev` is `--dev true`, and
 ```bash
 merod local [--nodes N] [--bind ADDR] [--base-port P] [--dir DIR] [--fresh]
             [--ops-token TOKEN] [--registry-url URL] [--origins URL,...]
-            [--snapshot-every N] [--snapshot-scale-bytes BYTES]
+            [--rp-id ID] [--apps-domain DOMAIN] [--snapshot-every N] [--snapshot-scale-bytes BYTES]
 ```
 
 A development cluster in this process: `N` nodes on
 `http://127.0.0.1:{P+1}/` to `{P+N}`, mock attestation, the development
 storage key for cluster `local`, raw WASM uploads allowed, frontends served
-under `localhost` (`--apps-domain localhost`), backups under `{dir}/backups`.
+under `--apps-domain` (default `localhost`), backups under `{dir}/backups`.
 Node 1 bootstraps the system group; each app gets `min(N, 3)` replicas. It
 prints the node URLs, the state directory, the ops token and the two
 `meroctl` commands that connect to it, then runs until `Ctrl-C`.
@@ -210,7 +210,9 @@ prints the node URLs, the state directory, the ops token and the two
 | `--fresh` | | off | Delete `--dir` first. |
 | `--ops-token TOKEN` | `MEROD_OPS_TOKEN` | random, printed | The Ops API token. |
 | `--registry-url URL` | `MEROD_REGISTRY_URL` | none | The package registry the cluster installs from. |
-| `--origins URL,...` | | `http://localhost:3000,http://localhost:5173` | Origins allowed to run passkey ceremonies. |
+| `--origins URL,...` | | `http://localhost:3000,http://localhost:5173` | Origins allowed to run passkey ceremonies and to call the API from a browser (CORS). |
+| `--rp-id ID` | | `localhost` | The WebAuthn relying-party id passkeys are bound to; each `--origins` host and `--apps-domain` must equal it or be a subdomain of it, or `merod local` refuses to start, naming the host. |
+| `--apps-domain DOMAIN` | | `localhost` | The domain app frontends are served under, at `{label}.{domain}`. |
 | `--snapshot-every N` | `MEROD_SNAPSHOT_EVERY` | `1000` | Every node's snapshot cadence, as the [node flag](#node-flags). |
 | `--snapshot-scale-bytes BYTES` | `MEROD_SNAPSHOT_SCALE_BYTES` | `16777216` (16 MiB) | Every node's size-aware snapshot scale, as the [node flag](#node-flags); `0` for the fixed cadence. |
 

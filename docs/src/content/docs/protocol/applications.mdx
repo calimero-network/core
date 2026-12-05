@@ -188,7 +188,13 @@ For anyone else the release is not installed. `GET /packages` and
 `GET /packages/{p}` list only the releases the caller sees (a package with
 none answers `404`), and `GET /ops/packages` only the operator's. Creating or
 upgrading an app from it resolves as for a missing release: without a version,
-the newest release the caller sees; with one, the release is installed from
+the newest release the caller sees, and with none `400 VERSION_REQUIRED`, whose
+`details.reason` is `notInstalled` in the same words whether no one installed
+the package or only a private release the caller may not see is there (it says
+to name the version or upload it); `notVisible` only for a release recorded
+before `visibility` that a session on the package's frontend may use, where it
+says the package is installed and to open it from that frontend or install it;
+with one, the release is installed from
 the registry first, which makes a registry release the caller's too, and
 answers what a missing release answers when the registry lacks it (an upload).
 Naming its WASM by hash answers as an unknown bundle. Approving outbound hosts
@@ -252,7 +258,8 @@ uses `localhost`.
 - The files are the release's own `.mpk` frontend, fetched like its WASM and
   verified against the publisher's signature before a byte is served.
 - `GET /` redirects to the newest release's entry; `/{version}/{path}` serves a
-  file, falling back to the entry for client-side routes. `/.well-known/calimero.json`
+  file (a directory path ending in `/`, its `index.html`), falling back to the
+  entry for client-side routes. `/.well-known/calimero.json`
   names the package, the cluster serving it (merod's `--cluster`), its releases,
   the deployments offering it (`id`, `name`, `app`, `version`) and the cluster's
   API URLs, so one frontend build finds its cluster wherever it is served.

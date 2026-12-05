@@ -29,6 +29,10 @@ mod watch;
 
 pub use app_export::{DirNotEmpty, MANIFEST_FILE, REFS_DIR, STATE_FILE};
 pub use attest::{AttestationDoc, HttpAttestor, Measurements, Policy};
+/// The size limits the node holds a client to (arguments, log entry, blob, sealed request), so
+/// batches and uploads are sized by bytes, not copied from the docs
+/// ([Limits](https://calimero-network.github.io/core/protocol/limits/)).
+pub use calimero_primitives::limits;
 pub use files::ExportedFile;
 pub use generated::{routes, types};
 pub use route::OperatorSigner;

@@ -656,7 +656,7 @@ async fn rooms_scenario_on_the_cluster() {
     }
     let took = started.elapsed();
     assert!(took < Duration::from_secs(60), "took {took:?}");
-    println!("A1 on the cluster: {took:?}");
+    println!("rooms scenario on the cluster: {took:?}");
 }
 
 /// The id of a booking `book` answered with.
