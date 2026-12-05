@@ -4939,7 +4939,6 @@ impl Node {
                 .iter()
                 .copied()
                 .filter(|v| s.replica_node(v).is_some() && !s.fleet.draining_nodes.contains(v))
-                .filter(|v| self.placeable(*v))
                 .collect()
         });
         let load = self.family_load();
