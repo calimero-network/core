@@ -303,6 +303,18 @@ impl AppMachine {
         self.state.component.tables.jobs().get(id)
     }
 
+    /// The packages job `id` pinned, in package and version order.
+    #[must_use]
+    pub fn job_pins(&self, id: &str) -> Vec<JobPin> {
+        self.job(id).map(|j| j.pins).unwrap_or_default()
+    }
+
+    /// The files job `id` delivered, in delivery order.
+    #[must_use]
+    pub fn job_deliveries(&self, id: &str) -> Vec<Delivery> {
+        self.job(id).map(|j| j.deliveries).unwrap_or_default()
+    }
+
     /// Applies the job changes of a run that ended `Ok`; a submit that breaks a rule is dropped.
     pub(super) fn apply_job_changes(
         &mut self,
