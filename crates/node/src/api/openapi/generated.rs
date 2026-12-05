@@ -225,7 +225,7 @@ fn what_the_registry_adds_is_what_no_handler_says() {
     let statuses: Vec<&str> = statuses.iter().map(String::as_str).collect();
     assert_eq!(
         statuses,
-        ["400", "401", "403", "404", "409", "412", "421", "429"],
+        ["400", "401", "403", "404", "409", "412", "413", "415", "421", "429"],
         "every error answer comes from the registry"
     );
 }
