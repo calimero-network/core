@@ -10,7 +10,9 @@
 //! account beyond them (`api::Principal::within`, `unbound`).
 //!
 //! - `GET /` redirects to the newest release's entry, `/{version}/`.
-//! - `GET /{version}/{path}`: the file; for a path with no file, no `.` in its
+//! - `GET /{version}/{path}`: the file; for a path ending in `/`, that
+//!   directory's `index.html` if the frontend has one (a multi-page
+//!   frontend's `console/`); for a path with no file, no `.` in its
 //!   last segment and an `Accept` naming HTML, the entry (a single-page app's
 //!   routes survive a reload); otherwise the path with leading segments
 //!   dropped (an entry built with a relative base on a deep link); else 404.
@@ -848,6 +850,12 @@ fn resolve(f: &Frontend, file: &str, wants_html: bool) -> Option<(String, bool)>
     }
     if f.files.contains_key(file) {
         return Some((file.to_owned(), false));
+    }
+    if file.ends_with('/') {
+        let index = format!("{file}index.html");
+        if f.files.contains_key(&index) {
+            return Some((index, false));
+        }
     }
     let last = file.rsplit('/').next().unwrap_or(file);
     if wants_html && !last.contains('.') {
