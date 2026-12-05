@@ -377,8 +377,9 @@ fn a_ticks_starts_are_recorded_and_its_delivers_queued() {
     );
     assert_eq!(step.args.0, br#"{"k":1}"#);
     assert_eq!(step.inputs[0].id, job_file_id("j1", &f.id));
-    assert_eq!(j.deliveries.len(), 1);
-    assert_eq!(j.deliveries[0].name, "report.csv");
+    let delivered = w.r.machine.job_deliveries("j1");
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].name, "report.csv");
     assert!(w.active().is_empty(), "the job waits on its steps");
 }
 
@@ -443,13 +444,32 @@ fn judge_pinned(
     outputs: &[FileMark],
     pins: &[JobPin],
 ) -> Result<Tick, &'static str> {
-    judge_commands(list.to_string().as_bytes(), job, 0, outputs, pins, |cid| {
-        cid.starts_with('f').then(|| RunInputRef {
-            id: job_file_id(&job.id, cid),
-            size: 1,
-            sha256: "00".repeat(32),
-        })
-    })
+    judge_held(job, &[], list, outputs, pins)
+}
+
+/// [`judge_pinned`] for a job that pinned `held`.
+fn judge_held(
+    job: &Job,
+    held: &[JobPin],
+    list: &Value,
+    outputs: &[FileMark],
+    pins: &[JobPin],
+) -> Result<Tick, &'static str> {
+    judge_commands(
+        list.to_string().as_bytes(),
+        job,
+        held,
+        0,
+        outputs,
+        pins,
+        |cid| {
+            cid.starts_with('f').then(|| RunInputRef {
+                id: job_file_id(&job.id, cid),
+                size: 1,
+                sha256: "00".repeat(32),
+            })
+        },
+    )
 }
 
 fn submitted_job() -> Job {
@@ -594,9 +614,9 @@ fn a_steps_args_past_their_limit_once_written_are_refused() {
     };
     let n = 15_000;
     assert!(list(n).len() <= calimero_app_host::MAX_COMPUTE_RESULT_BYTES);
-    let judged = judge_commands(list(n).as_bytes(), &j, 0, &[], &[], |_| None);
+    let judged = judge_commands(list(n).as_bytes(), &j, &[], 0, &[], &[], |_| None);
     assert_eq!(judged, Err(BAD_COMMANDS));
-    let fits = judge_commands(list(10_000).as_bytes(), &j, 0, &[], &[], |_| None).unwrap();
+    let fits = judge_commands(list(10_000).as_bytes(), &j, &[], 0, &[], &[], |_| None).unwrap();
     assert!(fits.starts[0].args.0.len() <= calimero_app_host::MAX_COMPUTE_ARGS_BYTES);
 }
 
@@ -608,13 +628,21 @@ fn a_command_list_at_each_limit_is_followed() {
         { "start": { "step": "x".repeat(MAX_STEP_NAME_BYTES), "method": "step", "args": { "k": 1 }, "inputs": ["f1"] } },
         { "deliver": { "file": "f2", "name": "n".repeat(MAX_DELIVER_NAME_BYTES) } },
     ] });
-    let judged = judge_commands(list.to_string().as_bytes(), &j, 0, &outputs, &[], |cid| {
-        (cid.starts_with('f') || cid == outputs[0].id).then(|| RunInputRef {
-            id: job_file_id(&j.id, cid),
-            size: 1,
-            sha256: "00".repeat(32),
-        })
-    })
+    let judged = judge_commands(
+        list.to_string().as_bytes(),
+        &j,
+        &[],
+        0,
+        &outputs,
+        &[],
+        |cid| {
+            (cid.starts_with('f') || cid == outputs[0].id).then(|| RunInputRef {
+                id: job_file_id(&j.id, cid),
+                size: 1,
+                sha256: "00".repeat(32),
+            })
+        },
+    )
     .unwrap();
     assert_eq!(judged.state.unwrap().id, job_file_id("j1", &outputs[0].id));
     assert_eq!(
@@ -651,13 +679,9 @@ fn a_tick_looks_up_at_most_its_limit_of_job_files() {
 fn a_job_delivers_at_most_its_limit_of_files() {
     let mut j = submitted_job();
     let one = json!({ "v": 1, "commands": [{ "deliver": { "file": "f1", "name": "a" } }] });
-    let delivery = crate::component::jobs::Delivery {
-        file: j.yaml.clone(),
-        name: "a".into(),
-    };
-    j.deliveries = vec![delivery; MAX_JOB_DELIVERIES - 1];
+    j.delivery_count = u32::try_from(MAX_JOB_DELIVERIES).unwrap() - 1;
     assert!(judge(&j, &one, &[]).is_ok());
-    j.deliveries.push(j.deliveries[0].clone());
+    j.delivery_count += 1;
     assert_eq!(judge(&j, &one, &[]), Err(BAD_COMMANDS));
 }
 
@@ -831,7 +855,7 @@ fn a_package_runner_runs_the_release_pinned_at_submit() {
     assert_eq!(tick.method, "drive");
     assert_eq!(tick.compute_bundle, Some("aa".repeat(32)));
     assert_eq!(tick.caps, RUNNER_CAPS);
-    assert_eq!(job(&w).pins, [pin(0xaa)]);
+    assert_eq!(w.r.machine.job_pins("j1"), [pin(0xaa)]);
 }
 
 #[test]
@@ -870,14 +894,15 @@ fn a_pin_holds_for_the_jobs_life_and_a_new_one_for_its_release_is_refused() {
         &json!({ "v": 1, "commands": [] }),
         vec![pin(0xbb)],
     );
-    assert_eq!(job(&w).pins, [pin(0xaa)]);
+    assert_eq!(w.r.machine.job_pins("j1"), [pin(0xaa)]);
     assert_eq!(w.record("j1.t1").compute_bundle, Some("aa".repeat(32)));
 
     end_pinned(&mut w, "j1.t1", &starting(PKG), vec![pin(0xbb)]);
     let j = job(&w);
     assert_eq!((j.state, j.steps.len()), (JobState::Running, 1));
-    assert_eq!(j.pins, [pin(0xaa)]);
-    let step = j.resolve(&j.steps[0].method, &[]).unwrap();
+    let held = w.r.machine.job_pins("j1");
+    assert_eq!(held, [pin(0xaa)]);
+    let step = j.resolve(&j.steps[0].method, &held).unwrap();
     assert_eq!(step.bundle, Some("aa".repeat(32)));
 }
 
@@ -901,15 +926,14 @@ fn a_ticks_new_pin_is_taken_only_from_a_list_that_obeys_every_rule() {
             "{pins:?}"
         );
     }
-    let mut full = j.clone();
-    full.pins = (0..calimero_app_host::MAX_JOB_MODULES)
+    let full: Vec<JobPin> = (0..calimero_app_host::MAX_JOB_MODULES)
         .map(|n| JobPin {
             package: format!("p{n}"),
             ..pin(1)
         })
         .collect();
     assert_eq!(
-        judge_pinned(&full, &named, &[], &[other(0xcc)]),
+        judge_held(&j, &full, &named, &[], &[other(0xcc)]),
         Err(MODULE_UNAVAILABLE)
     );
     assert_eq!(
@@ -1003,20 +1027,20 @@ fn module_refusals_are_decided_by_the_log_not_by_a_replicas_packages() {
         let pins: Vec<JobPin> = pin_for(&leader.0, &leader.1, "other", "2.0.0")
             .into_iter()
             .collect();
-        let outcomes: Vec<Job> = (0..2)
+        let outcomes: Vec<(Job, Vec<JobPin>)> = (0..2)
             .map(|_| {
                 let mut w = submitted(None);
                 end_pinned(&mut w, T0, &starting("other@2.0.0:drive"), pins.clone());
-                job(&w)
+                (job(&w), w.r.machine.job_pins("j1"))
             })
             .collect();
         assert_eq!(outcomes[0], outcomes[1]);
-        let j = &outcomes[0];
+        let (j, held) = &outcomes[0];
         assert_eq!(
             (j.state, j.reason.as_deref()),
             (JobState::Failed, Some(code))
         );
-        assert!(j.steps.is_empty() && j.pins.is_empty(), "{j:?}");
+        assert!(j.steps.is_empty() && held.is_empty(), "{j:?}");
     }
 }
 
@@ -1071,7 +1095,7 @@ fn a_job_row_stays_small_whatever_it_pins_and_delivers() {
         wall_ms: 100_000_000,
     };
     let mut w = submitted(Some(roomy));
-    let pins: Vec<JobPin> = (0..calimero_app_host::MAX_JOB_MODULES)
+    let mut pins: Vec<JobPin> = (0..calimero_app_host::MAX_JOB_MODULES)
         .map(wide_pin)
         .collect();
     let starts: Vec<Value> = (pins.iter().enumerate())
@@ -1086,6 +1110,7 @@ fn a_job_row_stays_small_whatever_it_pins_and_delivers() {
         &json!({ "v": 1, "commands": starts }),
         pins.clone(),
     );
+    pins.sort_by(|a, b| a.package.cmp(&b.package));
     assert_eq!(w.r.machine.job_pins("j1"), pins);
     assert!(
         row_bytes(&w) < ROW,

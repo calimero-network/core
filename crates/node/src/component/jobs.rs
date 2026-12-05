@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use calimero_app_host as host;
+use calimero_collections::encoding::key::KeyPart;
 use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
@@ -59,9 +60,9 @@ pub struct Job {
     pub owner: String,
     /// The compute methods of the app's own component, with their caps.
     pub methods: BTreeMap<String, RunCaps>,
-    /// The packages it pinned, each at the release first pinned for the rest of its life.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pins: Vec<JobPin>,
+    /// How many packages it pinned, each in `jobPins` at the release first pinned for its life.
+    #[serde(default, skip_serializing_if = "super::is_zero_u32")]
+    pub pin_count: u32,
     /// The next tick's number.
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub ticks: u32,
@@ -74,9 +75,9 @@ pub struct Job {
     /// The steps the last tick started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<JobStep>,
-    /// Files the runner delivered, queued for the submitter.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub deliveries: Vec<Delivery>,
+    /// How many files the runner delivered, each in `jobDeliveries`, queued for the submitter.
+    #[serde(default, skip_serializing_if = "super::is_zero_u32")]
+    pub delivery_count: u32,
     /// Why it failed: a node code, or the runner's own reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -135,7 +136,7 @@ pub struct Resolved {
 
 impl Job {
     /// What `reference` runs for this job: a method of the app's own component, or of a package
-    /// it pinned. Err is the code a run of it fails the job with.
+    /// among `pins`, the job's and a tick's new ones. Err is the code a run of it fails the job with.
     pub fn resolve(&self, reference: &str, pins: &[JobPin]) -> Result<Resolved, &'static str> {
         match host::module_ref(reference) {
             Some(host::ModuleRef::Own(method)) => {
@@ -151,7 +152,7 @@ impl Job {
                 version,
                 method,
             }) => {
-                let pin = (self.pins.iter().chain(pins))
+                let pin = (pins.iter())
                     .find(|p| p.names(package, version))
                     .ok_or(host::MODULE_UNAVAILABLE)?;
                 if pin.refused {
@@ -306,13 +307,30 @@ impl AppMachine {
     /// The packages job `id` pinned, in package and version order.
     #[must_use]
     pub fn job_pins(&self, id: &str) -> Vec<JobPin> {
-        self.job(id).map(|j| j.pins).unwrap_or_default()
+        let rows = self.state.component.tables.job_pins();
+        rows.under(&[KeyPart::Str(id.to_owned())])
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect()
     }
 
     /// The files job `id` delivered, in delivery order.
     #[must_use]
     pub fn job_deliveries(&self, id: &str) -> Vec<Delivery> {
-        self.job(id).map(|j| j.deliveries).unwrap_or_default()
+        let rows = self.state.component.tables.job_deliveries();
+        rows.under(&[KeyPart::Str(id.to_owned())])
+            .into_iter()
+            .map(|(_, d)| d)
+            .collect()
+    }
+
+    /// Records `pins` as job `job`'s, each for the rest of its life.
+    pub(super) fn add_job_pins(&mut self, job: &mut Job, pins: Vec<JobPin>) {
+        for pin in pins {
+            let key = (job.id.clone(), pin.package.clone(), pin.version.clone());
+            let _new = self.state.component.tables.job_pins().insert(key, pin);
+            job.pin_count += 1;
+        }
     }
 
     /// Applies the job changes of a run that ended `Ok`; a submit that breaks a rule is dropped.
@@ -348,7 +366,7 @@ impl AppMachine {
         let (true, Some(max), Some((yaml, inputs))) = (pinned, max, files) else {
             return;
         };
-        let record = Job {
+        let mut record = Job {
             id: job.clone(),
             principal: acting.caller.clone(),
             via: acting.via.map(str::to_owned),
@@ -364,14 +382,15 @@ impl AppMachine {
             delivered: 0,
             owner: owner.clone(),
             methods: methods.clone(),
-            pins: modules.clone(),
+            pin_count: 0,
             ticks: 0,
             runs: 0,
             state_file: None,
             steps: Vec::new(),
-            deliveries: Vec::new(),
+            delivery_count: 0,
             reason: None,
         };
+        self.add_job_pins(&mut record, modules.clone());
         let _new = self.state.component.head.open_jobs.insert(job.clone());
         self.start_tick(tx, ts_ms, record);
     }

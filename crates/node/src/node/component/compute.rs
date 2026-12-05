@@ -985,9 +985,10 @@ fn tick_pins(
     let (Some(job), Some(report)) = (tick, plan.report.as_ref()) else {
         return Vec::new();
     };
-    let room = host::MAX_JOB_MODULES.saturating_sub(job.pins.len());
+    let held = m.job_pins(&job.id);
+    let room = host::MAX_JOB_MODULES.saturating_sub(held.len());
     let named = named_packages(&report.result);
-    let missing = (named.iter()).filter(|(p, v)| !job.pins.iter().any(|x| x.names(p, v)));
+    let missing = (named.iter()).filter(|(p, v)| !held.iter().any(|x| x.names(p, v)));
     node.sys(|s| {
         let app = s.apps.records.get(app_id)?;
         Some(
