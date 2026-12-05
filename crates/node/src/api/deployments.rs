@@ -1000,18 +1000,26 @@ async fn deployment_list(
     let account = p.account()?;
     let _caught_up = node.sys_fresh_from(p.sys_index).await;
     let now = now_secs();
-    // Every owner a deployment names, and every owner one is offered to.
-    let owners: Vec<Deployer> = node.sys(|s| {
-        s.deployments
-            .records
-            .values()
-            .flat_map(|d| {
-                std::iter::once(d.owner.clone()).chain(d.transfer.as_ref().map(|t| t.to.clone()))
-            })
-            .collect()
+    // Every owner a deployment names, every owner one is offered to, and who offered it:
+    // an organization's standing is read for the accounts named only, and an offer is
+    // listed once its offerer is judged a manager of the owner (`hands_over_with`).
+    let (owners, offerers) = node.sys(|s| {
+        let mut owners: Vec<Deployer> = Vec::new();
+        let mut offerers = std::collections::BTreeSet::new();
+        for d in s.deployments.records.values() {
+            owners.push(d.owner.clone());
+            if let Some(t) = &d.transfer {
+                owners.push(t.to.clone());
+                offerers.insert(t.offered_by.clone());
+            }
+        }
+        (owners, offerers)
     });
+    let accounts: Vec<&str> = std::iter::once(account.as_str())
+        .chain(offerers.iter().map(String::as_str))
+        .collect();
     let judged = crate::system::SystemState::judged_orgs(
-        node.deployment_standings(&[&account], None, &owners.iter().collect::<Vec<_>>())
+        node.deployment_standings(&accounts, None, &owners.iter().collect::<Vec<_>>())
             .await,
     );
     let (deployments, offered) = node.sys(|s| {

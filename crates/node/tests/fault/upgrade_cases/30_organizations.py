@@ -4,13 +4,16 @@ deletion, the recovery key, and guests of an instance."""
 from __future__ import annotations
 
 import json
+import urllib.parse
+import urllib.request
 import uuid
 
 import ed25519_sign
+import upgrade_relay
 from rv2 import b64url
 from upgrade_deep import (DeepCase, anyone, check, decision, decisions, eq, install, invite, join, kv_wasm, new_org,
-                          not_covered, ops, people, person, refused, roles, same_decisions, same_read, signed_ops, snap, team_id,
-                          until)
+                          ops, people, person, refused, roles, same_decisions, same_read, scrub, signed_ops, snap, subset,
+                          team_id, until)
 from upgrade_path import case
 
 
@@ -269,7 +272,7 @@ class RecoveryKey(DeepCase):
 class OrdinaryOrgs(DeepCase):
     name = "ordinary-orgs"
     area = "Organizations"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("an account signed up (a sign-up makes no organization), an instance it made naming none (in a new "
              "organization of its own), and its data")
     verifies = ("the account is in that one organization, its owner, not personal; the instance there with its "
@@ -307,7 +310,7 @@ class OrdinaryOrgs(DeepCase):
 class OrgCapabilities(DeepCase):
     name = "org-capabilities"
     area = "Organizations"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("an organization created with member default capabilities (`POST /orgs { capabilities }`) and an "
              "invite carrying capabilities, redeemed by a new member")
     verifies = ("the organization's default capabilities and the member's own setting as the owner reads "
@@ -341,7 +344,7 @@ class OrgCapabilities(DeepCase):
 class Guests(DeepCase):
     name = "instance-guests"
     area = "Organizations"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("an organization's instance of a release that admits guests (`guests: allowed`): an outsider named on it "
              "with an app-defined scope (an `account` grant), and an instance invite with a scope that another "
              "outsider redeemed")
@@ -429,7 +432,7 @@ class Guests(DeepCase):
 class StateCaps(DeepCase):
     name = "state-caps"
     area = "Organizations"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("an organization with two teams and its own metadata, made while the operator held `maxTeamsPerOrg` at 2 "
              "and `maxMetadataBytesPerOrg` at 20 000 (a third team and team metadata past the bound refused "
              "`429 QUOTA_EXCEEDED`), then put the quotas back")
@@ -485,7 +488,7 @@ class StateCaps(DeepCase):
 class PlacedGroups(DeepCase):
     name = "placed-org-groups"
     area = "Organizations"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("an organization with a member and metadata, whose tenant group is founded on voters placed across "
              "the fleet (on a three-node cluster, all three)")
     verifies = ("the organization's metadata as the owner and the member read it; a second organization made then, "
@@ -515,11 +518,73 @@ class PlacedGroups(DeepCase):
         s["more"].append([org, meta])
 
 
-not_covered("Organizations", "Where an organization's group votes (`SystemState::group_voters`, `NoteGroupVoters`), "
-            "read to find a node that holds an organization",
-            "the upgrade path runs three nodes, each a voter of every group, so no node there looks a holder up; "
-            "`crates/node/tests/it/system_placement.rs` runs five")
-not_covered("Organizations", "The holder hint (`x-calimero-holders` on a relayed answer, followed by meroctl and the "
-            "clients)",
-            "nothing is stored or logged, and on three nodes nothing is relayed; "
-            "`a_client_following_holders_skips_the_relay_after_its_first_request` covers it")
+@case
+class HeldElsewhere(DeepCase):
+    name = "org-held-elsewhere"
+    area = "Organizations"
+    since = "1.0.0-rc.42"
+    seeds = ("an organization with a member and metadata and no app, so only its tenant group's three voters hold it "
+             "(root's `group_voters`, `NoteGroupVoters`); on five nodes (CI's five-node leg) two hold no copy")
+    verifies = ("every node hosting the group names the same three voters; each node that holds no copy answers the "
+                "organization, its members and metadata as a voter does, relayed, with `x-calimero-holders` naming "
+                "voters first; following that hint reaches a holder that answers without relaying; a metadata write "
+                "sent to a node without a copy is written by a holder and read back everywhere")
+
+    def populate(self, w):
+        hale, hart = people(w, "hale", "hart")
+        org = new_org(hale, "Held Elsewhere")
+        join(hale, org, hart)
+        hale.raw("post", f"orgs/{org}/metadata", {"metadata": {"held": 1}})
+        return {"org": org, "meta": {"held": 1}, "reads": snap(hale, f"orgs/{org}")}
+
+    def _placed(self, w, org):
+        """`{node: group}` of the nodes hosting the tenant group, once every one of them names the same
+        `min(3, nodes)` voters among the running nodes, and on more than three nodes some hold no copy."""
+        tenant = upgrade_relay.tenant_of(w.fleet, org)
+        voters = {tuple(sorted(g["voters"])) for g in tenant.values()}
+        check(len(voters) == 1, f"the nodes hosting {org}'s group name one set of voters: {voters}")
+        (named,) = voters
+        up = w.members()
+        check(len(named) == min(3, len(up)) and set(named) <= set(up), f"{org}'s voters {named} among {up}")
+        check(set(named) <= set(tenant), f"every voter {named} hosts {org}'s group: {sorted(tenant)}")
+        check(len(up) <= 3 or set(up) - set(tenant), f"on {len(up)} nodes some hold no copy of {org}: {sorted(tenant)}")
+        return tenant, list(named)
+
+    def check(self, w, s):
+        hale, hart = people(w, "hale", "hart")
+        org = s["org"]
+        tenant, voters = until(f"{org}'s group placed", lambda: self._placed(w, org), timeout=60)
+        port = {int(urllib.parse.urlsplit(w.fleet.url(n)).port): n for n in w.members()}
+        for n in w.members():
+            for who in (hale, hart):
+                body, hint = _get(w, who, n, f"orgs/{org}")
+                subset(scrub(body), s["reads"] if who is hale else {"metadata": s["meta"]},
+                       f"{org} as {who.name} reads it on node {n}")
+                eq(body.get("metadata"), s["meta"], f"{org}'s metadata on node {n}")
+            members, _ = _get(w, hale, n, f"orgs/{org}/members")
+            check(hart.id in json.dumps(members), f"{hart.name} among {org}'s members on node {n}")
+            if n in tenant:
+                eq(hint, None, f"node {n} holds {org}: it answers itself, naming no holders")
+                continue
+            check(hint, f"node {n} holds no copy of {org}: its answer is relayed and names the holders")
+            named = [port.get(int(urllib.parse.urlsplit(u.strip()).port or 0)) for u in hint.split(",")]
+            check(named and named[0] in voters and set(named) <= set(voters),
+                  f"the holders node {n} names for {org} ({hint}) are its voters {voters}")
+            _, again = _get(w, hale, named[0], f"orgs/{org}")
+            eq(again, None, f"following the hint to node {named[0]} reaches a holder that does not relay")
+
+    def exercise(self, w, s):
+        hale = person(w, "hale")
+        org = s["org"]
+        tenant, _ = until(f"{org}'s group placed", lambda: self._placed(w, org), timeout=60)
+        away = [n for n in w.members() if n not in tenant] or w.members()
+        s["meta"] = {"held": s["meta"]["held"] + 1}
+        hale.raw("post", f"orgs/{org}/metadata", {"metadata": s["meta"]}, node=away[0])
+        s["reads"]["metadata"] = s["meta"]
+
+
+def _get(w, p, node, path):
+    """`GET path` on `node` with `p`'s API key: the answer and its `x-calimero-holders` header (or None)."""
+    req = urllib.request.Request(w.fleet.url(node) + path, headers={"authorization": f"Bearer {p.key}"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read() or b"null"), r.headers.get("x-calimero-holders")
