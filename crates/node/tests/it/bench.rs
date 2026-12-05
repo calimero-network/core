@@ -80,8 +80,8 @@ async fn account_id(c: &Client) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-#[ignore = "measurement for the G1 report; run by hand in release"]
-async fn g1_measurements() {
+#[ignore = "fuel and latency measurements; run by hand in release"]
+async fn rooms_measurements() {
     let c = Cluster::start(3).await;
     let (owner, mut pk) = signed_up(&c, 0, "owner").await;
     // The owner signed in on every node: clients[i] talks to node i.

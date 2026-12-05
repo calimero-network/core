@@ -8,6 +8,10 @@ use super::*;
 
 const MAX_SERVICE_QUERY_BYTES: usize = 128; // a service name in `?service=`
 
+/// The largest raw development bundle `POST /bundles` takes
+/// ([Limits](https://calimero-network.github.io/core/protocol/limits/#node-limits)).
+const MAX_RAW_BUNDLE_BYTES: usize = 16 * 1024 * 1024;
+
 async fn bundle_put(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -20,7 +24,7 @@ async fn bundle_put(
             "this node takes signed packages only (POST /packages); raw WASM is for development",
         ));
     }
-    if body.len() > 16 * 1024 * 1024 {
+    if body.len() > MAX_RAW_BUNDLE_BYTES {
         return Err(ApiError::new(
             413,
             "TOO_LARGE",
