@@ -103,9 +103,7 @@ def sync_detailed(
 
      An upgrade run, by an owner or admin of the publisher organization, over the apps that run the
     package in the organizations they are an owner or admin of (the publisher's own included), never
-    another organization's: those are upgraded by their own owner and admins. On a cluster still below
-    1.0.0-rc.32, as before: by the publisher's `MANAGE_APPLICATION` holders, over every instance its
-    publisher upgrades.
+    another organization's: those are upgraded by their own owner and admins.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -149,9 +147,7 @@ def sync(
 
      An upgrade run, by an owner or admin of the publisher organization, over the apps that run the
     package in the organizations they are an owner or admin of (the publisher's own included), never
-    another organization's: those are upgraded by their own owner and admins. On a cluster still below
-    1.0.0-rc.32, as before: by the publisher's `MANAGE_APPLICATION` holders, over every instance its
-    publisher upgrades.
+    another organization's: those are upgraded by their own owner and admins.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -190,9 +186,7 @@ async def asyncio_detailed(
 
      An upgrade run, by an owner or admin of the publisher organization, over the apps that run the
     package in the organizations they are an owner or admin of (the publisher's own included), never
-    another organization's: those are upgraded by their own owner and admins. On a cluster still below
-    1.0.0-rc.32, as before: by the publisher's `MANAGE_APPLICATION` holders, over every instance its
-    publisher upgrades.
+    another organization's: those are upgraded by their own owner and admins.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -234,9 +228,7 @@ async def asyncio(
 
      An upgrade run, by an owner or admin of the publisher organization, over the apps that run the
     package in the organizations they are an owner or admin of (the publisher's own included), never
-    another organization's: those are upgraded by their own owner and admins. On a cluster still below
-    1.0.0-rc.32, as before: by the publisher's `MANAGE_APPLICATION` holders, over every instance its
-    publisher upgrades.
+    another organization's: those are upgraded by their own owner and admins.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

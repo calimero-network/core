@@ -68,11 +68,10 @@ def sync_detailed(
 ) -> Response[Union[AccountView, Error]]:
     """The caller's account
 
-     The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (`personal`: one a
-    sign-up made before cluster version 1.0.0-rc.32, an organization like any other from that version; a
-    sign-up makes none from then on), recovery state, and how the caller came (`via`). A session opened
-    on an instance's own site reads the account's id and name and that instance's organization alone:
-    `passkeys` empty, no recovery state.
+     The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none;
+    `personal` is always false, kept for older clients), recovery state, and how the caller came
+    (`via`). A session opened on an instance's own site reads the account's id and name and that
+    instance's organization alone: `passkeys` empty, no recovery state.
 
     **Who:** signed in (a session or an API key).
 
@@ -99,11 +98,10 @@ def sync(
 ) -> Optional[Union[AccountView, Error]]:
     """The caller's account
 
-     The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (`personal`: one a
-    sign-up made before cluster version 1.0.0-rc.32, an organization like any other from that version; a
-    sign-up makes none from then on), recovery state, and how the caller came (`via`). A session opened
-    on an instance's own site reads the account's id and name and that instance's organization alone:
-    `passkeys` empty, no recovery state.
+     The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none;
+    `personal` is always false, kept for older clients), recovery state, and how the caller came
+    (`via`). A session opened on an instance's own site reads the account's id and name and that
+    instance's organization alone: `passkeys` empty, no recovery state.
 
     **Who:** signed in (a session or an API key).
 
@@ -126,11 +124,10 @@ async def asyncio_detailed(
 ) -> Response[Union[AccountView, Error]]:
     """The caller's account
 
-     The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (`personal`: one a
-    sign-up made before cluster version 1.0.0-rc.32, an organization like any other from that version; a
-    sign-up makes none from then on), recovery state, and how the caller came (`via`). A session opened
-    on an instance's own site reads the account's id and name and that instance's organization alone:
-    `passkeys` empty, no recovery state.
+     The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none;
+    `personal` is always false, kept for older clients), recovery state, and how the caller came
+    (`via`). A session opened on an instance's own site reads the account's id and name and that
+    instance's organization alone: `passkeys` empty, no recovery state.
 
     **Who:** signed in (a session or an API key).
 
@@ -155,11 +152,10 @@ async def asyncio(
 ) -> Optional[Union[AccountView, Error]]:
     """The caller's account
 
-     The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (`personal`: one a
-    sign-up made before cluster version 1.0.0-rc.32, an organization like any other from that version; a
-    sign-up makes none from then on), recovery state, and how the caller came (`via`). A session opened
-    on an instance's own site reads the account's id and name and that instance's organization alone:
-    `passkeys` empty, no recovery state.
+     The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none;
+    `personal` is always false, kept for older clients), recovery state, and how the caller came
+    (`via`). A session opened on an instance's own site reads the account's id and name and that
+    instance's organization alone: `passkeys` empty, no recovery state.
 
     **Who:** signed in (a session or an API key).
 

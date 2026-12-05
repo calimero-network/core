@@ -91,16 +91,15 @@ def sync_detailed(
     release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of
     its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the
     caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's
-    organization), `operator` where the cluster gives it app upgrades, or `managers` on a cluster still
-    below 1.0.0-rc.32 (the rule before: the owner or `MANAGE_APPLICATION` holders, or the publisher's).
-    `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one
-    plain line for a banner (the new destinations it adds, else \"Nothing changes where your data goes\"
-    when green, else its first reason), the same words the consent page and the node's updates page use;
-    the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or
-    unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`:
-    who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting
-    for their second that cover this app (its own, or its unit's). `deployment`: the deployment the
-    instance comes from, which chooses its updates, else `null`.
+    organization), `operator` where the cluster gives it app upgrades. `policy`: the update policy the
+    app follows and its `source`. `available.summary`: the update in one plain line for a banner (the
+    new destinations it adds, else \"Nothing changes where your data goes\" when green, else its first
+    reason), the same words the consent page and the node's updates page use; the design's `GET
+    /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified)
+    update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it
+    first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second
+    that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from,
+    which chooses its updates, else `null`.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -151,16 +150,15 @@ def sync(
     release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of
     its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the
     caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's
-    organization), `operator` where the cluster gives it app upgrades, or `managers` on a cluster still
-    below 1.0.0-rc.32 (the rule before: the owner or `MANAGE_APPLICATION` holders, or the publisher's).
-    `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one
-    plain line for a banner (the new destinations it adds, else \"Nothing changes where your data goes\"
-    when green, else its first reason), the same words the consent page and the node's updates page use;
-    the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or
-    unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`:
-    who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting
-    for their second that cover this app (its own, or its unit's). `deployment`: the deployment the
-    instance comes from, which chooses its updates, else `null`.
+    organization), `operator` where the cluster gives it app upgrades. `policy`: the update policy the
+    app follows and its `source`. `available.summary`: the update in one plain line for a banner (the
+    new destinations it adds, else \"Nothing changes where your data goes\" when green, else its first
+    reason), the same words the consent page and the node's updates page use; the design's `GET
+    /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified)
+    update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it
+    first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second
+    that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from,
+    which chooses its updates, else `null`.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -206,16 +204,15 @@ async def asyncio_detailed(
     release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of
     its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the
     caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's
-    organization), `operator` where the cluster gives it app upgrades, or `managers` on a cluster still
-    below 1.0.0-rc.32 (the rule before: the owner or `MANAGE_APPLICATION` holders, or the publisher's).
-    `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one
-    plain line for a banner (the new destinations it adds, else \"Nothing changes where your data goes\"
-    when green, else its first reason), the same words the consent page and the node's updates page use;
-    the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or
-    unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`:
-    who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting
-    for their second that cover this app (its own, or its unit's). `deployment`: the deployment the
-    instance comes from, which chooses its updates, else `null`.
+    organization), `operator` where the cluster gives it app upgrades. `policy`: the update policy the
+    app follows and its `source`. `available.summary`: the update in one plain line for a banner (the
+    new destinations it adds, else \"Nothing changes where your data goes\" when green, else its first
+    reason), the same words the consent page and the node's updates page use; the design's `GET
+    /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified)
+    update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it
+    first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second
+    that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from,
+    which chooses its updates, else `null`.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -264,16 +261,15 @@ async def asyncio(
     release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of
     its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the
     caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's
-    organization), `operator` where the cluster gives it app upgrades, or `managers` on a cluster still
-    below 1.0.0-rc.32 (the rule before: the owner or `MANAGE_APPLICATION` holders, or the publisher's).
-    `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one
-    plain line for a banner (the new destinations it adds, else \"Nothing changes where your data goes\"
-    when green, else its first reason), the same words the consent page and the node's updates page use;
-    the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or
-    unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`:
-    who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting
-    for their second that cover this app (its own, or its unit's). `deployment`: the deployment the
-    instance comes from, which chooses its updates, else `null`.
+    organization), `operator` where the cluster gives it app upgrades. `policy`: the update policy the
+    app follows and its `source`. `available.summary`: the update in one plain line for a banner (the
+    new destinations it adds, else \"Nothing changes where your data goes\" when green, else its first
+    reason), the same words the consent page and the node's updates page use; the design's `GET
+    /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified)
+    update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it
+    first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second
+    that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from,
+    which chooses its updates, else `null`.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 

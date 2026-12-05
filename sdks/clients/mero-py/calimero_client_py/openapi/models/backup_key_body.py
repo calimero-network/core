@@ -19,7 +19,7 @@ T = TypeVar("T", bound="BackupKeyBody")
 
 @_attrs_define
 class BackupKeyBody:
-    """The request body of `POST /auth/backup-key`, `POST /orgs/{org}/backup-key`.
+    """The request body of `POST /orgs/{org}/backup-key`.
 
     Attributes:
         public_key (str):

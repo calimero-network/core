@@ -96,11 +96,10 @@ def sync_detailed(
      As the directory records it, with only the teams the caller reaches or manages and the people they
     see; and its `mode` (from its app teams), the accounts that may approve its releases
     (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release
-    whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Those four
-    are absent from a node older than they are (1.0.0-rc.1 sends none of them). Teams and members come
-    in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account after
-    `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages, `null` on
-    the last (absent from a node before 1.0.0-rc.39, which answers every team and member).
+    whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and
+    members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account
+    after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages,
+    `null` on the last.
 
     **Who:** signed in (a session or an API key).
 
@@ -145,11 +144,10 @@ def sync(
      As the directory records it, with only the teams the caller reaches or manages and the people they
     see; and its `mode` (from its app teams), the accounts that may approve its releases
     (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release
-    whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Those four
-    are absent from a node older than they are (1.0.0-rc.1 sends none of them). Teams and members come
-    in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account after
-    `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages, `null` on
-    the last (absent from a node before 1.0.0-rc.39, which answers every team and member).
+    whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and
+    members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account
+    after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages,
+    `null` on the last.
 
     **Who:** signed in (a session or an API key).
 
@@ -189,11 +187,10 @@ async def asyncio_detailed(
      As the directory records it, with only the teams the caller reaches or manages and the people they
     see; and its `mode` (from its app teams), the accounts that may approve its releases
     (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release
-    whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Those four
-    are absent from a node older than they are (1.0.0-rc.1 sends none of them). Teams and members come
-    in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account after
-    `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages, `null` on
-    the last (absent from a node before 1.0.0-rc.39, which answers every team and member).
+    whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and
+    members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account
+    after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages,
+    `null` on the last.
 
     **Who:** signed in (a session or an API key).
 
@@ -236,11 +233,10 @@ async def asyncio(
      As the directory records it, with only the teams the caller reaches or manages and the people they
     see; and its `mode` (from its app teams), the accounts that may approve its releases
     (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release
-    whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Those four
-    are absent from a node older than they are (1.0.0-rc.1 sends none of them). Teams and members come
-    in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account after
-    `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages, `null` on
-    the last (absent from a node before 1.0.0-rc.39, which answers every team and member).
+    whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and
+    members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account
+    after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages,
+    `null` on the last.
 
     **Who:** signed in (a session or an API key).
 

@@ -115,8 +115,7 @@ def sync_detailed(
     clock. Whoever may change the instance's access, while its organization allows public links (`409
     PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node;
     `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public
-    key (`link`). At most 16 per instance. `412` first; `409 FEATURE_NOT_ACTIVE` below cluster version
-    1.0.0-rc.33.
+    key (`link`). At most 16 per instance. `412` first;
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -161,8 +160,7 @@ def sync(
     clock. Whoever may change the instance's access, while its organization allows public links (`409
     PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node;
     `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public
-    key (`link`). At most 16 per instance. `412` first; `409 FEATURE_NOT_ACTIVE` below cluster version
-    1.0.0-rc.33.
+    key (`link`). At most 16 per instance. `412` first;
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -202,8 +200,7 @@ async def asyncio_detailed(
     clock. Whoever may change the instance's access, while its organization allows public links (`409
     PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node;
     `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public
-    key (`link`). At most 16 per instance. `412` first; `409 FEATURE_NOT_ACTIVE` below cluster version
-    1.0.0-rc.33.
+    key (`link`). At most 16 per instance. `412` first;
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -246,8 +243,7 @@ async def asyncio(
     clock. Whoever may change the instance's access, while its organization allows public links (`409
     PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node;
     `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public
-    key (`link`). At most 16 per instance. `412` first; `409 FEATURE_NOT_ACTIVE` below cluster version
-    1.0.0-rc.33.
+    key (`link`). At most 16 per instance. `412` first;
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

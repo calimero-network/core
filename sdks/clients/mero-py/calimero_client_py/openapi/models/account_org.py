@@ -13,13 +13,14 @@ T = TypeVar("T", bound="AccountOrg")
 
 @_attrs_define
 class AccountOrg:
-    """One organization of an [`AccountView`]: the caller's role, and whether it is a personal one.
+    """One organization of an [`AccountView`]: the caller's role; `personal` is always false (a 1.0 cluster has no personal
+    organization), kept for older clients.
 
-    Attributes:
-        org_id (str):
-        name (str):
-        role (OrgRole): A member's role in an organization.
-        personal (bool):
+        Attributes:
+            org_id (str):
+            name (str):
+            role (OrgRole): A member's role in an organization.
+            personal (bool):
     """
 
     org_id: str

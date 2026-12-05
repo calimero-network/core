@@ -1039,7 +1039,7 @@ pub struct SystemState {
     #[serde(default)]
     pub used_proofs: Rows<UsedProofRows>,
     /// Sign-ups, sign-ins, refreshes, counters and API key revocations carry
-    /// their proofs ([`SystemCmd::is_session_command`]) from genesis on, and a
+    /// their proofs from genesis on, and a
     /// sign-in's or sign-up's proof is recorded in [`Self::used_proofs`] with the
     /// expiry of the session it opened, which its passkey signed, and forgotten
     /// once that expiry passes.
@@ -3455,7 +3455,7 @@ impl SystemState {
     }
 
     /// The instances a publisher's run of `package` covers: every one running a
-    /// release of `package` ([`Self::app_release`], as `org_run_apps` and
+    /// release of `package` (`app_release`, as `org_run_apps` and
     /// `run_may_move` judge it) that `account` may upgrade, those of the
     /// organizations it is an owner or admin of.
     #[must_use]

@@ -85,8 +85,7 @@ def sync_detailed(
 
      The owner or an organization admin. An instance whose release created apps with it (`uses` with
     `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in
-    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), and an
-    instance with members waits for every node to run 1.0.0-rc.32 (`409 FEATURE_NOT_ACTIVE`).
+    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
 
     **Who:** a passkey session (an API key is refused).
 
@@ -121,8 +120,7 @@ def sync(
 
      The owner or an organization admin. An instance whose release created apps with it (`uses` with
     `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in
-    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), and an
-    instance with members waits for every node to run 1.0.0-rc.32 (`409 FEATURE_NOT_ACTIVE`).
+    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
 
     **Who:** a passkey session (an API key is refused).
 
@@ -152,8 +150,7 @@ async def asyncio_detailed(
 
      The owner or an organization admin. An instance whose release created apps with it (`uses` with
     `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in
-    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), and an
-    instance with members waits for every node to run 1.0.0-rc.32 (`409 FEATURE_NOT_ACTIVE`).
+    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
 
     **Who:** a passkey session (an API key is refused).
 
@@ -186,8 +183,7 @@ async def asyncio(
 
      The owner or an organization admin. An instance whose release created apps with it (`uses` with
     `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in
-    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), and an
-    instance with members waits for every node to run 1.0.0-rc.32 (`409 FEATURE_NOT_ACTIVE`).
+    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
 
     **Who:** a passkey session (an API key is refused).
 
