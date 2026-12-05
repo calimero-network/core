@@ -3197,7 +3197,8 @@ impl SystemState {
     /// Whether a release of a package signed by `signer`, installed by `actor` and private to
     /// `private_for` (`None`: not private), may pin `m` of `module` as a pipeline module: one
     /// `actor` may use that is not recorded private, the operator's, its own signer's, or a
-    /// private one installed for every organization the installing release is private to.
+    /// private one installed for every organization the installing release is private to, which
+    /// must name at least one: the actor's own memberships never widen a release private to none.
     #[must_use]
     pub fn may_pin(
         &self,
@@ -3211,7 +3212,7 @@ impl SystemState {
             && (m.visibility != Some(Visibility::Private)
                 || m.installed_by_any(OPERATOR)
                 || module.signer_id == signer
-                || private_for.is_some_and(|orgs| orgs.is_subset(&m.orgs)))
+                || private_for.is_some_and(|orgs| !orgs.is_empty() && orgs.is_subset(&m.orgs)))
     }
 
     /// Whether `hash` is a release's compute component, which no app runs.
