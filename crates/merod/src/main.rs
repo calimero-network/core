@@ -463,8 +463,10 @@ fn parse_peers(args: &NodeArgs) -> eyre::Result<BTreeMap<u64, String>> {
 /// How this node judges a peer's quote: nothing real in `--dev`, else the
 /// profiles and floor it is given (a TDX node needs them; a floor below the
 /// built-in one is refused).
-/// Where a TDX guest's quotes come from: the guest device, or the kernel's configfs TSM.
-const TDX_DEVICES: [&str; 2] = ["/dev/tdx_guest", "/sys/kernel/config/tsm/report"];
+/// What marks a TDX guest: its guest device, or the `tdx_guest` CPU flag the kernel sets in
+/// `/proc/cpuinfo`. Not the configfs TSM directory (`/sys/kernel/config/tsm/report`), which
+/// any kernel with the TSM module has, on SEV-SNP and on no confidential hardware at all.
+const TDX_DEVICES: [&str; 2] = ["/dev/tdx_guest", "the tdx_guest CPU flag"];
 
 /// The variable that lets `--dev` run with mock attestation on TDX hardware, for testing the
 /// development mode itself on such a machine.
@@ -472,7 +474,16 @@ const ALLOW_MOCK_ON_TDX: &str = "MEROD_ALLOW_MOCK_ON_TDX";
 
 /// Whether this machine is a TDX guest.
 fn on_tdx_hardware() -> bool {
-    TDX_DEVICES.iter().any(|p| std::path::Path::new(p).exists())
+    std::path::Path::new("/dev/tdx_guest").exists()
+        || std::fs::read_to_string("/proc/cpuinfo").is_ok_and(|info| has_tdx_guest_flag(&info))
+}
+
+/// Whether a `/proc/cpuinfo` lists the `tdx_guest` flag.
+fn has_tdx_guest_flag(cpuinfo: &str) -> bool {
+    cpuinfo
+        .lines()
+        .filter(|line| line.starts_with("flags"))
+        .any(|line| line.split_whitespace().any(|flag| flag == "tdx_guest"))
 }
 
 /// `--dev` (mock attestation, plain HTTP, mock peers), refused on TDX hardware: a node there
@@ -837,7 +848,18 @@ mod local_tests {
 
 #[cfg(test)]
 mod dev_mode_tests {
-    use super::dev_mode_with;
+    use super::{dev_mode_with, has_tdx_guest_flag};
+
+    /// Only the kernel's `tdx_guest` flag marks a TDX guest, not a flag that merely contains it.
+    #[test]
+    fn a_tdx_guest_is_known_by_its_cpu_flag() {
+        assert!(has_tdx_guest_flag(
+            "processor\t: 0\nflags\t\t: fpu vme tdx_guest x2apic\n"
+        ));
+        assert!(!has_tdx_guest_flag("flags\t\t: fpu vme x2apic\n"));
+        assert!(!has_tdx_guest_flag("flags\t\t: fpu not_tdx_guest\n"));
+        assert!(!has_tdx_guest_flag("model name\t: tdx_guest\n"));
+    }
 
     /// `--dev` (mock attestation) is refused on a TDX guest unless explicitly allowed; off TDX,
     /// and without `--dev`, nothing changes.
