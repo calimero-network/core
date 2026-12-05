@@ -869,7 +869,7 @@ async fn an_organization_is_held_by_its_voters_and_its_apps_replicas_only() {
             .find_map(|r| r.node.tenant_status(&org).filter(|s| s.is_leader))
             .map(|s| s.learners.into_iter().collect::<BTreeSet<u64>>())
     };
-    let grace = calimero_node::node::TENANT_DROP_GRACE + FOUNDED;
+    let grace = c.nodes[0].as_ref().unwrap().node.config.tenant_drop_grace + FOUNDED;
     harness::poll::until(grace, "only the voters hold the organization", || {
         held(&voters)
     })

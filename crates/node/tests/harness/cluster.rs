@@ -126,6 +126,8 @@ pub fn node_config(id: u64, peers: &BTreeMap<u64, String>, dir: &std::path::Path
             snapshot_scale_bytes: None,
         },
         read_wait: Duration::from_secs(2),
+        // Shorter than production's `TENANT_DROP_GRACE`, so a test of placement waits less.
+        tenant_drop_grace: Duration::from_secs(3),
         sys_read_lease: Duration::ZERO,
         app_read_lease: Some(true),
         // Every refresh exchanges its token in the log, as the tests of
