@@ -52,7 +52,7 @@ fn start_entry(id: &str, steps: &[&str]) -> PipelineStartEntry {
     }
 }
 
-fn begin(w: &mut World, id: &str, steps: &[&str]) -> Applied {
+pub(super) fn begin(w: &mut World, id: &str, steps: &[&str]) -> Applied {
     w.push(&ComponentCmd::PipelineStart(Box::new(start_entry(
         id, steps,
     ))))
@@ -84,7 +84,7 @@ fn decide(w: &mut World, run: &str, step: &str, decision: StepVerdict) -> Applie
     })))
 }
 
-fn start_step(w: &mut World, pipeline: &str, step: &str) -> Applied {
+pub(super) fn start_step(w: &mut World, pipeline: &str, step: &str) -> Applied {
     let runs = vec![step_run(pipeline, step, 0)];
     decide(
         w,
