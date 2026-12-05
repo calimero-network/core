@@ -1499,6 +1499,58 @@ fn deployments(root: &Path, url: &str, alice: &Meroctl, pk: &str, kv: &[u8]) {
     assert_eq!(bob.run(&["deployment", "list"])["deployments"], json!([]));
 }
 
+/// POST `len` bytes to the proxy at `base` over a plain socket, the whole body
+/// written before anything is read (or, with `expect`, only the head, waiting
+/// for `100 Continue`), and return what came back. A write or read error is a
+/// failure: it is what a client sees when the body is left unread.
+async fn upload_then_read(base: &str, len: usize, expect: bool) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = base.trim_start_matches("http://");
+    let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let expect = if expect {
+        "Expect: 100-continue\r\n"
+    } else {
+        ""
+    };
+    let head = format!(
+        "POST /apps/none/blobs HTTP/1.1\r\nHost: {addr}\r\nContent-Type: \
+         application/octet-stream\r\nContent-Length: {len}\r\n{expect}\r\n"
+    );
+    socket.write_all(head.as_bytes()).await.unwrap();
+    if expect.is_empty() {
+        let chunk = vec![7u8; 1 << 20];
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(chunk.len());
+            socket
+                .write_all(&chunk[..n])
+                .await
+                .unwrap_or_else(|e| panic!("the body was cut off after {} bytes: {e}", len - left));
+            left -= n;
+        }
+    }
+    let mut answer = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(60), async {
+        let mut buf = [0u8; 4096];
+        loop {
+            match socket.read(&mut buf).await {
+                Ok(0) => break Ok(()),
+                Ok(n) => {
+                    answer.extend_from_slice(&buf[..n]);
+                    if answer.windows(4).any(|w| w == b"\r\n\r\n") && answer.ends_with(b"}") {
+                        break Ok(());
+                    }
+                }
+                Err(e) => break Err(e),
+            }
+        }
+    })
+    .await
+    .expect("an answer within 60 s");
+    read.unwrap_or_else(|e| panic!("no answer: {e}"));
+    String::from_utf8_lossy(&answer).into_owned()
+}
+
 /// `meroctl proxy`: a node's API as plain HTTP on loopback, every request
 /// sent through the attested, sealed channel. Plain `reqwest` here, as curl or
 /// an OpenAPI client would call it: the saved session goes on a request that
@@ -1622,6 +1674,18 @@ async fn the_proxy_serves_the_api_as_plain_http() {
     assert_eq!(page.status(), 403);
     let refused: Value = page.json().await.unwrap();
     assert_eq!(refused["error"], "BROWSER_REFUSED");
+
+    // A body past the sealed cap, sent whole before the answer is read (as
+    // `git push` and curl do): the proxy reads and drops it, so the client
+    // gets the 413, not a reset or a broken pipe.
+    let too_large = upload_then_read(&base, 200_000_000, false).await;
+    assert!(too_large.starts_with("HTTP/1.1 413"), "{too_large}");
+    assert!(too_large.contains("\"TOO_LARGE\""), "{too_large}");
+    assert!(too_large.contains("64 MiB"), "{too_large}");
+    // A client waiting for `100 Continue` has sent nothing: it is answered at once.
+    let waiting = upload_then_read(&base, 70_000_000, true).await;
+    assert!(waiting.starts_with("HTTP/1.1 413"), "{waiting}");
+    assert!(waiting.contains("\"TOO_LARGE\""), "{waiting}");
 
     // The 412 step-up round trip: the node's challenge comes back as it is,
     // the caller signs it and sends the same request again with `confirm`.
