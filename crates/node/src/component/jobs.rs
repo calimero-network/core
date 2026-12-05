@@ -72,6 +72,9 @@ pub struct Job {
     /// Steps of the last tick not yet ended; the next tick starts when none is left.
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub open_steps: u32,
+    /// What the budget keeps for the next tick while the last tick's steps run: the runner's caps.
+    #[serde(default, skip_serializing_if = "Units::is_zero")]
+    pub reserve: Units,
     /// The runner's state, one of its last tick's outputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_file: Option<RunInputRef>,
@@ -135,6 +138,15 @@ pub struct Resolved {
 }
 
 impl Job {
+    /// What another attempt of its run `run` may hold: a step's leaves the next tick's reserve.
+    #[must_use]
+    pub fn retry_room(&self, run: &str) -> Units {
+        match super::job_ticks::step_of(&self.id, run) {
+            Some(_) => self.budget.left().minus(self.reserve),
+            None => self.budget.left(),
+        }
+    }
+
     /// What `reference` runs for this job: a method of the app's own component, or of a package
     /// among `pins`, the job's and a tick's new ones. Err is the code a run of it fails the job with.
     pub fn resolve(&self, reference: &str, pins: &[JobPin]) -> Result<Resolved, &'static str> {
@@ -426,6 +438,7 @@ impl AppMachine {
             runs: 0,
             state_file: None,
             open_steps: 0,
+            reserve: Units::default(),
             delivery_count: 0,
             reason: None,
         };
