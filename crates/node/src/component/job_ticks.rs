@@ -32,6 +32,7 @@ pub const MAX_FAIL_REASON_BYTES: usize = 128; // the runner's own fail reason
 pub const MAX_JOB_RUNS: u32 = 20_000; // ticks and steps one job starts, bounding empty ticks
 pub const MAX_JOB_DELIVERIES: usize = 4_096; // files one job delivers in all
 pub const MAX_TICK_STEP_OUTPUTS: usize = 512; // step outputs one tick's args name, all told
+pub const JOB_RUN_MARK: char = ':'; // only a job's run ids hold it, so no other run takes one
 
 /// Why a job failed, besides the runner's own reason.
 pub const BAD_COMMANDS: &str = "BAD_COMMANDS";
@@ -201,7 +202,7 @@ pub fn judge_commands(
                 // The index, not the runner's step name, names the run: run ids reach the head.
                 let index = tick_out.starts.len();
                 tick_out.starts.push(JobStep {
-                    run: format!("{}.s{tick}.{index}", job.id),
+                    run: format!("{}{JOB_RUN_MARK}s{tick}.{index}", job.id),
                     step: s.step,
                     method: s.method,
                     resolved,
@@ -230,9 +231,18 @@ pub fn judge_commands(
     Ok(tick_out)
 }
 
-/// The tick and index of `run` when it is one of `job`'s steps, `<job>.s<tick>.<index>`.
+/// Whether `run` is one of `job`'s ticks, `<job>:t<n>`.
+#[must_use]
+pub fn is_tick(job: &str, run: &str) -> bool {
+    (run.strip_prefix(job))
+        .and_then(|rest| rest.strip_prefix(JOB_RUN_MARK))
+        .is_some_and(|rest| rest.starts_with('t'))
+}
+
+/// The tick and index of `run` when it is one of `job`'s steps, `<job>:s<tick>.<index>`.
 pub(super) fn step_of(job: &str, run: &str) -> Option<(u32, u32)> {
-    let (tick, index) = run.strip_prefix(job)?.strip_prefix(".s")?.split_once('.')?;
+    let rest = run.strip_prefix(job)?.strip_prefix(JOB_RUN_MARK)?;
+    let (tick, index) = rest.strip_prefix('s')?.split_once('.')?;
     Some((tick.parse().ok()?, index.parse().ok()?))
 }
 
@@ -314,7 +324,7 @@ impl AppMachine {
             .cloned()
             .collect();
         let start = ComputeStart {
-            run: format!("{}.t{n}", job.id),
+            run: format!("{}{JOB_RUN_MARK}t{n}", job.id),
             method: runner.method,
             args: Bytes(
                 json!({ "tick": n, "state": job.state_file.is_some(), "steps": steps })
