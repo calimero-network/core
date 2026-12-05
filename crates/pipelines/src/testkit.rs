@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::host::{Caps, Host, Item, ItemState, Policy, Units};
+use crate::machine::NewRun;
 use crate::mock::MockHost;
 use crate::rows::{FanOut, Head, StepRow, StepStatus};
 use crate::{PipelineError, Pipelines};
@@ -20,6 +21,8 @@ pub(crate) const USED: Units = Units {
 pub(crate) struct Sim {
     pub host: MockHost,
     pub lib: Pipelines,
+    /// The budget the next `open` gives its run.
+    pub budget: Option<Units>,
 }
 
 impl Sim {
@@ -31,6 +34,7 @@ impl Sim {
         Self {
             host,
             lib: Pipelines::new("p"),
+            budget: None,
         }
     }
 
@@ -83,6 +87,60 @@ impl Sim {
         self.lib.step(&self.host, group, step).unwrap().unwrap()
     }
 
+    /// Opens a run of `yaml` with `n` files per input and these params, in one decision.
+    pub fn open(
+        &mut self,
+        yaml: &str,
+        inputs: &[(&str, u32)],
+        params: &[(&str, serde_json::Value)],
+    ) -> Result<String, PipelineError> {
+        let pipeline = calimero_pipeline::compile(yaml).unwrap();
+        let json = String::from_utf8(calimero_pipeline::canonical_json(&pipeline)).unwrap();
+        let new = NewRun {
+            pipeline,
+            hash: hash_of(&json),
+            json,
+            inputs: inputs
+                .iter()
+                .map(|(name, n)| {
+                    (
+                        (*name).to_owned(),
+                        (0..*n).map(|i| format!("{name}{i}")).collect(),
+                    )
+                })
+                .collect(),
+            params: params
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                .collect(),
+            caller: "alice".into(),
+            max_usage: self.budget,
+            limits: BTreeMap::new(),
+            retry_of: None,
+            key: None,
+            secret_params: Default::default(),
+        };
+        let mut id = String::new();
+        self.decide(|lib, host| {
+            id = lib.open(host, new)?;
+            Ok(())
+        })?;
+        Ok(id)
+    }
+
+    /// What run `index` of `label` was started with.
+    pub fn spec(&self, group: &str, label: &str, index: u32) -> crate::host::StartSpec {
+        self.host.spec(group, label, index).cloned().unwrap()
+    }
+
+    /// Ends every active run done, one output each, and delivers the callbacks.
+    pub fn finish_all(&mut self, group: &str) {
+        for (label, index) in self.host.active(group) {
+            let _i = self.finish(group, &label, index, ItemState::Done);
+        }
+        self.deliver_all();
+    }
+
     /// Starts run `index` of `label` at the node, outside any decision.
     pub fn start(&mut self, group: &str, label: &str, index: u32) {
         self.host.new_call();
@@ -131,4 +189,12 @@ pub(crate) fn fan(total: u32, allowed: u32) -> FanOut {
         batch: 1,
         allowed,
     }
+}
+
+/// A stand-in for the definition's SHA-256: distinct definitions get distinct rows.
+pub(crate) fn hash_of(json: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    json.hash(&mut h);
+    format!("{:016x}", h.finish())
 }

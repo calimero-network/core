@@ -62,14 +62,25 @@ pub enum Input {
     },
 }
 
-/// Replace the JSON value at `pointer` in a run's args with results of `label`'s done runs,
-/// counted by position in index order: one value, or a list of `count`.
+/// What the node puts into a run's args without the driver reading it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Source {
+    /// Results of `label`'s done runs, counted by position in index order.
+    Results {
+        label: String,
+        from: u32,
+        count: u32,
+    },
+    /// Ids of this run's own inputs, counted by position in the spec's expansion order.
+    Inputs { from: u32, count: u32 },
+}
+
+/// Replace the JSON value at `pointer` (RFC 6901) in a run's args with what `source` names: one
+/// value, or a list of them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Splice {
     pub pointer: String,
-    pub label: String,
-    pub from: u32,
-    pub count: u32,
+    pub source: Source,
     pub list: bool,
 }
 
