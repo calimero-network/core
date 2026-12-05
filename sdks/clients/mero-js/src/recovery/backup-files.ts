@@ -7,7 +7,7 @@
  * file, and it never reaches a node. The device:
  *
  * 1. makes the key pair ({@link newBackupKeyPair}) and registers the public
- *    half (`POST /orgs/{org}/backup-key` or `/auth/backup-key`, with a passkey);
+ *    half (`POST /orgs/{org}/backup-key`, with a passkey);
  * 2. after a loss, gets the files' headers (`GET /ops/recovery-files`, through
  *    the operator), checks each with {@link verifyRecoveryHeader} and opens
  *    each one's data key with {@link openDataKey};

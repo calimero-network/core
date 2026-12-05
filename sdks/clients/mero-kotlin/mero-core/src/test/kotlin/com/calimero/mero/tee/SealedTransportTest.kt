@@ -4,7 +4,9 @@ import com.calimero.mero.crypto.Hex
 import com.calimero.mero.crypto.concat
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
@@ -20,6 +22,7 @@ import okio.Timeout
 import okio.buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -163,6 +166,67 @@ class SealedTransportTest {
     private fun latin1(net: FakeNet) = net.bodies.joinToString("") { String(it, Charsets.ISO_8859_1) }
 
     // ---- SealedTransport ---------------------------------------------------------------------
+
+    private fun post(
+        client: OkHttpClient,
+        path: String,
+        body: String,
+    ): Response =
+        client
+            .newCall(
+                Request
+                    .Builder()
+                    .url("$base$path")
+                    .post(body.toRequestBody())
+                    .build(),
+            ).execute()
+
+    private fun resendOf(head: JsonObject): String? =
+        head
+            .getValue("headers")
+            .jsonArray
+            .map { it.jsonArray }
+            .firstOrNull { it[0].jsonPrimitive.content == RESEND_OF_HEADER }
+            ?.get(1)
+            ?.jsonPrimitive
+            ?.content
+
+    @Test
+    fun `marks a resend after unknown_session with the request it repeats, and a fresh request not`() {
+        val node = StandInNode { _, _ -> ok("\"done\"") }
+        val sealed = SealedTransport(base, node.transportKey, FakeNet(node::handle).client)
+
+        post(sealed.client, "/admin-api/invites", "{\"n\":1}").close()
+        node.forgeUnknownSessionOnce = true
+        val response = post(sealed.client, "/admin-api/invites", "{\"n\":2}")
+
+        assertEquals("\"done\"", response.body!!.string())
+        assertEquals(listOf("{\"n\":1}", "{\"n\":2}", "{\"n\":2}"), node.requests.map { it.second })
+        assertNull(resendOf(node.requests[0].first))
+        assertNull(resendOf(node.requests[1].first))
+        val proof = resendOf(node.requests[2].first)!!
+        assertTrue(proof, Regex("[0-9a-f]{32}\\.2\\.[0-9a-f]{32}").matches(proof))
+        assertTrue(node.resendProofHolds(proof))
+        assertEquals(2, node.handshakes)
+
+        post(sealed.client, "/admin-api/invites", "{\"n\":3}").close()
+        assertNull(resendOf(node.requests[3].first))
+    }
+
+    @Test
+    fun `does not send a request again once its session may have lapsed`() {
+        val node = StandInNode { _, _ -> ok() }
+        // A session that lapses as it opens: the node keeps nothing of it by the time it
+        // answers, so a resend could not be told apart from the original.
+        node.lifetimeSecs = 0
+        val sealed = SealedTransport(base, node.transportKey, FakeNet(node::handle).client)
+        node.forgeUnknownSessionOnce = true
+
+        val error = runCatching { post(sealed.client, "/admin-api/invites", "{}") }.exceptionOrNull()
+
+        assertTrue("$error", error is SealedTransportException && error.message!!.contains("lapsed with a request in it"))
+        assertEquals(1, node.requests.size)
+    }
 
     @Test
     fun `delivers the whole request to the node and returns its answer as a Response`() {
