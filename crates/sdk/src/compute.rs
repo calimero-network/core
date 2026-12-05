@@ -267,6 +267,18 @@ pub struct ComputeOutcome {
     pub usage: ComputeUsage,
 }
 
+/// What a `#[app::job_delivery]` method takes as its one parameter: which file of which job this
+/// is, and who submitted the job. The file is the one ref `files::received()` lists.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, AbiType)]
+#[serde(rename_all = "camelCase")]
+pub struct JobDelivery {
+    pub job: String,
+    pub index: u32,
+    pub name: String,
+    pub submitter: String,
+    pub via: Option<String>,
+}
+
 fn fail(message: String) -> AppError {
     AppError::with_fields("Compute", json!({ "message": message }))
 }

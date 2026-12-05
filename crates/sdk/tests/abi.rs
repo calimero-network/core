@@ -262,6 +262,16 @@ fn abi_types_carry_the_shapes_methods_answer_and_the_json_matches() {
                     ["checkedIn", "bool"],
                 ],
             },
+            "JobDelivery": {
+                "kind": "record",
+                "fields": [
+                    ["job", "string"],
+                    ["index", "u32"],
+                    ["name", "string"],
+                    ["submitter", "string"],
+                    ["via", "option<string>"],
+                ],
+            },
             "Meter": { "kind": "record", "fields": [["readings", "list<Reading>"]] },
             "Reading": {
                 "kind": "record",
@@ -538,7 +548,11 @@ fn a_job_delivery_method_runs_only_as_the_systems_call() {
         (InvocationKind::Timer, Caller::System, "WrongKind"),
         (InvocationKind::View, Caller::System, "NotAView"),
     ] {
-        let out = app.run(kind, caller.clone(), "onDelivered", &delivery, None);
+        let slot = (kind == InvocationKind::Timer).then_some(TimerCtx {
+            scheduled_ms: ENTRY_TS_MS,
+            previous_ms: None,
+        });
+        let out = app.run(kind, caller.clone(), "onDelivered", &delivery, slot);
         assert_eq!(app_error(&out).0, code, "{kind:?} {caller:?}");
     }
 }
