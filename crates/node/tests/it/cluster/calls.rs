@@ -129,12 +129,14 @@ async fn calls_without_a_key_each_run_once() {
         )
         .await
         .unwrap();
+    // The same key with the same call is answered once (another call under it is
+    // `409 IDEMPOTENCY_KEY_REUSED`: component_cluster::calls).
     let replay = alice
         .apps()
         .call(
             &app,
             "set",
-            Some(json!({ "key": "k", "value": "3" })),
+            Some(json!({ "key": "k", "value": "2" })),
             Some("mine"),
             None,
         )

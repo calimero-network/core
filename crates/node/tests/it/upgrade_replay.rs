@@ -392,10 +392,12 @@ fn an_invite_the_release_answered_open_reads_expired_once_its_time_passes() {
 
 #[test]
 fn a_field_a_cutover_removed_may_be_gone_but_not_changed() {
-    // `contextId` is a declared cutover field: gone is fine, a different value is not.
-    let want = json!({ "appId": "a", "contextId": "c" });
-    holds(&json!({ "appId": "a" }), &want, "team").unwrap();
-    assert!(holds(&json!({ "appId": "a", "contextId": "d" }), &want, "team").is_err());
+    // `initArgs` is a declared cutover field (api-deprecations.toml): gone is fine, a
+    // different value is not.
+    assert!(CUT_FIELDS.iter().any(|f| f == "initArgs"));
+    let want = json!({ "appId": "a", "initArgs": "c" });
+    holds(&json!({ "appId": "a" }), &want, "app").unwrap();
+    assert!(holds(&json!({ "appId": "a", "initArgs": "d" }), &want, "app").is_err());
     // A field no cutover names is still required.
-    assert!(holds(&json!({ "contextId": "c" }), &want, "team").is_err());
+    assert!(holds(&json!({ "initArgs": "c" }), &want, "app").is_err());
 }

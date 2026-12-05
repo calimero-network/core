@@ -29,7 +29,7 @@ const NOT_AN_ACTION: &str = "only an action has an action context";
 impl HostCore {
     /// Starts a durable action: logged calls only (calls, timers, deliveries). The action is
     /// queued on the outcome, logged as started with the entry only if the run ends `Ok`,
-    /// and run by the leader's runner after. Its key ([`Self::action_id`], from the run's
+    /// and run by the leader's runner after. Its key (`action_id`, from the run's
     /// unique id) is returned. More than [`MAX_STARTED_ACTIONS`] is the WIT result's error.
     pub fn start_action(
         &mut self,

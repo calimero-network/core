@@ -124,7 +124,7 @@ pub const SEALED_CONTENT_TYPE: &str = "application/vnd.calimero.sealed";
 /// nonce `request_id || 0xFFFFFFFF` (an index no request uses) and AAD
 /// `RESEND_LABEL || original session id`. The node runs the resend only if
 /// the original cannot have run and never will
-/// ([`crate::session::Sessions::claim_resent`]), else refuses it
+/// (`Sessions::claim_resent`), else refuses it
 /// `409 resent_request_may_have_run`. The node strips it: no route sees it.
 pub const RESEND_OF_HEADER: &str = "x-calimero-sealed-resend-of";
 pub(crate) const RESEND_LABEL: &[u8] = b"calimero.sealed.resend.v1\0";
