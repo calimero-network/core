@@ -45,6 +45,15 @@ internal class StandInNode(
     val bodies: MutableList<ByteArray> = java.util.Collections.synchronizedList(mutableListOf())
     private val sessions = ConcurrentHashMap<String, Pair<ByteArray, ByteArray>>()
 
+    /** Every session's request key, forgotten or not, to check a resend's proof as the node does. */
+    private val requestKeys = ConcurrentHashMap<String, ByteArray>()
+
+    /** The session lifetime the handshake reply names, in seconds. */
+    @Volatile var lifetimeSecs = 3600
+
+    /** Run the next request, then answer it with a forged `unknown_session`, as a relay can. */
+    @Volatile var forgeUnknownSessionOnce = false
+
     val transportKey: ByteArray get() = transport.publicKey
 
     fun restart() {
@@ -53,6 +62,21 @@ internal class StandInNode(
     }
 
     fun forgetSessions() = sessions.clear()
+
+    /**
+     * Whether [value] is a resend proof the node accepts: the original session id, request id
+     * and the AES-GCM tag of nothing under that session's request key, as core's
+     * `server::resend_proof_holds` checks it.
+     */
+    fun resendProofHolds(value: String): Boolean {
+        val parts = value.split('.')
+        if (parts.size != 3) return false
+        val key = requestKeys[parts[0]] ?: return false
+        val requestId = parts[1].toLongOrNull() ?: return false
+        val nonce = ByteArray(12) { i -> if (i < 8) (requestId ushr (8 * (7 - i))).toByte() else 0xff.toByte() }
+        val aad = concat("calimero.sealed.resend.v1\u0000".encodeToByteArray(), Hex.decode(parts[0], "session", 16))
+        return runCatching { AesGcm.open(key, nonce, aad, Hex.decode(parts[2], "tag", 16)) }.isSuccess
+    }
 
     fun handle(
         request: Request,
@@ -83,8 +107,11 @@ internal class StandInNode(
         state.mixHash(ephemeral.publicKey)
         state.mixKey(ephemeral.dh(remote))
         val sessionId = randomBytes(16)
-        val message2 = concat(ephemeral.publicKey, state.encryptAndHash(concat(sessionId, byteArrayOf(0, 0, 0x0e, 0x10))))
-        sessions[Hex.encode(sessionId)] = state.split()
+        val lifetime = ByteArray(4) { i -> (lifetimeSecs ushr (8 * (3 - i))).toByte() }
+        val message2 = concat(ephemeral.publicKey, state.encryptAndHash(concat(sessionId, lifetime)))
+        val keys = state.split()
+        sessions[Hex.encode(sessionId)] = keys
+        requestKeys[Hex.encode(sessionId)] = keys.first
         return FakeNet.respondBytes(request, 200, concat(byteArrayOf(2), message2), SEALED_CONTENT_TYPE)
     }
 
@@ -103,6 +130,10 @@ internal class StandInNode(
         requests += head to text
         bodies += inner.copyOfRange(4 + len, inner.size)
         val reply = answer(head, text)
+        if (forgeUnknownSessionOnce) {
+            forgeUnknownSessionOnce = false
+            return refusal(request, 409, "unknown_session")
+        }
         var index = 0
         val frame = { kind: Int, data: ByteArray ->
             val sealed = AesGcm.seal(keys.second, iv(index++), header, concat(byteArrayOf(kind.toByte()), data))

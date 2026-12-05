@@ -7,7 +7,7 @@ it never reaches a node. This is the holder's side, for operators and scripts:
 
 1. :func:`new_backup_key_pair`, then register the public half
    (``POST /ops/backup-key`` signed by the operator, or ``/orgs/{org}/backup-key``
-   / ``/auth/backup-key`` with a passkey);
+   with a passkey);
 2. after a loss, check each listed header (``GET /ops/recovery-files``) with
    :func:`verify_header` and open its data key with :func:`open_data_key`;
 3. send the keys to the node over the sealed channel: ``POST /ops/recover`` and

@@ -139,6 +139,14 @@ and once the node drops it what was sent cannot be opened, not even with the
 transport key. The client opens a new session, and attests a restarted node
 again, on its own.
 
+**A resend runs at most once.** When the node answers `unknown_session` (it
+forgot the session), the client sends the request once more in a new session,
+marked with the inner header `x-calimero-sealed-resend-of` naming the original.
+That refusal travels in the clear, so a relay could forge it after the node ran
+the request; the node runs the resend only if the original cannot have run, and
+otherwise refuses it `409 resent_request_may_have_run`. A request whose session
+may have lapsed is not sent again at all ([The sealed channel](/protocol/networking/#the-sealed-channel)).
+
 **Limits.** 64 MiB per request; a larger body is refused in the clear with
 `413`, which the client reports as `TOO_LARGE`. No WebSockets.
 
