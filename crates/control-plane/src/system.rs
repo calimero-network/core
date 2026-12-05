@@ -583,6 +583,15 @@ pub struct ModulePin {
     pub compute: String,
 }
 
+/// What a compute method declares it may use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MethodCaps {
+    pub fuel: u64,
+    pub memory_mib: u32,
+    pub wall_secs: u32,
+}
+
 /// One app a release references in its signed manifest (`BundleManifest::uses`), as the
 /// system state keeps it: what judges the secrets a deployment offering the release may hold
 /// for the apps it uses ([`SystemState::used_releases`]). Unknown fields are read past, so a
@@ -628,6 +637,9 @@ pub struct PackageVersion {
     /// Never a service: no app runs it, and only job nodes do.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub compute: BTreeMap<String, String>,
+    /// The caps of each compute method of its own compute component, read off its ABI at install.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub compute_methods: BTreeMap<String, MethodCaps>,
     /// Each part's WASM size by bundle hash, which is what it counts against the bundle quota.
     /// Absent in releases from before: every part then counts the whole `.mpk`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -3185,7 +3197,8 @@ impl SystemState {
     /// Whether a release of a package signed by `signer`, installed by `actor` and private to
     /// `private_for` (`None`: not private), may pin `m` of `module` as a pipeline module: one
     /// `actor` may use that is not recorded private, the operator's, its own signer's, or a
-    /// private one installed for every organization the installing release is private to.
+    /// private one installed for every organization the installing release is private to, which
+    /// must name at least one: the actor's own memberships never widen a release private to none.
     #[must_use]
     pub fn may_pin(
         &self,
@@ -3199,7 +3212,7 @@ impl SystemState {
             && (m.visibility != Some(Visibility::Private)
                 || m.installed_by_any(OPERATOR)
                 || module.signer_id == signer
-                || private_for.is_some_and(|orgs| orgs.is_subset(&m.orgs)))
+                || private_for.is_some_and(|orgs| !orgs.is_empty() && orgs.is_subset(&m.orgs)))
     }
 
     /// Whether `hash` is a release's compute component, which no app runs.

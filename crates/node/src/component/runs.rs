@@ -417,6 +417,9 @@ pub struct FinalEntry {
     /// Where the files the run read came from; its outputs inherit them.
     #[serde(default, skip_serializing_if = "RunOrigins::is_empty")]
     pub origins: RunOrigins,
+    /// A job tick's packages new to the job, as the leader resolved them for its starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<super::jobs::JobPin>,
 }
 
 /// The apps the files a run opened were received from (sorted, once each), and whether egress

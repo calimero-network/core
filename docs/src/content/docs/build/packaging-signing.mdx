@@ -272,7 +272,7 @@ detail.
    its methods and caps are the ones the step is checked against. A module is pinned
    only from a release the installer may use that is public or the operator's, signed
    by the package's own signer, or, for a release installed private, private to every
-   organization the release is for; anything else, or a module with no compute
+   organization the release is for, when it names at least one; anything else, or a module with no compute
    component, is `UNKNOWN_MODULE`. An install of the same release again (for another
    organization, or public) keeps its pins and is refused the same way when a pin no
    longer meets that rule, so it never widens who runs a private module. The release
