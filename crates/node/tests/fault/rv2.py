@@ -195,7 +195,12 @@ class PackageRegistry:
         package, version = mpk_coords(mpk)
         d = self.root / "artifacts" / package / version
         d.mkdir(parents=True, exist_ok=True)
-        (d / f"{package}-{version}.mpk").write_bytes(mpk)
+        # Cases publish at once, some the same package: written aside and renamed into place, so the
+        # registry never serves a file half written.
+        dest = d / f"{package}-{version}.mpk"
+        tmp = d / f".{dest.name}.{os.getpid()}.{threading.get_ident()}"
+        tmp.write_bytes(mpk)
+        os.replace(tmp, dest)
         return package, version
 
     def stop(self):
