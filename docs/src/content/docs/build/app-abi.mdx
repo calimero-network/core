@@ -65,7 +65,8 @@ clients read it to learn the methods, arguments and results.
   [method attributes](/build/sdk-macros/#method-attributes): `confirm`,
   `public` (and `rate`), `allowSystem`, `every` on timers, `allowApps`,
   `allowAction`, `acceptsBody` (calls only), `publicView` and `answersStream` (views only; the answer is a stream of file bytes, `returns` is `null`), `compute` (`fuel`, `memoryMib`, `wallSecs`, `result`) on compute
-  methods, `computeResult` on their result methods, and `subscribable` (and
+  methods, `computeResult` on their result methods, `jobDelivery` on the method that
+  receives a job's files, and `subscribable` (and
   `watchIntervalMs`, 250 to 10000) on views clients may
   [watch](/build/guides/live-views/). `doc` is the method's `///`
   comment, when it has one; UIs show it as the publisher's description, and the
@@ -129,7 +130,7 @@ serves the one of the bundle an app runs at `GET /apps/{app}/openapi.json`
 
 - **One operation per method a client calls**: `POST /apps/{app}/methods/{name}`,
   `operationId` the method's name, tagged `call` or `view`. Init, timers,
-  actions, compute methods, `computeResult` and `allow(action)` methods are left
+  actions, compute methods, `computeResult`, `jobDelivery` and `allow(action)` methods are left
   out: no client calls them. The node runs this route exactly as `/intents`
   (a call, or a `confirm` view) or `/views` (any other view) with the same
   `method`: the same authentication, gating, step-up and limits.
