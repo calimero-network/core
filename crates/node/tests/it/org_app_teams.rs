@@ -1999,6 +1999,113 @@ async fn a_frontend_session_manages_its_own_packages_channels() {
     assert!(alice.apps().get(&chat_app).await.is_ok());
 }
 
+/// A frontend session reads only the organizations that hold its package (an app team or an
+/// instance of it), and in them only its package's teams, app team and invites: Alice's
+/// session on chat's frontend reads nothing of her organization that runs only blocks, and
+/// none of blocks' or the organization-wide teams of the one that runs both. Members stay,
+/// which a chat lists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_frontend_session_reads_only_the_organizations_and_teams_of_its_package() {
+    let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (alice, mut a) = signed_up(&c, 0, "alice").await;
+    let (bob, _b) = signed_up(&c, 1, "bob").await;
+    for p in [CHAT, BLOCKS] {
+        catalog(&c, release(p)).await;
+    }
+    let org = new_org(&alice).await;
+    join(
+        &bob,
+        &invite(&alice, &mut a, &org, "member", &[]).await.unwrap(),
+    )
+    .await;
+    let bob_id = id(&bob).await;
+    let _chat_app = instance(&alice, &org, CHAT, Value::Null).await.unwrap();
+    let _blocks_app = instance(&alice, &org, BLOCKS, Value::Null).await.unwrap();
+    let _done = scope(&alice, &mut a, &org, json!({ "shared": false }))
+        .await
+        .unwrap();
+    let chat_team = s(&app_team(&alice, &org, CHAT).await["teamId"]);
+    let blocks_team = s(&app_team(&alice, &org, BLOCKS).await["teamId"]);
+    let org_wide = new_team(&alice, &org, "ops").await;
+    let _chat_invite = invite(&alice, &mut a, &org, "member", &[&chat_team])
+        .await
+        .unwrap();
+    let _blocks_invite = invite(&alice, &mut a, &org, "member", &[&blocks_team])
+        .await
+        .unwrap();
+    // Her other organization runs blocks only.
+    let other = new_org(&alice).await;
+    let _other_app = instance(&alice, &other, BLOCKS, Value::Null).await.unwrap();
+    let other_team = new_team(&alice, &other, "board").await;
+    let _other_invite = invite(&alice, &mut a, &other, "member", &[]).await.unwrap();
+
+    let label = calimero_node::app_host::label(CHAT);
+    let port = url::Url::parse(&c.urls[0]).unwrap().port().unwrap();
+    let origin = format!("http://{label}.localhost:{port}");
+    let site = c.client(0);
+    let mut site_key = SoftAuthenticator::with_key(&a, "localhost", &origin);
+    let _s = site.sign_in(&mut site_key).await.unwrap();
+
+    let missing = |what: &str, r: Result<Value, Error>| {
+        let e = r.expect_err(what);
+        assert!(matches!(e, Error::Api { status: 404, .. }), "{what}: {e}");
+    };
+    missing(
+        "an organization without chat",
+        site.orgs().get(&other, None, None, None).await.map(wire),
+    );
+    missing(
+        "its invites",
+        site.orgs().invite_list(&other).await.map(wire),
+    );
+    missing(
+        "its team",
+        site.orgs().team_get(&other, &other_team).await.map(wire),
+    );
+    missing(
+        "its app teams",
+        site.orgs().app_team_list(&other).await.map(wire),
+    );
+    missing(
+        "another package's app team",
+        site.orgs().team_get(&org, &blocks_team).await.map(wire),
+    );
+    missing(
+        "an organization-wide team",
+        site.orgs().team_get(&org, &org_wide).await.map(wire),
+    );
+
+    let v = site
+        .orgs()
+        .get(&org, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let teams: Vec<&String> = v["teams"].as_object().unwrap().keys().collect();
+    assert_eq!(teams, vec![&chat_team], "{v}");
+    assert!(
+        v["members"].as_object().unwrap().contains_key(&bob_id),
+        "{v}"
+    );
+    let _t = site.orgs().team_get(&org, &chat_team).await.unwrap();
+    let rows = site.orgs().app_team_list(&org).await.map(wire).unwrap();
+    let packages: Vec<&Value> = rows["appTeams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| &t["package"])
+        .collect();
+    assert_eq!(packages, vec![&json!(CHAT)], "{rows}");
+    let invites = invites_of(&site, &org).await;
+    assert_eq!(invites.len(), 1, "{invites:?}");
+    assert_eq!(invites[0]["teams"], json!([chat_team]), "{invites:?}");
+
+    // On the cluster's own page she reads all of both.
+    assert_eq!(invites_of(&alice, &org).await.len(), 2);
+    let _all = alice.orgs().get(&other, None, None, None).await.unwrap();
+    let _team = alice.orgs().team_get(&org, &blocks_team).await.unwrap();
+}
+
 /// An app team is made only for a package the admin may use: Mal, an admin of his own
 /// organization, asking for one of Bob's private package is answered as for a package
 /// the cluster lacks, before his passkey, and no team is made.
