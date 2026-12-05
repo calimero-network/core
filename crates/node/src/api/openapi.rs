@@ -4374,6 +4374,77 @@ mod tests {
         );
     }
 
+    /// Every route `router` serves is on the page that says it lists them all
+    /// ([Node API](https://calimero-network.github.io/core/operate/admin-api/)): a client
+    /// route as `METHOD /path` (methods may be joined, `GET/POST` or `GET\|POST`; a query
+    /// or `[...]` after the path is ignored), an `/internal/` route by its path. Parameter
+    /// names are not compared.
+    #[test]
+    fn the_admin_api_page_lists_every_route() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/src/content/docs/operate/admin-api.mdx");
+        let page = std::fs::read_to_string(&path).expect("admin-api.mdx");
+        let shape = |p: &str| {
+            let mut out = String::new();
+            let mut in_param = false;
+            for c in p.chars() {
+                match c {
+                    '{' => {
+                        in_param = true;
+                        out.push('{');
+                    }
+                    '}' => {
+                        in_param = false;
+                        out.push('}');
+                    }
+                    _ if in_param => {}
+                    _ => out.push(c),
+                }
+            }
+            out
+        };
+        let mut listed = BTreeSet::new();
+        for span in page.split('`').skip(1).step_by(2) {
+            let Some((head, rest)) = span.split_once(' ') else {
+                continue;
+            };
+            let methods: Vec<&str> = head
+                .split(['/', '|', '\\'])
+                .filter(|m| !m.is_empty())
+                .collect();
+            if methods.is_empty()
+                || !methods
+                    .iter()
+                    .all(|m| ["GET", "POST", "PUT", "DELETE"].contains(m))
+            {
+                continue;
+            }
+            let route = rest.split(['?', '[', ' ']).next().unwrap_or_default();
+            for m in methods {
+                let _ = listed.insert((m.to_lowercase(), shape(route)));
+            }
+        }
+        let mut missing = BTreeSet::new();
+        for (method, route, _) in routes() {
+            let found = if route.starts_with("/internal/") {
+                match route.find('{') {
+                    Some(at) => page.contains(&format!("`{}", &route[..at])),
+                    None => page.contains(&format!("`{route}`")),
+                }
+            } else {
+                listed.contains(&(method.clone(), shape(&route)))
+            };
+            if !found {
+                let _ = missing.insert(format!("{} {route}", method.to_uppercase()));
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "{} does not list these routes `router` serves: {missing:#?}",
+            path.display()
+        );
+    }
+
     #[test]
     fn each_entry_names_what_its_handler_extracts() {
         let mut wrong = Vec::new();
