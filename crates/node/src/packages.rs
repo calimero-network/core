@@ -28,8 +28,8 @@ use crate::compile::Engine;
 use crate::error::ApiError;
 use crate::node::Node;
 use crate::system::{
-    compare_versions, BundleSource, PackageRef, PackageVersion, SystemCmd, SystemState, Visibility,
-    OPERATOR,
+    compare_versions, BundleSource, MethodCaps, PackageRef, PackageVersion, SystemCmd, SystemState,
+    Visibility, OPERATOR,
 };
 use crate::types::{now_secs, Components};
 
@@ -188,6 +188,20 @@ fn verify_sync(mpk: &Arc<[u8]>) -> Result<VerifiedPackage, ApiError> {
 
 /// A service's compute component must run exactly the compute methods its main ABI declares:
 /// the same names, each with the same kind and caps (fuel, memory, wall time, result method).
+/// The caps of each compute method `abi` declares, as a release records them.
+fn method_caps(abi: &Abi) -> BTreeMap<String, MethodCaps> {
+    (pipelines::compute_caps(abi).into_iter())
+        .map(|(name, c)| {
+            let caps = MethodCaps {
+                fuel: c.fuel,
+                memory_mib: c.memory_mib,
+                wall_secs: c.wall_secs,
+            };
+            (name, caps)
+        })
+        .collect()
+}
+
 fn compute_abi_agrees(main: &Abi, compute: &Abi) -> Result<(), String> {
     let declared = |abi: &Abi| -> BTreeMap<String, MethodKind> {
         abi.methods
@@ -452,6 +466,7 @@ impl Node {
         }
         let mut services = BTreeMap::new();
         let mut compute = BTreeMap::new();
+        let mut compute_methods = BTreeMap::new();
         let mut wasm_by_hash = BTreeMap::new();
         let mut part_sizes = BTreeMap::new();
         let mut only_compute = false;
@@ -500,6 +515,9 @@ impl Node {
                         "a package with only a compute component must declare at least one compute method",
                     ));
                 }
+                if service.is_empty() {
+                    compute_methods = method_caps(&prepared.abi);
+                }
                 if !files.is_empty() {
                     service_pipelines = (files, Some(pipelines::compute_caps(&prepared.abi)));
                 }
@@ -546,6 +564,9 @@ impl Node {
                     )
                 })?;
                 job_caps = Some(pipelines::compute_caps(&prepared.abi));
+                if service.is_empty() {
+                    compute_methods = method_caps(&prepared.abi);
+                }
                 let _prev = compute.insert(service.clone(), job_hash.clone());
                 let _prev = part_sizes.insert(job_hash.clone(), job.len() as u64);
                 let _prev = wasm_by_hash.insert(job_hash, job);
@@ -642,6 +663,7 @@ impl Node {
                 source,
                 services,
                 compute,
+                compute_methods,
                 pipelines: pipeline_refs,
                 part_sizes,
                 metadata,

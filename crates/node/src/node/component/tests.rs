@@ -182,6 +182,7 @@ fn a_call_that_submits_a_job_is_a_write() {
             submission: crate::component::jobs::Submission::default(),
             methods: std::collections::BTreeMap::new(),
             owner: String::new(),
+            modules: Vec::new(),
         }],
         ..Outcome::default()
     };
@@ -244,6 +245,7 @@ fn a_final_is_charged_for_its_result_methods_files_only() {
         id_term: 0,
         id_seq: 0,
         origins: Default::default(),
+        pins: Vec::new(),
     };
     assert_eq!(
         new_file_bytes(&ComponentCmd::ComputeFinal(Box::new(entry))),
@@ -287,6 +289,7 @@ fn big_final(result_bytes: usize, outputs: usize) -> ComponentCmd {
         id_term: 0,
         id_seq: 0,
         origins: Default::default(),
+        pins: Vec::new(),
     }))
 }
 

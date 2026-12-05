@@ -93,6 +93,7 @@ impl World {
             id_term: 1,
             id_seq: 7,
             origins: Default::default(),
+            pins: Vec::new(),
         }
     }
 

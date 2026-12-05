@@ -10,12 +10,13 @@ use std::sync::Arc;
 
 use calimero_app_host::{
     Abi, ActiveRun, Caller, ComputeCaps, Directory, HostCore, Invocation, InvocationKind,
-    JobChange, JobState, JobStatus, MemoryFiles, OpenJobs, OrgRole, Runs, Status, Submission,
-    TimerCtx, Units, Usage, BAD_MAX_USAGE, BAD_RUNNER, FUEL_STATE_ACCESS, JOB_FILE_MISSING,
-    JOB_FILE_SCOPED, JOB_INPUT_TWICE, JOB_SUBMITTER_UNKNOWN, MAX_JOB_ID_BYTES, MAX_JOB_INPUTS,
-    MAX_JOB_METHODS, MAX_OPEN_JOBS, MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RUNNER_BYTES,
-    MAX_USAGE_REQUIRED, NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NO_COMPUTE_COMPONENT,
-    NO_SUCH_JOB, ONE_JOB_PER_CALL, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
+    JobChange, JobModule, JobState, JobStatus, MemoryFiles, OpenJobs, OrgRole, Runs, Status,
+    Submission, TimerCtx, Units, Usage, BAD_MAX_USAGE, BAD_RUNNER, FUEL_STATE_ACCESS,
+    JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE, JOB_SUBMITTER_UNKNOWN, MAX_JOB_ID_BYTES,
+    MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_MODULE_REF_BYTES, MAX_OPEN_JOBS,
+    MAX_OPEN_JOBS_PER_ACCOUNT, MAX_USAGE_REQUIRED, MODULE_NOT_ALLOWED, MODULE_UNAVAILABLE,
+    NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NO_COMPUTE_COMPONENT, NO_SUCH_JOB,
+    ONE_JOB_PER_CALL, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
 };
 use serde_json::json;
 
@@ -102,6 +103,15 @@ fn host(kind: InvocationKind, caller: Caller, open: Result<usize, String>) -> Ho
 }
 
 fn host_open(kind: InvocationKind, caller: Caller, open: Result<OpenJobs, String>) -> HostCore {
+    host_in(kind, caller, open, Arc::new(NoDirectory))
+}
+
+fn host_in(
+    kind: InvocationKind,
+    caller: Caller,
+    open: Result<OpenJobs, String>,
+    dir: Arc<dyn Directory>,
+) -> HostCore {
     let state: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     let inv = Invocation {
         kind,
@@ -118,7 +128,7 @@ fn host_open(kind: InvocationKind, caller: Caller, open: Result<OpenJobs, String
         }),
         compute: None,
     };
-    HostCore::new("app", Arc::new(state), 0, inv, Arc::new(NoDirectory))
+    HostCore::new("app", Arc::new(state), 0, inv, dir)
         .unwrap()
         .with_files(Arc::new(files()))
         .with_compute(abi(), Arc::new(Jobs(open)))
@@ -323,6 +333,7 @@ fn a_submit_reaches_the_outcome_with_a_fresh_id_only_if_the_run_ends_ok() {
                     result: "onDone".to_owned()
                 }
             )]),
+            modules: Vec::new(),
         }]
     );
     let mut failed = host(InvocationKind::Call, person(), Ok(0));
@@ -356,10 +367,15 @@ fn the_runner_is_a_compute_method_of_the_apps_own_component() {
             "{method}"
         );
     }
-    let long = "r".repeat(MAX_RUNNER_BYTES + 1);
+    let long = "r".repeat(MAX_MODULE_REF_BYTES + 1);
     for runner in [
         "",
         "pkg@abc:runner",
+        "pkg@1.0:runner",
+        "pkg@>=1.0.0:runner",
+        "pkg@1.0.0:",
+        "@1.0.0:runner",
+        "pkg@1.0.0:a:b",
         "pkg:runner",
         "runner@abc",
         long.as_str(),
@@ -522,4 +538,90 @@ fn a_job_records_at_most_its_limit_of_compute_methods() {
         panic!("one submit")
     };
     assert_eq!(methods.len(), MAX_JOB_METHODS);
+}
+
+/// Installed packages: `pkg@1.0.0` a job of the app may pin, `priv@1.0.0` one it may not.
+struct Packages;
+
+impl Directory for Packages {
+    fn org(&self) -> Option<String> {
+        None
+    }
+    fn app_owner(&self) -> String {
+        "owner".to_owned()
+    }
+    fn org_role(&self, _account: &str) -> Option<OrgRole> {
+        None
+    }
+    fn in_team(&self, _account: &str, _team: &str) -> bool {
+        false
+    }
+    fn team_exists(&self, _team: &str) -> bool {
+        false
+    }
+    fn orgs_of(&self, _account: &str) -> Vec<(String, OrgRole)> {
+        Vec::new()
+    }
+    fn job_module(&self, package: &str, version: &str) -> Result<JobModule, &'static str> {
+        match (package, version) {
+            ("pkg", "1.0.0") => Ok(pkg_module()),
+            ("priv", "1.0.0") => Err(MODULE_NOT_ALLOWED),
+            _ => Err(MODULE_UNAVAILABLE),
+        }
+    }
+}
+
+fn pkg_module() -> JobModule {
+    JobModule {
+        package: "pkg".to_owned(),
+        version: "1.0.0".to_owned(),
+        compute: "ab".repeat(32),
+        methods: BTreeMap::from([(
+            "drive".to_owned(),
+            ComputeCaps {
+                fuel: 9,
+                memory_mib: 32,
+                wall_secs: 3,
+                result: String::new(),
+            },
+        )]),
+    }
+}
+
+#[test]
+fn a_package_runner_is_pinned_at_submit_by_exact_version() {
+    let packages = || {
+        host_in(
+            InvocationKind::Call,
+            person(),
+            Ok(OpenJobs::default()),
+            Arc::new(Packages),
+        )
+        .with_compute_component(false)
+    };
+    for (runner, code) in [
+        ("priv@1.0.0:drive", MODULE_NOT_ALLOWED),
+        ("pkg@1.0.1:drive", MODULE_UNAVAILABLE),
+        ("pkg@1.0.0:runner", NOT_A_COMPUTE_METHOD),
+    ] {
+        assert_eq!(
+            submit_runner(&mut packages(), runner).unwrap_err(),
+            code,
+            "{runner}"
+        );
+    }
+    let mut own = host(InvocationKind::Call, person(), Ok(0));
+    submit_runner(&mut own, "runner").unwrap();
+    let base = own.take_host_fuel();
+    let mut h = packages();
+    submit_runner(&mut h, "pkg@1.0.0:drive").unwrap();
+    assert!(
+        h.take_host_fuel() >= base + FUEL_STATE_ACCESS,
+        "the lookup is charged"
+    );
+    let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+    let [JobChange::Submit { modules, .. }] = &out.job_changes[..] else {
+        panic!("one submit")
+    };
+    assert_eq!(modules, &[pkg_module()]);
 }
