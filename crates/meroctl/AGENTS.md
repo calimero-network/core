@@ -74,7 +74,10 @@ device), `peers` (no gossip), `tee fleet-join` (`ops add-node`).
   a warning), refuses a non-loopback `Host` (DNS rebinding) and any request a
   browser sends for a page (`Origin`, `Sec-Fetch-Site`), attests the node
   before serving, passes a request's own `Authorization` through unrefreshed,
-  and logs method, path and status only (never a header, query or body). Test:
+  answers a body past 64 MiB `413 TOO_LARGE` after reading and dropping it
+  within the node's bounds (1 GiB, 120 s; `read_body`), so a client that sends
+  before it reads sees the answer, not a reset, and logs method, path and
+  status only (never a header, query or body). Test:
   `the_proxy_serves_the_api_as_plain_http` in `tests/cli.rs`.
 - Output is JSON: the generated method's typed answer serialized back
   (`env::to_json`); a field the client's types do not name is kept (`extra`),

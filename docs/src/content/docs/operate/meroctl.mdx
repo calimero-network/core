@@ -563,7 +563,10 @@ What it refuses, because it holds your credential:
 
 - a `Host` that is not `localhost` or a loopback address (DNS rebinding), unless `--allow-remote`: `403 HOST_REFUSED`;
 - a request a browser sent for a web page (it carries `Origin`, or `Sec-Fetch-Site` other than `none`), since any page you open could otherwise act as you: `403 BROWSER_REFUSED`. The proxy sends no CORS headers;
-- a body over 64 MiB, the sealed envelope's cap: `413 TOO_LARGE`;
+- a body over 64 MiB, the sealed envelope's cap: `413 TOO_LARGE`. As the node does, the proxy reads and
+  drops the rest of such a body first, up to 1 GiB and 120 s, so a client that sends its whole body before
+  it reads gets the `413`, not a broken pipe; a declared length past 1 GiB, or a client waiting on
+  `Expect: 100-continue`, is answered at once ([Limits](/protocol/limits/));
 - a request when the node cannot be reached, attested or understood: `502 UPSTREAM`, and nothing is sent in the clear.
 
 It never logs a header, a query or a body. See
