@@ -3,9 +3,10 @@
 
 use super::*;
 use crate::component::blobs::{
-    sources_overflow, taint_of, BlobTable, FileSeal, BLOB_IDLE_MS, MAX_REF_SOURCES,
+    sources_overflow, taint_of, BlobRecord, BlobTable, FileSeal, BLOB_IDLE_MS, MAX_REF_SOURCES,
 };
-use crate::component::xcall::{OutRef, XcallHead, XcallOut};
+use crate::component::jobs::job_file_id;
+use crate::component::xcall::{OutRef, XcallHead, XcallOut, UNRESOLVED_REF};
 
 fn sends(refs: &[String]) -> Vec<XcallOut> {
     vec![XcallOut {
@@ -253,6 +254,32 @@ fn a_file_may_name_only_so_many_origins() {
         &FileMark::fixture_id(2),
         &names(&["new"])
     ));
+}
+
+#[test]
+fn an_xcall_naming_a_job_file_is_dead_lettered_even_by_its_exact_key() {
+    let rig = Rig::new();
+    let state = rig.engine.group_state(5);
+    let mut tx = StateTx::new(&state);
+    let mut table = BlobTable::default();
+    let key = crate::component::parse_hex32(&job_file_id("j1", &mark(1).id)).unwrap();
+    let (_, record) = BlobRecord::sealed(&mark(1), 1).unwrap();
+    assert!(table.add_job_file(&mut tx, key, record, 1));
+    let mut head = XcallHead::default();
+    let tables = &rig.machine.state.component.tables;
+    head.send(
+        &mut tx,
+        tables,
+        &sends(&[hex::encode(key)]),
+        true,
+        5,
+        &mut table,
+    );
+    assert_eq!((head.next, head.dead_next), (0, 1));
+    assert_eq!(
+        tables.dead_letters().get(&0).unwrap().reason,
+        UNRESOLVED_REF
+    );
 }
 
 #[test]
