@@ -45,6 +45,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tracing::{debug, error};
 
+use crate::system::shard::{owner_hash, Family};
+
 mod mem;
 
 pub use mem::{MemGroup, MemTx};
@@ -1281,11 +1283,61 @@ pub trait Collection {
     /// The version of the table's layout (its key, value and indexes): a store that records
     /// versions ([`Store::hidden`]) refuses a table at another one.
     const VERSION: u32 = 1;
+    /// The family a [range](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-at-scale.md#families-and-ranges)
+    /// of which holds the table's rows, if any: each record's key is then led by the hash of
+    /// its first part ([`lead`]), so a range of the family is a contiguous range of the table.
+    /// An index that finds records by owner leads its entries the same way, with a field of
+    /// its own (named `<field>#` by convention) that [`Collection::field`] answers with
+    /// [`lead`].
+    const FAMILY: Option<Family> = None;
 
     /// The key part of `value`'s field `field`, one an index names.
     fn field(_value: &Self::Value, _field: &str) -> KeyPart {
         KeyPart::None
     }
+}
+
+/// The key part that leads the rows of `owner` in `family`: its [`owner_hash`].
+#[must_use]
+pub fn lead(family: Family, owner: &str) -> KeyPart {
+    KeyPart::Int(i128::from(owner_hash(family, owner)))
+}
+
+/// The index prefix that finds `owner`'s records in an index led by its hash: `owner`'s
+/// [`lead`], then `owner`.
+#[must_use]
+pub fn owned(family: Family, owner: &str) -> Vec<KeyPart> {
+    vec![lead(family, owner), KeyPart::Str(owner.to_owned())]
+}
+
+/// `parts` led by the [`lead`] of their first part, a string, in `family`; as they are with
+/// no family.
+fn led(family: Option<Family>, mut parts: Vec<KeyPart>) -> Vec<KeyPart> {
+    if let (Some(family), Some(KeyPart::Str(owner))) = (family, parts.first()) {
+        let head = lead(family, owner);
+        parts.insert(0, head);
+    }
+    parts
+}
+
+/// Whether `prefix` fits index `index` of `C` as to its lead: an index led by an owner's hash
+/// (its first field named `<field>#`) is found by a prefix that starts with that hash
+/// ([`owned`]), never by the owner alone, which would find nothing.
+fn led_prefix<C: Collection>(index: &str, prefix: &[KeyPart]) -> bool {
+    let led = C::INDEXES
+        .iter()
+        .find(|(name, _)| *name == index)
+        .and_then(|(_, fields)| fields.first())
+        .is_some_and(|f| f.ends_with('#'));
+    !led || prefix.first().is_none_or(|p| matches!(p, KeyPart::Int(_)))
+}
+
+/// The message of a find on a led index without its lead ([`led_prefix`]).
+fn unled<C: Collection>(index: &str) -> String {
+    format!(
+        "index {index} of {} is led by its owner's hash: find it with `rows::owned`",
+        C::NAME
+    )
 }
 
 /// A record of a [`Rows`] table: the key and its value, stored as `[key, value]`.
@@ -1317,7 +1369,7 @@ impl<C: Collection> Record for Row<C> {
         let mut out = Vec::with_capacity(fields.len());
         for f in fields {
             if *f == "key" {
-                out.extend(self.key.to_key());
+                out.extend(led(C::FAMILY, self.key.to_key()));
             } else {
                 out.push(C::field(&self.value, f));
             }
@@ -1403,7 +1455,10 @@ impl<C: Collection> Rows<C> {
         C::Key: Borrow<Q>,
         Q: ToKey + ?Sized,
     {
-        self.failed(self.table.get(k)).flatten().map(|r| r.value)
+        let parts = led(C::FAMILY, k.to_key());
+        self.failed(self.table.get(parts.as_slice()))
+            .flatten()
+            .map(|r| r.value)
     }
 
     #[must_use]
@@ -1412,7 +1467,9 @@ impl<C: Collection> Rows<C> {
         C::Key: Borrow<Q>,
         Q: ToKey + ?Sized,
     {
-        self.failed(self.table.contains(k)).unwrap_or(false)
+        let parts = led(C::FAMILY, k.to_key());
+        self.failed(self.table.contains(parts.as_slice()))
+            .unwrap_or(false)
     }
 
     /// Set `k` to `v`: whether `k` was new.
@@ -1432,7 +1489,8 @@ impl<C: Collection> Rows<C> {
         Q: ToKey + ?Sized,
     {
         let old = self.get(k)?;
-        let removed = self.table.remove(k);
+        let parts = led(C::FAMILY, k.to_key());
+        let removed = self.table.remove(parts.as_slice());
         let _ = self.failed(removed);
         Some(old)
     }
@@ -1468,7 +1526,8 @@ impl<C: Collection> Rows<C> {
         self.failed(self.table.is_empty()).unwrap_or(true)
     }
 
-    /// Every entry, in key order.
+    /// Every entry, in key order (a table led by its owners' hash ([`Collection::FAMILY`])
+    /// holds them in hash order, and sorts them).
     pub fn iter(&self) -> std::vec::IntoIter<(C::Key, C::Value)> {
         let mut out = Vec::new();
         for r in self.table.iter() {
@@ -1479,6 +1538,9 @@ impl<C: Collection> Rows<C> {
                     break;
                 }
             }
+        }
+        if C::FAMILY.is_some() {
+            out.sort_by(|a, b| a.0.cmp(&b.0));
         }
         out.into_iter()
     }
@@ -1501,6 +1563,7 @@ impl<C: Collection> Rows<C> {
         from: Option<Vec<KeyPart>>,
         to: Option<Vec<KeyPart>>,
     ) -> Vec<(C::Key, C::Value)> {
+        debug_assert!(led_prefix::<C>(index, prefix), "{}", unled::<C>(index));
         let opts = FindOpts {
             from,
             to,
@@ -1523,6 +1586,7 @@ impl<C: Collection> Rows<C> {
     /// and its record.
     #[must_use]
     pub fn first(&self, index: &str, prefix: &[KeyPart]) -> Option<(C::Key, C::Value)> {
+        debug_assert!(led_prefix::<C>(index, prefix), "{}", unled::<C>(index));
         let opts = FindOpts::default().limit(1);
         let page = self.failed(self.table.find(index, prefix, opts))?;
         page.items
@@ -1532,11 +1596,12 @@ impl<C: Collection> Rows<C> {
     }
 
     /// The entries whose keys start with the parts `prefix`, in key order: a read of that key
-    /// range of the records, nothing else.
+    /// range of the records, nothing else. A table led by its owners' hash
+    /// ([`Collection::FAMILY`]) leads a non-empty `prefix` with its first part's.
     #[must_use]
     pub fn under(&self, prefix: &[KeyPart]) -> Vec<(C::Key, C::Value)> {
         let mut parts = vec![name_part(C::NAME), KeyPart::Str("r".into())];
-        parts.extend_from_slice(prefix);
+        parts.extend(led(C::FAMILY, prefix.to_vec()));
         let mut out = Vec::new();
         for (_, v) in self.store.rows_under(&encoded(&parts)) {
             match value::from_slice::<Row<C>>(&v) {

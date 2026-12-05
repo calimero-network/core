@@ -47,6 +47,7 @@ impl rows::Collection for AccountRows {
     const NAME: &'static str = "accounts";
     type Key = AccountId;
     type Value = Account;
+    const FAMILY: Option<shard::Family> = Some(shard::Family::Accounts);
 }
 
 /// [`Accounts::activity`]'s table.
@@ -55,17 +56,26 @@ impl rows::Collection for ActivityRows {
     const NAME: &'static str = "activity";
     type Key = AccountId;
     type Value = VecDeque<crate::types::ActivityEntry>;
+    const FAMILY: Option<shard::Family> = Some(shard::Family::Accounts);
 }
 
-/// [`Accounts::credentials`]'s table: credential id -> account, indexed by account.
+/// [`Accounts::credentials`]'s table: credential id -> account, indexed by account. A record is
+/// led by its credential id's hash, the key a sign-in reads it by; the index by its account's
+/// ([`rows::owned`]).
 pub struct CredentialRows;
 impl rows::Collection for CredentialRows {
     const NAME: &'static str = "credentials";
     type Key = String;
     type Value = AccountId;
-    const INDEXES: &'static [calimero_collections::table::FieldSet] = &[("account", &["account"])];
-    fn field(value: &AccountId, _field: &str) -> KeyPart {
-        KeyPart::Str(value.clone())
+    const INDEXES: &'static [calimero_collections::table::FieldSet] =
+        &[("account", &["account#", "account"])];
+    const FAMILY: Option<shard::Family> = Some(shard::Family::Accounts);
+    fn field(value: &AccountId, field: &str) -> KeyPart {
+        if field == "account#" {
+            rows::lead(shard::Family::Accounts, value)
+        } else {
+            KeyPart::Str(value.clone())
+        }
     }
 }
 

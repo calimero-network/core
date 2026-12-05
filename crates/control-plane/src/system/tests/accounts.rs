@@ -2,8 +2,6 @@
 //! [`super::super::accounts`] area.
 //! [`super::super::accounts`] area.
 
-use calimero_collections::KeyPart;
-
 use super::*;
 
 /// Credentials an account gets (passkeys, API keys) apply only with a
@@ -1523,11 +1521,15 @@ fn a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads() {
     );
     assert!(held.registration.is_empty() && held.key.is_empty() && held.opened_at == 0);
     // The indexes hold exactly what `rotated_refresh` holds.
-    let s1 = KeyPart::Str("s1".into());
     assert_eq!(
         s.sessions
             .rotated_refresh
-            .find("session", &[s1], None, None)
+            .find(
+                "session",
+                &crate::system::rows::owned(crate::system::shard::Family::Sessions, "s1"),
+                None,
+                None
+            )
             .len(),
         MAX_ROTATED_PER_SESSION
     );
@@ -1554,7 +1556,12 @@ fn a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry() {
     let by_session = |session: &str| -> Vec<String> {
         s.sessions
             .rotated_refresh
-            .find("session", &[KeyPart::Str(session.into())], None, None)
+            .find(
+                "session",
+                &crate::system::rows::owned(crate::system::shard::Family::Sessions, session),
+                None,
+                None,
+            )
             .into_iter()
             .map(|(h, _)| h)
             .collect()

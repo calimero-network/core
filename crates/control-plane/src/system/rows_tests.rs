@@ -11,7 +11,7 @@ use calimero_collections::encoding::key;
 use calimero_collections::KeyPart;
 
 use super::rows::{MemGroup, RowWrites, Store, Tracked};
-use super::SystemState;
+use super::{rows, shard, SystemState};
 use crate::types::{Account, ActivityEntry, Org, OrgRole, RefreshRecord};
 
 /// A group, and a state reading it.
@@ -159,11 +159,19 @@ fn a_credential_written_in_an_entry_reads_back_in_it_and_after() {
                 // The account index moved with the change: bob's entry went.
                 s.accounts
                     .credentials
-                    .find("account", &[KeyPart::Str("bob".into())], None, None)
+                    .find(
+                        "account",
+                        &rows::owned(shard::Family::Accounts, "bob"),
+                        None,
+                        None,
+                    )
                     .len(),
-                s.accounts
-                    .credentials
-                    .find("account", &[KeyPart::Str("carol".into())], None, None),
+                s.accounts.credentials.find(
+                    "account",
+                    &rows::owned(shard::Family::Accounts, "carol"),
+                    None,
+                    None,
+                ),
             )
         },
         &(
@@ -204,7 +212,12 @@ fn a_session_written_in_an_entry_reads_back_in_it_and_after() {
                 s.sessions.refresh.len(),
                 s.sessions
                     .refresh
-                    .find("account", &[KeyPart::Str("alice".into())], None, None)
+                    .find(
+                        "account",
+                        &rows::owned(shard::Family::Accounts, "alice"),
+                        None,
+                        None,
+                    )
                     .into_iter()
                     .map(|(h, _)| h)
                     .collect::<Vec<_>>(),
@@ -407,7 +420,12 @@ fn revoking_an_accounts_sessions_reads_only_its_sessions() {
     assert!(back
         .sessions
         .refresh
-        .find("account", &[KeyPart::Str("a7".into())], None, None)
+        .find(
+            "account",
+            &rows::owned(shard::Family::Accounts, "a7"),
+            None,
+            None
+        )
         .is_empty());
 }
 
@@ -453,6 +471,7 @@ fn a_row_that_does_not_decode_is_a_fault() {
     let row = key::encode(&[
         KeyPart::Str("accounts".into()),
         KeyPart::Str("r".into()),
+        rows::lead(shard::Family::Accounts, "alice"),
         KeyPart::Str("alice".into()),
     ]);
     let mut tx = group.tx();
@@ -481,7 +500,8 @@ fn added_rows(write: impl FnOnce(&mut SystemState)) -> Vec<(Vec<u8>, Vec<u8>)> {
 /// The sessions area's tables are stored under the names they had as `SystemState`'s own
 /// fields: a live token, an exchanged one, the exchange counter, a revoked session and when it
 /// was revoked are the same bytes as before the area owned them, so a store or snapshot written
-/// before reads back as it was. The digest was taken on the release before the move.
+/// before reads back as it was. Their keys are led by their owners' hash since the 1.0 cutover ([`shard::owner_hash`]), which
+/// changed them: the digest was taken then, and pins them from that release on.
 #[test]
 fn the_sessions_rows_are_the_bytes_they_were_before_the_area_owned_them() {
     let rows = added_rows(|s| {
@@ -504,15 +524,15 @@ fn the_sessions_rows_are_the_bytes_they_were_before_the_area_owned_them() {
         (rows.len(), hex::encode(digest.finish())),
         (
             17,
-            "42a672ce196951f8edd1d9481d26c07a922f40adaed4c3042cd4455dc9df5631".to_owned()
+            "c45100258159c3e7baf252d36d42216fc165181d16b74bc55f9ec2932ac00b47".to_owned()
         )
     );
 }
 
 /// The accounts area's tables are stored under the names they had as `SystemState`'s own
 /// fields: an account, its activity, a credential and an API key are the same bytes as before
-/// the area owned them, so a store or snapshot written before reads back as it was. The digest
-/// was taken on the release before the move.
+/// the area owned them, so a store or snapshot written before reads back as it was. Their keys are led by their owners' hash since the 1.0 cutover ([`shard::owner_hash`]), which
+/// changed them: the digest was taken then, and pins them from that release on.
 #[test]
 fn the_accounts_rows_are_the_bytes_they_were_before_the_area_owned_them() {
     let rows = added_rows(|s| {
@@ -548,7 +568,7 @@ fn the_accounts_rows_are_the_bytes_they_were_before_the_area_owned_them() {
         (rows.len(), hex::encode(digest.finish())),
         (
             12,
-            "5197a4c7f53b61ec7d0a41e0977de5bedb8982e4b68da4ad7796d6aa792838b5".to_owned()
+            "00575f8307675b9803358a33003c40bf61a62829940054481e1e6cdd1479359b".to_owned()
         )
     );
 }
@@ -633,7 +653,8 @@ fn the_sign_up_rows_are_the_bytes_they_were_before_the_area_owned_them() {
 /// The orgs area's maps are stored under the names they had as `SystemState`'s own fields: an
 /// organization with its members, an invite, the invite's directory entry and an organization
 /// deleted lately are the same bytes as before the area owned them, so a store or snapshot
-/// written before reads back as it was. The digest was taken on the release before the move.
+/// written before reads back as it was. Their keys are led by their owners' hash since the 1.0 cutover ([`shard::owner_hash`]), which
+/// changed them: the digest was taken then, and pins them from that release on.
 #[test]
 fn the_orgs_rows_are_the_bytes_they_were_before_the_area_owned_them() {
     let rows = added_rows(|s| {
@@ -668,7 +689,7 @@ fn the_orgs_rows_are_the_bytes_they_were_before_the_area_owned_them() {
         (rows.len(), hex::encode(digest.finish())),
         (
             11,
-            "86422e0e5d6aaed20c1b7d368b8939be47ef07c80f9477a1e9758e6c50c424b1".to_owned()
+            "cbf22fcd64ee621c429ba5a0a86a6502ec36b0ab9878fc836b10a403ba9dd979".to_owned()
         )
     );
 }
@@ -791,4 +812,96 @@ fn the_remaining_areas_read_back_from_json() {
     assert_eq!(serde_json::to_value(&restored).unwrap(), before);
     assert_eq!(restored.fleet.nodes.len(), 1);
     assert_eq!(restored.fleet.node_epoch.get(&7), Some(&2));
+}
+
+/// The rows of the families that ranges split are led by their owner's hash
+/// ([`shard::owner_hash`]): an account's record and activity, the account index of its
+/// passkeys, a session's revocation and the session index of its tokens, an organization's
+/// record and its members' rows. So the rows of one range of a family are one contiguous
+/// range of keys.
+#[test]
+fn the_families_rows_are_led_by_their_owners_hash() {
+    let rows = added_rows(|s| {
+        let _new = s.accounts.records.insert("alice".into(), account("alice"));
+        let _new = s.accounts.credentials.insert("cred".into(), "alice".into());
+        let _new = s
+            .sessions
+            .refresh
+            .insert("h1".into(), session("alice", "s1"));
+        s.sessions.revoke("s2", 7);
+        let _prev = s
+            .orgs
+            .records
+            .insert("acme".into(), org("acme", &["alice"]));
+    });
+    let keys: Vec<Vec<KeyPart>> = rows.iter().filter_map(|(k, _)| key::decode(k)).collect();
+    let has = |parts: &[KeyPart]| keys.iter().any(|k| k.as_slice() == parts);
+    let s = |v: &str| KeyPart::Str(v.into());
+    let (alice, s1, s2, acme) = (
+        rows::lead(shard::Family::Accounts, "alice"),
+        rows::lead(shard::Family::Sessions, "s1"),
+        rows::lead(shard::Family::Sessions, "s2"),
+        rows::lead(shard::Family::Orgs, "acme"),
+    );
+    assert_eq!(
+        alice,
+        KeyPart::Int(i128::from(shard::owner_hash(
+            shard::Family::Accounts,
+            "alice"
+        )))
+    );
+    assert!(has(&[s("accounts"), s("r"), alice.clone(), s("alice")]));
+    let cred = rows::lead(shard::Family::Accounts, "cred");
+    assert!(has(&[s("credentials"), s("r"), cred.clone(), s("cred")]));
+    assert!(has(&[
+        s("credentials"),
+        s("i"),
+        s("account"),
+        alice.clone(),
+        s("alice"),
+        cred,
+        s("cred")
+    ]));
+    let h1 = rows::lead(shard::Family::Sessions, "h1");
+    assert!(has(&[
+        s("refresh"),
+        s("i"),
+        s("session"),
+        s1,
+        s("s1"),
+        h1.clone(),
+        s("h1")
+    ]));
+    assert!(has(&[
+        s("refresh"),
+        s("i"),
+        s("account"),
+        alice,
+        s("alice"),
+        h1,
+        s("h1")
+    ]));
+    assert!(has(&[s("revokedAt"), s("r"), s2, s("s2")]));
+    assert!(has(&[s("orgs"), s("m"), acme.clone(), s("acme")]));
+    let org_key = KeyPart::Bytes(key::encode(&[s("acme")]));
+    assert!(has(&[
+        s("orgMembers"),
+        s("c"),
+        acme,
+        org_key,
+        s("m"),
+        s("alice")
+    ]));
+}
+
+/// A find on an index led by its owners' hash with the owner alone would find nothing; in a
+/// debug build it stops instead, so a caller that forgot the lead fails its tests.
+#[test]
+#[should_panic(expected = "led by its owner's hash")]
+fn a_find_on_a_led_index_without_its_lead_stops() {
+    let s = SystemState::default();
+    let _ = s
+        .accounts
+        .credentials
+        .find("account", &[KeyPart::Str("alice".into())], None, None);
 }

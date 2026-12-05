@@ -1093,11 +1093,12 @@ impl rows::Collection for UsedProofRows {
     }
 }
 
-/// [`Orgs::records`]'s layout: each organization's record at `("orgs", "m", org)`
+/// [`Orgs::records`]'s layout: each organization's record at `("orgs", "m", lead, org)`
 /// without its members, their capabilities and their metadata, which are maps of their own
-/// under the organization (`("orgMembers", "c", org, "m", account)`, and `orgCapabilities`,
-/// `orgMemberMetadata` alike), so a membership change writes the member's rows, not the
-/// organization's.
+/// under the organization (`("orgMembers", "c", lead, org, "m", account)`, and
+/// `orgCapabilities`, `orgMemberMetadata` alike), so a membership change writes the member's
+/// rows, not the organization's. `lead` is the organization's hash in the `orgs` family
+/// ([`rows::lead`]), so a range of the family is a contiguous range of each.
 pub struct OrgRows;
 
 /// The maps an organization's members are kept in, beside its record ([`OrgRows`]).
@@ -1105,12 +1106,13 @@ const ORG_MEMBERS: &str = "orgMembers";
 const ORG_CAPABILITIES: &str = "orgCapabilities";
 const ORG_MEMBER_METADATA: &str = "orgMemberMetadata";
 
-/// The path of `org`'s map in the map of maps `name`: `(name, "c", encode(org))`.
+/// The path of `org`'s map in the map of maps `name`: `(name, "c", lead, encode(org))`.
 fn org_map(name: &str, org: &str) -> Vec<KeyPart> {
     use calimero_collections::ToKey;
     vec![
         KeyPart::Str(name.into()),
         KeyPart::Str("c".into()),
+        rows::lead(shard::Family::Orgs, org),
         KeyPart::Bytes(calimero_collections::encoding::key::encode(&org.to_key())),
     ]
 }
@@ -1136,8 +1138,10 @@ fn write_changes<V: Serialize + PartialEq>(
 
 impl rows::Layout<OrgId, Org> for OrgRows {
     fn load(store: &rows::Store, name: &str) -> BTreeMap<OrgId, Org> {
-        let mut orgs: BTreeMap<OrgId, Org> =
+        let led: BTreeMap<(u64, OrgId), Org> =
             rows::load_map(store, &[KeyPart::Str(name.into())], name);
+        let mut orgs: BTreeMap<OrgId, Org> =
+            led.into_iter().map(|((_, id), org)| (id, org)).collect();
         for (id, org) in &mut orgs {
             org.members = rows::load_map(store, &org_map(ORG_MEMBERS, id), ORG_MEMBERS);
             org.capabilities =
@@ -1163,7 +1167,7 @@ impl rows::Layout<OrgId, Org> for OrgRows {
             store,
             &[KeyPart::Str(name.into())],
             name,
-            &[KeyPart::Str(k.clone())],
+            &rows::owned(shard::Family::Orgs, k),
             old_head.as_ref(),
             new_head.as_ref(),
         );

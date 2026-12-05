@@ -53,6 +53,14 @@ as `SystemState`'s own (`attach`, `flush`, `write`), so a move changes no row or
 proofs and their expiry) and the routing it derives for Raft admission (tenant groups, the
 root's mirror, formed groups).
 
+**Families are led by their owner's hash.** A table of a family that
+[ranges](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-at-scale.md#families-and-ranges)
+will split (`orgs`, `accounts`, `sessions`) sets `rows::Collection::FAMILY`, so each record's key
+is led by `shard::owner_hash` of its first part; an index that finds records by owner leads its
+entries with a `<field>#` field that answers `rows::lead`, and is found with `rows::owned(family,
+owner)` (a debug build stops on a find without the lead, which would find nothing). `OrgRows`
+leads the organization's record and its member maps the same way.
+
 ## Determinism
 
 Every replica applies the same entries and must reach the same state and answer, so what an

@@ -1317,7 +1317,7 @@ fn account_sessions(
     let mut latest: BTreeMap<String, RefreshRecord> = BTreeMap::new();
     for (_, r) in s.sessions.refresh.find(
         "account",
-        &[calimero_collections::KeyPart::Str(account.into())],
+        &crate::system::rows::owned(crate::system::shard::Family::Accounts, account),
         None,
         None,
     ) {

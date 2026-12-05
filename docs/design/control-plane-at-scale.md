@@ -47,6 +47,17 @@ Each kind of control-plane record is a **family**, keyed by a 64-bit hash of its
 | `accounts` | hash(account id) | accounts, passkeys, activity, recovery |
 | `sessions` | hash(session id) | refresh records |
 
+The hash is the first 8 bytes, big-endian, of `SHA-256("calimero.range.v1\0" || family || "\0" ||
+owner)` (`shard::owner_hash` in `calimero-control-plane`): the family's name is in the domain, so
+one id hashes differently in each family, and the version is too, so a later hash is a new domain.
+The rows are keyed by it from 1.0 on (rows that ride the 1.0 cutover, so no migration): an
+account's record and activity, an organization's record and its members' rows, a revoked session,
+and each index that finds records by owner (a passkey's account, a token's account or session)
+lead their keys with it. A row read by an id that is not its owner's (a passkey's credential id,
+a refresh token's hash) is led by that id's hash, since a read knows only that id. The maps the
+state still holds whole (API keys, recovery codes, invites) are keyed by id until they move to
+tables.
+
 A family's hash space is cut into **ranges** `[lo, hi)`. Each range is one Raft group with three
 voters (a setting), placed by [placement](system-group-placement.md). A new cluster starts with
 one range per family. Hashing owners, not ordering them by name, spreads them evenly over a range

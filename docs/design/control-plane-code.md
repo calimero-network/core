@@ -41,7 +41,8 @@ From the declared tables, without per-feature code: snapshot, install and digest
 row-based); `merod inspect` decoding; per-table row and byte counts on `/metrics`; and a
 **version per table**, so a layout change is a migration of that table logged as an entry, not a
 whole-store cutover. Keys of a family that [ranges](control-plane-at-scale.md#families-and-ranges)
-will split are led by the owner's hash, so a range is a contiguous key range.
+will split are led by the owner's hash (SHA-256, [named there](control-plane-at-scale.md#families-and-ranges)),
+so a range is a contiguous key range.
 
 ### 2. A control-plane crate that cannot do I/O
 
