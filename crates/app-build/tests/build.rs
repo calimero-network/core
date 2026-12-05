@@ -51,6 +51,7 @@ fn a_crate_with_compute_methods_builds_a_second_component_that_cannot_reach_stat
             "append",
             "big",
             "burn",
+            "chain",
             "chatter",
             "check",
             "digest",
@@ -62,6 +63,7 @@ fn a_crate_with_compute_methods_builds_a_second_component_that_cannot_reach_stat
             "hog",
             "peek",
             "quiet",
+            "redacting",
             "runner",
             "spin"
         ]
