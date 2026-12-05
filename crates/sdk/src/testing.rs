@@ -1319,6 +1319,7 @@ impl TestApp {
         let starts_action = matches!(m.kind, MethodKind::Action { .. }) && !view && !self.in_action;
         if (!matches!(m.kind, MethodKind::Call | MethodKind::View) && !starts_action)
             || m.compute_result
+            || m.job_delivery
         {
             return refuse("WrongKind");
         }
