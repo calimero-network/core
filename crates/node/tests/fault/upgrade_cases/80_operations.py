@@ -28,6 +28,7 @@ def _versions(v):
 @case
 class Approvals(DeepCase):
     name = "outbound-approvals"
+    since = "1.0.0-rc.42"
     area = "Governance"
     seeds = "an organization's outbound approval for a package and an account's own"
     verifies = ("each approval as its holder reads it (or the same refusal, where governance gives it to the "
@@ -106,6 +107,7 @@ def _backup(w, node):
 @case
 class OpsState(DeepCase):
     name = "ops-state"
+    since = "1.0.0-rc.42"
     exclusive = True  # quotas and pools are the cluster's
     area = "Ops"
     seeds = "account quotas changed, a per-organization quota override, a compute pool"
@@ -142,10 +144,12 @@ class OpsState(DeepCase):
         w.fleet.operate("set-quotas", json.dumps({"maxApiKeysPerAccount": 48}))
         self._record(w, s)
         eq(s["quotas"].get("maxApiKeysPerAccount"), 48, "a quota changed on the new release")
-        written = 0
-        for n in w.members():
-            written += _backup(w, n)
-        check(written > 0, "no node wrote a backup")
+        # A node writes a group's backup only for a snapshot the backup directory does not hold yet,
+        # and waits up to 5 s for the snapshot of what it applied (the quota write above) before it
+        # falls back to the one it had: under load the system group's new snapshot can come later, and
+        # every snapshot older than it was backed up before. Asked again, the new one is written.
+        until("a backup written on the new release",
+              lambda: check(sum(_backup(w, n) for n in w.members()) > 0, "no node wrote a backup"), 60, 2)
 
 
 @case

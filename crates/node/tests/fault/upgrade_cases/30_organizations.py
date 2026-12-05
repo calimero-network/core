@@ -21,6 +21,7 @@ from upgrade_path import Failed, case
 @case
 class Members(DeepCase):
     name = "org-members-roles"
+    since = "1.0.0-rc.42"
     area = "Organizations"
     seeds = ("an organization with metadata, an admin, members (one granted CREATE_TEAM), a guest, member "
              "metadata, a removed member, a member who left, an organization app")
@@ -94,6 +95,7 @@ class Members(DeepCase):
 @case
 class Invites(DeepCase):
     name = "org-invites"
+    since = "1.0.0-rc.42"
     area = "Organizations"
     seeds = ("invites: a multi-use one used once, an unused single-use one, a used-up one, a revoked one, "
              "a guest invite into one team (app-only access)")
@@ -163,6 +165,7 @@ class Invites(DeepCase):
 @case
 class Ownership(DeepCase):
     name = "org-ownership"
+    since = "1.0.0-rc.42"
     area = "Organizations"
     seeds = "an organization whose owner handed it to a member"
     verifies = "the roles after the hand-over; the former owner is refused owner-only actions; the new owner changes a role on the new release"
@@ -195,6 +198,7 @@ class Ownership(DeepCase):
 @case
 class Deleted(DeepCase):
     name = "org-deleted"
+    since = "1.0.0-rc.42"
     area = "Organizations"
     seeds = "an organization with an app and a team, deleted"
     verifies = "the organization and its app stay gone; the owner makes a new one on the new release"
@@ -223,6 +227,7 @@ class Deleted(DeepCase):
 @case
 class RecoveryKey(DeepCase):
     name = "org-recovery-key"
+    since = "1.0.0-rc.42"
     area = "Organizations"
     seeds = "an organization with a recovery key, and a recovery a member started with it on the old release"
     verifies = ("the recovery key and the pending recovery; finishing early and a recovery signed with another "
