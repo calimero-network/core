@@ -217,7 +217,11 @@ pub fn judge_commands(
                     return Err(BAD_COMMANDS);
                 }
                 let file = look(&d.file).ok_or(BAD_COMMANDS)?;
-                tick_out.delivers.push(Delivery { file, name: d.name });
+                tick_out.delivers.push(Delivery {
+                    file,
+                    name: d.name,
+                    queued_ms: 0,
+                });
             }
             Command::Finish(FinishCommand {}) => tick_out.end = Some(Ok(())),
             Command::Fail(f) if fail_reason_fits(&f.reason) => tick_out.end = Some(Err(f.reason)),
