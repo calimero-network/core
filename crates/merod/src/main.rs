@@ -227,13 +227,20 @@ struct LocalArgs {
     /// The package registry the cluster installs from.
     #[arg(long, env = "MEROD_REGISTRY_URL")]
     registry_url: Option<String>,
-    /// Origins allowed to run passkey ceremonies.
+    /// Origins allowed to run passkey ceremonies and to call the API from a browser (CORS).
     #[arg(
         long,
         value_delimiter = ',',
         default_value = "http://localhost:3000,http://localhost:5173"
     )]
     origins: Vec<String>,
+    /// The WebAuthn relying-party id passkeys are bound to: each `--origins` host and
+    /// `--apps-domain` must equal it or be a subdomain of it.
+    #[arg(long, default_value = "localhost")]
+    rp_id: String,
+    /// The domain app frontends are served under, at `{label}.{domain}`.
+    #[arg(long, default_value = "localhost")]
+    apps_domain: String,
     /// Applied entries between a group's snapshots [default: 1000]; as `merod run --snapshot-every`.
     #[arg(long, env = "MEROD_SNAPSHOT_EVERY", value_parser = clap::value_parser!(u64).range(1..))]
     snapshot_every: Option<u64>,
@@ -278,6 +285,8 @@ fn local_options(args: &LocalArgs) -> calimero_node::local::Options {
         nodes: args.nodes,
         base_port: args.base_port,
         origins: args.origins.clone(),
+        rp_id: args.rp_id.clone(),
+        apps_domain: args.apps_domain.clone(),
         registry: args.registry_url.clone(),
         raft: node_config::raft_config(args.snapshot_every, args.snapshot_scale_bytes),
     }
@@ -299,9 +308,12 @@ async fn local(args: LocalArgs) -> eyre::Result<()> {
             args.nodes
         );
     }
-    // The local cluster's rp id is `localhost`, its apps domain `localhost`.
-    node_config::check_rp_id("localhost", &args.origins, Some("localhost"))
-        .map_err(|e| eyre::eyre!("--rp-id \"localhost\" does not cover a passkey host: {e}"))?;
+    node_config::check_rp_id(&args.rp_id, &args.origins, Some(&args.apps_domain)).map_err(|e| {
+        eyre::eyre!(
+            "--rp-id {:?} does not cover a passkey host: {e}",
+            args.rp_id
+        )
+    })?;
     if args
         .ops_token
         .as_deref()
