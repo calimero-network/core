@@ -195,6 +195,9 @@ pub struct Config {
     /// How long a lookup of a system object (`Node::sys_until`) waits for a
     /// write committed elsewhere to reach this replica before answering.
     pub read_wait: Duration,
+    /// How long a node keeps a tenant group it is no longer meant to hold before dropping it
+    /// (`Node::drop_unmeant_tenants`); [`TENANT_DROP_GRACE`] in production, shorter in tests.
+    pub tenant_drop_grace: Duration,
     /// How long an access check may reuse a recent system read-index round
     /// instead of running its own (`Node::sys_round`). Zero (the default)
     /// keeps a round per newly-arrived request, so a removal, revocation or
@@ -2342,6 +2345,32 @@ impl Node {
         self.hosted_tenant_copy(org).is_some()
     }
 
+    /// Test hook: what this node holds of the system family, for `scale_load`'s per-node
+    /// report: the tenant groups and session groups it hosts, and the entries it has applied
+    /// across root and those groups.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn family_held(&self) -> (usize, usize, u64) {
+        let tenants: Vec<Arc<Group<SystemMachine>>> = self
+            .tenants
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        let sessions: Vec<Arc<Group<SystemMachine>>> = self
+            .sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        let applied = self.system.applied()
+            + tenants.iter().map(|g| g.applied()).sum::<u64>()
+            + sessions.iter().map(|g| g.applied()).sum::<u64>();
+        (tenants.len(), sessions.len(), applied)
+    }
+
     /// Test hook: the group ids of the session groups (`shard::SESSION_SHARDS` of them).
     #[cfg(feature = "testing")]
     #[must_use]
@@ -2768,7 +2797,7 @@ impl Node {
         let holders = self.org_holders(org);
         let body = serde_json::to_value(cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
         for id in holders {
-            let Some(addr) = self.sys(|s| s.nodes.get(&id).map(|n| n.addr.clone())) else {
+            let Some(addr) = self.sys(|s| s.fleet.nodes.get(&id).map(|n| n.addr.clone())) else {
                 continue;
             };
             match self.peer_post(&addr, "internal/system/write", &body).await {
@@ -4263,7 +4292,7 @@ impl Node {
                 .filter(|org| hosted.contains_key(org))
                 .filter(|org| {
                     now.duration_since(*since.entry(org.clone()).or_insert(now))
-                        >= TENANT_DROP_GRACE
+                        >= self.config.tenant_drop_grace
                 })
                 .collect()
         };
@@ -4898,7 +4927,7 @@ impl Node {
                 r.iter().any(|v| {
                     st.learners.contains(v)
                         && s.replica_node(v).is_some()
-                        && !s.draining_nodes.contains(v)
+                        && !s.fleet.draining_nodes.contains(v)
                 })
             })
         });
@@ -5041,7 +5070,7 @@ impl Node {
         let joining: Vec<(NodeId, String)> = want
             .iter()
             .filter(|id| !st.voters.contains(id) && !st.learners.contains(id))
-            .filter_map(|id| self.sys(|s| s.nodes.get(id).map(|n| (*id, n.addr.clone()))))
+            .filter_map(|id| self.sys(|s| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone()))))
             .collect();
         for (id, addr) in joining {
             if let Err(e) = g.add_learner(id, addr).await {

@@ -335,6 +335,7 @@ impl Node {
         self.sys(|s| {
             let mut want: std::collections::BTreeSet<u64> = s
                 .apps
+                .records
                 .values()
                 .filter(|a| a.org == org)
                 .flat_map(|a| a.replicas.iter().copied())
@@ -343,7 +344,7 @@ impl Node {
                 voters_of(s, group)
                     .unwrap_or_default()
                     .into_iter()
-                    .filter(|v| s.replica_node(v).is_some() && !s.draining_nodes.contains(v)),
+                    .filter(|v| s.replica_node(v).is_some() && !s.fleet.draining_nodes.contains(v)),
             );
             want
         })

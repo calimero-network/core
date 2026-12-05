@@ -166,6 +166,7 @@ fn node_configs(dir: &Path, ops_token: &str, options: &Options) -> eyre::Result<
             recover_from: None,
             raft: options.raft.clone(),
             read_wait: std::time::Duration::from_secs(2),
+            tenant_drop_grace: crate::node::TENANT_DROP_GRACE,
             sys_read_lease: std::time::Duration::ZERO,
             app_read_lease: None,
             refresh_rotate_after: crate::api::REFRESH_ROTATE_AFTER,

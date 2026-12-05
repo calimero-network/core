@@ -584,7 +584,7 @@ async fn an_instance_made_through_a_node_without_a_copy_is_made_where_its_organi
             .await
             .unwrap_or_else(|e| panic!("{body}: {e}"))
             .app_id;
-        let in_org = node.sys(|s| s.apps.get(&app).map(|a| a.org.clone()));
+        let in_org = node.sys(|s| s.apps.records.get(&app).map(|a| a.org.clone()));
         assert_eq!(in_org.as_deref(), Some(org.as_str()), "{body}");
     }
     // The first went to a holder; the second too, unless the first's replicas made this node a
@@ -746,10 +746,10 @@ async fn a_client_cannot_choose_the_organization_a_relaying_node_chose() {
             .unwrap_or_else(|e| panic!("{via}: {e}"));
         let app = made["appId"].as_str().unwrap();
         harness::poll::until(FOUNDED, "the app is recorded", || {
-            node.sys(|s| s.apps.contains_key(app))
+            node.sys(|s| s.apps.records.contains_key(app))
         })
         .await;
-        let in_org = node.sys(|s| s.apps.get(app).map(|a| a.org.clone()));
+        let in_org = node.sys(|s| s.apps.records.get(app).map(|a| a.org.clone()));
         assert_eq!(in_org.as_deref(), Some(org.as_str()), "{via}");
     }
 }
@@ -935,7 +935,7 @@ async fn an_organization_is_held_by_its_voters_and_its_apps_replicas_only() {
             .find_map(|r| r.node.tenant_status(&org).filter(|s| s.is_leader))
             .map(|s| s.learners.into_iter().collect::<BTreeSet<u64>>())
     };
-    let grace = calimero_node::node::TENANT_DROP_GRACE + FOUNDED;
+    let grace = c.nodes[0].as_ref().unwrap().node.config.tenant_drop_grace + FOUNDED;
     harness::poll::until(grace, "only the voters hold the organization", || {
         held(&voters)
     })
@@ -964,7 +964,7 @@ async fn an_organization_is_held_by_its_voters_and_its_apps_replicas_only() {
         .as_ref()
         .unwrap()
         .node
-        .sys(|s| s.apps.get(&app).map(|a| a.replicas.clone()))
+        .sys(|s| s.apps.records.get(&app).map(|a| a.replicas.clone()))
         .unwrap()
         .into_iter()
         .collect();

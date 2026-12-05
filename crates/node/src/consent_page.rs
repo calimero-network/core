@@ -1257,7 +1257,7 @@ fn about(node: &Node, raw: &Value) -> (Option<String>, Option<String>) {
             let key = crate::proof::invite_key(token);
             node.sys(|s| {
                 s.orgs.invite_org.get(&key).cloned().map_or_else(
-                    || (None, s.app_invites.get(&key).map(|i| i.app.clone())),
+                    || (None, s.apps.app_invites.get(&key).map(|i| i.app.clone())),
                     |org| (Some(org), None),
                 )
             })
