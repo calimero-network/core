@@ -185,6 +185,20 @@ async fn org_upgrades_run_report_and_retry_and_aliases_name_apps() {
         alice.auth().alias_list().await.map(wire).unwrap()["aliases"]["main"],
         json!(apps["top"])
     );
+    // An alias is a path segment a client may build a URL from unescaped: one that
+    // starts with `.` (`.main`, `../x`) would read as a relative path, so it is refused.
+    for alias in [".main", "../x", "a/b", "my app"] {
+        let e = alice
+            .auth()
+            .alias_set(alias, &apps["top"])
+            .await
+            .expect_err(alias)
+            .to_string();
+        assert!(
+            e.starts_with("400") && e.contains("REJECTED"),
+            "{alias:?}: {e}"
+        );
+    }
     let (bob, _bpk) = signed_up(&c, 1, "bob").await;
     assert!(
         bob.auth().alias_get("main").await.is_err(),
