@@ -139,7 +139,9 @@ may call, and which check lets it through:
 | `POST /apps { package: "chat", org? }` | its own package, installed; no bundle | `CREATE_APP` in the org; in an org with app teams, a package without one is an admin's to add |
 | `POST /apps/{app}/metadata` | `within` | the owner or an org admin |
 | `POST /apps/{app}/access` | `within`, and both teams `chat`'s | `SetAccess`'s rules |
-| `GET /orgs/{org}`, `GET /orgs/{org}/teams/{team}`, `GET /orgs/{org}/app-teams`, `GET /orgs/{org}/apps`, `GET /orgs/{org}/invites` | signed in | membership; what the member sees (`sees_team`, `sees_member`, `sees_invite`) |
+| `GET /orgs/{org}`, `GET /orgs/{org}/app-teams`, `GET /orgs/{org}/invites` | an organization holding `chat` (an app team for it, or an instance of it; any other: `404`), and there only `chat`'s app team and the teams below it, and the invites naming only those (`reads_org`, `reads_team`) | membership; what the member sees (`sees_team`, `sees_member`, `sees_invite`) |
+| `GET /orgs/{org}/teams/{team}` | `chat`'s app team or a team below it (any other: `404`) | membership; `sees_team`, `sees_member` |
+| `GET /orgs/{org}/apps` | signed in; `chat`'s apps only | membership; the app's grants |
 | `POST /orgs/{org}/metadata` | signed in | an admin, or `MANAGE_METADATA` |
 | `POST /orgs/{org}/members/{account}/metadata` | signed in | the member themself, or an admin |
 | `POST /orgs/{org}/teams { parent }` | `parent` is `chat`'s app team or below it; no `parent`: `403` | `CreateTeam`'s rules (`CREATE_CHILD_TEAM` below a team one writes) |
@@ -148,7 +150,14 @@ may call, and which check lets it through:
 | `POST /orgs/{org}/teams/{team}/members`, `DELETE .../members/{account}` | the app team or below it | a lead, or `MANAGE_MEMBERS`; passkey `__set_team_member` / `__remove_team_member` from `chat`'s origin |
 | `POST /consent/requests`, `GET /consent/{id}/result` | signed in; `/result` answers only `chat`'s own requests | the route the page runs |
 
-Every other route answers `403` (or `404` for another package's app). The
+Every other route answers `403` (or `404` for another package's app).
+
+The organization reads keep to `chat` too. The person's other organizations,
+those with neither an app team for `chat` nor an instance of it, answer `404`
+as one they are not in, so one app's frontend does not learn their members,
+teams, approvers and invites. In an organization that holds `chat`, the
+frontend reads every member the person sees (a chat lists them), but no team of
+another package's and no organization-wide team. The
 channel routes need an app team for `chat` in the organization. An organization
 the frontend creates through the consent page comes with one (since
 1.0.0-rc.22); in one that has none, `within_team` finds no team of `chat`'s, so
