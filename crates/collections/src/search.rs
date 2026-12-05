@@ -16,6 +16,14 @@ pub enum SearchMode {
     Substring,
     /// As `Words`, each word within one edit.
     Fuzzy,
+    /// At least `min_match` of the words occur, ranked by relevance, so a record holding
+    /// more of them, or rarer ones, comes first: free text, such as a customer's message,
+    /// matched against articles. `min_match` 0 or 1 asks for any one word, and one above the
+    /// text's word count for every word. Only the first 32 distinct words of the text count.
+    Any {
+        /// Words a record holds at least.
+        min_match: u32,
+    },
 }
 
 /// Options of [`crate::Table::search`].

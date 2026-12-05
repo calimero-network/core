@@ -38,6 +38,10 @@ pub const MAX_CURSOR: u32 = 10_000;
 /// Longest query text accepted, in bytes.
 pub const MAX_QUERY_LEN: usize = 256;
 
+/// Most distinct words a [`SearchMode::Any`] query matches with: the first ones of the text
+/// count and the rest are left out, so free text pasted whole stays one bounded query.
+pub const MAX_ANY_WORDS: usize = 32;
+
 /// Most words a half-typed word is completed to when marking it in a snippet.
 const MAX_SNIPPET_COMPLETIONS: usize = 64;
 
@@ -610,10 +614,28 @@ impl ContextIndex {
             return Ok(Some(Box::new(BooleanQuery::new(per_field))));
         }
 
-        let terms: Vec<String> = tokenize::words(&req.query)
+        let mut terms: Vec<String> = tokenize::words(&req.query)
             .into_iter()
             .map(|t| t.text)
             .collect();
+        if let SearchMode::Any { min_match } = req.mode {
+            let mut seen = BTreeSet::new();
+            terms.retain(|t| seen.insert(t.clone()));
+            terms.truncate(MAX_ANY_WORDS);
+            if terms.is_empty() {
+                return Ok(None);
+            }
+            let any = terms
+                .iter()
+                .map(|text| (Occur::Should, self.word_query(text)))
+                .collect();
+            let least = usize::try_from(min_match)
+                .unwrap_or(usize::MAX)
+                .clamp(1, terms.len());
+            return Ok(Some(Box::new(BooleanQuery::with_minimum_required_clauses(
+                any, least,
+            ))));
+        }
         if terms.is_empty() {
             return Ok(None);
         }
@@ -635,6 +657,26 @@ impl ContextIndex {
             must.push((Occur::Must, Box::new(BooleanQuery::new(per_field))));
         }
         Ok(Some(Box::new(BooleanQuery::new(must))))
+    }
+
+    /// `text` as a whole word in any text field, each field weighted by its boost.
+    fn word_query(&self, text: &str) -> Box<dyn Query> {
+        let per_field: Vec<(Occur, Box<dyn Query>)> = self
+            .fields
+            .text
+            .iter()
+            .map(|f| {
+                let q: Box<dyn Query> = Box::new(TermQuery::new(
+                    Term::from_field_text(f.words, text),
+                    IndexRecordOption::WithFreqs,
+                ));
+                (
+                    Occur::Should,
+                    Box::new(BoostQuery::new(q, f.boost)) as Box<dyn Query>,
+                )
+            })
+            .collect();
+        Box::new(BooleanQuery::new(per_field))
     }
 
     /// The words a snippet marks, where they differ from what the query
