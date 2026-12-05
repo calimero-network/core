@@ -30,7 +30,7 @@ use super::{
 };
 use crate::app::{rows, AppMachine};
 use crate::component::blobs::{BlobRecord, EgressState, FileSeal};
-use crate::component::tables::{JobDeliveries, JobPins, Jobs, Runs};
+use crate::component::tables::{JobDeliveries, JobPins, JobSteps, Jobs, Runs};
 use crate::error::ApiError;
 use crate::node::{off_workers, require_caught_up, Node, SHARED_HTTP_TIMEOUT};
 use crate::recovery_disk::write_row;
@@ -560,7 +560,13 @@ fn jobs_row(key: &[u8], value: &[u8]) -> eyre::Result<bool> {
     let parts = key::decode(key).unwrap_or_default();
     Ok(match parts.as_slice() {
         [KeyPart::Str(table), ..]
-            if [Jobs::NAME, JobPins::NAME, JobDeliveries::NAME].contains(&table.as_str()) =>
+            if [
+                Jobs::NAME,
+                JobPins::NAME,
+                JobSteps::NAME,
+                JobDeliveries::NAME,
+            ]
+            .contains(&table.as_str()) =>
         {
             true
         }
