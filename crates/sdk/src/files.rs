@@ -119,8 +119,9 @@ pub fn body() -> Option<BlobRef> {
 }
 
 /// The refs another app sent this delivery with `env::xcall_with_bytes`, in the order they were
-/// sent, in a `#[app::accepts_body]` method; empty in any other run. They are this app's own once
-/// the delivery commits: store a ref to keep its bytes.
+/// sent, in a `#[app::accepts_body]` method, or the one file a job delivered, in the
+/// `#[app::job_delivery]` method; empty in any other run. They are this app's own once the delivery
+/// commits: store a ref to keep its bytes.
 pub fn received() -> Vec<BlobRef> {
     backend::received()
         .iter()
