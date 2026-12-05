@@ -82,7 +82,7 @@ class History(DeepCase):
 class AccessKinds(DeepCase):
     name = "app-access-kinds"
     area = "Apps"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = "an organization's app with each kind of grant alone: none (the owner), the organization, a named account, anyone, a team"
     verifies = ("who reads and writes each (the owner, a member, the named account, an outsider, no credential), "
                 "allowed and refused as before (`anyone` admits the outsider, never a caller without an account); "
@@ -142,7 +142,7 @@ class AccessKinds(DeepCase):
 class AccessGrants(DeepCase):
     name = "app-access-grants"
     area = "Apps"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("an organization's instance whose access is a list of grants: a team, a member outside it named with "
              "an app-defined scope, and an outsider named (a guest, whom the release does not allow)")
     verifies = ("who reads and writes it (the owner, the team's member, the named member, the guest, a member "
@@ -198,7 +198,7 @@ class AccessGrants(DeepCase):
 class TeamDeletedKeepingApps(DeepCase):
     name = "team-deleted-keeping-apps"
     area = "Teams"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("an organization's two instances only a team admits, one also naming a member outside the team; the "
              "team deleted with `keepApps`")
     verifies = ("both instances kept with their data: the one naming a member keeps that grant alone, the other an "
@@ -292,7 +292,7 @@ class Visitor:
 class PublicLinks(DeepCase):
     name = "public-links"
     area = "Apps"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("an organization's private instance with a public link (label, rate) and a revoked one; a visitor "
              "with a key of its own signed the guestbook (a `#[app::public]` method) through the link")
     verifies = ("the instance's links as its owner lists them (never the token); the visitor, named by link and key "
@@ -416,7 +416,7 @@ class Xcall(DeepCase):
 class XcallBatch(DeepCase):
     name = "xcall-batch"
     area = "Apps"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("three apps of an organization; a run that calls two of them together (`app::join!`, one `xcall.batch`) "
              "twice")
     verifies = ("each target's count and the answers of the joined calls; the batch runs again in the mixed cluster "
@@ -612,7 +612,7 @@ class Usage(DeepCase):
 class AppOrigins(DeepCase):
     name = "app-origins"
     area = "Apps"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = "a web origin registered for one instance by its owner"
     verifies = ("the owner's list as they read it; a stranger refused the list and the registration; on every "
                 "node a sign-in begun from the origin names its host as its rp-id; on the new release the origin "
