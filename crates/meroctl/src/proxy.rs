@@ -28,14 +28,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Body as AxumBody;
+use axum::body::{Body as AxumBody, BodyDataStream, Bytes};
 use axum::extract::{Request as AxumRequest, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 use calimero_client::{Body, Credential, Error, Request, Transport};
 use eyre::bail;
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
@@ -43,6 +43,13 @@ use crate::env::{now, Home};
 
 /// The largest request body forwarded: the node's sealed envelope cap.
 const MAX_BODY: usize = 64 * 1024 * 1024;
+/// Most of a refused body read and dropped before the `413` is sent, and how
+/// long that may take: the node's own bounds (`MAX_DISCARDED_BYTES`,
+/// `SEALED_READ_TIME` in `calimero-sealed`), so a client that sends its whole
+/// body before it reads gets the answer, not a reset
+/// ([Limits](https://calimero-network.github.io/core/protocol/limits/)).
+const MAX_DISCARDED: usize = 16 * MAX_BODY;
+const DISCARD_TIME: Duration = Duration::from_secs(120);
 
 /// Headers that belong to one hop (RFC 9110 7.6.1), the length (the sealed
 /// envelope carries the body whole), and those the proxy sets itself.
@@ -248,15 +255,12 @@ async fn proxied(proxy: &Proxy, req: AxumRequest) -> Response {
     if parts.method == Method::GET && parts.uri.path() == "/openapi.json" {
         return openapi(proxy).await;
     }
-    let bytes = match axum::body::to_bytes(body, MAX_BODY).await {
-        Ok(b) => b,
-        Err(_) => {
-            return refuse(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "TOO_LARGE",
-                "a request body is at most 64 MiB",
-            )
-        }
+    let Some(bytes) = read_body(&parts.headers, body).await else {
+        return refuse(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "TOO_LARGE",
+            "a request body is at most 64 MiB",
+        );
     };
     let path_and_query = parts
         .uri
@@ -303,6 +307,64 @@ async fn proxied(proxy: &Proxy, req: AxumRequest) -> Response {
             "UPSTREAM",
             &format!("the node could not be reached, attested or understood: {e:#}"),
         ),
+    }
+}
+
+/// A request's body, or `None` when it is past [`MAX_BODY`]. A body refused so
+/// is read and dropped first, as the node does, up to [`MAX_DISCARDED`] and
+/// [`DISCARD_TIME`]: closing a connection with its body unread resets it, and
+/// the reset throws away the answer a client that sends before it reads had
+/// yet to read. A declared length past [`MAX_DISCARDED`], or a client waiting
+/// for `100 Continue` (which has sent nothing yet), is answered at once.
+async fn read_body(headers: &HeaderMap, body: AxumBody) -> Option<Bytes> {
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok());
+    let mut chunks = body.into_data_stream();
+    let deadline = tokio::time::Instant::now() + DISCARD_TIME;
+    let mut seen = 0;
+    if declared.is_some_and(|len| len > MAX_BODY) {
+        let waiting = headers
+            .get(header::EXPECT)
+            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"100-continue"));
+        if !waiting {
+            discard(&mut chunks, seen, declared, deadline).await;
+        }
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(declared.unwrap_or(0));
+    while let Some(chunk) = chunks.next().await {
+        // A body that broke off is refused, as before: the node never sees it.
+        let Ok(chunk) = chunk else { return None };
+        seen += chunk.len();
+        if seen > MAX_BODY {
+            drop(bytes);
+            discard(&mut chunks, seen, declared, deadline).await;
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Some(bytes.into())
+}
+
+/// Read the rest of a refused body without keeping any of it; `seen` bytes
+/// are already read. Gives up past [`MAX_DISCARDED`] or `deadline`, and the
+/// connection then closes under the refusal.
+async fn discard(
+    chunks: &mut BodyDataStream,
+    mut seen: usize,
+    declared: Option<usize>,
+    deadline: tokio::time::Instant,
+) {
+    if declared.is_some_and(|len| len > MAX_DISCARDED) {
+        return;
+    }
+    while seen <= MAX_DISCARDED {
+        let Ok(Some(Ok(chunk))) = tokio::time::timeout_at(deadline, chunks.next()).await else {
+            return;
+        };
+        seen += chunk.len();
     }
 }
 

@@ -28,6 +28,10 @@ use calimero_app_host::{
     MAX_PUBLIC_VALUE_BYTES,
 };
 use calimero_app_host::{ActionHost, ActionStart, HttpHost, DEFAULT_ACTION_WALL_SECS};
+/// The size limits the node holds a call to, the harness's included: size test arguments by
+/// `limits::MAX_ARGS_BYTES` ([Limits](https://calimero-network.github.io/core/protocol/limits/)).
+pub use calimero_primitives::limits;
+use calimero_primitives::limits::MAX_ARGS_BYTES;
 use calimero_primitives::search::{SearchMode as IndexMode, SearchOrder, SearchRequest};
 use calimero_search::records::{record_prefix, TableSearch, GENERATION_PREFIX};
 use serde_json::Value;
@@ -213,8 +217,6 @@ pub enum Failure {
 }
 
 const APP_ID: &str = "test-app";
-/// The largest call arguments a node runs (`node::MAX_ARGS_BYTES`).
-const MAX_ARGS_BYTES: usize = 512 * 1024;
 /// Method names the node keeps for the platform (`node::RESERVED_PREFIX`).
 const RESERVED_PREFIX: &str = "__";
 /// The largest byte body a node takes for one call (`PART_BYTES`).

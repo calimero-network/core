@@ -67,6 +67,21 @@ pub struct ClusterArgs {
     /// PACKAGE@VERSION` works on it (empty: none; `package install --path` still does).
     #[arg(long, env = "MEROD_REGISTRY_URL", default_value = DEFAULT_REGISTRY)]
     pub registry_url: String,
+    /// Origins allowed to call the cluster from a browser (CORS) and to run
+    /// passkey ceremonies; they replace the defaults
+    /// (http://localhost:3000,http://localhost:5173; `local dev` serves on the
+    /// second). Kept in `--dir`: left out, the cluster's own.
+    #[arg(long, value_delimiter = ',', value_name = "URL,...")]
+    pub origins: Vec<String>,
+    /// The relying-party id passkeys are bound to (default `localhost`): every
+    /// `--origins` host and `--apps-domain` equals it or is a subdomain of it.
+    /// Kept in `--dir`.
+    #[arg(long, value_name = "ID")]
+    pub rp_id: Option<String>,
+    /// The domain the cluster serves app frontends under, at
+    /// `{label}.{domain}` (default `localhost`). Kept in `--dir`.
+    #[arg(long, value_name = "DOMAIN")]
+    pub apps_domain: Option<String>,
 }
 
 fn default_image() -> String {
@@ -155,6 +170,41 @@ struct Made {
     /// Its Docker volume (and container); none for a cluster run with `--local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     volume: Option<String>,
+    /// Its browser settings, given once and kept for the next `up`.
+    #[serde(flatten)]
+    web: Web,
+}
+
+/// The browser settings `up` passes to `merod local`: `--origins`, `--rp-id`
+/// and `--apps-domain`; one left unset is `merod local`'s default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Web {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    origins: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rp_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    apps_domain: Option<String>,
+}
+
+/// The browser settings `up` runs with: each flag given, else what the
+/// cluster kept in `dir` was made with (`--fresh` keeps nothing).
+fn web(a: &ClusterArgs, dir: &Path) -> Web {
+    let kept = if a.fresh {
+        Web::default()
+    } else {
+        made(dir, a.base_port).map(|m| m.web).unwrap_or_default()
+    };
+    Web {
+        origins: if a.origins.is_empty() {
+            kept.origins
+        } else {
+            a.origins.clone()
+        },
+        rp_id: a.rp_id.clone().or(kept.rp_id),
+        apps_domain: a.apps_domain.clone().or(kept.apps_domain),
+    }
 }
 
 /// The Docker volume and container of the cluster kept in `dir`: named after
@@ -201,11 +251,13 @@ fn made(dir: &Path, base_port: u16) -> Option<Made> {
         return Some(Made {
             nodes: u16::try_from(native).unwrap_or(u16::MAX),
             volume: None,
+            web: Web::default(),
         });
     }
     dir.join("merod.log").exists().then(|| Made {
         nodes: LEGACY_NODES,
         volume: Some(format!("meroctl-local-{base_port}")),
+        web: Web::default(),
     })
 }
 
@@ -311,6 +363,18 @@ pub fn up(a: &ClusterArgs, home: &Home, own: bool) -> eyre::Result<(Value, Optio
                 state_dir.display()
             );
         }
+        // The running cluster was started with its kept settings: other ones
+        // would be silently ignored.
+        let running = made(&state_dir, a.base_port)
+            .map(|m| m.web)
+            .unwrap_or_default();
+        if web(a, &state_dir) != running {
+            bail!(
+                "a cluster is running from {} with other --origins, --rp-id or --apps-domain: \
+                 `meroctl local down` first",
+                state_dir.display()
+            );
+        }
         save_node(home, &state.urls[0])?;
         return Ok((describe(&state_dir, &state, true), None));
     }
@@ -327,7 +391,8 @@ pub fn up(a: &ClusterArgs, home: &Home, own: bool) -> eyre::Result<(Value, Optio
     }
     let token = hex::encode(calimero_identity::random::<16>());
     let log = dir.join("merod.log");
-    let mut local = merod_local_args(a, nodes, &token);
+    let web = web(a, &dir);
+    let mut local = merod_local_args(a, nodes, &token, &web);
     // The release's image unless `--local` (or MEROD) asks for a `merod` binary:
     // only Docker is needed, on Linux and macOS alike.
     let docker = !a.local && std::env::var_os("MEROD").is_none();
@@ -342,6 +407,7 @@ pub fn up(a: &ClusterArgs, home: &Home, own: bool) -> eyre::Result<(Value, Optio
     let kept = Made {
         nodes,
         volume: docker.then_some(volume.clone()),
+        web,
     };
     std::fs::write(dir.join(CLUSTER_FILE), serde_json::to_string_pretty(&kept)?)?;
     let out = std::fs::File::create(&log)?;
@@ -741,7 +807,7 @@ impl Deploy {
 
 /// `merod local`'s arguments for `up`, before where it keeps its state and
 /// what it binds (those differ between the image and a binary).
-fn merod_local_args(a: &ClusterArgs, nodes: u16, token: &str) -> Vec<String> {
+fn merod_local_args(a: &ClusterArgs, nodes: u16, token: &str, web: &Web) -> Vec<String> {
     let mut local = vec![
         "local".to_owned(),
         "--nodes".into(),
@@ -756,6 +822,15 @@ fn merod_local_args(a: &ClusterArgs, nodes: u16, token: &str) -> Vec<String> {
     }
     if !a.registry_url.is_empty() {
         local.extend(["--registry-url".into(), a.registry_url.clone()]);
+    }
+    if !web.origins.is_empty() {
+        local.extend(["--origins".into(), web.origins.join(",")]);
+    }
+    if let Some(rp_id) = &web.rp_id {
+        local.extend(["--rp-id".into(), rp_id.clone()]);
+    }
+    if let Some(domain) = &web.apps_domain {
+        local.extend(["--apps-domain".into(), domain.clone()]);
     }
     local
 }
@@ -794,7 +869,8 @@ mod tests {
 
     fn args(argv: &[&str]) -> Vec<String> {
         let cli = Cli::try_parse_from(std::iter::once("up").chain(argv.iter().copied())).unwrap();
-        merod_local_args(&cli.cluster, 1, "t")
+        let cluster = cli.cluster;
+        merod_local_args(&cluster, 1, "t", &web(&cluster, Path::new("/nonexistent")))
     }
 
     fn cluster(argv: &[&str]) -> ClusterArgs {
@@ -808,6 +884,7 @@ mod tests {
         let made = Made {
             nodes,
             volume: volume.map(str::to_owned),
+            web: Web::default(),
         };
         std::fs::write(
             dir.join(CLUSTER_FILE),
@@ -883,6 +960,67 @@ mod tests {
             std::fs::create_dir_all(native.join("cluster").join(format!("node{i}"))).unwrap();
         }
         assert_eq!(plan(&cluster(&[]), &native).unwrap().0, 2);
+    }
+
+    // A page on http://localhost:8080 could not call a `local up` cluster:
+    // `up` had no `--origins` (nor `--rp-id`, `--apps-domain`) to pass to
+    // `merod local`, which answered CORS for its defaults only.
+    #[test]
+    fn up_passes_the_origins_rp_id_and_apps_domain_to_merod_local() {
+        let set = args(&[
+            "--origins",
+            "http://localhost:8080,http://localhost:5173",
+            "--rp-id",
+            "localhost",
+            "--apps-domain",
+            "apps.localhost",
+        ]);
+        for pair in [
+            ["--origins", "http://localhost:8080,http://localhost:5173"],
+            ["--rp-id", "localhost"],
+            ["--apps-domain", "apps.localhost"],
+        ] {
+            assert!(set.windows(2).any(|w| w == pair), "{pair:?} in {set:?}");
+        }
+        let default = args(&[]);
+        for flag in ["--origins", "--rp-id", "--apps-domain"] {
+            assert!(
+                !default.iter().any(|a| a == flag),
+                "left out, {flag} is merod local's default: {default:?}"
+            );
+        }
+    }
+
+    // `down` then `up` restarts the cluster with the browser settings it was
+    // made with; a flag given again replaces its own, `--fresh` forgets them.
+    #[test]
+    fn the_origins_are_kept_across_restarts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = web(
+            &cluster(&["--origins", "http://localhost:8080", "--rp-id", "localhost"]),
+            tmp.path(),
+        );
+        std::fs::write(
+            tmp.path().join(CLUSTER_FILE),
+            serde_json::to_string(&Made {
+                nodes: 1,
+                volume: None,
+                web: first.clone(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(web(&cluster(&[]), tmp.path()), first);
+        let changed = web(
+            &cluster(&["--origins", "http://localhost:9000"]),
+            tmp.path(),
+        );
+        assert_eq!(changed.origins, ["http://localhost:9000"]);
+        assert_eq!(changed.rp_id.as_deref(), Some("localhost"));
+        assert_eq!(web(&cluster(&["--fresh"]), tmp.path()), Web::default());
+        // A `cluster.json` written before these settings reads as none.
+        std::fs::write(tmp.path().join(CLUSTER_FILE), r#"{"nodes":3,"volume":"v"}"#).unwrap();
+        assert_eq!(web(&cluster(&[]), tmp.path()), Web::default());
     }
 
     // `meroctl package install PACKAGE@VERSION` on a fresh `local up` answered

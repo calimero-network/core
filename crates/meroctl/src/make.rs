@@ -275,7 +275,10 @@ pub struct PublishArgs {
         default_value = "https://cloud.calimero.network"
     )]
     pub cloud: String,
-    /// List the package publicly (a new package is private by default).
+    /// List a new package publicly. Without it the registry decides: a new
+    /// package published with `--org` (a Cloud organization) is private, one
+    /// published with a registry account's API key is public. A publish never
+    /// changes an existing package's visibility.
     #[arg(long)]
     pub public: bool,
 }
@@ -1324,9 +1327,18 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
     Ok(answer)
 }
 
+/// The largest `POST /api/bundles/push` body `app publish` sends with the
+/// `.mpk` inline: the app registry runs on Vercel, which refuses a request body
+/// over 4.5 MB, and hex doubles the bundle. Kept under that with room to spare.
+pub const INLINE_PUSH_LIMIT: usize = 4_000_000;
+
 /// `app publish`: the registry's `POST /api/bundles/push`, the signed
 /// manifest's own fields (all of them: the signature covers every key) with
-/// the whole `.mpk` as hex in `_binary`.
+/// the whole `.mpk` as hex in `_binary`. A body over [`INLINE_PUSH_LIMIT`]
+/// stages the `.mpk` in the registry's storage first (`stage_upload`) and
+/// pushes `_upload: { object }` in place of `_binary`, as the registry's
+/// [Large bundles](https://github.com/calimero-network/app-registry/blob/main/PUBLISHING.md#large-bundles)
+/// describes; a registry without that route gets the inline push.
 pub async fn publish(a: &PublishArgs, home: &Home) -> eyre::Result<Value> {
     let data = std::fs::read(&a.mpk).wrap_err_with(|| format!("reading {}", a.mpk.display()))?;
     let body = publish_body(&data, a.public).wrap_err_with(|| a.mpk.display().to_string())?;
@@ -1351,20 +1363,99 @@ pub async fn publish(a: &PublishArgs, home: &Home) -> eyre::Result<Value> {
         Some(org) => registry_token(&http, &a.cloud, &key, org).await?,
         None => key,
     };
-    let res = http
+    let inline = serde_json::to_vec(&body)?;
+    let oversized = inline.len() > INLINE_PUSH_LIMIT;
+    let staged = if oversized {
+        stage_upload(&http, registry, &token, &data).await?
+    } else {
+        None
+    };
+    let push = http
         .post(format!("{registry}/api/bundles/push"))
-        .bearer_auth(token)
-        .json(&body)
-        .send()
-        .await?;
+        .bearer_auth(&token);
+    let push = match &staged {
+        Some(object) => {
+            let mut body = body;
+            if let Some(fields) = body.as_object_mut() {
+                let _ = fields.remove("_binary");
+                let _ = fields.insert("_upload".into(), json!({ "object": object }));
+            }
+            push.json(&body)
+        }
+        None => push
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(inline),
+    };
+    let res = push.send().await?;
     let status = res.status();
     let answer: Value = res.json().await.unwrap_or(Value::Null);
     if !status.is_success() {
         let code = answer["error"].as_str().unwrap_or("error");
         let message = answer["message"].as_str().unwrap_or_default();
+        if oversized && staged.is_none() {
+            bail!(
+                "the registry refused the bundle: {status} {code}: {message} (the .mpk is {} bytes, \
+                 over what a registry takes inline as hex, and this registry serves no \
+                 /api/bundles/upload-url to stage it)",
+                data.len()
+            );
+        }
         bail!("the registry refused the bundle: {status} {code}: {message}");
     }
     Ok(answer)
+}
+
+/// Stage `mpk` in the registry's storage: `POST /api/bundles/upload-url` for a
+/// signed URL, then the raw `.mpk` sent to it with the answer's `method` and
+/// `headers` replayed verbatim (never the API key). Answers the staging
+/// `object` the push names, or `None` when the registry has no such route.
+async fn stage_upload(
+    http: &reqwest::Client,
+    registry: &str,
+    token: &str,
+    mpk: &[u8],
+) -> eyre::Result<Option<String>> {
+    let res = http
+        .post(format!("{registry}/api/bundles/upload-url"))
+        .bearer_auth(token)
+        .json(&json!({}))
+        .send()
+        .await?;
+    let status = res.status();
+    if matches!(
+        status,
+        reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED
+    ) {
+        return Ok(None);
+    }
+    let grant: Value = res.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        let code = grant["error"].as_str().unwrap_or("error");
+        let message = grant["message"].as_str().unwrap_or_default();
+        bail!("the registry refused an upload URL for the bundle: {status} {code}: {message}");
+    }
+    let (Some(object), Some(url)) = (grant["object"].as_str(), grant["url"].as_str()) else {
+        bail!("the registry's upload URL answer has no `object` or `url`: {grant}");
+    };
+    if !url.starts_with("https://") && !is_loopback(url) {
+        bail!("the registry's upload URL is not https://: {url}");
+    }
+    let method = grant["method"].as_str().unwrap_or("PUT");
+    let method = reqwest::Method::from_bytes(method.as_bytes())
+        .wrap_err_with(|| format!("the registry's upload method {method:?}"))?;
+    let mut upload = http.request(method, url).body(mpk.to_vec());
+    for (name, value) in grant["headers"].as_object().into_iter().flatten() {
+        if let Some(value) = value.as_str() {
+            upload = upload.header(name.as_str(), value);
+        }
+    }
+    let res = upload.send().await?;
+    let status = res.status();
+    if !status.is_success() {
+        let text = res.text().await.unwrap_or_default();
+        bail!("uploading the bundle to the registry's storage failed: {status}: {text}");
+    }
+    Ok(Some(object.to_owned()))
 }
 
 fn publish_body(mpk: &[u8], public: bool) -> eyre::Result<Value> {

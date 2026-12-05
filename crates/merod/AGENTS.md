@@ -29,7 +29,7 @@ turns a configuration into `calimero_node::Config` and calls `run`.
   it refuses a `--nodes` other than the count its `--dir` holds, `calimero_node::local::existing_nodes`,
   unless `--fresh`: test `local_refuses_another_node_count_than_its_cluster_has`; `--snapshot-every` and
   `--snapshot-scale-bytes` set every node's schedule as `run`'s do, `node_config::raft_config`: test
-  `merod_local_takes_the_snapshot_flags`), `merod inspect` (a stopped
+  `merod_local_takes_the_snapshot_flags`; `--origins`, `--rp-id` and `--apps-domain` default to the `localhost` ones and are checked with `node_config::check_rp_id`: test `local_answers_cors_for_its_origins_and_takes_the_rp_id_and_apps_domain`), `merod inspect` (a stopped
   node's store, `calimero_node::inspect`), `merod kms disk-key` (for a
   TEE boot script, `calimero-kms-client`).
 - `merod attest` (a release attestation, `calimero_node::attest::release_attestation`):

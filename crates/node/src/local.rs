@@ -76,8 +76,12 @@ pub struct Options {
     pub nodes: u64,
     /// Node `i` listens on `base_port + i`.
     pub base_port: u16,
-    /// Origins allowed to run passkey ceremonies.
+    /// Origins allowed to run passkey ceremonies and to call the API from a browser (CORS).
     pub origins: Vec<String>,
+    /// The WebAuthn relying-party id passkeys are bound to (`localhost`).
+    pub rp_id: String,
+    /// The domain app frontends are served under, at `{label}.{domain}` (`localhost`).
+    pub apps_domain: String,
     /// The package registry the cluster installs from.
     pub registry: Option<String>,
     /// Every node's Raft timing and snapshot schedule.
@@ -93,6 +97,8 @@ impl Options {
             nodes,
             base_port,
             origins,
+            rp_id: "localhost".into(),
+            apps_domain: "localhost".into(),
             registry,
             raft: calimero_log::Config::default(),
         }
@@ -153,7 +159,7 @@ fn node_configs(dir: &Path, ops_token: &str, options: &Options) -> eyre::Result<
             allow_mock_peers: true,
             tls_extra_roots: Vec::new(),
             sealed_required: false,
-            rp_id: "localhost".into(),
+            rp_id: options.rp_id.clone(),
             origins: options.origins.clone(),
             release: crate::RELEASE_VERSION.into(),
             ops_token: Some(ops_token.to_owned()),
@@ -166,6 +172,7 @@ fn node_configs(dir: &Path, ops_token: &str, options: &Options) -> eyre::Result<
             recover_from: None,
             raft: options.raft.clone(),
             read_wait: std::time::Duration::from_secs(2),
+            tenant_drop_grace: crate::node::TENANT_DROP_GRACE,
             sys_read_lease: std::time::Duration::ZERO,
             app_read_lease: None,
             refresh_rotate_after: crate::api::REFRESH_ROTATE_AFTER,
@@ -186,7 +193,7 @@ fn node_configs(dir: &Path, ops_token: &str, options: &Options) -> eyre::Result<
             app_logs: true,
             outbound: None,
             governance: Default::default(),
-            apps_domain: Some("localhost".into()),
+            apps_domain: Some(options.apps_domain.clone()),
             attestation_verifier_url: None,
             operator_key: None,
         };
