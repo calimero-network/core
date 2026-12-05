@@ -453,11 +453,11 @@ class RestoreBackup(DeepCase):
     name = "restore-backup"
     area = "Ops"
     since = "1.0.0-rc.18"
-    seeds = ("an app with a key and a sealed file, backed up on every node (`POST /ops/backup`), then given another "
+    seeds = ("an app with a key and a file kept from a call's byte body, backed up on every node (`POST /ops/backup`), then given another "
              "key and another file: the second ones are not in the backup")
     verifies = ("the app answers with both keys as before; on the new release the operator restores the old "
                 "release's backup by name (`ops restore --backup`), not a newer one, and the restore names that "
-                "backup: the app holds the first key and the first file (size and SHA-256) and neither of the "
+                "backup: the app holds the first key and the first file (its id and size) and neither of the "
                 "second, and takes new writes")
 
     def _keys(self, w, s):
@@ -476,11 +476,11 @@ class RestoreBackup(DeepCase):
         app = rowan.deploy(kv_wasm(w), "restore-me")
         rowan.call(app, "set", {"key": "kept", "value": "before the backup"})
         kept = random.Random(21).randbytes(70_000)
-        kept_id = rowan.a.upload_file(app, kept)["id"]
+        kept_id = rowan.a.put_body(app, kept)
         written = sum(_backup(w, node) for node in w.members())
         check(written > 0, "no node wrote a backup")
         rowan.call(app, "set", {"key": "lost", "value": "after the backup"})
-        lost_id = rowan.a.upload_file(app, random.Random(22).randbytes(70_000))["id"]
+        lost_id = rowan.a.put_body(app, random.Random(22).randbytes(70_000))
         s = {"app": app, "want": {"kept": "before the backup", "lost": "after the backup"},
              "kept": {"id": kept_id, "size": len(kept), "sha256": hashlib.sha256(kept).hexdigest()}, "lost": lost_id}
         s["backup"] = self._newest_backup(w, app)
@@ -488,15 +488,16 @@ class RestoreBackup(DeepCase):
         return s
 
     def _file(self, w, s):
-        info = person(w, "rowan").http("GET", f"apps/{s['app']}/files/{s['kept']['id']}")
-        eq((int(info["size"]), info["sha256"]), (s["kept"]["size"], s["kept"]["sha256"]), "the first file")
+        info = person(w, "rowan").result(s["app"], "file", {"name": s["kept"]["id"]})
+        eq((info or {}).get("id"), s["kept"]["id"], "the first file")
+        eq(int(info["size"]), s["kept"]["size"], "the first file's size")
 
     def check(self, w, s):
         eq(self._keys(w, s), s["want"], "the app's keys")
         until("the first file reads back", lambda: self._file(w, s), 30)
         if not s["want"]["lost"]:
-            refused("NOT_FOUND", lambda: person(w, "rowan").http("GET", f"apps/{s['app']}/files/{s['lost']}"),
-                    "the file written after the backup")
+            eq(person(w, "rowan").result(s["app"], "file", {"name": s["lost"]}), None,
+               "the file written after the backup")
 
     def exercise(self, w, s):
         out = w.fleet.operate("restore", s["app"], "--backup", s["backup"])
@@ -569,7 +570,7 @@ class JobNodeAttestation(DeepCase):
         jory.raw("post", "packages/install", {"package": package, "version": version})
         org = new_org(jory, "Old Job Org")
         app = jory.raw("post", "apps", {"name": "old-job", "package": package, "version": version, "org": org})["appId"]
-        file_id = jory.a.upload_file(app, random.Random(31).randbytes(50_000))["id"]
+        file_id = jory.a.put_body(app, random.Random(31).randbytes(50_000))
         run = jory.call(app, "startDigest", {"inputs": [file_id]}, timeout=60)["result"]
 
         def placed():
