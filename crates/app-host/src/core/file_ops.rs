@@ -444,9 +444,12 @@ impl HostCore {
             .flatten()
     }
 
-    /// The refs an xcall delivered to the run, as the host reports them; none in any other kind.
+    /// The refs an xcall or a job's delivery carried to the run, as the host reports them; none
+    /// in any other run.
     pub fn bytes_received(&self) -> Vec<String> {
-        if self.inv.kind == InvocationKind::XcallDeliver {
+        let job_delivery = self.inv.kind == InvocationKind::Call
+            && (self.abi.methods.get(&self.inv.method)).is_some_and(|m| m.job_delivery);
+        if self.inv.kind == InvocationKind::XcallDeliver || job_delivery {
             self.provider.received()
         } else {
             Vec::new()
