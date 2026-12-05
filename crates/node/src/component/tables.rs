@@ -97,6 +97,24 @@ table!(
     JobAttestations, "jobAttestations", (String, String), AttestationDoc
 );
 
+/// The runs jobs started, ticks and steps, by run id, its `active` index listing those not ended:
+/// never in `runs`, so no run set, index or export of the app's names one.
+pub struct JobRuns;
+
+impl Collection for JobRuns {
+    const NAME: &'static str = "jobRuns";
+    type Key = String;
+    type Value = RunRecord;
+    const INDEXES: &'static [FieldSet] = &[("active", &["active"])];
+
+    fn field(value: &RunRecord, field: &str) -> KeyPart {
+        match field {
+            "active" => KeyPart::Bool(value.state.is_active()),
+            _ => KeyPart::None,
+        }
+    }
+}
+
 /// Compute run records, active or among the last finished, by run id, indexed by the pipeline
 /// run and step a run belongs to (none for a run a call started): a pipeline run's runs, or one
 /// step's, are a range of the `pipeline` index.
@@ -157,6 +175,7 @@ pub const VERSIONS: &[(&str, u32)] = &[
     (JobPins::NAME, JobPins::VERSION),
     (JobSteps::NAME, JobSteps::VERSION),
     (JobDeliveries::NAME, JobDeliveries::VERSION),
+    (JobRuns::NAME, JobRuns::VERSION),
 ];
 
 /// An app group's tables over its store. With no group (a state not yet opened) the store holds
@@ -265,6 +284,10 @@ impl AppTables {
     }
 
     pub fn job_deliveries(&self) -> Rows<JobDeliveries> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_runs(&self) -> Rows<JobRuns> {
         Rows::over(self.store.clone())
     }
 

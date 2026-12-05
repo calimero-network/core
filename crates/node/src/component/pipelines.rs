@@ -1236,10 +1236,7 @@ impl AppMachine {
         if head.active_runs.len() + runs.len() > host::MAX_ACTIVE_RUNS {
             return Err(Refusal::NoRoom);
         }
-        if runs.iter().any(|(_, r)| {
-            head.active_runs.contains(&r.run)
-                || self.state.component.tables.runs().contains_key(&r.run)
-        }) {
+        if runs.iter().any(|(_, r)| self.run_known(&r.run)) {
             return Err(Refusal::Failed("RUN_EXISTS"));
         }
         let mut records = Vec::new();

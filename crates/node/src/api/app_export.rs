@@ -30,12 +30,12 @@ use super::{
 };
 use crate::app::rows;
 use crate::component::blobs::{BlobRecord, EgressState, FileSeal};
-use crate::component::tables::{JobDeliveries, JobPins, JobSteps, Jobs, Runs};
+use crate::component::tables::{JobDeliveries, JobPins, JobRuns, JobSteps, Jobs};
 use crate::error::ApiError;
 use crate::node::{off_workers, require_caught_up, Node, SHARED_HTTP_TIMEOUT};
 use crate::recovery_disk::write_row;
 use crate::stored;
-use crate::system::rows::{Collection, Row as TableRow};
+use crate::system::rows::Collection;
 use crate::types::{now_ms, AppRecord};
 
 const EXPORT_TMP_DIR: &str = "exports"; // under the data directory: the state segments of exports under way
@@ -363,11 +363,7 @@ pub(crate) fn classify(row: &PortableRow) -> eyre::Result<Row> {
         return Ok(Row::Skip);
     }
     if *tag == rows::TABLES {
-        return Ok(if jobs_row(key, value)? {
-            Row::Skip
-        } else {
-            Row::State
-        });
+        return Ok(if jobs_row(key) { Row::Skip } else { Row::State });
     }
     if *tag != rows::CBLOB || key.len() != 32 {
         return Ok(Row::State);
@@ -388,27 +384,16 @@ pub(crate) fn classify(row: &PortableRow) -> eyre::Result<Row> {
 
 /// Whether a table row is a job's record, pin, delivery or run: the runner writes their steps,
 /// names, reasons and results.
-fn jobs_row(key: &[u8], value: &[u8]) -> eyre::Result<bool> {
+fn jobs_row(key: &[u8]) -> bool {
     let parts = key::decode(key).unwrap_or_default();
-    Ok(match parts.as_slice() {
-        [KeyPart::Str(table), ..]
-            if [
-                Jobs::NAME,
-                JobPins::NAME,
-                JobSteps::NAME,
-                JobDeliveries::NAME,
-            ]
-            .contains(&table.as_str()) =>
-        {
-            true
-        }
-        [KeyPart::Str(table), KeyPart::Str(kind), ..] if table == Runs::NAME && kind == "r" => {
-            let run: TableRow<Runs> = calimero_collections::encoding::value::from_slice(value)
-                .map_err(|e| eyre::eyre!("a run record does not read: {e}"))?;
-            run.value.job.is_some()
-        }
-        _ => false,
-    })
+    let tables = [
+        Jobs::NAME,
+        JobPins::NAME,
+        JobSteps::NAME,
+        JobDeliveries::NAME,
+        JobRuns::NAME,
+    ];
+    matches!(parts.first(), Some(KeyPart::Str(table)) if tables.contains(&table.as_str()))
 }
 
 /// Reads the snapshot once: its state rows go to segment files in `dir`, its files are listed.

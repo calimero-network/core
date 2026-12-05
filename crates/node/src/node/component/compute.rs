@@ -768,7 +768,8 @@ impl Node {
             return;
         }
         self.release_strays(g, &app_id).await;
-        for run in g.read_local(|m, _| m.active_runs()) {
+        let active = g.read_local(|m, _| [m.active_runs(), m.active_job_runs()].concat());
+        for run in active {
             let key = (app_id.clone(), run.clone());
             if !locked(&self.compute.stepping).insert(key.clone()) {
                 continue;
@@ -797,7 +798,8 @@ impl Node {
             let stray = g.read_local(|m, _| {
                 let known = m.run_record(&run).is_some();
                 let caught_up = status.last_log.is_none_or(|last| status.applied >= last);
-                !m.active_runs().contains(&run) && (known || caught_up)
+                let active = m.active_runs().contains(&run) || m.active_job_runs().contains(&run);
+                !active && (known || caught_up)
             });
             if stray {
                 self.release_slot(app_id, &run).await;
