@@ -356,11 +356,11 @@ fn a_ticks_starts_run_as_the_jobs_steps_and_its_delivers_are_queued() {
     assert_eq!((j.state, j.runs, j.open_steps), (JobState::Running, 2, 1));
     let step = StepRow {
         step: "a".into(),
-        run: "j1.s0.a".into(),
+        run: "j1.s0.0".into(),
         end: None,
     };
     assert_eq!(w.r.machine.job_steps("j1", 0), [step]);
-    let run = w.record("j1.s0.a");
+    let run = w.record("j1.s0.0");
     assert_eq!(
         (run.method.as_str(), run.job.as_deref(), run.owner.as_str()),
         ("step", Some("j1"), "alice")
@@ -373,7 +373,7 @@ fn a_ticks_starts_run_as_the_jobs_steps_and_its_delivers_are_queued() {
     let delivered = w.r.machine.job_deliveries("j1");
     assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0].name, "report.csv");
-    assert_eq!(w.active(), ["j1.s0.a"], "the job waits on its step");
+    assert_eq!(w.active(), ["j1.s0.0"], "the job waits on its step");
 }
 
 /// Ends tick 0 of a job with fuel `max` (a tick spends 5) starting `steps` of method `step`.
@@ -400,10 +400,10 @@ fn a_ticks_steps_are_granted_in_start_order_and_leave_the_next_ticks_reserve() {
     let w = steps_granted(355, &["a", "b", "c", "d"]);
     let fuel = |run: &str| w.record(run).caps.fuel;
     assert_eq!(
-        (fuel("j1.s0.a"), fuel("j1.s0.b"), fuel("j1.s0.c")),
+        (fuel("j1.s0.0"), fuel("j1.s0.1"), fuel("j1.s0.2")),
         (100, 100, 50)
     );
-    assert!(w.r.machine.run_record("j1.s0.d").is_none());
+    assert!(w.r.machine.run_record("j1.s0.3").is_none());
     let j = job(&w);
     assert_eq!((j.open_steps, j.runs), (3, 5));
     assert_eq!(
@@ -425,7 +425,7 @@ fn a_ticks_steps_are_granted_in_start_order_and_leave_the_next_ticks_reserve() {
 #[test]
 fn a_budget_with_no_room_past_the_reserve_starts_no_step_and_runs_the_next_tick() {
     let w = steps_granted(105, &["a"]);
-    assert!(w.r.machine.run_record("j1.s0.a").is_none());
+    assert!(w.r.machine.run_record("j1.s0.0").is_none());
     let rows = w.r.machine.job_steps("j1", 0);
     let end = rows[0].end.as_ref().unwrap();
     assert_eq!(
@@ -440,7 +440,7 @@ fn a_budget_with_no_room_past_the_reserve_starts_no_step_and_runs_the_next_tick(
 #[test]
 fn a_step_that_cannot_start_fails_the_job() {
     let mut w = submitted(None);
-    w.start("j1.s0.a");
+    w.start("j1.s0.0");
     end_tick(&mut w, T0, &starting("step"), Vec::new());
     let j = job(&w);
     assert_eq!(
@@ -711,10 +711,8 @@ fn a_command_list_at_each_limit_is_followed() {
     )
     .unwrap();
     assert_eq!(judged.state.unwrap().id, job_file_id("j1", &outputs[0].id));
-    assert_eq!(
-        judged.starts[0].run,
-        format!("j1.s0.{}", "x".repeat(MAX_STEP_NAME_BYTES))
-    );
+    assert_eq!(judged.starts[0].run, "j1.s0.0");
+    assert_eq!(judged.starts[0].step, "x".repeat(MAX_STEP_NAME_BYTES));
     assert_eq!(judged.delivers.len(), 1);
     assert_eq!(judged.end, None);
 
@@ -966,7 +964,7 @@ fn a_pin_holds_for_the_jobs_life_and_a_new_one_for_its_release_is_refused() {
     end_pinned(&mut w, "j1.t1", &starting(PKG), vec![pin(0xbb)]);
     assert_eq!(job(&w).state, JobState::Running);
     assert_eq!(w.r.machine.job_pins("j1"), [pin(0xaa)]);
-    let step = w.record("j1.s1.a");
+    let step = w.record("j1.s1.0");
     assert_eq!((step.method.as_str(), step.caps), ("drive", RUNNER_CAPS));
     assert_eq!(step.compute_bundle, Some("aa".repeat(32)));
 }
