@@ -13,8 +13,8 @@ import ed25519_sign
 import upgrade_relay
 from rv2 import b64url
 from upgrade_deep import (DeepCase, anyone, check, decision, decisions, eq, install, invite, join, kv_wasm, new_org,
-                          ops, people, person, refused, roles, same_decisions, same_read, scrub, signed_ops, snap,
-                          subset, team_id, until)
+                          not_covered, ops, people, person, refused, roles, same_decisions, same_read, scrub,
+                          signed_ops, snap, subset, team_id, until)
 from upgrade_path import Failed, case
 
 
@@ -586,6 +586,14 @@ class HeldElsewhere(DeepCase):
         s["meta"] = {"held": s["meta"]["held"] + 1}
         hale.raw("post", f"orgs/{org}/metadata", {"metadata": s["meta"]}, node=away[0])
         s["reads"]["metadata"] = s["meta"]
+
+
+not_covered("Organizations", "A request naming two organizations (`POST apps/{app}/move { toOrg }`) sent to a node "
+            "that holds neither, or only the app's",
+            "found by the five-node run: the request is relayed by its path to a holder of the app's organization, "
+            "which judges `toOrg` without a copy (`app_move`'s fresh read of it) and answers `503`, on 1.0.0-rc.42 "
+            "and on this tree. The five-node run sends such a request to a node holding both "
+            "(`upgrade_relay.Holders`) until the move reads the other organization where it is held")
 
 
 def _get(w, p, node, path):

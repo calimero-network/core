@@ -194,7 +194,8 @@ class Account(suite.Account):
 
     def http(self, method, path, body=None, key=None, node=None, timeout=60):
         h = {"authorization": f"Bearer {key or self.key}"}
-        return self._send(node, lambda n: rv2.http(method, self.c.url(n) + path, body, h, timeout), about=path)
+        about = path if body is None else [path, json.dumps(body)]
+        return self._send(node, lambda n: rv2.http(method, self.c.url(n) + path, body, h, timeout), about=about)
 
     def raw_bytes(self, method, path, data, key=None, node=None, content_type="application/octet-stream",
                   headers=None, timeout=120):

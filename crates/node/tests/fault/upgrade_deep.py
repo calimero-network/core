@@ -362,7 +362,9 @@ class Person:
 
     def http(self, method, path, body=None, key=None, token=None, node=None, timeout=60):
         bearer = token or key or self.key
-        return self.a._send(node, lambda n: _http(method, self.w.fleet.url(n) + path, body, bearer, timeout), about=path)
+        about = path if body is None else [path, json.dumps(body)]
+        return self.a._send(node, lambda n: _http(method, self.w.fleet.url(n) + path, body, bearer, timeout),
+                            about=about)
 
     def call(self, app, method, args=None, key=None, node=None, timeout=60):
         return self.http("POST", f"apps/{app}/intents", {"method": method, "args": args or {}}, key=key,

@@ -393,6 +393,14 @@ class Holders(unittest.TestCase):
         self.assertEqual(h.order([1, 2, 3, 4, 5], ("app", "export", APP_A, "--ref", "x"), "g"), [4, 5, 1, 2, 3])
         self.assertEqual(h.order([1, 2, 3, 4, 5], ("raw", "get", f"orgs/{ORG_B}/teams"), "g"), [1, 2, 3, 4, 5])
 
+    def test_a_request_naming_two_organizations_goes_where_both_are_held(self):
+        h = self.holders()
+        move = ("raw", "post", f"apps/{APP_A}/move", f'{{"toOrg": "{ORG_B}", "bringMembers": true}}')
+        self.assertEqual(h.order([1, 2, 3, 4, 5], move, "g"), [3, 1, 2, 4, 5])
+        self.assertEqual(h.order([5, 4, 3, 2, 1], [f"apps/{APP_A}/move", f'{{"toOrg": "{ORG_B}"}}'], "g"),
+                         [3, 5, 4, 2, 1])
+        self.assertEqual(h.steered, {})
+
     def test_a_request_naming_nothing_keeps_the_accounts_order(self):
         h = self.holders()
         for about in (None, "auth/me", ("whoami",), "orgs/" + "Z" * 22):

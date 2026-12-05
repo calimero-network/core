@@ -33,7 +33,8 @@ from rv2 import HttpError
 TTL_S = 3.0  # how long a holder map is trusted: apps move and tenant learners change during the roll
 PAGE = 100  # the most an ops report page holds (`MAX_REPORT_PAGE`)
 _SUBJECT = re.compile(r"(?:^|/)(orgs|apps)/([^/?#\s]+)")
-_ID = re.compile(r"[A-Za-z0-9_-]{22}")  # an organization's or app's id: 16 bytes, unpadded base64url
+# An organization's or app's id (16 bytes, unpadded base64url), alone or inside a word.
+_ID_IN = re.compile(r"(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{22})(?![A-Za-z0-9_-])")
 _RELAYED = re.compile(r'^calimero_relayed_requests_total\{path="[^"]*"\} (\d+)', re.MULTILINE)
 _WITHOUT_COPY = re.compile(r"^calimero_org_fresh_reads_without_copy_total (\d+)", re.MULTILINE)
 
@@ -94,34 +95,49 @@ class Holders:
                     raise
             self._orgs, self._apps, self._at = orgs, apps, time.time()
 
-    def org_of(self, about) -> str | None:
-        """The organization a request names: by its path (`orgs/{org}`, `apps/{app}`) or, for meroctl's
-        arguments, any argument that is a known organization or app id."""
+    def orgs_of(self, about) -> list[str]:
+        """The organizations a request names, its subject first: by its path (`orgs/{org}`, `apps/{app}`),
+        then any known organization or app id in its other words (meroctl's arguments, a JSON body)."""
         words = [about] if isinstance(about, str) else [str(a) for a in about or ()]
-        named = [ident for w in words for _, ident in _SUBJECT.findall(w)] + [w for w in words if _ID.fullmatch(w)]
+        named = [ident for w in words for _, ident in _SUBJECT.findall(w)]
+        named += [ident for w in words for ident in _ID_IN.findall(w) if ident not in named]
         if not named:
-            return None
+            return []
         self._refresh()
         for fresh in (False, True):
             if fresh:
                 # An id made a moment ago (or a word shaped like one): read again, at most once a second.
                 if time.time() - self._at < 1.0:
-                    return None
+                    break
                 self._refresh(force=True)
+            orgs = []
             for ident in named:
                 org = ident if ident in self._orgs else self._apps.get(ident)
-                if org in self._orgs:
-                    return org
-        return None
+                if org in self._orgs and org not in orgs:
+                    orgs.append(org)
+            if orgs:
+                return orgs
+        return []
+
+    def org_of(self, about) -> str | None:
+        """The organization a request is about (the first `orgs_of` names), if any."""
+        orgs = self.orgs_of(about)
+        return orgs[0] if orgs else None
 
     def order(self, nodes: list[int], about, group: str | None) -> list[int]:
         """`nodes` (an account's order) with those holding no copy of what `about` names first."""
         if about is None:
             return nodes
-        org = self.org_of(about)
-        if org is None:
+        orgs = self.orgs_of(about)
+        if not orgs:
             return nodes
-        held = self._orgs.get(org, set())
+        if len(orgs) > 1:
+            # A request naming two organizations (an app moved to another: `apps/{app}/move { toOrg }`) is
+            # relayed by its path to a holder of the first, which judges the second without a copy (a gap
+            # `upgrade_cases/30_organizations.py` names as not covered): sent where both are held.
+            both = [n for n in nodes if all(n in self._orgs.get(o, set()) for o in orgs)]
+            return both + [n for n in nodes if n not in both]
+        held = self._orgs.get(orgs[0], set())
         first = [n for n in nodes if n not in held]
         if first:
             with self._lock:
