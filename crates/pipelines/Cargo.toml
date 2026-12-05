@@ -1,0 +1,14 @@
+[package]
+name = "calimero-pipelines"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "Runs pipelines inside an app on top of the node's run groups: the step machine, blind to results"
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

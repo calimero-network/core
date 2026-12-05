@@ -1025,6 +1025,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "calimero-pipelines"
+version = "0.0.0"
+
+[[package]]
 name = "calimero-primitives"
 version = "0.0.0"
 dependencies = [
