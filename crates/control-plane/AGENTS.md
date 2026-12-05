@@ -74,6 +74,14 @@ entry does depends on the entry and the state only:
   randomly ordered `HashMap` and `HashSet`; CI's clippy (`-D warnings`) fails on a use. Time comes
   from the entry (`at`, `now`), stamped once by the proposing node. A use outside apply (a
   test's key, the routing cache's lookups) carries an `#[allow]` with its reason.
+- **Apply reads rows, not the read cache.** A table that sets `rows::Collection::CACHED`
+  (`AccountRows`, `RefreshRows`) keeps that many decoded records for the node's reads, the
+  access checks of every request. `Rows::get` uses it only when `Store::reads_cached` holds:
+  outside `apply_entry` (`Store::applying`) and with no pending or dirty row, so apply and a
+  batch's later entries always read the rows. A committed write drops its key, and a reopen
+  (a snapshot installed) starts it empty. Regressions: `rows_tests`'
+  `apply_reads_the_rows_not_the_cache`, `a_cached_record_is_dropped_by_a_committed_write`,
+  `a_snapshot_install_drops_the_cached_records`.
 
 ## Verify
 

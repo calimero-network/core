@@ -1116,8 +1116,6 @@ fn parse_cpu_seconds(stat: &str) -> Option<f64> {
     Some(utime.saturating_add(stime) as f64 / USER_HZ)
 }
 
-/// v1's `process_*` gauges, read from `/proc/self` at each scrape (Linux
-/// only; elsewhere only `process_start_time_seconds`, from [`render`]).
 /// The node's database memory (`calimero_log::Engine::memory`): one block cache and one
 /// memtable budget shared by every group, set by `--block-cache-mib` and
 /// `--write-buffer-mib`.
@@ -1151,6 +1149,8 @@ pub fn render_db_memory(out: &mut String, m: &calimero_log::store::DbMemory) {
     }
 }
 
+/// v1's `process_*` gauges, read from `/proc/self` at each scrape (Linux
+/// only; elsewhere only `process_start_time_seconds`, from [`render`]).
 pub fn render_process(out: &mut String) {
     #[cfg(target_os = "linux")]
     {
