@@ -62,6 +62,7 @@ use crate::component::blobs::{
     sources_overflow, Blobs, COLLECT_BATCH, MAX_COMPONENT_BLOBS, MAX_REF_SOURCES,
     MAX_UNREFERENCED_PER_SOURCE,
 };
+use crate::component::job_deliveries::{settle, Settled, FILE_GONE, NO_DELIVERY_METHOD};
 use crate::component::xcall::{
     backoff_ms, delivery_refs, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
 };
@@ -279,6 +280,16 @@ fn action_wall_secs(prepared: &Prepared, method: &str) -> Option<u32> {
         MethodKind::Action { wall_secs } => Some(wall_secs),
         _ => None,
     }
+}
+
+/// Why the leader refuses a job delivery's call: no longer pending, or not what its row makes.
+fn delivery_refusal(m: &AppMachine, req: &CallRequest) -> Option<ApiError> {
+    let from = req.delivery.as_ref()?;
+    let Some((args, copy)) = m.delivery_call(from) else {
+        return Some(ApiError::conflict("the delivery is not pending"));
+    };
+    let exact = req.args == args && req.refs == [copy] && req.xcall.is_none() && req.body.is_none();
+    (!exact).then(|| ApiError::bad_request("BAD_BODY", "not the delivery's call"))
 }
 
 /// The ABI checks of [`Node::abi_gate`] against `prepared`, the bundle that runs.
@@ -1827,6 +1838,7 @@ impl Node {
             return;
         };
         self.deliver_xcalls(g, &app_id, &prepared).await;
+        self.deliver_job_files(g, &app_id, &prepared).await;
         self.run_actions(g, &app_id, &prepared);
         let now = self.clock.now_ms();
         for (timer, method) in &prepared.abi.methods {
@@ -2322,7 +2334,11 @@ impl Node {
                                     .or(req.chain_budget),
                                 read_set: false,
                                 body: req.body.clone(),
-                                received: (received.iter().filter(|b| !b.known)).cloned().collect(),
+                                // A delivery names its file even when the app holds those bytes already.
+                                received: (received.iter())
+                                    .filter(|b| !b.known || req.delivery.is_some())
+                                    .cloned()
+                                    .collect(),
                             },
                         );
                         ran_for = Some(started.elapsed());
@@ -2413,7 +2429,7 @@ impl Node {
                         id_seq,
                         outcome,
                         xcall: req.xcall.clone(),
-                        delivery: None,
+                        delivery: req.delivery.clone(),
                         base_digest: Some(hex::encode(basis.digest)),
                         body,
                         received,
@@ -2506,8 +2522,12 @@ impl Node {
                 req.consent.is_some(),
                 req.action.is_some(),
                 false,
-                false,
+                req.delivery.is_some(),
             ) {
+                refused = Some(e);
+                return Staged::Done(Proposal::Reply(Vec::new()));
+            }
+            if let Some(e) = delivery_refusal(m, req) {
                 refused = Some(e);
                 return Staged::Done(Proposal::Reply(Vec::new()));
             }
@@ -2550,10 +2570,18 @@ impl Node {
                 compute_component: m.state.component.head.compute_bundle.is_some(),
                 secrets: m.instance_secrets(),
                 egress_epoch: m.state.component.blobs.egress_epoch(),
-                unreferenced: req.xcall.as_ref().map_or(0, |from| {
-                    let sender = format!("app:{}", from.source);
-                    m.state.component.blobs.unreferenced_from(&sender)
-                }),
+                unreferenced: {
+                    let sender = (req
+                        .xcall
+                        .as_ref()
+                        .map(|from| format!("app:{}", from.source)))
+                    .or_else(|| {
+                        req.delivery
+                            .as_ref()
+                            .map(|from| format!("job:{}", from.job))
+                    });
+                    sender.map_or(0, |s| m.state.component.blobs.unreferenced_from(&s))
+                },
             })
         };
         // Built before the calls ahead of it commit; every replica refuses such a call on a
@@ -3031,6 +3059,10 @@ impl Node {
     /// takes none, a mark that is not a file's, or bytes the source may not send to this app now.
     fn refs_refusal(&self, prepared: &Prepared, req: &CallRequest) -> Option<ApiError> {
         if req.refs.is_empty() {
+            return None;
+        }
+        if req.delivery.is_some() {
+            // Judged with the leader's state by `delivery_refusal`.
             return None;
         }
         let Some(from) = &req.xcall else {
@@ -3802,6 +3834,78 @@ impl Node {
             }
             if let Some(reason) = dead {
                 self.on_xcall_failed(source, prepared, &msg, &reason).await;
+            }
+        }
+    }
+
+    /// Deliver the app's pending job files to its job delivery method, oldest first, at most
+    /// [`DELIVER_BATCH`] a round. One that cannot be delivered yet waits its backoff and blocks
+    /// the ones after it; past [`XCALL_WINDOW_MS`] from its queueing it ends `TIMEOUT`.
+    async fn deliver_job_files(&self, g: &Group<AppMachine>, app_id: &str, prepared: &Prepared) {
+        for _ in 0..DELIVER_BATCH {
+            let Some((from, queued_ms, call)) = g.read_local(|m, _| {
+                let (from, delivery) = m.next_delivery()?;
+                let call = m.delivery_call(&from);
+                Some((from, delivery.queued_ms, call))
+            }) else {
+                return;
+            };
+            let key = (format!("job:{}", from.job), u64::from(from.index));
+            let now = self.clock.now_ms();
+            let waiting = (self.xcall_retry.lock().ok()).and_then(|r| r.get(&key).copied());
+            if waiting.is_some_and(|(_, next_at)| now < next_at) {
+                return;
+            }
+            let settled = match (prepared.abi.job_delivery_method(), call) {
+                (None, _) => Settled::Dead(NO_DELIVERY_METHOD),
+                (_, None) => Settled::Dead(FILE_GONE),
+                (Some(method), Some((args, copy))) => {
+                    let req = CallRequest {
+                        idempotency_key: Some(format!(
+                            "{}job-deliver-{}-{}",
+                            crate::app::NODE_KEY_PREFIX,
+                            from.job,
+                            from.index
+                        )),
+                        delivery: Some(from.clone()),
+                        refs: vec![copy],
+                        ..CallRequest::new(
+                            app_id.to_owned(),
+                            method.to_owned(),
+                            args,
+                            Caller::System,
+                        )
+                    };
+                    let ran = self.call_component(&req).await.map(|a| a.timeout);
+                    settle(&ran, queued_ms, now)
+                }
+            };
+            if settled == Settled::Retry {
+                let attempts = waiting.map_or(0, |(a, _)| a) + 1;
+                if let Ok(mut r) = self.xcall_retry.lock() {
+                    let _prev = r.insert(key, (attempts, now + backoff_ms(attempts)));
+                }
+                return;
+            }
+            if let Settled::Dead(code) = settled {
+                let done = g
+                    .propose_led(|m, _, _| {
+                        Proposal::Append(crate::component::encode_entry(
+                            &ComponentCmd::JobDeliveryDone {
+                                job: from.job.clone(),
+                                index: from.index,
+                                code: code.to_owned(),
+                                ts_ms: self.stamp(m),
+                            },
+                        ))
+                    })
+                    .await;
+                if done.is_err() {
+                    return;
+                }
+            }
+            if let Ok(mut r) = self.xcall_retry.lock() {
+                let _was = r.remove(&key);
             }
         }
     }
