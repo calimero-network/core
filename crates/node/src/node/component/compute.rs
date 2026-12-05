@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use calimero_app_host::{Invocation, InvocationKind, TrapKind};
+use calimero_app_host::{self as host, Invocation, InvocationKind, TrapKind};
 use calimero_log::{Group, GroupId, NodeId, Proposal, Stage, Staged};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -27,6 +27,8 @@ use super::files::{holds_file, Blob, Stored};
 use super::{entry_bytes, LoggedRun, Node, Ran, RunExtras};
 use crate::app::{AppMachine, Status};
 use crate::component::blobs::{taint_of, Blobs};
+use crate::component::job_ticks::named_packages;
+use crate::component::jobs::{pin_for, JobPin};
 use crate::component::{
     Applied, Attempt, AttemptEntry, ComponentCmd, FailedReason, FileMark, FinalEntry, FinalOutcome,
     Outcome, RunCaps, RunOrigins, RunRecord, RunState, Units, DEADLINE_GRACE, MAX_ATTEMPTS,
@@ -966,6 +968,38 @@ impl Node {
     }
 }
 
+/// The packages a job tick's commands name that its job has not pinned, resolved from this node's
+/// system state; apply takes them as they are, so followers never read their own.
+fn tick_pins(
+    node: &Node,
+    app_id: &str,
+    m: &AppMachine,
+    rec: &RunRecord,
+    plan: &FinalPlan,
+) -> Vec<JobPin> {
+    let job = (rec.job.as_ref()).and_then(|id| m.job(id));
+    let tick = job.filter(|j| {
+        let n = rec.run.strip_prefix(j.id.as_str());
+        n.is_some_and(|n| n.starts_with(".t"))
+    });
+    let (Some(job), Some(report)) = (tick, plan.report.as_ref()) else {
+        return Vec::new();
+    };
+    let room = host::MAX_JOB_MODULES.saturating_sub(job.pins.len());
+    let named = named_packages(&report.result);
+    let missing = (named.iter()).filter(|(p, v)| !job.pins.iter().any(|x| x.names(p, v)));
+    node.sys(|s| {
+        let app = s.apps.records.get(app_id)?;
+        Some(
+            missing
+                .filter_map(|(p, v)| pin_for(s, app, p, v))
+                .take(room)
+                .collect(),
+        )
+    })
+    .unwrap_or_default()
+}
+
 /// One run being driven: the node, the app's group and the run's record as the round read it.
 struct Drive<'a> {
     node: &'a Node,
@@ -1625,6 +1659,7 @@ impl Drive<'_> {
         let args = finish::result_args(rec, plan, origins.closed);
         let (mut superseded, mut unfit, mut moved) = (false, false, false);
         let mut persisted = Stored::default();
+        let mut pins = Vec::new();
         let egress_fenced = node.egress_fenced(app_id, &bundle).await;
         let proposed = self
             .g
@@ -1719,6 +1754,7 @@ impl Drive<'_> {
                             id_term,
                             id_seq,
                             origins: origins.clone(),
+                            pins: pins.clone(),
                         };
                         let built = node.logged_entry(
                             app_id,
@@ -1766,6 +1802,7 @@ impl Drive<'_> {
                     superseded = true;
                     return Staged::Done(Proposal::Reply(Vec::new()));
                 };
+                pins = tick_pins(node, app_id, m, &current, plan);
                 let ts_ms = node.stamp(m);
                 let head = &m.state.component.head;
                 // A job run's final draws no id: app code would see its seq jump.

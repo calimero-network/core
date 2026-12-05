@@ -32,7 +32,7 @@ pub mod action;
 pub mod blobs;
 pub mod budget;
 mod holds;
-mod job_ticks;
+pub(crate) mod job_ticks;
 pub mod jobs;
 mod pipelines;
 mod proofs;
@@ -2353,6 +2353,30 @@ impl host::Directory for SysDirectory {
                 .map(|r| vec![(org_id.clone(), host_role(r))])
                 .unwrap_or_default()
         })
+    }
+
+    fn job_module(&self, package: &str, version: &str) -> Result<host::JobModule, &'static str> {
+        let pin = self.with(|s, a| jobs::pin_for(s, a, package, version));
+        match pin {
+            None => Err(host::MODULE_UNAVAILABLE),
+            Some(p) if p.refused => Err(host::MODULE_NOT_ALLOWED),
+            Some(p) => Ok(host::JobModule {
+                package: p.package,
+                version: p.version,
+                compute: p.compute,
+                methods: (p.methods.into_iter())
+                    .map(|(name, c)| {
+                        let caps = host::ComputeCaps {
+                            fuel: c.fuel,
+                            memory_mib: c.memory_mib,
+                            wall_secs: c.wall_secs,
+                            result: String::new(),
+                        };
+                        (name, caps)
+                    })
+                    .collect(),
+            }),
+        }
     }
 
     /// A unit member the instance was created with, else an app its owner attached.

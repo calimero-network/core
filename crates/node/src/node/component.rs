@@ -4729,6 +4729,7 @@ mod tests {
                 submission: crate::component::jobs::Submission::default(),
                 methods: std::collections::BTreeMap::new(),
                 owner: String::new(),
+                modules: Vec::new(),
             }],
             ..Outcome::default()
         };
@@ -4791,6 +4792,7 @@ mod tests {
             id_term: 0,
             id_seq: 0,
             origins: Default::default(),
+            pins: Vec::new(),
         };
         assert_eq!(
             new_file_bytes(&ComponentCmd::ComputeFinal(Box::new(entry))),
@@ -4834,6 +4836,7 @@ mod tests {
             id_term: 0,
             id_seq: 0,
             origins: Default::default(),
+            pins: Vec::new(),
         }))
     }
 
