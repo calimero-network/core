@@ -121,9 +121,6 @@ pub fn named_packages(result: &[u8]) -> Vec<(String, String)> {
 /// The leader's new `pins` for a tick, if apply takes them: each fits, is new to `job` and named
 /// by one of `named`, within `MAX_JOB_MODULES` in all. Apply takes none of a list that breaks one.
 fn new_pins(job: &Job, pins: &[JobPin], named: &[(String, String)]) -> Vec<JobPin> {
-    #[allow(unreachable_code)]
-    return Vec::new();
-
     let mut seen: Vec<&JobPin> = job.pins.iter().collect();
     let fits = job.pins.len() + pins.len() <= host::MAX_JOB_MODULES
         && pins.iter().all(|pin| {
