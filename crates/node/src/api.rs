@@ -1017,6 +1017,28 @@ impl Principal {
         Ok(())
     }
 
+    /// Whether this principal reads organization `o` at all: a package-bound
+    /// session only one that holds its package, with an app team for it or an
+    /// instance running a release of it, so one app's frontend reads nothing
+    /// of its person's other organizations (they answer `404`, as one they
+    /// are not in). See [sessions and authority](https://calimero-network.github.io/core/protocol/sessions-and-authority/#what-an-apps-frontend-session-may-call).
+    pub(crate) fn reads_org(&self, s: &SystemState, o: &crate::types::Org) -> bool {
+        let Some(pkg) = self.bound_app() else {
+            return true;
+        };
+        o.teams.values().any(|t| t.app_package() == Some(pkg))
+            || s.apps.records.values().any(|a| {
+                a.org == o.org_id && s.running_release(a).is_some_and(|r| r.package == pkg)
+            })
+    }
+
+    /// Whether this principal reads `team` of `o`: a package-bound session only
+    /// its package's app team or a team below it ([`crate::types::Org::package_of_team`]).
+    pub(crate) fn reads_team(&self, o: &crate::types::Org, team: &str) -> bool {
+        self.bound_app()
+            .is_none_or(|pkg| o.package_of_team(team).is_some_and(|(p, _)| p == pkg))
+    }
+
     /// Whether this principal may touch `app` at all: a package-bound
     /// session only an app running a release of its package, and an API key
     /// scoped to some apps only those (on every route that names an app, not
