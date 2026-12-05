@@ -1045,3 +1045,66 @@ fn the_owners_org_membership_never_widens_what_an_app_may_pin() {
         );
     }
 }
+
+/// A pin of package `p<n>` with every method a release may record.
+fn wide_pin(n: usize) -> JobPin {
+    JobPin {
+        package: format!("p{n}"),
+        version: "1.0.0".into(),
+        refused: false,
+        compute: format!("{:02x}", n + 1).repeat(32),
+        methods: (0..calimero_app_host::MAX_JOB_METHODS)
+            .map(|m| (format!("method-{m:03}"), RUNNER_CAPS))
+            .collect(),
+    }
+}
+
+fn row_bytes(w: &World) -> usize {
+    serde_json::to_vec(&job(w)).unwrap().len()
+}
+
+#[test]
+fn a_job_row_stays_small_whatever_it_pins_and_delivers() {
+    const ROW: usize = 8 * 1024;
+    let roomy = Units {
+        fuel: 1_000_000,
+        wall_ms: 100_000_000,
+    };
+    let mut w = submitted(Some(roomy));
+    let pins: Vec<JobPin> = (0..calimero_app_host::MAX_JOB_MODULES)
+        .map(wide_pin)
+        .collect();
+    let starts: Vec<Value> = (pins.iter().enumerate())
+        .map(|(n, p)| {
+            let method = format!("{}@{}:method-000", p.package, p.version);
+            json!({ "start": { "step": format!("s{n}"), "method": method } })
+        })
+        .collect();
+    end_pinned(
+        &mut w,
+        T0,
+        &json!({ "v": 1, "commands": starts }),
+        pins.clone(),
+    );
+    assert_eq!(w.r.machine.job_pins("j1"), pins);
+    assert!(
+        row_bytes(&w) < ROW,
+        "{} bytes with 16 wide pins",
+        row_bytes(&w)
+    );
+
+    let mut w = submitted(Some(roomy));
+    let f = file_mark(4);
+    let deliver = json!({ "deliver": { "file": f.id, "name": "out.bin" } });
+    for tick in 0..MAX_JOB_DELIVERIES / MAX_TICK_DELIVERS {
+        let list = json!({ "v": 1, "commands": vec![deliver.clone(); MAX_TICK_DELIVERS] });
+        end_tick(&mut w, &format!("j1.t{tick}"), &list, vec![f.clone()]);
+    }
+    assert_eq!(job(&w).state, JobState::Running);
+    assert_eq!(w.r.machine.job_deliveries("j1").len(), MAX_JOB_DELIVERIES);
+    assert!(
+        row_bytes(&w) < ROW,
+        "{} bytes with every delivery",
+        row_bytes(&w)
+    );
+}
