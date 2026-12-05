@@ -231,7 +231,7 @@ pub fn judge_commands(
 }
 
 /// The tick and index of `run` when it is one of `job`'s steps, `<job>.s<tick>.<index>`.
-fn step_of(job: &str, run: &str) -> Option<(u32, u32)> {
+pub(super) fn step_of(job: &str, run: &str) -> Option<(u32, u32)> {
     let (tick, index) = run.strip_prefix(job)?.strip_prefix(".s")?.split_once('.')?;
     Some((tick.parse().ok()?, index.parse().ok()?))
 }
@@ -332,6 +332,7 @@ impl AppMachine {
             return self.end_job(job, JobState::Failed, Some(TICK_NOT_STARTED));
         }
         job.budget.hold(grant);
+        job.reserve = Units::default();
         job.ticks += 1;
         job.runs += 1;
         let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
@@ -429,6 +430,7 @@ impl AppMachine {
         let mut pool = job.budget;
         if let Ok(runner) = job.resolve(&job.runner, &self.job_pins(&job.id)) {
             pool.hold(runner.caps);
+            job.reserve = Units::of(runner.caps);
         }
         let principal = job.principal.clone();
         for (index, s) in (0u32..).zip(steps) {
@@ -591,8 +593,9 @@ impl AppMachine {
         let Some(mut job) = record.job.as_ref().and_then(|id| tables.jobs().get(id)) else {
             return true;
         };
-        let held = job.budget.hold_retry(record.caps);
+        let held = job.retry_room(&record.run).covers(Units::of(record.caps));
         if held {
+            job.budget.hold(record.caps);
             let _new = tables.jobs().insert(job.id.clone(), job);
         }
         held
@@ -604,6 +607,6 @@ impl AppMachine {
         let tables = &self.state.component.tables;
         (record.job.as_ref())
             .and_then(|id| tables.jobs().get(id))
-            .is_none_or(|job| job.budget.left().covers(Units::of(record.caps)))
+            .is_none_or(|job| job.retry_room(&record.run).covers(Units::of(record.caps)))
     }
 }

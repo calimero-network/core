@@ -333,7 +333,7 @@ A list that breaks a rule fails the job with `BAD_COMMANDS` and starts nothing; 
 The leader pins the packages a tick's starts name for the first time when it builds the tick's final, from its own system state, and the final carries them; apply reads no installed package, so every replica judges the same.
 Apply takes the final's pins only when each is a well-formed release (a refused one carries no component), new to the job and named by a start of the list, and the job then holds at most 16 (`MAX_JOB_MODULES`), each with at most 256 methods; else it takes none of them.
 A start whose package has no pin fails the job with `MODULE_UNAVAILABLE`, and one whose pin is refused with `MODULE_NOT_ALLOWED`.
-A valid list starts its steps as the job's runs (`<job>.s<tick>.<index>`, by place in start order, so no step name reaches a run id), each granted in start order from what the budget has left past the runner's caps, which stay for the next tick (a step with no grant ends `failed` with reason `budget`, unstarted), and queues its deliveries; `finish` ends the job `finished`, `fail` ends it `failed` with the runner's reason, and a list with neither and no step starts the next tick.
+A valid list starts its steps as the job's runs (`<job>.s<tick>.<index>`, by place in start order, so no step name reaches a run id), each granted in start order from what the budget has left past the runner's caps, which the job keeps for the next tick until it starts (a step with no grant ends `failed` with reason `budget`, unstarted, and a step's retry never takes that reserve), and queues its deliveries; `finish` ends the job `finished`, `fail` ends it `failed` with the runner's reason, and a list with neither and no step starts the next tick.
 
 ## Pipeline runs
 
