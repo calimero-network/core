@@ -69,6 +69,9 @@ pub struct Job {
     /// Runs started for it, ticks and steps (at most `MAX_JOB_RUNS`).
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub runs: u32,
+    /// Steps of the last tick not yet ended; the next tick starts when none is left.
+    #[serde(default, skip_serializing_if = "super::is_zero_u32")]
+    pub open_steps: u32,
     /// The runner's state, one of its last tick's outputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_file: Option<RunInputRef>,
@@ -179,6 +182,37 @@ pub struct JobStep {
     pub method: String,
     pub args: calimero_log::Bytes,
     pub inputs: Vec<RunInputRef>,
+}
+
+/// A step of tick `tick`, by `(job, tick, index)` in `jobSteps`, `index` its place in start order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepRow {
+    pub step: String,
+    /// Its run's id; a step that never started names the run it would have been.
+    pub run: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<StepEnd>,
+}
+
+/// How a step ended, as the next tick reads it: a fixed status and code, never a step's text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepEnd {
+    pub status: StepStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Content ids of the job files it made, in order: none unless it ended done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepStatus {
+    Done,
+    Failed,
+    Cancelled,
 }
 
 /// A file the runner delivered, under the name it gave.
@@ -324,6 +358,12 @@ impl AppMachine {
             .collect()
     }
 
+    /// Tick `tick`'s steps of job `id`, in start order.
+    #[must_use]
+    pub fn job_steps(&self, _id: &str, _tick: u32) -> Vec<StepRow> {
+        Vec::new()
+    }
+
     /// Records `pins` as job `job`'s, each for the rest of its life.
     pub(super) fn add_job_pins(&mut self, job: &mut Job, pins: Vec<JobPin>) {
         for pin in pins {
@@ -386,6 +426,7 @@ impl AppMachine {
             ticks: 0,
             runs: 0,
             state_file: None,
+            open_steps: 0,
             steps: Vec::new(),
             delivery_count: 0,
             reason: None,

@@ -11,7 +11,10 @@ use crate::api::app_export::{classify, Row};
 use crate::app::rows;
 use crate::component::budget::Units;
 use crate::component::job_ticks::*;
-use crate::component::jobs::{job_file_id, pin_for, Job, JobChange, JobPin, JobState, Submission};
+use crate::component::jobs::{
+    job_file_id, pin_for, Job, JobChange, JobPin, JobState, StepEnd, StepRow, StepStatus,
+    Submission,
+};
 use crate::job_wire::{sign_report, FailReason, ReportStatus};
 use crate::types::AppRecord;
 
@@ -335,13 +338,13 @@ fn a_broken_command_list_fails_the_job_and_starts_nothing() {
         (j.state, j.reason.as_deref()),
         (JobState::Failed, Some(BAD_COMMANDS))
     );
-    assert!(j.steps.is_empty());
+    assert!(w.r.machine.job_steps("j1", 0).is_empty());
     assert!(w.r.machine.run_record("j1.t1").is_none());
     assert!(w.r.machine.state.component.head.open_jobs.is_empty());
 }
 
 #[test]
-fn a_ticks_starts_are_recorded_and_its_delivers_queued() {
+fn a_ticks_starts_run_as_the_jobs_steps_and_its_delivers_are_queued() {
     let mut w = submitted(None);
     let f = file_mark(4);
     let list = json!({ "v": 1, "commands": [
@@ -350,21 +353,100 @@ fn a_ticks_starts_are_recorded_and_its_delivers_queued() {
     ] });
     end_tick(&mut w, T0, &list, vec![f.clone()]);
     let j = job(&w);
-    assert_eq!(j.state, JobState::Running);
-    assert_eq!(j.runs, 2);
-    let [step] = &j.steps[..] else {
-        panic!("{:?}", j.steps)
+    assert_eq!((j.state, j.runs, j.open_steps), (JobState::Running, 2, 1));
+    let step = StepRow {
+        step: "a".into(),
+        run: "j1.s0.a".into(),
+        end: None,
     };
+    assert_eq!(w.r.machine.job_steps("j1", 0), [step]);
+    let run = w.record("j1.s0.a");
     assert_eq!(
-        (step.run.as_str(), step.method.as_str()),
-        ("j1.s0.a", "step")
+        (run.method.as_str(), run.job.as_deref(), run.owner.as_str()),
+        ("step", Some("j1"), "alice")
     );
-    assert_eq!(step.args.0, br#"{"k":1}"#);
-    assert_eq!(step.inputs[0].id, job_file_id("j1", &f.id));
+    assert_eq!(run.args.0, br#"{"k":1}"#);
+    assert_eq!(run.inputs[0].id, job_file_id("j1", &f.id));
+    assert_eq!(run.compute_bundle, j.compute_bundle);
+    assert_eq!((run.caps, run.result_method.as_str()), (RUNNER_CAPS, ""));
+    assert_eq!(j.budget.held, Units::of(RUNNER_CAPS), "the step's grant");
     let delivered = w.r.machine.job_deliveries("j1");
     assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0].name, "report.csv");
-    assert!(w.active().is_empty(), "the job waits on its steps");
+    assert_eq!(w.active(), ["j1.s0.a"], "the job waits on its step");
+}
+
+/// Ends tick 0 of a job with fuel `max` (a tick spends 5) starting `steps` of method `step`.
+fn steps_granted(max: u64, steps: &[&str]) -> World {
+    let mut w = submitted(Some(Units {
+        fuel: max,
+        wall_ms: 600_000,
+    }));
+    let starts: Vec<Value> = (steps.iter())
+        .map(|s| json!({ "start": { "step": s, "method": "step" } }))
+        .collect();
+    end_tick(
+        &mut w,
+        T0,
+        &json!({ "v": 1, "commands": starts }),
+        Vec::new(),
+    );
+    w
+}
+
+#[test]
+fn a_ticks_steps_are_granted_in_start_order_and_leave_the_next_ticks_reserve() {
+    // 350 left after tick 0, 100 kept for the next tick: 100, 100, 50, then nothing.
+    let w = steps_granted(355, &["a", "b", "c", "d"]);
+    let fuel = |run: &str| w.record(run).caps.fuel;
+    assert_eq!(
+        (fuel("j1.s0.a"), fuel("j1.s0.b"), fuel("j1.s0.c")),
+        (100, 100, 50)
+    );
+    assert!(w.r.machine.run_record("j1.s0.d").is_none());
+    let j = job(&w);
+    assert_eq!((j.open_steps, j.runs), (3, 5));
+    assert_eq!(
+        j.budget.left().fuel,
+        RUNNER_CAPS.fuel,
+        "the reserve is kept"
+    );
+    let rows = w.r.machine.job_steps("j1", 0);
+    assert_eq!(rows.len(), 4);
+    assert!(rows[..3].iter().all(|r| r.end.is_none()), "{rows:?}");
+    let refused = StepEnd {
+        status: StepStatus::Failed,
+        reason: Some(STEP_BUDGET.into()),
+        outputs: Vec::new(),
+    };
+    assert_eq!(rows[3].end.as_ref(), Some(&refused));
+}
+
+#[test]
+fn a_budget_with_no_room_past_the_reserve_starts_no_step_and_runs_the_next_tick() {
+    let w = steps_granted(105, &["a"]);
+    assert!(w.r.machine.run_record("j1.s0.a").is_none());
+    let rows = w.r.machine.job_steps("j1", 0);
+    let end = rows[0].end.as_ref().unwrap();
+    assert_eq!(
+        (end.status, end.reason.as_deref()),
+        (StepStatus::Failed, Some(STEP_BUDGET))
+    );
+    let j = job(&w);
+    assert_eq!((j.state, j.open_steps), (JobState::Running, 0));
+    assert_eq!(w.active(), ["j1.t1"], "the reserve runs the next tick");
+}
+
+#[test]
+fn a_step_that_cannot_start_fails_the_job() {
+    let mut w = submitted(None);
+    w.start("j1.s0.a");
+    end_tick(&mut w, T0, &starting("step"), Vec::new());
+    let j = job(&w);
+    assert_eq!(
+        (j.state, j.reason.as_deref()),
+        (JobState::Failed, Some(STEP_NOT_STARTED))
+    );
 }
 
 #[test]
@@ -396,7 +478,7 @@ fn a_job_starts_at_most_its_run_cap_ticks_and_steps_together() {
         (j.state, j.reason.as_deref()),
         (JobState::Failed, Some(TOO_MANY_RUNS))
     );
-    assert!(j.steps.is_empty());
+    assert!(w.r.machine.job_steps("j1", 0).is_empty());
 }
 
 #[test]
@@ -882,12 +964,11 @@ fn a_pin_holds_for_the_jobs_life_and_a_new_one_for_its_release_is_refused() {
     assert_eq!(w.record("j1.t1").compute_bundle, Some("aa".repeat(32)));
 
     end_pinned(&mut w, "j1.t1", &starting(PKG), vec![pin(0xbb)]);
-    let j = job(&w);
-    assert_eq!((j.state, j.steps.len()), (JobState::Running, 1));
-    let held = w.r.machine.job_pins("j1");
-    assert_eq!(held, [pin(0xaa)]);
-    let step = j.resolve(&j.steps[0].method, &held).unwrap();
-    assert_eq!(step.bundle, Some("aa".repeat(32)));
+    assert_eq!(job(&w).state, JobState::Running);
+    assert_eq!(w.r.machine.job_pins("j1"), [pin(0xaa)]);
+    let step = w.record("j1.s1.a");
+    assert_eq!((step.method.as_str(), step.caps), ("drive", RUNNER_CAPS));
+    assert_eq!(step.compute_bundle, Some("aa".repeat(32)));
 }
 
 #[test]
@@ -1024,7 +1105,7 @@ fn module_refusals_are_decided_by_the_log_not_by_a_replicas_packages() {
             (j.state, j.reason.as_deref()),
             (JobState::Failed, Some(code))
         );
-        assert!(j.steps.is_empty() && held.is_empty(), "{j:?}");
+        assert!(j.open_steps == 0 && held.is_empty(), "{j:?}");
     }
 }
 

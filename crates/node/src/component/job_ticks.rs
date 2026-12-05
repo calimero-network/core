@@ -34,6 +34,10 @@ pub const BAD_COMMANDS: &str = "BAD_COMMANDS";
 pub const RUNNER_FAILED: &str = "RUNNER_FAILED";
 pub const TOO_MANY_RUNS: &str = "TOO_MANY_RUNS";
 pub const TICK_NOT_STARTED: &str = "TICK_NOT_STARTED";
+pub const STEP_NOT_STARTED: &str = "STEP_NOT_STARTED";
+
+/// Why a step ended without running, besides its run's own failure reasons.
+pub const STEP_BUDGET: &str = "budget";
 
 /// A tick's result as the runner writes it.
 #[derive(Deserialize)]
