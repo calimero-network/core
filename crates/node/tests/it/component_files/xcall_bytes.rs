@@ -5,7 +5,7 @@
 
 use super::*;
 
-use crate::common::egress::{join, BIG_LEN, BIG_PARTS};
+use crate::common::egress::{join, on_page_of, BIG_LEN, BIG_PARTS};
 use crate::component_cluster::mpk_bound;
 use crate::harness::poll::{found, until, EVENTUALLY};
 use calimero_node::component::xcall::XcallFrom;
@@ -689,6 +689,45 @@ async fn refs_a_receiver_held_before_it_declared_egress_do_not_leave_until_their
     w.assert_carol_refused(&peer, &id).await;
     w.egress(&sender, true).await;
     assert_eq!(w.stream_by(&w.carol, &peer, &id).await.unwrap(), w.bytes);
+}
+
+/// A member on the receiver's own page streams the receiver's own files under its declaration
+/// alone, but a received ref still needs egress open, switch included, at the app it came from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_on_the_receivers_own_page_streams_a_received_ref_only_once_its_origin_is_open() {
+    let w = world_with(true, true, |cfg| {
+        more_fuel(cfg);
+        cfg.apps_domain = Some("localhost".into());
+    })
+    .await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    let own_bytes = stream(LEN, 9);
+    let own = w.own(own_bytes.clone()).await;
+    let (dave, mut dave_pk) = signed_up(&w.c, 0, "dave").await;
+    join(
+        &w.alice,
+        &mut *w.alice_pk.lock().await,
+        &w.org,
+        "member",
+        &dave,
+    )
+    .await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    let page = on_page_of(&w.c, 0, &dave_pk, PEER_PACKAGE).await;
+    assert_eq!(
+        w.stream_by(&page, &peer, &own).await.unwrap(),
+        own_bytes,
+        "the receiver's own file, every switch off"
+    );
+    let e = w.stream_by(&page, &peer, &id).await.unwrap_err();
+    assert_eq!(e.code(), Some("NOT_FOUND"), "the origin's switch off: {e}");
+    w.egress(&sender, true).await;
+    assert_eq!(
+        w.stream_by(&page, &peer, &id).await.unwrap(),
+        w.bytes,
+        "the origin's switch on, the receiver's still off"
+    );
 }
 
 /// `bytes.open` of a received ref in a view follows the sender's switch as well as the holder's.

@@ -270,3 +270,28 @@ async fn a_view_whose_read_cannot_be_logged_is_not_answered() {
     assert_eq!(code(&e), (429, "RATE_LIMITED".to_owned()), "{e}");
     assert_eq!(read_view(&w, &w.bob).await.unwrap(), read_ok(), "a member");
 }
+
+/// What the declaration alone opens on the app's own page is a stream, a ref the node hands out
+/// whole and logged: a view or call there that reads a file's bytes with `bytes.open` still
+/// needs the owner's switch, whoever signed in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn bytes_open_on_the_apps_own_page_still_follows_the_switch_for_a_member() {
+    let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (page, _console) = member_on_page(&mut w).await;
+    assert_eq!(
+        stream(&w, &page).await.unwrap(),
+        file_bytes(),
+        "the page streams under the declaration"
+    );
+    egress_off(
+        read_view(&w, &page).await,
+        "a member's view on the page, off",
+    );
+    egress_off(
+        read_call(&w, &page).await,
+        "a member's call on the page, off",
+    );
+    set(&mut w, true).await;
+    assert_eq!(read_view(&w, &page).await.unwrap(), read_ok(), "on");
+    assert_eq!(read_call(&w, &page).await.unwrap(), read_ok(), "on");
+}

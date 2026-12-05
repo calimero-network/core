@@ -100,7 +100,7 @@ A small object is a list of one part.
 The host refuses an empty list, a ref the app does not hold, and a range that is empty, inverted or past its file, before the view returns, and a view streams once and only a view does.
 What the view returns is then dropped.
 `POST /apps/{app}/views` (and `POST /apps/{app}/methods/{view}`) answers the stream with `Content-Type: application/vnd.calimero.stream` over the caller's sealed channel, to whoever the view answered, as it would have answered its value: the view is where an app decides who may read.
-A caller outside the app's owner and organization is served only under [Bytes egress](#bytes-egress).
+A caller outside the app's owner and organization, and any session on the app's own page, is served only under [Bytes egress](#bytes-egress).
 Another route that runs a view (an xcall, a pipeline, an `intents` call) refuses a view that streams with `409 STREAM_NOT_SERVED`.
 The answer is a 4-byte big-endian length, that many bytes of JSON record, the bytes of the parts in order, then a 32-byte trailer.
 The record holds the total length and, for each segment the stream touches, the segment's SHA-256 as stored, its length, and the offset and length of the part of it that is sent.
@@ -129,7 +129,7 @@ A segment the node does not hold is asked of a replica for at most 5 seconds.
 ### Bytes egress
 
 The one rule core enforces about bytes leaving: file content reaches a caller outside the app's owner and organization, or the app's own code, only through a declared egress the owner turned on.
-Two things have to hold.
+Two things have to hold (a member on the app's own page needs only the first, below).
 - **Declared by the release.** The signed manifest declares `bytes: { egress: true }`.
   The release's capability card carries it, and an update that adds it is red (`bytesEgress`), so no update on its own installs it and the update's consent page says so.
 - **Turned on by the owner.** The switch is off on every new install, even when the release declares egress, and an upgrade never turns it on.
@@ -143,19 +143,22 @@ With egress off, no file content enters app code outside compute runs.
 `bytes.body` and `bytes.answer-stream` pass refs, not content, and work with egress off, as do `bytes.info` and `files.info`, which answer metadata.
 A compute run reads its inputs as before: it runs isolated from the app, and what it returns reaches the app as its result.
 With egress on, the app may read bytes in calls, views and timers, within the read bounds, and return them in ordinary answers.
-The switch covers the file bytes core sends out: streams, `bytes.open` and the export routes from the app's own page, each logged.
+The switch covers the file bytes core sends out to non-members, and `bytes.open`, each logged.
 It cannot cover what a release's own code does with bytes it was allowed to read: it can copy them into its state and return them like any value, so approving a release is what guards against that.
 
 A streamed view whose caller is neither the app's owner nor a member of its organization is an egress stream.
 An API key is judged by the account that owns it, and a caller with no account is outside.
-A read from the app's own page counts as leaving: a session opened on the app's frontend, one the cluster serves or a registered origin, is outside whoever signed in, the owner included, because the release's code runs there under that sign-in.
+A stream from the app's own page is an egress stream too, whoever signed in: a session opened on the app's frontend, one the cluster serves or a registered origin, runs the release's code under that sign-in.
 A member is judged as the file routes judge "owner and organization members only", on the app's and its organization's own records as of the request, not root's mirror of them, so a removed or demoted member is outside at once; a node that cannot catch up to decide that answers `503`.
-An egress stream is served only while egress is declared and on, and is otherwise `404`.
+An egress stream to a non-member, on the app's own page or not, is served only while egress is declared and on, and is otherwise `404`.
+An egress stream to the owner or a member on the app's own page is served while the running release declares egress, whatever the switch, and is otherwise `404`.
+That page is the release's signed bundle, served under the node's CSP (`connect-src` limited to the node and the manifest's declared `frontend-connect`), and the organization approved the release that declared egress, so a member's recording plays in the app without the owner's switch; the switch governs everyone outside.
+Such a stream is logged and counted against the caller's starts of the minute like any egress stream, and the origins of the files it sends (below) must still be open.
 Streams to the owner and to members, other than from the app's own page, are never affected by the declaration or the switch, and are not logged.
 The check runs when the stream starts, after the view answered and before any byte is sent.
-A stream to a non-member asks again every 250 ms, without slowing what it sends, and ends without its trailer once the switch is off.
+A stream to a non-member asks again every 250 ms, without slowing what it sends, and ends without its trailer once the switch is off; a member's stream on the app's own page asks the same way whether the release still declares egress.
 An ask that gets no answer (a leader election, a node behind) is not an off: the stream goes on and ends only if no answer has confirmed the switch for 5 s.
-A stream to a member is never asked.
+A stream to a member outside the app's own page is never asked.
 The switch is read from the app's leader, so turning it off stops the next egress stream, and the next read of a call or view, on every node.
 A call's reads are decided by its leader, and followers apply what the leader logged, so no node judges a read on its own.
 A view on any node, a stale one included, that sees the switch on confirms it with the app's leader before it may read bytes.
@@ -165,18 +168,17 @@ The switch also counts only on a node whose system state is caught up, so a swit
 A call, timer or compute result that runs on a leader whose system state is not caught up runs, but a `bytes.open` there ends the run unavailable: it is not logged and its idempotency key is not spent.
 Setting, reading or logging the switch is `503` on a node that cannot establish the organization's state, so an admin removed a moment ago does not reach it through a node behind.
 
-Only `bytes.open`, egress streams and the export routes from the app's own page read the switch.
-`POST /apps/{app}/export/{ref}` answers a session opened on the app's own page as an egress stream is answered: `404` unless the release declares egress and it is on, and each one is logged before it goes.
-Members and the owner outside the app's own page export as before, with no log.
+Only `bytes.open` and egress streams to non-members read the switch.
+A session opened on the app's own page exports nothing (`404`), whoever signed in; members and the owner outside it export as before, with no log.
 
 Bytes an app received from another app with an xcall keep their origin ([Bytes in xcalls](/protocol/xcall/#where-received-bytes-may-go)).
 The record names every app the bytes came from, a forwarder included, and bytes the app made itself name none.
-Such bytes go to a non-member, in a stream, a public view or an export from the app's own page, or are read with `bytes.open`, only while egress is open for each of those apps as well as for the holding app.
+Such bytes go out in an egress stream or a public view, or are read with `bytes.open`, only while egress is open for each of those apps as well as for the holding app.
 Each is judged as above: declared, on, and under its current epoch, as its own leader holds it.
 A source whose switch is off, whose release no longer declares egress, that moved organization or that no longer exists keeps the bytes in.
 A source that cannot be read now is `503` on a stream and an unavailable `bytes.open` in a logged run, never open.
 A stream already running asks about each source with the holder, and ends when one is closed.
-Streams to the owner and to members, and exports by members outside the app's own page, do not look at origins.
+Streams to the owner and to members outside the app's own page, and exports, do not look at origins.
 A `HEAD` of a public view answers as the `GET` does: `404` while an origin is closed.
 A compute run gives the origins of the files it opens to its outputs ([Bytes in xcalls](/protocol/xcall/#where-received-bytes-may-go)), so a copy or a derivation of received bytes is gated the same.
 
@@ -328,7 +330,7 @@ A call whose arguments pass `MAX_ARGS_BYTES` (512 KiB) is refused where it arriv
 ### Bytes egress
 
 `api/bytes_egress.rs` holds the three routes, `Node::egress_stream`, which `api/view_stream.rs` calls when a stream starts for a caller outside the owner and the organization's members (`may_handle_files` judges membership), or for a session bound to the app's own page (`view_stream::serve_session`), and `Node::egress_reads`, which the view and call routes call with the files the run opened (`NodeFiles` records them; `ViewAnswer::opened`, and `internal/call` answers them as `opened`).
-`api/exports.rs` calls `egress_stream` for a session bound to the app's own page.
+`Node::egress_open_for` decides whether a stream may start: the release's declaration alone for the owner or a member on the app's own page, `Node::egress_open_now` (declaration and switch) for anyone else, and `EgressWatch` asks it again while the stream runs.
 The limit is `ApiLimits::egress_start`, and `EgressRow::folds` decides the folding where `Blobs::log_egress` applies the entry.
 The switch (`EgressSwitch`) and the log (`EgressRow`, at most `MAX_EGRESS_LOG`) are hidden rows of the app's group in `rows::CBLOB`, set by the node's own `componentBytesEgress` and `componentEgressed` commands.
 Both are reserved host methods (`__bytes_egress`, `__egressed`), so no call, view or xcall reaches them.
