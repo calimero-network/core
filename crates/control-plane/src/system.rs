@@ -1016,7 +1016,9 @@ pub struct SystemState {
     /// Root-owned: the voters each system-family group not yet formed is founded with
     /// (`FoundGroup`, the first one logged for a group). Every one of them initializes it
     /// with exactly these, so a founder that is down is replaced without ever founding two
-    /// groups of different memberships under one id; dropped once the group is formed.
+    /// groups of different memberships under one id. Kept once the group is formed, until its
+    /// leader records its voters (`group_voters`, `NoteGroupVoters`), so placement counts it
+    /// meanwhile (`Feature::FoundingUntilVoters`; below it, dropped once the group is formed).
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub founding: TrackedMap<u64, Vec<u64>>,
     /// Root-owned: the voters each formed system-family group (a tenant or session group) has

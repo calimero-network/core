@@ -816,6 +816,7 @@ the cluster's system log; the other nodes go on.
 | Feature | Command or field | Since |
 | --- | --- | --- |
 | `clusterVersion` | `SetClusterVersion` | 1.0.0 |
+| `foundingUntilVoters` | `MarkGroupsFormed` keeps a group's founding voters until `NoteGroupVoters` (an apply rule; nothing refused) | 1.0.0 |
 
 1.0.0 starts the list. It is a hard cutover from its release candidates: a
 cluster is founded again from genesis, and no entry or state a release
