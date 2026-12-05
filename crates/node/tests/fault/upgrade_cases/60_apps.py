@@ -484,6 +484,42 @@ class Search(DeepCase):
 
 
 @case
+class SearchAny(DeepCase):
+    name = "full-text-search-any-words"
+    area = "Apps"
+    seeds = "notes in an app's full-text index, searched with free text for any of its words (`SearchMode::Any`)"
+    verifies = ("each any-word search answers the same notes in the same order through every node, with and "
+                "without a minimum of words; a note added on the new release is found")
+
+    TEXT = "my password reset email never came"
+
+    def populate(self, w):
+        ivy = person(w, "ivy")
+        app = ivy.deploy(kv_wasm(w), "search-any")
+        for i, (t, b) in {"a1": ("Reset your password", "we email you a reset link"),
+                          "a2": ("Change your email", "update the address we write to"),
+                          "a3": ("Billing", "invoices and refunds")}.items():
+            ivy.call(app, "note", {"id": i, "title": t, "body": b})
+        # Keys are strings: a case's seed survives a JSON round trip.
+        found = {str(m): ivy.result(app, "findAnyNotes", {"text": self.TEXT, "minMatch": m}) for m in (1, 3)}
+        eq(found, {"1": ["a1", "a2"], "3": ["a1"]}, "any-word search as seeded")
+        return {"app": app, "found": found}
+
+    def check(self, w, s):
+        ivy = person(w, "ivy")
+        for n in w.members():
+            for m, want in s["found"].items():
+                got = ivy.result(s["app"], "findAnyNotes", {"text": self.TEXT, "minMatch": int(m)}, node=n)
+                eq(got, want, f"any-word search (at least {m}) on node {n}")
+
+    def exercise(self, w, s):
+        person(w, "ivy").call(s["app"], "note", {"id": "a4", "title": "Email never came?", "body": "check spam"})
+        s["found"]["1"] = person(w, "ivy").result(s["app"], "findAnyNotes", {"text": self.TEXT, "minMatch": 1})
+        check("a4" in s["found"]["1"], f"the new note is found: {s['found']['1']}")
+        self.check(w, s)
+
+
+@case
 class Presence(DeepCase):
     name = "presence"
     area = "Apps"
