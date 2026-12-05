@@ -26,11 +26,13 @@ fn node_only_methods_are_not_client_methods() {
             "d": { "kind": "timer", "params": [], "every": "30s" },
             "e": { "kind": "init", "params": [] },
             "f": { "kind": "view", "params": [], "confirm": true },
+            "g": { "kind": "call", "params": [], "jobDelivery": true },
         },
     }))
     .unwrap();
     let names: Vec<_> = abi.client_methods().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, ["a", "f"]);
+    assert!(abi.methods["g"].job_delivery);
     assert!(!abi.methods["f"].runs_as_view());
 }
 

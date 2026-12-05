@@ -1161,6 +1161,46 @@ mod tests {
     }
 
     #[test]
+    fn job_delivery_lands_in_the_abi_once_on_a_plain_call_only_the_node_runs() {
+        let item: ItemImpl = parse_quote! {
+            impl S {
+                #[app::job_delivery]
+                pub fn on_delivered(&mut self, job: String) -> Result<()> { Ok(()) }
+            }
+        };
+        let out = expand(item).unwrap().to_string().replace(r#"\""#, "\"");
+        let entry = r#""onDelivered":{"allowSystem":false,"confirm":false,"jobDelivery":true,"kind":"call""#;
+        assert!(out.contains(entry), "{out}");
+        for (attrs, why) in [
+            (quote::quote! { #[app::view] }, "plain call"),
+            (quote::quote! { #[app::accepts_body] }, "plain call"),
+            (quote::quote! { #[app::compute_result] }, "plain call"),
+            (quote::quote! { #[app::public] }, "only the node"),
+            (quote::quote! { #[app::allow(system)] }, "only the node"),
+            (quote::quote! { #[app::allow(app = "x")] }, "only the node"),
+            (quote::quote! { #[app::confirm] }, "only the node"),
+        ] {
+            let msg = refused(parse_quote! {
+                impl S {
+                    #[app::job_delivery]
+                    #attrs
+                    pub fn m(&mut self) -> Result<()> { Ok(()) }
+                }
+            });
+            assert!(msg.contains(why), "{attrs}: {msg}");
+        }
+        let msg = refused(parse_quote! {
+            impl S {
+                #[app::job_delivery]
+                pub fn a(&mut self) -> Result<()> { Ok(()) }
+                #[app::job_delivery]
+                pub fn b(&mut self) -> Result<()> { Ok(()) }
+            }
+        });
+        assert!(msg.contains("one `job_delivery`"), "{msg}");
+    }
+
+    #[test]
     fn accepts_body_lands_in_the_abi_and_goes_on_plain_calls_only() {
         let item: ItemImpl = parse_quote! {
             impl S {
