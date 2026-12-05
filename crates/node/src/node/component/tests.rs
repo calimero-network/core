@@ -391,6 +391,67 @@ fn compute_and_compute_result_methods_are_refused_to_every_caller() {
 }
 
 #[test]
+fn a_job_delivery_method_is_reached_only_by_a_delivery() {
+    let abi = calimero_app_host::Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "onDelivered": { "kind": "call", "jobDelivery": true },
+            "plain": { "kind": "call", "allowSystem": true, "allowApps": ["*"] },
+        }
+    }))
+    .unwrap();
+    let prepared = Prepared {
+        hash: String::new(),
+        abi,
+        inner: std::sync::Arc::new(()),
+    };
+    let check = |method: &str, caller: &Caller, view: bool, action: bool, delivery: bool| {
+        abi_check(
+            &prepared, method, caller, view, true, action, false, delivery,
+        )
+        .map_err(|e| e.details["code"].clone())
+    };
+    let account = Caller::Account {
+        account: "alice".to_owned(),
+    };
+    let app = Caller::App {
+        app: "com.other".to_owned(),
+    };
+    let refused = Err(json!("WrongKind"));
+    // A client's call, with or without a body, a view, an xcall, a timer's or a handler's
+    // system call, and an action: none is a delivery.
+    assert_eq!(check("onDelivered", &account, false, false, false), refused);
+    assert_eq!(check("onDelivered", &account, true, false, false), refused);
+    assert_eq!(check("onDelivered", &app, false, false, false), refused);
+    assert_eq!(
+        check("onDelivered", &Caller::System, false, false, false),
+        refused
+    );
+    assert_eq!(check("onDelivered", &account, false, true, false), refused);
+    assert_eq!(
+        check("onDelivered", &Caller::Public, false, false, false),
+        refused
+    );
+    // A delivery runs that method alone, as the system, never as a view or from an action.
+    assert_eq!(
+        check("onDelivered", &Caller::System, false, false, true),
+        Ok(())
+    );
+    assert_eq!(check("plain", &Caller::System, false, false, true), refused);
+    assert_eq!(check("onDelivered", &account, false, false, true), refused);
+    assert_eq!(check("onDelivered", &app, false, false, true), refused);
+    assert_eq!(
+        check("onDelivered", &Caller::System, true, false, true),
+        refused
+    );
+    assert_eq!(
+        check("onDelivered", &Caller::System, false, true, true),
+        refused
+    );
+    assert_eq!(check("plain", &Caller::System, false, false, false), Ok(()));
+}
+
+#[test]
 fn the_anonymous_caller_reaches_a_public_view_only_through_the_public_route() {
     let abi = calimero_app_host::Abi::from_json(&json!({
         "abiVersion": 1,
