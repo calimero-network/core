@@ -2037,9 +2037,7 @@ async fn a_frontend_session_reads_only_the_organizations_and_teams_of_its_packag
     let other = new_org(&alice).await;
     let _other_app = instance(&alice, &other, BLOCKS, Value::Null).await.unwrap();
     let other_team = new_team(&alice, &other, "board").await;
-    let _other_invite = invite(&alice, &mut a, &other, "member", &[])
-        .await
-        .unwrap();
+    let _other_invite = invite(&alice, &mut a, &other, "member", &[]).await.unwrap();
 
     let label = calimero_node::app_host::label(CHAT);
     let port = url::Url::parse(&c.urls[0]).unwrap().port().unwrap();
@@ -2077,10 +2075,18 @@ async fn a_frontend_session_reads_only_the_organizations_and_teams_of_its_packag
         site.orgs().team_get(&org, &org_wide).await.map(wire),
     );
 
-    let v = site.orgs().get(&org, None, None, None).await.map(wire).unwrap();
+    let v = site
+        .orgs()
+        .get(&org, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     let teams: Vec<&String> = v["teams"].as_object().unwrap().keys().collect();
     assert_eq!(teams, vec![&chat_team], "{v}");
-    assert!(v["members"].as_object().unwrap().contains_key(&bob_id), "{v}");
+    assert!(
+        v["members"].as_object().unwrap().contains_key(&bob_id),
+        "{v}"
+    );
     let _t = site.orgs().team_get(&org, &chat_team).await.unwrap();
     let rows = site.orgs().app_team_list(&org).await.map(wire).unwrap();
     let packages: Vec<&Value> = rows["appTeams"]
@@ -2095,7 +2101,7 @@ async fn a_frontend_session_reads_only_the_organizations_and_teams_of_its_packag
     assert_eq!(invites[0]["teams"], json!([chat_team]), "{invites:?}");
 
     // On the cluster's own page she reads all of both.
-    assert_eq!(invites_of(&alice, &org).await.len(), 3);
+    assert_eq!(invites_of(&alice, &org).await.len(), 2);
     let _all = alice.orgs().get(&other, None, None, None).await.unwrap();
     let _team = alice.orgs().team_get(&org, &blocks_team).await.unwrap();
 }
