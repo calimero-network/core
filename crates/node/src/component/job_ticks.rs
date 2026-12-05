@@ -30,6 +30,7 @@ pub const MAX_DELIVER_NAME_BYTES: usize = 255; // a delivered file's name
 pub const MAX_FAIL_REASON_BYTES: usize = 128; // the runner's own fail reason
 pub const MAX_JOB_RUNS: u32 = 20_000; // ticks and steps one job starts, bounding empty ticks
 pub const MAX_JOB_DELIVERIES: usize = 4_096; // files one job delivers in all
+pub const MAX_TICK_STEP_OUTPUTS: usize = 512; // step outputs one tick's args name, all told
 
 /// Why a job failed, besides the runner's own reason.
 pub const BAD_COMMANDS: &str = "BAD_COMMANDS";
@@ -40,6 +41,7 @@ pub const STEP_NOT_STARTED: &str = "STEP_NOT_STARTED";
 
 /// Why a step ended without running, besides its run's own failure reasons.
 pub const STEP_BUDGET: &str = "budget";
+pub const STEP_TOO_MANY_OUTPUTS: &str = "tooManyOutputs";
 
 /// A tick's result as the runner writes it.
 #[derive(Deserialize)]
