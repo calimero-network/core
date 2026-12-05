@@ -60,7 +60,7 @@ class Approvals(DeepCase):
 class UpgradePolicies(DeepCase):
     name = "upgrade-policies"
     area = "Governance"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = "an organization's update policy asking for a second approver, with a two-day hold (`org upgrade-policy`)"
     verifies = ("the policy as the organization's owner reads it on every node; dropped on the new release and "
                 "read back as the defaults")
@@ -152,35 +152,56 @@ class OpsState(DeepCase):
 class ControlGroups(DeepCase):
     name = "ops-control-groups"
     area = "Ops"
-    since = "1.0.0"
-    seeds = "an organization, so each node hosts its tenant group beside root and the session groups"
-    verifies = ("`GET /ops/groups` on every node lists root, the organization's tenant group and the four "
-                "session groups, and each of them has exactly one leader across the nodes")
+    since = "1.0.0-rc.42"
+    seeds = "an organization, so its voters host its tenant group beside root and the session groups"
+    verifies = ("`GET /ops/groups` (every page) on every node lists root and the four session groups, the "
+                "organization's tenant group is listed by the nodes that hold it (its voters, at least one), and each "
+                "group has exactly one leader across the nodes")
 
     def populate(self, w):
         return {"org": new_org(person(w, "grouper"), "Grouped Org")}
 
     def check(self, w, s):
         until("every control-plane group listed, one leader each",
-              lambda: check(_one_leader_each(w, s["org"]), "a group missing or not led once"))
+              lambda: check(*_one_leader_each(w, s["org"])))
 
     def exercise(self, w, s):
         self.check(w, s)
 
 
+def _ops_groups(w, node):
+    """Every control-plane group `node` hosts, `GET /ops/groups` page by page."""
+    groups, after = [], None
+    while True:
+        page = ops(w, "GET", "ops/groups" + (f"?after={after}" if after else ""), node=node)
+        groups += page["groups"]
+        after = page.get("next")
+        if not after:
+            return groups
+
+
 def _one_leader_each(w, org):
-    leaders = {}
+    """`(ok, what is wrong)`: root and the session groups on every node, the organization's tenant group on
+    the nodes that hold it (a tenant group lives on its voters and its organization's apps' replicas only, so a
+    cluster of more than three nodes, as one mid-roll, has nodes without it), and one leader per group."""
+    leaders, tenant_on, wrong = {}, [], []
     for n in w.members():
-        groups = ops(w, "GET", "ops/groups", node=n)["groups"]
+        groups = _ops_groups(w, n)
         families = [g["family"] for g in groups]
         if families.count("root") != 1 or families.count("session") != 4:
-            return False
-        if not any(g["family"] == "tenant" and g["key"] == org for g in groups):
-            return False
+            wrong.append(f"node {n} lists root {families.count('root')}x, session {families.count('session')}x")
+        if any(g["family"] == "tenant" and g["key"] == org for g in groups):
+            tenant_on.append(n)
         for g in groups:
+            leaders.setdefault(g["group"], [])
             if g["role"] == "leader":
-                leaders[g["group"]] = leaders.get(g["group"], 0) + 1
-    return len(leaders) >= 6 and all(v == 1 for v in leaders.values())
+                leaders[g["group"]].append(n)
+    if not tenant_on:
+        wrong.append(f"no node lists the tenant group of {org}")
+    many = {g: ns for g, ns in leaders.items() if len(ns) != 1}
+    if many:
+        wrong.append(f"groups without exactly one leader: {many}")
+    return not wrong, "; ".join(wrong)
 
 
 OPERATOR_SCOPE = {"packages": ["com.calimero.upgrade.kv-secret"],
@@ -193,7 +214,7 @@ OPERATOR_GRANTEE = "org:UpgradeCaseGrantee0000"
 class OperatorSecrets(DeepCase):
     name = "ops-operator-secrets"
     area = "Ops"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("the cluster operator's secret `API_KEY`, scoped to a package, a signer and a host and granted to "
              "an organization")
     verifies = ("`GET /ops/secrets/API_KEY`, `GET /ops/secrets` and `GET /ops/secrets/API_KEY/grants` answer its "
@@ -224,7 +245,7 @@ class OperatorSecrets(DeepCase):
 class BackupKeys(DeepCase):
     name = "backup-keys"
     area = "Ops"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = "an organization's backup key (what the recovery disk seals its apps' files to)"
     verifies = ("each key as its holder reads it, or the same refusal where governance gives app upgrades "
                 "to the operator; how many apps each covers")
@@ -260,7 +281,7 @@ def _units(w, app, unit):
 class ReportedUsage(DeepCase):
     name = "reported-usage"
     area = "Operations"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = "a kv instance whose action reported usage of a unit (`env::usage`)"
     verifies = ("a report adds its amount to the app's `calimero_app_units_total` series of that unit, on the node "
                 "that ran the action, and a malformed unit adds nothing; the counters are each node's memory, so the "
@@ -326,7 +347,7 @@ def _comparisons(w, apps):
 class StateDigests(DeepCase):
     name = "state-digests"
     area = "Ops"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = "two apps with data written, replicated on the old nodes (each leader compares its replicas' state digests)"
     verifies = ("on every node no replica is reported diverged and none ever was (`calimero_group_diverged`, "
                 "`calimero_group_divergences_total`), in the mixed cluster, after the roll and after a restart; "
@@ -389,7 +410,7 @@ UNKNOWN_INVITE = "deep-signup-unknown-" + "y" * 16
 class SignUpInvites(DeepCase):
     name = "sign-up-invites"
     area = "Accounts"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = "two cluster sign-up invites issued by the operator (a token each), one of them revoked"
     verifies = ("the invite list as the operator reads it; on every node, new ones included, a sign-up beginning "
                 "with a live token is taken and one with a revoked or an unknown token is refused `SIGN_UP_REFUSED`, "
@@ -445,8 +466,8 @@ class SignUpInvites(DeepCase):
 class RestoreBackup(DeepCase):
     name = "restore-backup"
     area = "Ops"
-    since = "1.0.0"
-    seeds = ("an app with a key and a sealed file, backed up on every node (`POST /ops/backup`), then given another "
+    since = "1.0.0-rc.42"
+    seeds = ("an app with a key and a file (a call's byte body), backed up on every node (`POST /ops/backup`), then given another "
              "key and another file: the second ones are not in the backup")
     verifies = ("the app answers with both keys as before; on the new release the operator restores the old "
                 "release's backup by name (`ops restore --backup`), not a newer one, and the restore names that "
@@ -469,11 +490,11 @@ class RestoreBackup(DeepCase):
         app = rowan.deploy(kv_wasm(w), "restore-me")
         rowan.call(app, "set", {"key": "kept", "value": "before the backup"})
         kept = random.Random(21).randbytes(70_000)
-        kept_id = rowan.a.upload_file(app, kept)["id"]
+        kept_id = rowan.a.put_file(app, kept)["id"]
         written = sum(_backup(w, node) for node in w.members())
         check(written > 0, "no node wrote a backup")
         rowan.call(app, "set", {"key": "lost", "value": "after the backup"})
-        lost_id = rowan.a.upload_file(app, random.Random(22).randbytes(70_000))["id"]
+        lost_id = rowan.a.put_file(app, random.Random(22).randbytes(70_000))["id"]
         s = {"app": app, "want": {"kept": "before the backup", "lost": "after the backup"},
              "kept": {"id": kept_id, "size": len(kept), "sha256": hashlib.sha256(kept).hexdigest()}, "lost": lost_id}
         s["backup"] = self._newest_backup(w, app)
@@ -481,14 +502,14 @@ class RestoreBackup(DeepCase):
         return s
 
     def _file(self, w, s):
-        info = person(w, "rowan").http("GET", f"apps/{s['app']}/files/{s['kept']['id']}")
-        eq((int(info["size"]), info["sha256"]), (s["kept"]["size"], s["kept"]["sha256"]), "the first file")
+        info = person(w, "rowan").a.file_info(s["app"], s["kept"]["id"])
+        eq((info["size"], info["sha256"]), (s["kept"]["size"], s["kept"]["sha256"]), "the first file")
 
     def check(self, w, s):
         eq(self._keys(w, s), s["want"], "the app's keys")
         until("the first file reads back", lambda: self._file(w, s), 30)
         if not s["want"]["lost"]:
-            refused("NOT_FOUND", lambda: person(w, "rowan").http("GET", f"apps/{s['app']}/files/{s['lost']}"),
+            refused("NOT_FOUND", lambda: person(w, "rowan").a.export_file(s["app"], s["lost"]),
                     "the file written after the backup")
 
     def exercise(self, w, s):
@@ -526,7 +547,7 @@ def _in_states(answer, job, states):
 class JobNodeAttestation(DeepCase):
     name = "job-node-attestation"
     area = "Ops"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = "the job node the cluster registered (compute runs use it); nothing is stored beyond its registration"
     verifies = ("the operator's read of each registered job node's attestation answers `admitted`: the old "
                 "release's nodes judging the old job node, then every new node judging that old job node once it "
@@ -562,7 +583,7 @@ class JobNodeAttestation(DeepCase):
         jory.raw("post", "packages/install", {"package": package, "version": version})
         org = new_org(jory, "Old Job Org")
         app = jory.raw("post", "apps", {"name": "old-job", "package": package, "version": version, "org": org})["appId"]
-        file_id = jory.a.upload_file(app, random.Random(31).randbytes(50_000))["id"]
+        file_id = jory.a.put_file(app, random.Random(31).randbytes(50_000))["id"]
         run = jory.call(app, "startDigest", {"inputs": [file_id]}, timeout=60)["result"]
 
         def placed():

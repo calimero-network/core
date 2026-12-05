@@ -98,10 +98,10 @@ def main(argv=None) -> int:
         alice.call(own, "set", {"key": "o", "value": "own"})
         ro = alice.cli("account", "api-key", "create", "--label", "ro", "--read-only", "--instance", app,
                        "--dev-passkey", pk)["key"]
+        # A file of the app: a call's byte body, which `putBody` keeps; named in its state too.
         blob = work / "blob.bin"
         blob.write_bytes(bytes(range(256)) * 40)
-        up = alice.cli("blob", "upload", "--instance", app, str(blob))
-        blob_id = up.get("blobId") or up.get("id")
+        blob_id = alice.cli("call", "--instance", app, "putBody", "--body", str(blob))["result"]
         alice.call(app, "attach", {"name": "doc", "blob": blob_id})
 
         keys = {"alice": alice.key, "bob": bob.key, "carol": carol.key, "ro": ro}
@@ -117,7 +117,6 @@ def main(argv=None) -> int:
             ("alice", "GET", f"apps/{app}", None),
             ("alice", "GET", f"apps/{app}/storage", None),
             ("alice", "GET", f"apps/{app}/abi", None),
-            ("alice", "GET", f"apps/{app}/blobs/{blob_id}/info", None),
             ("alice", "GET", "auth/usage", None),
             ("alice", "POST", f"apps/{app}/views", view("entries")),
             ("bob", "POST", f"apps/{app}/views", view("len")),

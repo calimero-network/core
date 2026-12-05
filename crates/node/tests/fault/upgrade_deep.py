@@ -75,7 +75,7 @@ def not_covered(area: str, what: str, why: str):
 
 class DeepCase(Case):
     area = ""
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     # The first release that no longer has what the case seeds (a release from it on
     # cannot make that data, so a roll from it carries none): `None` while every
     # release still makes it. Rolls from a release before it run the case as usual.

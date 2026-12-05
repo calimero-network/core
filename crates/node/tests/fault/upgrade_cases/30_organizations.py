@@ -269,7 +269,7 @@ class RecoveryKey(DeepCase):
 class OrdinaryOrgs(DeepCase):
     name = "ordinary-orgs"
     area = "Organizations"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("an account signed up (a sign-up makes no organization), an instance it made naming none (in a new "
              "organization of its own), and its data")
     verifies = ("the account is in that one organization, its owner, not personal; the instance there with its "
@@ -307,7 +307,7 @@ class OrdinaryOrgs(DeepCase):
 class OrgCapabilities(DeepCase):
     name = "org-capabilities"
     area = "Organizations"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("an organization created with member default capabilities (`POST /orgs { capabilities }`) and an "
              "invite carrying capabilities, redeemed by a new member")
     verifies = ("the organization's default capabilities and the member's own setting as the owner reads "
@@ -341,7 +341,7 @@ class OrgCapabilities(DeepCase):
 class Guests(DeepCase):
     name = "instance-guests"
     area = "Organizations"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("an organization's instance of a release that admits guests (`guests: allowed`): an outsider named on it "
              "with an app-defined scope (an `account` grant), and an instance invite with a scope that another "
              "outsider redeemed")
@@ -429,7 +429,7 @@ class Guests(DeepCase):
 class StateCaps(DeepCase):
     name = "state-caps"
     area = "Organizations"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("an organization with two teams and its own metadata, made while the operator held `maxTeamsPerOrg` at 2 "
              "and `maxMetadataBytesPerOrg` at 20 000 (a third team and team metadata past the bound refused "
              "`429 QUOTA_EXCEEDED`), then put the quotas back")
@@ -485,7 +485,7 @@ class StateCaps(DeepCase):
 class PlacedGroups(DeepCase):
     name = "placed-org-groups"
     area = "Organizations"
-    since = "1.0.0"
+    since = "1.0.0-rc.42"
     seeds = ("an organization with a member and metadata, whose tenant group is founded on voters placed across "
              "the fleet (on a three-node cluster, all three)")
     verifies = ("the organization's metadata as the owner and the member read it; a second organization made then, "
