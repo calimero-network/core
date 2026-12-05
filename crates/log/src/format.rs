@@ -9,7 +9,7 @@
 //! format, 0 to 8, in the node row `format`, and none of them is read. An empty store
 //! (new, or created and never written) takes [`STORE_FORMAT`] at once; any other store is
 //! refused ([`OtherStore`]) and the node does not start: one that carries the old `format`
-//! row is named as from before 1.0.0 ([`PRE_1_0_ROW`]), and a release never reads what a
+//! row is named as from before 1.0.0 (`PRE_1_0_ROW`), and a release never reads what a
 //! later one wrote.
 //!
 //! Changing the shape of any row (a column's key layout, a value's encoding, a machine's

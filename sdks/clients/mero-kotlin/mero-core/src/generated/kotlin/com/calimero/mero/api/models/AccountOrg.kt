@@ -30,7 +30,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * One organization of an [`AccountView`]: the caller's role, and whether it is a personal one.
+ * One organization of an [`AccountView`]: the caller's role; `personal` is always false (a 1.0 cluster has no personal organization), kept for older clients.
  *
  * @param orgId 
  * @param name 

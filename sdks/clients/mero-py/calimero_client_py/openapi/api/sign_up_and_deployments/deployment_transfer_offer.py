@@ -107,8 +107,7 @@ def sync_detailed(
     `MANAGE_APPLICATION`, is not enough: `403`), offers it to `to`, another account or organization,
     with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a
     manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is
-    cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver. `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.38.
+    cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -150,8 +149,7 @@ def sync(
     `MANAGE_APPLICATION`, is not enough: `403`), offers it to `to`, another account or organization,
     with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a
     manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is
-    cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver. `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.38.
+    cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -188,8 +186,7 @@ async def asyncio_detailed(
     `MANAGE_APPLICATION`, is not enough: `403`), offers it to `to`, another account or organization,
     with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a
     manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is
-    cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver. `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.38.
+    cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -229,8 +226,7 @@ async def asyncio(
     `MANAGE_APPLICATION`, is not enough: `403`), offers it to `to`, another account or organization,
     with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a
     manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is
-    cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver. `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.38.
+    cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

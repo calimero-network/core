@@ -436,14 +436,6 @@ export function createRoutes(api: RouteClient) {
       run: (args: operations['app_run']['parameters']['path'], options?: MethodOptions): Promise<operations['app_run']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/apps/{app}/runs/{run}","pathParams":["app","run"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_run']['responses'][200]['content']['application/json']>,
       /**
-       * A compute run's attempt logs.
-       *
-       * `GET /apps/{app}/runs/{run}/logs` (`app_run_logs`). **Who:** signed in (a session or an API key).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      runLogs: (args: operations['app_run_logs']['parameters']['path'], options?: MethodOptions): Promise<operations['app_run_logs']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/runs/{run}/logs","pathParams":["app","run"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_run_logs']['responses'][200]['content']['application/json']>,
-      /**
        * An app's compute runs.
        *
        * `GET /apps/{app}/runs` (`app_runs`). **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
@@ -615,14 +607,6 @@ export function createRoutes(api: RouteClient) {
       accountApps: (args: NonNullable<operations['account_apps']['parameters']['query']> = {}, options?: MethodOptions): Promise<operations['account_apps']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/auth/apps","pathParams":[],"query":["after","limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['account_apps']['responses'][200]['content']['application/json']>,
       /**
-       * The account's backup key.
-       *
-       * `GET /auth/backup-key` (`account_backup_key`). **Who:** an account holder (a passkey session not bound to an app's frontend).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      accountBackupKey: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['account_backup_key']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/auth/backup-key","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['account_backup_key']['responses'][200]['content']['application/json']>,
-      /**
        * Prove the account to another party.
        *
        * `POST /auth/account-proof` (`account_proof_prove`). **Who:** a passkey session (an API key is refused).
@@ -663,15 +647,6 @@ export function createRoutes(api: RouteClient) {
        */
       accountRecoveryStart: (args: operations['account_recovery_start']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['account_recovery_start']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/auth/recovery/start","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['account_recovery_start']['responses'][200]['content']['application/json']>,
-      /**
-       * Set the account's backup key.
-       *
-       * `POST /auth/backup-key` (`account_set_backup_key`). **Who:** an account holder (a passkey session not bound to an app's frontend).
-       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      accountSetBackupKey: (args: operations['account_set_backup_key']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['account_set_backup_key']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"POST","path":"/auth/backup-key","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['account_set_backup_key']['responses'][200]['content']['application/json']>,
       /**
        * What the account's passkeys did.
        *

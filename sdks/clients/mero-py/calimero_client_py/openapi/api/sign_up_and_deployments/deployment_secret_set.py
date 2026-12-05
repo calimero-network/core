@@ -121,8 +121,7 @@ def sync_detailed(
     UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of
     those references in its signed `uses` (an installed release of the package inside the reference's
     range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a
-    value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`); `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.32.
+    value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`);
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -173,8 +172,7 @@ def sync(
     UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of
     those references in its signed `uses` (an installed release of the package inside the reference's
     range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a
-    value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`); `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.32.
+    value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`);
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -220,8 +218,7 @@ async def asyncio_detailed(
     UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of
     those references in its signed `uses` (an installed release of the package inside the reference's
     range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a
-    value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`); `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.32.
+    value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`);
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -270,8 +267,7 @@ async def asyncio(
     UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of
     those references in its signed `uses` (an installed release of the package inside the reference's
     range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a
-    value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`); `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.32.
+    value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`);
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

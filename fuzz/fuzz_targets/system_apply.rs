@@ -18,15 +18,15 @@
 
 use std::sync::OnceLock;
 
-use calimero_identity::testing::SoftAuthenticator;
-use calimero_identity::RelyingParty;
 use calimero_control_plane::proof::{Consent, Statement};
 use calimero_control_plane::system::rows::{MemGroup, MemTx};
 use calimero_control_plane::system::{
-    account_args, decode_cmd, encode_cmd, Authority, Governance, PersonalOrgSeed, SystemCmd,
-    SystemMachine, SystemState,
+    account_args, decode_cmd, encode_cmd, Authority, Governance, SystemCmd, SystemMachine,
+    SystemState,
 };
 use calimero_control_plane::types::{Account, NodeRecord, NodeRole};
+use calimero_identity::testing::SoftAuthenticator;
+use calimero_identity::RelyingParty;
 use libfuzzer_sys::fuzz_target;
 use serde_json::json;
 
@@ -73,10 +73,6 @@ fn sign_up(id: &str) -> SystemCmd {
         account,
         invite: None,
         refresh: None,
-        personal_org: Some(PersonalOrgSeed {
-            org_id: format!("p-{id}"),
-            release: Some("2.0.0".into()),
-        }),
     }
 }
 
@@ -104,7 +100,6 @@ fn genesis() -> &'static Rows {
     GENESIS.get_or_init(|| {
         let who = Authority::Owner;
         let cmd = SystemCmd::Genesis {
-            session_proofs: true,
             governance: Governance {
                 releases: who,
                 app_upgrades: who,

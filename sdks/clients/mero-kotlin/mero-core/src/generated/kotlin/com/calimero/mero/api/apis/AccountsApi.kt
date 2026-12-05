@@ -43,8 +43,6 @@ import com.calimero.mero.api.models.ApiKeyList
 import com.calimero.mero.api.models.ApiKeyMade
 import com.calimero.mero.api.models.ApikeyCreateRequest
 import com.calimero.mero.api.models.AppsReport
-import com.calimero.mero.api.models.BackupKeyAnswer
-import com.calimero.mero.api.models.BackupKeyBody
 import com.calimero.mero.api.models.ConfirmOnly
 import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.LoginBeginRequest
@@ -92,7 +90,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /auth/apps
      * The account&#39;s own apps
-     * The apps the account owns, in any organization (a package-bound session: its package&#39;s), with its only organization&#39;s &#x60;approvedReleases&#x60; (below cluster version 1.0.0-rc.32 its personal organization&#39;s): each app&#39;s release, the newer releases it may upgrade to, its last upgrade, its replicas&#39; releases and &#x60;lastWriteAt&#x60;.  **Who:** signed in (a session or an API key).
+     * The apps the account owns, in any organization (a package-bound session: its package&#39;s), with its only organization&#39;s &#x60;approvedReleases&#x60;: each app&#39;s release, the newer releases it may upgrade to, its last upgrade, its replicas&#39; releases and &#x60;lastWriteAt&#x60;.  **Who:** signed in (a session or an API key).
      * @param after  (optional)
      * @param limit  (optional)
      * @return AppsReport
@@ -125,7 +123,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /auth/apps
      * The account&#39;s own apps
-     * The apps the account owns, in any organization (a package-bound session: its package&#39;s), with its only organization&#39;s &#x60;approvedReleases&#x60; (below cluster version 1.0.0-rc.32 its personal organization&#39;s): each app&#39;s release, the newer releases it may upgrade to, its last upgrade, its replicas&#39; releases and &#x60;lastWriteAt&#x60;.  **Who:** signed in (a session or an API key).
+     * The apps the account owns, in any organization (a package-bound session: its package&#39;s), with its only organization&#39;s &#x60;approvedReleases&#x60;: each app&#39;s release, the newer releases it may upgrade to, its last upgrade, its replicas&#39; releases and &#x60;lastWriteAt&#x60;.  **Who:** signed in (a session or an API key).
      * @param after  (optional)
      * @param limit  (optional)
      * @return ApiResponse<AppsReport?>
@@ -166,76 +164,6 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
         return RequestConfig(
             method = RequestMethod.GET,
             path = "/auth/apps",
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
-     * GET /auth/backup-key
-     * The account&#39;s backup key
-     * The X25519 public key the recovery-disk backups of the account&#39;s personal apps are sealed to (&#x60;key&#x60;, &#x60;null&#x60; while none is set).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
-     * @return BackupKeyAnswer
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun accountBackupKey() : BackupKeyAnswer = withContext(Dispatchers.IO) {
-        val localVarResponse = accountBackupKeyWithHttpInfo()
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as BackupKeyAnswer
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * GET /auth/backup-key
-     * The account&#39;s backup key
-     * The X25519 public key the recovery-disk backups of the account&#39;s personal apps are sealed to (&#x60;key&#x60;, &#x60;null&#x60; while none is set).  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
-     * @return ApiResponse<BackupKeyAnswer?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun accountBackupKeyWithHttpInfo() : ApiResponse<BackupKeyAnswer?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = accountBackupKeyRequestConfig()
-
-        return@withContext request<Unit, BackupKeyAnswer>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation accountBackupKey
-     *
-     * @return RequestConfig
-     */
-    fun accountBackupKeyRequestConfig() : RequestConfig<Unit> {
-        val localVariableBody = null
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.GET,
-            path = "/auth/backup-key",
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,
@@ -614,80 +542,6 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     }
 
     /**
-     * POST /auth/backup-key
-     * Set the account&#39;s backup key
-     * &#x60;publicKey&#x60;: 64 lowercase hex, an X25519 public key whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
-     * @param backupKeyBody 
-     * @return BackupKeyAnswer
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     * @throws UnsupportedOperationException If the API returns an informational or redirection response
-     * @throws ClientException If the API returns a client error response
-     * @throws ServerException If the API returns a server error response
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
-    suspend fun accountSetBackupKey(backupKeyBody: BackupKeyBody) : BackupKeyAnswer = withContext(Dispatchers.IO) {
-        val localVarResponse = accountSetBackupKeyWithHttpInfo(backupKeyBody = backupKeyBody)
-
-        return@withContext when (localVarResponse.responseType) {
-            ResponseType.Success -> (localVarResponse as Success<*>).data as BackupKeyAnswer
-            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
-            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
-            ResponseType.ClientError -> {
-                val localVarError = localVarResponse as ClientError<*>
-                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
-            }
-            ResponseType.ServerError -> {
-                val localVarError = localVarResponse as ServerError<*>
-                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
-            }
-        }
-    }
-
-    /**
-     * POST /auth/backup-key
-     * Set the account&#39;s backup key
-     * &#x60;publicKey&#x60;: 64 lowercase hex, an X25519 public key whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. &#x60;412&#x60; first.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
-     * @param backupKeyBody 
-     * @return ApiResponse<BackupKeyAnswer?>
-     * @throws IllegalStateException If the request is not correctly configured
-     * @throws IOException Rethrows the OkHttp execute method exception
-     */
-    @Suppress("UNCHECKED_CAST")
-    @Throws(IllegalStateException::class, IOException::class)
-    suspend fun accountSetBackupKeyWithHttpInfo(backupKeyBody: BackupKeyBody) : ApiResponse<BackupKeyAnswer?> = withContext(Dispatchers.IO) {
-        val localVariableConfig = accountSetBackupKeyRequestConfig(backupKeyBody = backupKeyBody)
-
-        return@withContext request<BackupKeyBody, BackupKeyAnswer>(
-            localVariableConfig
-        )
-    }
-
-    /**
-     * To obtain the request config of the operation accountSetBackupKey
-     *
-     * @param backupKeyBody 
-     * @return RequestConfig
-     */
-    fun accountSetBackupKeyRequestConfig(backupKeyBody: BackupKeyBody) : RequestConfig<BackupKeyBody> {
-        val localVariableBody = backupKeyBody
-        val localVariableQuery: MultiValueMap = mutableMapOf()
-        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
-        localVariableHeaders["Content-Type"] = "application/json"
-        localVariableHeaders["Accept"] = "application/json"
-
-        return RequestConfig(
-            method = RequestMethod.POST,
-            path = "/auth/backup-key",
-            query = localVariableQuery,
-            headers = localVariableHeaders,
-            requiresAuthentication = true,
-            body = localVariableBody
-        )
-    }
-
-    /**
      * GET /auth/activity
      * What the account&#39;s passkeys did
      * Newest first, the last 100: sign-ins (&#x60;app&#x60;, &#x60;origin&#x60;) and approvals (&#x60;method&#x60;, &#x60;subject&#x60;); &#x60;after&#x60; keeps the entries after that Unix second.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
@@ -1061,7 +915,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /auth/apikeys
      * Make an API key
-     * Scoped to &#x60;apps&#x60; and &#x60;methods&#x60;, read-only or not, for &#x60;ttlSecs&#x60;; &#x60;pipelines&#x60; (1 to 64 names, with &#x60;apps&#x60;: &#x60;400 BAD_PIPELINE_SCOPE&#x60;) makes a pipeline key, which runs those pipelines of those apps, calls no app method (&#x60;methods&#x60; may name only &#x60;__blob&#x60;, to upload the files a run takes in, at most 1000 files and 1 GiB per key, &#x60;429 KEY_UPLOAD_LIMIT&#x60;: it then reads only the files its pipelines&#39; runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is &#x60;403 PIPELINE_KEY_ONLY&#x60; off the pipeline and method routes (cluster version 1.0.0-rc.40, else &#x60;409 FEATURE_NOT_ACTIVE&#x60;); &#x60;upgrades&#x60; makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app&#39;s organization makes one (&#x60;403 FORBIDDEN&#x60;), and its upgrades are judged by that rule again where they apply. &#x60;then&#x60; (at most 4, 64 KiB as JSON; not with &#x60;upgrades&#x60;) names confirm call methods of the key&#39;s own &#x60;apps&#x60; that the same passkey approves, each naming the new key: every string argument exactly &#x60;key:$key&#x60; is written &#x60;key:&lt;keyId&gt;&#x60; (a follow-up without one is &#x60;400 BAD_FOLLOW_UP&#x60;), the consent and the system log state each call&#39;s arguments only by hash (&#x60;argsHash&#x60;: SHA-256 of a 16-byte salt, then the arguments as the &#x60;412&#x60; echoes them, keys sorted by UTF-8 bytes, in compact JSON), the &#x60;412&#x60; details list them so (&#x60;then&#x60;), and the retry runs them in order before making the key; the first that fails answers &#x60;422 FOLLOW_UP_FAILED&#x60; (&#x60;details: { index, app, method, error, applied }&#x60;) and no key is made. A key write that fails after follow-ups ran adds &#x60;applied&#x60; and &#x60;keyWrite&#x60; (&#x60;refused&#x60;, or &#x60;unknown&#x60; when it may still land: list the keys and revoke it if unwanted) to its error&#39;s &#x60;details&#x60;. A node before 1.0.0-rc.36 ignores &#x60;then&#x60; and makes a plain key: a client checks that the &#x60;412&#x60; lists &#x60;then&#x60; and that the answer&#39;s &#x60;then&#x60; is as long as its own. &#x60;412&#x60; first. The key is shown once.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Scoped to &#x60;apps&#x60; and &#x60;methods&#x60;, read-only or not, for &#x60;ttlSecs&#x60;; &#x60;pipelines&#x60; (1 to 64 names, with &#x60;apps&#x60;: &#x60;400 BAD_PIPELINE_SCOPE&#x60;) makes a pipeline key, which runs those pipelines of those apps, calls no app method (&#x60;methods&#x60; may name only &#x60;__blob&#x60;, to upload the files a run takes in, at most 1000 files and 1 GiB per key, &#x60;429 KEY_UPLOAD_LIMIT&#x60;: it then reads only the files its pipelines&#39; runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is &#x60;403 PIPELINE_KEY_ONLY&#x60; off the pipeline and method routes; &#x60;upgrades&#x60; makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app&#39;s organization makes one (&#x60;403 FORBIDDEN&#x60;), and its upgrades are judged by that rule again where they apply. &#x60;then&#x60; (at most 4, 64 KiB as JSON; not with &#x60;upgrades&#x60;) names confirm call methods of the key&#39;s own &#x60;apps&#x60; that the same passkey approves, each naming the new key: every string argument exactly &#x60;key:$key&#x60; is written &#x60;key:&lt;keyId&gt;&#x60; (a follow-up without one is &#x60;400 BAD_FOLLOW_UP&#x60;), the consent and the system log state each call&#39;s arguments only by hash (&#x60;argsHash&#x60;: SHA-256 of a 16-byte salt, then the arguments as the &#x60;412&#x60; echoes them, keys sorted by UTF-8 bytes, in compact JSON), the &#x60;412&#x60; details list them so (&#x60;then&#x60;), and the retry runs them in order before making the key; the first that fails answers &#x60;422 FOLLOW_UP_FAILED&#x60; (&#x60;details: { index, app, method, error, applied }&#x60;) and no key is made. A key write that fails after follow-ups ran adds &#x60;applied&#x60; and &#x60;keyWrite&#x60; (&#x60;refused&#x60;, or &#x60;unknown&#x60; when it may still land: list the keys and revoke it if unwanted) to its error&#39;s &#x60;details&#x60;. &#x60;412&#x60; first. The key is shown once.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param apikeyCreateRequest 
      * @return ApiKeyMade
      * @throws IllegalStateException If the request is not correctly configured
@@ -1093,7 +947,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /auth/apikeys
      * Make an API key
-     * Scoped to &#x60;apps&#x60; and &#x60;methods&#x60;, read-only or not, for &#x60;ttlSecs&#x60;; &#x60;pipelines&#x60; (1 to 64 names, with &#x60;apps&#x60;: &#x60;400 BAD_PIPELINE_SCOPE&#x60;) makes a pipeline key, which runs those pipelines of those apps, calls no app method (&#x60;methods&#x60; may name only &#x60;__blob&#x60;, to upload the files a run takes in, at most 1000 files and 1 GiB per key, &#x60;429 KEY_UPLOAD_LIMIT&#x60;: it then reads only the files its pipelines&#39; runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is &#x60;403 PIPELINE_KEY_ONLY&#x60; off the pipeline and method routes (cluster version 1.0.0-rc.40, else &#x60;409 FEATURE_NOT_ACTIVE&#x60;); &#x60;upgrades&#x60; makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app&#39;s organization makes one (&#x60;403 FORBIDDEN&#x60;), and its upgrades are judged by that rule again where they apply. &#x60;then&#x60; (at most 4, 64 KiB as JSON; not with &#x60;upgrades&#x60;) names confirm call methods of the key&#39;s own &#x60;apps&#x60; that the same passkey approves, each naming the new key: every string argument exactly &#x60;key:$key&#x60; is written &#x60;key:&lt;keyId&gt;&#x60; (a follow-up without one is &#x60;400 BAD_FOLLOW_UP&#x60;), the consent and the system log state each call&#39;s arguments only by hash (&#x60;argsHash&#x60;: SHA-256 of a 16-byte salt, then the arguments as the &#x60;412&#x60; echoes them, keys sorted by UTF-8 bytes, in compact JSON), the &#x60;412&#x60; details list them so (&#x60;then&#x60;), and the retry runs them in order before making the key; the first that fails answers &#x60;422 FOLLOW_UP_FAILED&#x60; (&#x60;details: { index, app, method, error, applied }&#x60;) and no key is made. A key write that fails after follow-ups ran adds &#x60;applied&#x60; and &#x60;keyWrite&#x60; (&#x60;refused&#x60;, or &#x60;unknown&#x60; when it may still land: list the keys and revoke it if unwanted) to its error&#39;s &#x60;details&#x60;. A node before 1.0.0-rc.36 ignores &#x60;then&#x60; and makes a plain key: a client checks that the &#x60;412&#x60; lists &#x60;then&#x60; and that the answer&#39;s &#x60;then&#x60; is as long as its own. &#x60;412&#x60; first. The key is shown once.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * Scoped to &#x60;apps&#x60; and &#x60;methods&#x60;, read-only or not, for &#x60;ttlSecs&#x60;; &#x60;pipelines&#x60; (1 to 64 names, with &#x60;apps&#x60;: &#x60;400 BAD_PIPELINE_SCOPE&#x60;) makes a pipeline key, which runs those pipelines of those apps, calls no app method (&#x60;methods&#x60; may name only &#x60;__blob&#x60;, to upload the files a run takes in, at most 1000 files and 1 GiB per key, &#x60;429 KEY_UPLOAD_LIMIT&#x60;: it then reads only the files its pipelines&#39; runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is &#x60;403 PIPELINE_KEY_ONLY&#x60; off the pipeline and method routes; &#x60;upgrades&#x60; makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app&#39;s organization makes one (&#x60;403 FORBIDDEN&#x60;), and its upgrades are judged by that rule again where they apply. &#x60;then&#x60; (at most 4, 64 KiB as JSON; not with &#x60;upgrades&#x60;) names confirm call methods of the key&#39;s own &#x60;apps&#x60; that the same passkey approves, each naming the new key: every string argument exactly &#x60;key:$key&#x60; is written &#x60;key:&lt;keyId&gt;&#x60; (a follow-up without one is &#x60;400 BAD_FOLLOW_UP&#x60;), the consent and the system log state each call&#39;s arguments only by hash (&#x60;argsHash&#x60;: SHA-256 of a 16-byte salt, then the arguments as the &#x60;412&#x60; echoes them, keys sorted by UTF-8 bytes, in compact JSON), the &#x60;412&#x60; details list them so (&#x60;then&#x60;), and the retry runs them in order before making the key; the first that fails answers &#x60;422 FOLLOW_UP_FAILED&#x60; (&#x60;details: { index, app, method, error, applied }&#x60;) and no key is made. A key write that fails after follow-ups ran adds &#x60;applied&#x60; and &#x60;keyWrite&#x60; (&#x60;refused&#x60;, or &#x60;unknown&#x60; when it may still land: list the keys and revoke it if unwanted) to its error&#39;s &#x60;details&#x60;. &#x60;412&#x60; first. The key is shown once.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param apikeyCreateRequest 
      * @return ApiResponse<ApiKeyMade?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -1570,7 +1424,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /auth/me
      * The caller&#39;s account
-     * The account, its passkeys (with &#x60;addedAt&#x60; and &#x60;lastSignInAt&#x60;), organizations (&#x60;personal&#x60;: one a sign-up made before cluster version 1.0.0-rc.32, an organization like any other from that version; a sign-up makes none from then on), recovery state, and how the caller came (&#x60;via&#x60;). A session opened on an instance&#39;s own site reads the account&#39;s id and name and that instance&#39;s organization alone: &#x60;passkeys&#x60; empty, no recovery state.  **Who:** signed in (a session or an API key).
+     * The account, its passkeys (with &#x60;addedAt&#x60; and &#x60;lastSignInAt&#x60;), organizations (a sign-up makes none; &#x60;personal&#x60; is always false, kept for older clients), recovery state, and how the caller came (&#x60;via&#x60;). A session opened on an instance&#39;s own site reads the account&#39;s id and name and that instance&#39;s organization alone: &#x60;passkeys&#x60; empty, no recovery state.  **Who:** signed in (a session or an API key).
      * @return AccountView
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception
@@ -1601,7 +1455,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * GET /auth/me
      * The caller&#39;s account
-     * The account, its passkeys (with &#x60;addedAt&#x60; and &#x60;lastSignInAt&#x60;), organizations (&#x60;personal&#x60;: one a sign-up made before cluster version 1.0.0-rc.32, an organization like any other from that version; a sign-up makes none from then on), recovery state, and how the caller came (&#x60;via&#x60;). A session opened on an instance&#39;s own site reads the account&#39;s id and name and that instance&#39;s organization alone: &#x60;passkeys&#x60; empty, no recovery state.  **Who:** signed in (a session or an API key).
+     * The account, its passkeys (with &#x60;addedAt&#x60; and &#x60;lastSignInAt&#x60;), organizations (a sign-up makes none; &#x60;personal&#x60; is always false, kept for older clients), recovery state, and how the caller came (&#x60;via&#x60;). A session opened on an instance&#39;s own site reads the account&#39;s id and name and that instance&#39;s organization alone: &#x60;passkeys&#x60; empty, no recovery state.  **Who:** signed in (a session or an API key).
      * @return ApiResponse<AccountView?>
      * @throws IllegalStateException If the request is not correctly configured
      * @throws IOException Rethrows the OkHttp execute method exception

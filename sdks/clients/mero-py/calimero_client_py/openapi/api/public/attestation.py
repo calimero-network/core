@@ -111,12 +111,13 @@ def sync_detailed(
     key and the governance; with `purpose=kms`, what it verified of its KMS; with
     `purpose=orchestrator`, the cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an
     app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an
-    unknown id does, so it never says that a private app exists. A client checks it before it seals
-    anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once
-    a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote
-    is made for the request; a node with no current interval quote answers as without it. Otherwise the
-    node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with
-    `Retry-After: 1`, ask again then.
+    unknown id does, so it never says that a private app exists; `appHash` only the bundle of an app
+    placed on this node, any other hash answering `404`, so a quote never binds a bundle the node does
+    not run. A client checks it before it seals anything to the key. `form=interval` (without `purpose`)
+    answers from the quote the node makes once a minute over its interval key, with `interval`: that
+    key's signature over this nonce, so no quote is made for the request; a node with no current
+    interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few
+    requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
 
     **Who:** anyone.
 
@@ -165,12 +166,13 @@ def sync(
     key and the governance; with `purpose=kms`, what it verified of its KMS; with
     `purpose=orchestrator`, the cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an
     app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an
-    unknown id does, so it never says that a private app exists. A client checks it before it seals
-    anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once
-    a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote
-    is made for the request; a node with no current interval quote answers as without it. Otherwise the
-    node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with
-    `Retry-After: 1`, ask again then.
+    unknown id does, so it never says that a private app exists; `appHash` only the bundle of an app
+    placed on this node, any other hash answering `404`, so a quote never binds a bundle the node does
+    not run. A client checks it before it seals anything to the key. `form=interval` (without `purpose`)
+    answers from the quote the node makes once a minute over its interval key, with `interval`: that
+    key's signature over this nonce, so no quote is made for the request; a node with no current
+    interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few
+    requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
 
     **Who:** anyone.
 
@@ -214,12 +216,13 @@ async def asyncio_detailed(
     key and the governance; with `purpose=kms`, what it verified of its KMS; with
     `purpose=orchestrator`, the cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an
     app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an
-    unknown id does, so it never says that a private app exists. A client checks it before it seals
-    anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once
-    a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote
-    is made for the request; a node with no current interval quote answers as without it. Otherwise the
-    node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with
-    `Retry-After: 1`, ask again then.
+    unknown id does, so it never says that a private app exists; `appHash` only the bundle of an app
+    placed on this node, any other hash answering `404`, so a quote never binds a bundle the node does
+    not run. A client checks it before it seals anything to the key. `form=interval` (without `purpose`)
+    answers from the quote the node makes once a minute over its interval key, with `interval`: that
+    key's signature over this nonce, so no quote is made for the request; a node with no current
+    interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few
+    requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
 
     **Who:** anyone.
 
@@ -266,12 +269,13 @@ async def asyncio(
     key and the governance; with `purpose=kms`, what it verified of its KMS; with
     `purpose=orchestrator`, the cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an
     app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an
-    unknown id does, so it never says that a private app exists. A client checks it before it seals
-    anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once
-    a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote
-    is made for the request; a node with no current interval quote answers as without it. Otherwise the
-    node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with
-    `Retry-After: 1`, ask again then.
+    unknown id does, so it never says that a private app exists; `appHash` only the bundle of an app
+    placed on this node, any other hash answering `404`, so a quote never binds a bundle the node does
+    not run. A client checks it before it seals anything to the key. `form=interval` (without `purpose`)
+    answers from the quote the node makes once a minute over its interval key, with `interval`: that
+    key's signature over this nonce, so no quote is made for the request; a node with no current
+    interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few
+    requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
 
     **Who:** anyone.
 

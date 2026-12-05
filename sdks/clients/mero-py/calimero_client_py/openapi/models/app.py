@@ -34,14 +34,16 @@ T = TypeVar("T", bound="App")
 
 @_attrs_define
 class App:
-    """An app instance as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node
-    lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload;
-    `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner
-    or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress
-    switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's
-    own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release
-    declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while
-    unpinned: it moves only to releases of that package, never one older than `floor`.
+    """An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to
+    see: a member who does not manage its grants is answered neither (`grants` holds the others and their own).
+    `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package
+    release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way;
+    `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST
+    /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not
+    declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST
+    /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned`
+    pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to
+    releases of that package, never one older than `floor`.
 
         Attributes:
             app_id (str):
@@ -54,18 +56,18 @@ class App:
             confirm_methods (list[str]):
             replicas (list[int]):
             created_at (int):
-            init_args (Any): Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             metadata (Any): Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             executor (Union[Unset, AppExecutor]):
+            init_args (Union[Unset, Any]): Free-form JSON: its shape is not this API's (see the description around it for
+                whose it is).
             compute_bundle (Union[Unset, str]):
             components (Union[Unset, AppComponents]):
             last_upgrade (Union[Unset, Upgrade]): The last upgrade tried on an app, done or failed: `from` and `to` are
                 bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the
                 upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it
-                applied (absent before cluster version 1.0.0-rc.34, for a raw bundle and a failed upgrade); `approvedBy`: the
-                first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's
-                update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release
-                undone).
+                applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose
+                policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-
+                update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone).
             owner_seen_at (Union[Unset, int]):
             deployment (Union[Unset, str]):
             release (Union[Unset, PackageRef]): One service of one package release: `service` is absent for a single-service
@@ -102,9 +104,9 @@ class App:
     confirm_methods: list[str]
     replicas: list[int]
     created_at: int
-    init_args: Any
     metadata: Any
     executor: Union[Unset, AppExecutor] = UNSET
+    init_args: Union[Unset, Any] = UNSET
     compute_bundle: Union[Unset, str] = UNSET
     components: Union[Unset, AppComponents] = UNSET
     last_upgrade: Union[Unset, "Upgrade"] = UNSET
@@ -172,13 +174,13 @@ class App:
 
         created_at = self.created_at
 
-        init_args = self.init_args
-
         metadata = self.metadata
 
         executor: Union[Unset, str] = UNSET
         if not isinstance(self.executor, Unset):
             executor = self.executor.value
+
+        init_args = self.init_args
 
         compute_bundle = self.compute_bundle
 
@@ -236,12 +238,13 @@ class App:
                 "confirmMethods": confirm_methods,
                 "replicas": replicas,
                 "createdAt": created_at,
-                "initArgs": init_args,
                 "metadata": metadata,
             }
         )
         if executor is not UNSET:
             field_dict["executor"] = executor
+        if init_args is not UNSET:
+            field_dict["initArgs"] = init_args
         if compute_bundle is not UNSET:
             field_dict["computeBundle"] = compute_bundle
         if components is not UNSET:
@@ -375,8 +378,6 @@ class App:
 
         created_at = d.pop("createdAt")
 
-        init_args = d.pop("initArgs")
-
         metadata = d.pop("metadata")
 
         _executor = d.pop("executor", UNSET)
@@ -385,6 +386,8 @@ class App:
             executor = UNSET
         else:
             executor = AppExecutor(_executor)
+
+        init_args = d.pop("initArgs", UNSET)
 
         compute_bundle = d.pop("computeBundle", UNSET)
 
@@ -463,9 +466,9 @@ class App:
             confirm_methods=confirm_methods,
             replicas=replicas,
             created_at=created_at,
-            init_args=init_args,
             metadata=metadata,
             executor=executor,
+            init_args=init_args,
             compute_bundle=compute_bundle,
             components=components,
             last_upgrade=last_upgrade,

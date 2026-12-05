@@ -110,13 +110,11 @@ def sync_detailed(
     `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into
     `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION`
     with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks,
-    else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. Below cluster
-    version 1.0.0-rc.32 an instance naming none goes to the caller's personal organization, and `newOrg`
-    is `409 FEATURE_NOT_ACTIVE`. `grants` say who reaches it (#Grant; absent: the organization; empty:
-    the owner alone; any grant needs cluster version 1.0.0-rc.33, `409 FEATURE_NOT_ACTIVE`; the single
-    `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go
-    to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init`
-    committed; `compute` says whether the app has a compute component.
+    else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who
+    reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of
+    earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
+    `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed;
+    `compute` says whether the app has a compute component.
 
     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 
@@ -155,13 +153,11 @@ def sync(
     `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into
     `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION`
     with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks,
-    else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. Below cluster
-    version 1.0.0-rc.32 an instance naming none goes to the caller's personal organization, and `newOrg`
-    is `409 FEATURE_NOT_ACTIVE`. `grants` say who reaches it (#Grant; absent: the organization; empty:
-    the owner alone; any grant needs cluster version 1.0.0-rc.33, `409 FEATURE_NOT_ACTIVE`; the single
-    `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go
-    to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init`
-    committed; `compute` says whether the app has a compute component.
+    else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who
+    reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of
+    earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
+    `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed;
+    `compute` says whether the app has a compute component.
 
     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 
@@ -195,13 +191,11 @@ async def asyncio_detailed(
     `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into
     `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION`
     with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks,
-    else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. Below cluster
-    version 1.0.0-rc.32 an instance naming none goes to the caller's personal organization, and `newOrg`
-    is `409 FEATURE_NOT_ACTIVE`. `grants` say who reaches it (#Grant; absent: the organization; empty:
-    the owner alone; any grant needs cluster version 1.0.0-rc.33, `409 FEATURE_NOT_ACTIVE`; the single
-    `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go
-    to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init`
-    committed; `compute` says whether the app has a compute component.
+    else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who
+    reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of
+    earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
+    `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed;
+    `compute` says whether the app has a compute component.
 
     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 
@@ -238,13 +232,11 @@ async def asyncio(
     `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into
     `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION`
     with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks,
-    else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. Below cluster
-    version 1.0.0-rc.32 an instance naming none goes to the caller's personal organization, and `newOrg`
-    is `409 FEATURE_NOT_ACTIVE`. `grants` say who reaches it (#Grant; absent: the organization; empty:
-    the owner alone; any grant needs cluster version 1.0.0-rc.33, `409 FEATURE_NOT_ACTIVE`; the single
-    `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go
-    to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init`
-    committed; `compute` says whether the app has a compute component.
+    else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who
+    reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of
+    earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
+    `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed;
+    `compute` says whether the app has a compute component.
 
     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 
