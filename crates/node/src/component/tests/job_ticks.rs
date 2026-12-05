@@ -972,6 +972,19 @@ fn a_leader_pins_what_the_app_may_use_and_refuses_the_rest() {
         "a private release of another org"
     );
     assert!(pin_for(&packages("public", false).0, &app, "other", "2.0.0").is_none());
+
+    // Alice belongs to `o2` too; the app's release is still private to `o1` alone.
+    let (mut s, app) = packages("private", true);
+    let _prev = s.orgs.records.insert("o2".into(), member_of_o2());
+    let private = pin_for(&s, &app, "other", "2.0.0").unwrap();
+    assert_eq!(private, refused(other(0)), "the owner's membership in o2");
+}
+
+fn member_of_o2() -> crate::types::Org {
+    serde_json::from_value(json!({
+        "orgId": "o2", "name": "o2", "members": { "alice": "member" }, "teams": {},
+    }))
+    .unwrap()
 }
 
 #[test]
@@ -1004,5 +1017,31 @@ fn module_refusals_are_decided_by_the_log_not_by_a_replicas_packages() {
             (JobState::Failed, Some(code))
         );
         assert!(j.steps.is_empty() && j.pins.is_empty(), "{j:?}");
+    }
+}
+
+#[test]
+fn the_owners_org_membership_never_widens_what_an_app_may_pin() {
+    let o2 = member_of_o2();
+    for app_vis in ["public", "private-no-org"] {
+        let (mut s, app) = packages("private", true);
+        let _prev = s.orgs.records.insert("o2".into(), o2.clone());
+        let v = s
+            .packages
+            .records
+            .get_mut("app")
+            .unwrap()
+            .versions
+            .get_mut("1.0.0")
+            .unwrap();
+        if app_vis == "public" {
+            v.visibility = Some(crate::system::Visibility::Public);
+        }
+        v.orgs.clear();
+        let pin = pin_for(&s, &app, "other", "2.0.0").unwrap();
+        assert!(
+            pin.refused,
+            "{app_vis} app pinned org o2's private release: {pin:?}"
+        );
     }
 }
