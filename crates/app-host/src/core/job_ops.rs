@@ -51,8 +51,6 @@ impl HostCore {
     /// The pin of the package `runner` names, resolved now so the job keeps it for its life; none
     /// for a method of the app's own component. The lookup is charged.
     fn runner_module(&self, runner: &str) -> Result<Vec<JobModule>, &'static str> {
-        return Ok(Vec::new());
-
         let Some(ModuleRef::Package {
             package,
             version,
