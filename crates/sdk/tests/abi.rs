@@ -499,6 +499,50 @@ fn callers_follow_d13() {
     assert_eq!(app_error(&app.call("init", b"{}")).0, "WrongKind");
 }
 
+/// A `#[app::job_delivery]` method runs only as the system's call, the node's delivery, with the
+/// delivery as its one parameter; the app refuses every other invocation of it.
+#[test]
+fn a_job_delivery_method_runs_only_as_the_systems_call() {
+    let abi = Abi::from_json(&built().abi.clone().unwrap()).unwrap();
+    assert!(abi.methods["onDelivered"].job_delivery);
+    let mut app = App::new();
+    let delivery = args(json!({
+        "job": "j1", "index": 0, "name": "out.txt", "submitter": "alice", "via": null,
+    }));
+    let out = app.run(
+        InvocationKind::Call,
+        Caller::System,
+        "onDelivered",
+        &delivery,
+        None,
+    );
+    assert_eq!(ok_json(&out), json!(0));
+    for (kind, caller, code) in [
+        (
+            InvocationKind::Call,
+            Caller::Account("alice".into()),
+            "WrongKind",
+        ),
+        (
+            InvocationKind::Call,
+            Caller::App("com.x".into()),
+            "WrongKind",
+        ),
+        (InvocationKind::Call, Caller::Public, "WrongKind"),
+        (InvocationKind::XcallDeliver, Caller::System, "WrongKind"),
+        (
+            InvocationKind::XcallDeliver,
+            Caller::App("com.x".into()),
+            "WrongKind",
+        ),
+        (InvocationKind::Timer, Caller::System, "WrongKind"),
+        (InvocationKind::View, Caller::System, "NotAView"),
+    ] {
+        let out = app.run(kind, caller.clone(), "onDelivered", &delivery, None);
+        assert_eq!(app_error(&out).0, code, "{kind:?} {caller:?}");
+    }
+}
+
 /// `init` takes arguments by name, like a call: what the node passes from `POST /apps`
 /// `initArgs` (`meroctl instance create --params`) reaches it, the ABI lists its parameters, and
 /// bad arguments fail it with `BadArgs`.
