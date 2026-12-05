@@ -502,9 +502,46 @@ fn a_release_private_to_no_organization_pins_no_other_signers_private_module() {
     let _ok = m.run_authorized(personal("did:key:victim")).unwrap();
 }
 
-/// A release recorded before `visibility` keeps the rule from before: whoever shares an
-/// organization with an installer, or reaches an app of it, uses it. Its entry writes back
-/// byte for byte; a private install of it again leaves that rule, a public one replaces it.
+/// A module recorded before `visibility`, seen through a shared organization, is pinned by no
+/// release of another signer: mia, a member of `v`, cannot pin vic's module into her own.
+#[test]
+fn a_module_recorded_before_visibility_is_pinned_only_by_its_own_signer() {
+    let mut m = private_module_world();
+    let legacy = SystemCmd::InstallPackage {
+        package: "lm".into(),
+        signer_id: "did:key:victim".into(),
+        release: serde_json::from_value(json!({
+            "version": "1.0.0", "mpk": "lm", "mpkSize": 1, "source": "upload",
+            "services": {}, "installedBy": "vic", "installedAt": 1,
+            "compute": { "": "c" },
+        }))
+        .unwrap(),
+    };
+    let _ok = m.run_authorized(legacy).unwrap();
+    let pinning = json!({ "p1": { "hash": "h", "worstCaseFuel": "1", "modules": {
+        "lm@1.0.0": { "package": "lm", "version": "1.0.0", "compute": "c" }
+    } } });
+    let mine = |signer: &str| {
+        private_install(
+            "q",
+            signer,
+            "mia",
+            "v",
+            json!({ "orgs": [], "compute": { "": "cq" }, "pipelines": pinning }),
+        )
+    };
+    assert_eq!(
+        m.run_authorized(mine("did:key:attacker")),
+        Err("a module the pipelines use is no longer installed".into())
+    );
+    assert!(!m.state.packages.records.contains_key("q"));
+    let _ok = m.run_authorized(mine("did:key:victim")).unwrap();
+}
+
+/// A release recorded before `visibility` keeps the rule from before for who sees it: whoever
+/// shares an organization with an installer, or reaches an app of it. Its entry writes back byte
+/// for byte; a private install of it again leaves that rule, a public one replaces it. As a
+/// module, only a release of its own signer or one the operator installed pins it.
 #[test]
 fn a_release_recorded_before_visibility_keeps_the_rule_from_before() {
     use super::{PackageVersion, Visibility};
@@ -552,6 +589,22 @@ fn a_release_recorded_before_visibility_keeps_the_rule_from_before() {
             .sees_release(&m.state.packages.records["p"].versions["1.0.0"], who)
     };
     assert!(seen(&m, "alice") && seen(&m, "bob") && !seen(&m, "carol"));
+    let pins = |m: &SystemMachine, signer: &str| {
+        let module = &m.state.packages.records["p"];
+        let orgs = BTreeSet::new();
+        m.state.may_pin(
+            module,
+            &module.versions["1.0.0"],
+            "bob",
+            signer,
+            Some(&orgs),
+        )
+    };
+    assert!(
+        !pins(&m, "did:key:other"),
+        "bob sees it, but another signer's release never pins it"
+    );
+    assert!(pins(&m, "did:key:z"), "its own signer's does");
     assert!(m.state.sees_release_from(
         &m.state.packages.records["p"].versions["1.0.0"],
         "carol",
