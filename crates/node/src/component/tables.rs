@@ -20,7 +20,7 @@ use calimero_collections::table::FieldSet;
 use calimero_log::{GroupState, StateTx};
 
 use super::action::ActionRecord;
-use super::jobs::Job;
+use super::jobs::{Delivery, Job, JobPin};
 use super::pipelines::{ItemRow, PipelineRun};
 use super::runs::RunRecord;
 use super::step_cache::CacheEntry;
@@ -79,6 +79,14 @@ table!(
 table!(
     /// Jobs, open or ended, by job id.
     Jobs, "jobs", String, Job
+);
+table!(
+    /// The packages each job pinned, by `(job, package, version)`.
+    JobPins, "jobPins", (String, String, String), JobPin
+);
+table!(
+    /// The files each job delivered, by `(job, delivery index)`.
+    JobDeliveries, "jobDeliveries", (String, u32), Delivery
 );
 table!(
     /// The attestation of each job node a pipeline run's steps ran on, by `(pipeline run, job key)`.
@@ -142,6 +150,8 @@ pub const VERSIONS: &[(&str, u32)] = &[
     (JobAttestations::NAME, JobAttestations::VERSION),
     (StepCache::NAME, StepCache::VERSION),
     (Jobs::NAME, Jobs::VERSION),
+    (JobPins::NAME, JobPins::VERSION),
+    (JobDeliveries::NAME, JobDeliveries::VERSION),
 ];
 
 /// An app group's tables over its store. With no group (a state not yet opened) the store holds
@@ -238,6 +248,14 @@ impl AppTables {
     }
 
     pub fn jobs(&self) -> Rows<Jobs> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_pins(&self) -> Rows<JobPins> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_deliveries(&self) -> Rows<JobDeliveries> {
         Rows::over(self.store.clone())
     }
 
