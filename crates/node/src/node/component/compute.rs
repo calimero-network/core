@@ -27,7 +27,7 @@ use super::files::{holds_file, Blob, Stored};
 use super::{entry_bytes, LoggedRun, Node, Ran, RunExtras};
 use crate::app::{AppMachine, Status};
 use crate::component::blobs::{files_overflow, taint_of, Blobs};
-use crate::component::job_ticks::named_packages;
+use crate::component::job_ticks::{is_tick, named_packages};
 use crate::component::jobs::{pin_for, JobPin};
 use crate::component::xcall::TOO_MANY_ORIGINS;
 use crate::component::{
@@ -981,10 +981,7 @@ fn tick_pins(
     plan: &FinalPlan,
 ) -> Vec<JobPin> {
     let job = (rec.job.as_ref()).and_then(|id| m.job(id));
-    let tick = job.filter(|j| {
-        let n = rec.run.strip_prefix(j.id.as_str());
-        n.is_some_and(|n| n.starts_with(".t"))
-    });
+    let tick = job.filter(|j| is_tick(&j.id, &rec.run));
     let (Some(job), Some(report)) = (tick, plan.report.as_ref()) else {
         return Vec::new();
     };

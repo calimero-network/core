@@ -662,7 +662,8 @@ impl AppMachine {
 
     /// Records `start` as a queued run of `job`, or of the app's code when none, that executes
     /// `compute_bundle`; false, recording nothing, when its id is known, the app's active runs are
-    /// full (a job's runs are not among them), or an input is not one the run may read.
+    /// full (a job's runs are not among them) or it takes a job's run id, or an input is not one
+    /// the run may read.
     pub(super) fn start_run(
         &mut self,
         tx: &mut StateTx<'_>,
@@ -672,7 +673,8 @@ impl AppMachine {
         (job, compute_bundle): (Option<&str>, Option<String>),
     ) -> bool {
         let full = self.state.component.head.active_runs.len() >= host::MAX_ACTIVE_RUNS;
-        if self.run_known(&start.run) || (job.is_none() && full) {
+        let jobs_id = start.run.contains(super::job_ticks::JOB_RUN_MARK);
+        if self.run_known(&start.run) || (job.is_none() && (full || jobs_id)) {
             return false;
         }
         let Some(bundle) = self.state.bundle.clone() else {

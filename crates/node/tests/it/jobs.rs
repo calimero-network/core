@@ -178,7 +178,7 @@ async fn a_jobs_ticks_run_on_job_nodes_carrying_the_runners_state_until_it_finis
     let tick0 = node
         .hosted(&app)
         .unwrap()
-        .read_local(|m, _| m.run_record(&format!("{job}.t0")));
+        .read_local(|m, _| m.run_record(&format!("{job}:t0")));
     let kept = &tick0.unwrap().final_.unwrap().outputs[0];
     let deliveries = node
         .hosted(&app)
@@ -208,7 +208,7 @@ async fn a_jobs_ticks_run_on_job_nodes_carrying_the_runners_state_until_it_finis
         .await
         .unwrap();
     assert_eq!(status.result, "finished");
-    let t0 = format!("{job}.t0");
+    let t0 = format!("{job}:t0");
     let listed = owner.apps().runs(&app, None, None).await.unwrap();
     assert!(
         listed.runs.iter().all(|r| r.run != t0),
@@ -282,9 +282,9 @@ async fn a_jobs_second_step_reads_what_its_first_made_on_a_job_node() {
         (JobState::Finished, None)
     );
     assert_eq!((record.ticks, record.runs), (3, 5));
-    let a = run_of(node, &app, &format!("{job}.s0.0"));
+    let a = run_of(node, &app, &format!("{job}:s0.0"));
     let made = &a.final_.unwrap().outputs[0];
-    let b = run_of(node, &app, &format!("{job}.s1.0"));
+    let b = run_of(node, &app, &format!("{job}:s1.0"));
     assert_eq!(
         b.inputs[0].id,
         job_file_id(&job, &made.id),
@@ -338,7 +338,7 @@ async fn a_jobs_step_runs_the_package_release_it_pinned_on_a_job_node() {
         (record.state, record.reason.as_deref()),
         (JobState::Finished, None)
     );
-    let step = run_of(node, &app, &format!("{job}.s0.0"));
+    let step = run_of(node, &app, &format!("{job}:s0.0"));
     assert_eq!(step.method, "redact");
     assert_eq!(
         step.compute_bundle,
