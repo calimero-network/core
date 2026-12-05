@@ -4,6 +4,7 @@ deletion, the recovery key, and guests of an instance."""
 from __future__ import annotations
 
 import json
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -12,9 +13,9 @@ import ed25519_sign
 import upgrade_relay
 from rv2 import b64url
 from upgrade_deep import (DeepCase, anyone, check, decision, decisions, eq, install, invite, join, kv_wasm, new_org,
-                          ops, people, person, refused, roles, same_decisions, same_read, scrub, signed_ops, snap, subset,
-                          team_id, until)
-from upgrade_path import case
+                          ops, people, person, refused, roles, same_decisions, same_read, scrub, signed_ops, snap,
+                          subset, team_id, until)
+from upgrade_path import Failed, case
 
 
 @case
@@ -561,8 +562,7 @@ class HeldElsewhere(DeepCase):
                 subset(scrub(body), s["reads"] if who is hale else {"metadata": s["meta"]},
                        f"{org} as {who.name} reads it on node {n}")
                 eq(body.get("metadata"), s["meta"], f"{org}'s metadata on node {n}")
-            members, _ = _get(w, hale, n, f"orgs/{org}/members")
-            check(hart.id in json.dumps(members), f"{hart.name} among {org}'s members on node {n}")
+                check(hart.id in json.dumps(body.get("members")), f"{hart.name} among {org}'s members on node {n}")
             if n in tenant:
                 eq(hint, None, f"node {n} holds {org}: it answers itself, naming no holders")
                 continue
@@ -584,7 +584,11 @@ class HeldElsewhere(DeepCase):
 
 
 def _get(w, p, node, path):
-    """`GET path` on `node` with `p`'s API key: the answer and its `x-calimero-holders` header (or None)."""
-    req = urllib.request.Request(w.fleet.url(node) + path, headers={"authorization": f"Bearer {p.key}"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.loads(r.read() or b"null"), r.headers.get("x-calimero-holders")
+    """`GET path` on `node` over `p`'s session (any node verifies it): the answer and its `x-calimero-holders`
+    header (or None)."""
+    req = urllib.request.Request(w.fleet.url(node) + path, headers={"authorization": f"Bearer {p.token()}"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read() or b"null"), r.headers.get("x-calimero-holders")
+    except urllib.error.HTTPError as e:
+        raise Failed(f"GET {path} on node {node} as {p.name}: {e.code} {e.read()[:300]!r}") from None
