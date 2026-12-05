@@ -32,6 +32,7 @@ pub mod action;
 pub mod blobs;
 pub mod budget;
 mod holds;
+pub mod job_deliveries;
 pub(crate) mod job_ticks;
 pub mod jobs;
 mod pipelines;
@@ -593,6 +594,9 @@ pub struct CallEntry {
     /// ([Deduplication](https://calimero-network.github.io/core/protocol/xcall/#deduplication)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xcall: Option<XcallFrom>,
+    /// A job's delivered file: which job and delivery it is. Only it reaches the job delivery method.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<job_deliveries::DeliveryFrom>,
     /// The digest of the app's state the leader ran it on (`calimero_log::StateTx::digest`,
     /// hex), as it is built ahead of the entries before it: `apply` refuses it (`conflict`) on a state of any other digest, so a call is never
     /// applied on a state it did not run on, whatever happened to the entries before it.
@@ -749,6 +753,9 @@ pub enum ComponentCmd {
         /// The compute component shipped with `bundle`, if any.
         #[serde(default)]
         compute_bundle: Option<String>,
+        /// The bundle's `#[app::job_delivery]` method, if any: only a delivery reaches it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job_delivery: Option<String>,
         base_index: u64,
         ts_ms: u64,
         /// The ids `init` ran with, as for a call.
@@ -773,6 +780,9 @@ pub enum ComponentCmd {
         /// The compute component shipped with `bundle`, if any.
         #[serde(default)]
         compute_bundle: Option<String>,
+        /// The bundle's `#[app::job_delivery]` method, if any: only a delivery reaches it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job_delivery: Option<String>,
         base_index: u64,
     },
     /// An uploaded file (its ciphertext is on the replicas already): the app holds it, idle
@@ -1159,6 +1169,9 @@ pub struct ComponentHead {
     /// the same entry, so the pair never mixes releases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute_bundle: Option<String>,
+    /// The running bundle's `#[app::job_delivery]` method, set with `bundle` by the same entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_delivery: Option<String>,
     /// Each timer's last applied slot: a tick for it or an earlier one changes nothing.
     #[serde(default)]
     pub timers: BTreeMap<String, u64>,
@@ -1882,6 +1895,7 @@ impl AppMachine {
             Ok(ComponentCmd::Init {
                 bundle,
                 compute_bundle,
+                job_delivery,
                 base_index,
                 ts_ms,
                 outcome,
@@ -1914,6 +1928,7 @@ impl AppMachine {
                         self.state.component.head.usage.note(ts_ms, &outcome.usage);
                         self.state.executor = Some(crate::types::Executor::Component);
                         self.state.bundle = Some(bundle);
+                        self.state.component.head.job_delivery = job_delivery;
                         self.state.component.head.install_ts_ms = ts_ms;
                         self.state.initialized = outcome.status == Status::Ok;
                         if !self.state.initialized {
@@ -1929,6 +1944,7 @@ impl AppMachine {
             Ok(ComponentCmd::Upgrade {
                 bundle,
                 compute_bundle,
+                job_delivery,
                 base_index,
             }) => {
                 let a = self.apply_component_outcome(
@@ -1944,6 +1960,7 @@ impl AppMachine {
                     self.state.executor = Some(crate::types::Executor::Component);
                     self.state.bundle = Some(bundle);
                     self.state.component.head.compute_bundle = compute_bundle;
+                    self.state.component.head.job_delivery = job_delivery;
                 }
                 a
             }
@@ -1952,8 +1969,13 @@ impl AppMachine {
                     .base_digest
                     .as_ref()
                     .is_some_and(|d| *d != hex::encode(digest_before));
+                // Followers hold no ABI, so the head's method is what keeps a delivery and its method paired.
+                let delivery_mismatch = call.delivery.is_some()
+                    != (self.state.component.head.job_delivery.as_ref() == Some(&call.method));
                 let a = if built_elsewhere {
                     Applied::conflict(index, "conflict: retry")
+                } else if delivery_mismatch {
+                    host_answer(index, false, "WrongKind")
                 } else {
                     self.apply_component_outcome(
                         tx,
@@ -2788,6 +2810,7 @@ mod tests {
                     id_seq: ids.id_seq,
                     outcome: Outcome::from_host(out.clone()),
                     xcall: None,
+                    delivery: None,
                 }));
                 let of = EntryOf::Call {
                     method: "addNote",
@@ -2805,6 +2828,7 @@ mod tests {
             let cmd = ComponentCmd::Init {
                 bundle: bundle.clone(),
                 compute_bundle: None,
+                job_delivery: None,
                 base_index: ids.base_index,
                 ts_ms: ids.ts_ms,
                 id_term: ids.id_term,
@@ -3049,6 +3073,7 @@ mod tests {
                 id_seq: 1,
                 outcome: outcome.clone(),
                 xcall: None,
+                delivery: None,
             })))
             .unwrap();
             let timer = enc(&ComponentCmd::Tick(Box::new(TickEntry {
@@ -3262,6 +3287,7 @@ mod tests {
         enc(&ComponentCmd::Init {
             bundle: "b".into(),
             compute_bundle: None,
+            job_delivery: None,
             base_index: base,
             ts_ms: 1,
             id_term: 1,
@@ -3299,6 +3325,7 @@ mod tests {
                 ..Outcome::default()
             },
             xcall: None,
+            delivery: None,
         })))
         .unwrap()
     }
@@ -4676,6 +4703,7 @@ mod tests {
             enc(&ComponentCmd::Upgrade {
                 bundle: bundle.into(),
                 compute_bundle: compute.map(str::to_owned),
+                job_delivery: None,
                 base_index: base,
             })
             .unwrap()
@@ -4684,6 +4712,7 @@ mod tests {
         let init = enc(&ComponentCmd::Init {
             bundle: "b1".into(),
             compute_bundle: Some("c1".into()),
+            job_delivery: None,
             base_index: 0,
             ts_ms: 1,
             id_term: 1,
@@ -5144,6 +5173,7 @@ mod tests {
         let upgrade = encode_entry(&ComponentCmd::Upgrade {
             bundle: "b2".into(),
             compute_bundle: None,
+            job_delivery: None,
             base_index: 3,
         });
         let _ = r.apply(4, &upgrade);
