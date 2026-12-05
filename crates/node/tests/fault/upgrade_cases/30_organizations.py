@@ -585,10 +585,16 @@ class HeldElsewhere(DeepCase):
 
 def _get(w, p, node, path):
     """`GET path` on `node` over `p`'s session (any node verifies it): the answer and its `x-calimero-holders`
-    header (or None)."""
-    req = urllib.request.Request(w.fleet.url(node) + path, headers={"authorization": f"Bearer {p.token()}"})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return json.loads(r.read() or b"null"), r.headers.get("x-calimero-holders")
-    except urllib.error.HTTPError as e:
-        raise Failed(f"GET {path} on node {node} as {p.name}: {e.code} {e.read()[:300]!r}") from None
+    header (or None). An expired session token is refreshed once through meroctl, which saves the new one."""
+    for attempt in (1, 2):
+        req = urllib.request.Request(w.fleet.url(node) + path, headers={"authorization": f"Bearer {p.token()}"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.loads(r.read() or b"null"), r.headers.get("x-calimero-holders")
+        except urllib.error.HTTPError as e:
+            body = e.read()[:300]
+            if e.code == 401 and attempt == 1:
+                p.get("auth/me")  # meroctl refreshes the session it holds for that node and saves it
+                continue
+            raise Failed(f"GET {path} on node {node} as {p.name}: {e.code} {body!r}") from None
+    return None, None
