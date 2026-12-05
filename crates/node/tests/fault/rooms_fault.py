@@ -1,13 +1,11 @@
-"""Randomized fault test of Rooms on a 3-process merod cluster (acceptance criterion A4).
-
-Adapted from the release-v2 review's tests/raft/jepsen.py (findings/area1-2-raft.md), with
-Rooms (apps/rooms) as the workload instead of the nested-crdt-test app.
+"""Randomized fault test of Rooms (apps/rooms) on a 3-process merod cluster: no acknowledged
+booking is lost or applied twice while leaders and followers are killed and frozen.
 
 Workload, per iteration (room r<iteration>): workers book unique one-slot bookings, each with
 a client idempotency key, retried with the SAME key on an unknown outcome; and read
-`availability` strongly over a 24 h window. Nemesis (as in the review): SIGKILL the app
-leader, SIGKILL a follower, SIGSTOP the leader, SIGSTOP a follower, or kill the leader then
-freeze the new one.
+`availability` strongly over a 24 h window. Nemesis: SIGKILL the app leader,
+SIGKILL a follower, SIGSTOP the leader, SIGSTOP a follower, or kill the leader then freeze
+the new one.
 
 Checks per iteration:
   - every acknowledged booking holds its slot, under its own id, exactly once at the end

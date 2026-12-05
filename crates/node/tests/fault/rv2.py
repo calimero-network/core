@@ -1,9 +1,8 @@
 """Black-box helpers for a `merod run --dev` cluster, one process per node.
 
-Adapted from the release-v2 review's tests/raft/rv2.py. Ports 7600-7699, above every
-merobox workflow's, so a fault run and the workflows can share a machine. Plain HTTP
-is allowed by --dev (sealed_required = !dev, crates/merod/src/main.rs). Auth uses an
-API key minted through meroctl with a file passkey. The binaries are the workspace's
+Ports 7600-7699, above every merobox workflow's, so a fault run and the workflows can
+share a machine. Plain HTTP is allowed by --dev (sealed_required = !dev,
+crates/merod/src/main.rs). Auth uses an API key minted through meroctl with a file passkey. The binaries are the workspace's
 release builds (in `RV2_BIN_DIR`, default `target/release`; `RV2_MEROD` and
 `RV2_MEROCTL` name each one instead, e.g. the merod of a release image):
 
