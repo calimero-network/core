@@ -508,11 +508,7 @@ async fn a_deployment_changes_hands_when_its_receiver_accepts() {
     // offerer judged as a manager of the organization that owns it.
     let _ok = bob
         .deployments()
-        .transfer_offer(
-            &d,
-            typed(json!({ "account": alice_id })),
-            Some(&mut bob_pk),
-        )
+        .transfer_offer(&d, typed(json!({ "account": alice_id })), Some(&mut bob_pk))
         .await
         .unwrap();
     let listed = alice.deployments().list().await.map(wire).unwrap();
