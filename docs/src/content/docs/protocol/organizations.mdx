@@ -675,6 +675,10 @@ the instance's access makes one with a passkey: `POST /apps/{app}/public-links {
 only the token's Ed25519 public key (`link`) is logged, so a node that saw the
 log cannot let anyone in. `GET /apps/{app}/public-links` lists them (never a
 token) and `DELETE /apps/{app}/public-links/{link}` revokes one with a passkey.
+An app's frontend, whose session these routes refuse, asks for both on the
+[consent page](/protocol/consent-page/#moderation-and-settings)
+(`createPublicLink`, `revokePublicLink`); the token reaches the app that asked
+through the sealed `/consent/{request}/result`.
 A link lasts until revoked unless it names `expiresAt`; an instance holds at
 most 16 (`MAX_PUBLIC_LINKS_PER_APP`); deleting the instance drops them. The
 organization's owner or an admin turns links off with `POST /orgs/{org}/settings
