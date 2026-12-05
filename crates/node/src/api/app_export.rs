@@ -30,7 +30,7 @@ use super::{
 };
 use crate::app::rows;
 use crate::component::blobs::{BlobRecord, EgressState, FileSeal};
-use crate::component::tables::{Jobs, Runs};
+use crate::component::tables::{JobDeliveries, JobPins, Jobs, Runs};
 use crate::error::ApiError;
 use crate::node::{off_workers, require_caught_up, Node, SHARED_HTTP_TIMEOUT};
 use crate::recovery_disk::write_row;
@@ -386,12 +386,16 @@ pub(crate) fn classify(row: &PortableRow) -> eyre::Result<Row> {
     })
 }
 
-/// Whether a table row is a job's record or a job's run: the runner writes their steps, names,
-/// reasons and results.
+/// Whether a table row is a job's record, pin, delivery or run: the runner writes their steps,
+/// names, reasons and results.
 fn jobs_row(key: &[u8], value: &[u8]) -> eyre::Result<bool> {
     let parts = key::decode(key).unwrap_or_default();
     Ok(match parts.as_slice() {
-        [KeyPart::Str(table), ..] if table == Jobs::NAME => true,
+        [KeyPart::Str(table), ..]
+            if [Jobs::NAME, JobPins::NAME, JobDeliveries::NAME].contains(&table.as_str()) =>
+        {
+            true
+        }
         [KeyPart::Str(table), KeyPart::Str(kind), ..] if table == Runs::NAME && kind == "r" => {
             let run: TableRow<Runs> = calimero_collections::encoding::value::from_slice(value)
                 .map_err(|e| eyre::eyre!("a run record does not read: {e}"))?;

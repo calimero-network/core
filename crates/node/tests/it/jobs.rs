@@ -178,8 +178,12 @@ async fn a_jobs_ticks_run_on_job_nodes_carrying_the_runners_state_until_it_finis
         .unwrap()
         .read_local(|m, _| m.run_record(&format!("{job}.t0")));
     let kept = &tick0.unwrap().final_.unwrap().outputs[0];
-    let [delivered] = &record.deliveries[..] else {
-        panic!("{:?}", record.deliveries)
+    let deliveries = node
+        .hosted(&app)
+        .unwrap()
+        .read_local(|m, _| m.job_deliveries(&job));
+    let [delivered] = &deliveries[..] else {
+        panic!("{deliveries:?}")
     };
     assert_eq!(
         delivered.file.id,

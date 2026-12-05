@@ -118,11 +118,11 @@ pub fn named_packages(result: &[u8]) -> Vec<(String, String)> {
     named
 }
 
-/// The leader's new `pins` for a tick, if apply takes them: each fits, is new to `job` and named
+/// The leader's new `pins` for a tick, if apply takes them: each fits, is new to `held` and named
 /// by one of `named`, within `MAX_JOB_MODULES` in all. Apply takes none of a list that breaks one.
-fn new_pins(job: &Job, pins: &[JobPin], named: &[(String, String)]) -> Vec<JobPin> {
-    let mut seen: Vec<&JobPin> = job.pins.iter().collect();
-    let fits = job.pins.len() + pins.len() <= host::MAX_JOB_MODULES
+fn new_pins(held: &[JobPin], pins: &[JobPin], named: &[(String, String)]) -> Vec<JobPin> {
+    let mut seen: Vec<&JobPin> = held.iter().collect();
+    let fits = held.len() + pins.len() <= host::MAX_JOB_MODULES
         && pins.iter().all(|pin| {
             let new = !seen.iter().any(|p| p.names(&pin.package, &pin.version));
             seen.push(pin);
@@ -135,13 +135,14 @@ fn new_pins(job: &Job, pins: &[JobPin], named: &[(String, String)]) -> Vec<JobPi
     }
 }
 
-/// Judges tick `tick`'s `result` for `job`: `outputs` are the tick's own, `pins` the packages the
-/// leader pinned for it, and `file` answers the job's file of a content id. Any broken rule is the
+/// Judges tick `tick`'s `result` for `job`, which pinned `held`: `outputs` are the tick's own, `pins`
+/// the packages the leader pinned for it, and `file` answers the job's file of a content id. Any broken rule is the
 /// code the job fails with; the result is no larger than `MAX_COMPUTE_RESULT_BYTES`, as a final is
 /// refused past it.
 pub fn judge_commands(
     result: &[u8],
     job: &Job,
+    held: &[JobPin],
     tick: u32,
     outputs: &[FileMark],
     pins: &[JobPin],
@@ -151,7 +152,8 @@ pub fn judge_commands(
     if list.v != 1 {
         return Err(BAD_COMMANDS);
     }
-    let pins = new_pins(job, pins, &named_packages(result));
+    let pins = new_pins(held, pins, &named_packages(result));
+    let known: Vec<JobPin> = held.iter().chain(&pins).cloned().collect();
     let mut lookups = 0;
     let mut look = |cid: &str| {
         lookups += 1;
@@ -183,7 +185,7 @@ pub fn judge_commands(
                 if !fits || args.len() > host::MAX_COMPUTE_ARGS_BYTES {
                     return Err(BAD_COMMANDS);
                 }
-                let _resolved = job.resolve(&s.method, &pins)?;
+                let _resolved = job.resolve(&s.method, &known)?;
                 let inputs = (s.inputs.iter())
                     .map(|cid| look(cid))
                     .collect::<Option<Vec<_>>>();
@@ -197,7 +199,7 @@ pub fn judge_commands(
             }
             Command::Deliver(d) => {
                 let room = tick_out.delivers.len() < MAX_TICK_DELIVERS
-                    && job.deliveries.len() + tick_out.delivers.len() < MAX_JOB_DELIVERIES;
+                    && job.delivery_count as usize + tick_out.delivers.len() < MAX_JOB_DELIVERIES;
                 if !room || !deliver_name_fits(&d.name) {
                     return Err(BAD_COMMANDS);
                 }
@@ -234,7 +236,7 @@ impl AppMachine {
     /// Starts `job`'s next tick, granted from its budget, and keeps the record; a tick it cannot
     /// start ends the job failed.
     pub(super) fn start_tick(&mut self, tx: &mut StateTx<'_>, ts_ms: u64, mut job: Job) {
-        let runner = job.resolve(&job.runner, &[]).ok();
+        let runner = job.resolve(&job.runner, &self.job_pins(&job.id)).ok();
         let grant = (runner.as_ref()).and_then(|r| job.budget.grant(r.caps));
         let refused = if job.runs >= MAX_JOB_RUNS {
             Some(TOO_MANY_RUNS)
@@ -301,16 +303,27 @@ impl AppMachine {
         }
         let result = entry.report.as_ref().map_or(&[][..], |r| &r.result[..]);
         let tick = job.ticks.saturating_sub(1);
-        let judged = judge_commands(result, &job, tick, &entry.outputs, &entry.pins, |cid| {
-            self.job_file(id, cid)
-        });
+        let held = self.job_pins(id);
+        let judged = judge_commands(
+            result,
+            &job,
+            &held,
+            tick,
+            &entry.outputs,
+            &entry.pins,
+            |cid| self.job_file(id, cid),
+        );
         let commands = match judged {
             Ok(commands) => commands,
             Err(code) => return self.end_job(job, JobState::Failed, Some(code)),
         };
         job.state_file = commands.state;
-        job.deliveries.extend(commands.delivers);
-        job.pins.extend(commands.pins);
+        for delivery in commands.delivers {
+            let key = (job.id.clone(), job.delivery_count);
+            let _new = (self.state.component.tables.job_deliveries()).insert(key, delivery);
+            job.delivery_count += 1;
+        }
+        self.add_job_pins(&mut job, commands.pins);
         match commands.end {
             Some(Ok(())) => self.end_job(job, JobState::Finished, None),
             Some(Err(reason)) => {
