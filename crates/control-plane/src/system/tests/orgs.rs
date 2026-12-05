@@ -2819,6 +2819,7 @@ fn a_mirror_committed_after_its_organizations_deletion_brings_nothing_back() {
     assert_eq!(records.len(), 3, "{records:?}");
     let stale = SystemCmd::MirrorTenant {
         org: "acme".into(),
+        group: root.state.tenant_groups["acme"],
         base,
         through: 9,
         records,
@@ -2838,6 +2839,63 @@ fn a_mirror_committed_after_its_organizations_deletion_brings_nothing_back() {
     assert!(!root.state.apps.records.contains_key("notes"));
     assert!(root.state.apps.app_invites.is_empty());
     assert!(!root.state.mirrored.contains_key("acme"));
+}
+
+/// A mirror read from a deleted organization's tenant group and committed after a new
+/// organization took its id brings none of the old one's records onto the new one: root
+/// binds the id to the new organization's own group, and the mirror names the group it was
+/// read from. Both start with no mirror (`base` 0), so the base alone does not tell them
+/// apart.
+#[test]
+fn a_mirror_of_a_deleted_organization_does_not_land_on_one_that_took_its_id() {
+    let (mut root, tenant) = root_and_acme_tenant();
+    let old_group = root.state.tenant_groups["acme"];
+    let records = super::tenant_sync::mirror_diff("acme", &root.state, &tenant);
+    let stale = SystemCmd::MirrorTenant {
+        org: "acme".into(),
+        group: old_group,
+        base: 0,
+        through: 9,
+        records,
+    };
+    let _deleted = root
+        .run_unproven(SystemCmd::DeleteOrg {
+            org: "acme".into(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            at: 0,
+        })
+        .unwrap();
+    let _ok = root
+        .run_unproven(SystemCmd::CreateOrg {
+            org_id: "acme".into(),
+            name: "Acme again".into(),
+            actor: "alice".into(),
+            release: None,
+            recovery_key: None,
+            at: 0,
+            app_team: None,
+            capabilities: None,
+        })
+        .unwrap();
+    assert_ne!(
+        root.state.tenant_groups["acme"], old_group,
+        "a group of its own"
+    );
+    assert_eq!(
+        root.state.mirrored.get("acme").copied().unwrap_or_default(),
+        0
+    );
+
+    let refused = root.run_unproven(stale).unwrap_err();
+    assert!(
+        refused.to_string().contains("earlier organization"),
+        "{refused}"
+    );
+    assert_eq!(root.state.orgs.records["acme"].name, "Acme again");
+    assert!(!root.state.orgs.records["acme"].members.contains_key("bob"));
+    assert!(!root.state.apps.records.contains_key("notes"));
+    assert!(root.state.apps.app_invites.is_empty());
 }
 
 /// Root drops an instance's grant of an operator secret when its organization's mirror
@@ -2946,6 +3004,7 @@ fn an_app_moved_to_a_deleted_organization_is_removed_on_root() {
     let _ok = root
         .run_unproven(SystemCmd::MirrorTenant {
             org: "acme".into(),
+            group: root.state.tenant_groups["acme"],
             base: 0,
             through: 9,
             records,
@@ -2971,6 +3030,7 @@ fn an_app_moved_to_a_deleted_organization_is_removed_on_root() {
     let _ok = root
         .run_unproven(SystemCmd::MirrorTenant {
             org: "acme".into(),
+            group: root.state.tenant_groups["acme"],
             base: 9,
             through: 12,
             records,

@@ -348,3 +348,47 @@ fn state_from_before_sign_up_reads_as_open() {
     restored = m.state;
     assert!(restored.accounts.records.contains_key("a"));
 }
+
+/// An invited sign-up's account records its invite for root's leader to unbind
+/// (`Orgs::unbinding`), the recorded last step of the flow, and `UnbindInvite` settles it. A
+/// sign-up invite of the cluster's records nothing: it has no routing entry.
+#[test]
+fn an_invited_account_records_its_invite_for_the_unbind() {
+    let mut m = machine(SignUp::Invite);
+    org_invite(&mut m, "inv_tenant");
+    // The invite lives on the organization's tenant, which registered `a` a member as it spent
+    // the use; root holds the routing entry and, through its mirror, the member.
+    let key = crate::proof::invite_key("inv_tenant");
+    let _held = m.state.orgs.invites.remove(&key);
+    let _prev = m.state.orgs.invite_org.insert(key.clone(), "org".into());
+    let _prev = m
+        .state
+        .orgs
+        .records
+        .get_mut("org")
+        .unwrap()
+        .members
+        .insert("a".into(), crate::types::OrgRole::Member);
+    let _ok = m.run(signing_up("a", Some("inv_tenant"), 10)).unwrap();
+    assert_eq!(
+        m.state.orgs.unbinding.get(&key).map(String::as_str),
+        Some("org"),
+        "the account recorded the invite's next step"
+    );
+
+    let _ok = m
+        .run(SystemCmd::UnbindInvite {
+            invite_key: key.clone(),
+            org: "org".into(),
+        })
+        .unwrap();
+    assert!(!m.state.orgs.invite_org.contains_key(&key));
+    assert!(m.state.orgs.unbinding.is_empty(), "the unbind settled it");
+
+    let _ok = m.run(sign_up_invite("sup_one", 1, 50)).unwrap();
+    let _ok = m.run(signing_up("b", Some("sup_one"), 10)).unwrap();
+    assert!(
+        m.state.orgs.unbinding.is_empty(),
+        "a cluster invite has no entry"
+    );
+}

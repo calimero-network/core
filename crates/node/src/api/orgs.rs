@@ -1497,7 +1497,7 @@ pub(crate) async fn redeem_invite(node: &Node, account: String, token: &str) -> 
         })
         .await?;
     if let Some((key, org)) = bound {
-        node.unbind_if_spent(&key, &org).await;
+        node.unbind_after_request(&key, &org).await;
     }
     Ok(Json(v))
 }
@@ -1596,7 +1596,7 @@ pub(crate) async fn revoke_invite(
             consent,
         })
         .await?;
-    node.unbind_if_spent(&key, &org).await;
+    node.unbind_after_request(&key, &org).await;
     Ok(Json(json!({})))
 }
 

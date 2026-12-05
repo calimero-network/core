@@ -778,6 +778,9 @@ pub struct Node {
     pub consent: crate::consent_page::ConsentRequests,
     /// Nodes being added to the system group now.
     joining: Mutex<std::collections::HashSet<NodeId>>,
+    /// Root's leader's driver of the sign-up flow (`Node::settle_sign_ups`): each recorded
+    /// invite (`Orgs::unbinding`) with when this node may try it next.
+    sign_ups_settling: Mutex<HashMap<String, tokio::time::Instant>>,
     /// Apps whose replicas this node is moving now ([`Node::begin_move`]).
     moving: Mutex<HashSet<String>>,
     /// Per account, the turn to make an API key on this node ([`Node::api_key_turn`]).
@@ -1072,6 +1075,18 @@ pub const CLOCK_ASK_EVERY: Duration = Duration::from_secs(60);
 /// connection at 30 s, so the caller saw a dropped request and not the reason.
 pub const SYSTEM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long root's leader leaves a recorded sign-up to its own request before it drives the
+/// invite's unbind itself (`Node::settle_sign_ups`).
+pub const SIGN_UP_SETTLE_GRACE: Duration = Duration::from_secs(5);
+
+/// How often root's leader tries a recorded sign-up's unbind again: an invite with uses left
+/// is not spent yet.
+pub const SIGN_UP_SETTLE_RETRY: Duration = Duration::from_secs(30);
+
+/// The recorded sign-ups root's leader drives at once, each an unbind that may read its
+/// organization's tenant.
+pub const SIGN_UP_SETTLES_AT_ONCE: usize = 16;
+
 /// `503` unless a freshness round (`sys_fresh`, `org_fresh`, ...) caught the replica up: a
 /// decision made on a replica that lags may be one the cluster already reversed.
 pub(crate) fn require_caught_up(fresh: bool) -> Result<(), ApiError> {
@@ -1364,6 +1379,7 @@ impl Node {
             frontends: crate::app_host::FrontendCache::default(),
             consent: crate::consent_page::ConsentRequests::default(),
             joining: Mutex::default(),
+            sign_ups_settling: Mutex::default(),
             moving: Mutex::default(),
             api_key_turns: Mutex::default(),
             promoting: std::sync::atomic::AtomicBool::new(false),
@@ -3950,6 +3966,7 @@ impl Node {
             }
             self.raise_cluster_version();
             self.admit_registered_nodes();
+            self.settle_sign_ups();
             self.promote_learners();
             self.auto_update();
         }
@@ -4444,6 +4461,65 @@ impl Node {
         }
     }
 
+    /// Root's leader moves each invited sign-up root recorded (`Orgs::unbinding`: its account
+    /// committed) to its last step, the invite's unbind, through [`Node::unbind_if_spent`]:
+    /// the step the sign-up's own request takes at once, retried here, so a node that failed
+    /// between the account and the unbind, or a request that gave up, leaves no spent invite
+    /// bound ([design, section 4](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#4-cross-family-flows-are-recorded-and-fewer)).
+    /// An entry is first tried [`SIGN_UP_SETTLE_GRACE`] after this node first sees it, which
+    /// leaves the request its turn, then every [`SIGN_UP_SETTLE_RETRY`] (an invite with uses
+    /// left stays recorded until it is spent or revoked), at most [`SIGN_UP_SETTLES_AT_ONCE`]
+    /// at a time. The step is idempotent: `UnbindInvite` of an invite no longer bound changes
+    /// nothing.
+    fn settle_sign_ups(&self) {
+        let Some(me) = self.this.lock().ok().and_then(|w| w.upgrade()) else {
+            return;
+        };
+        let recorded: Vec<(String, String)> = self.sys(|s| {
+            s.orgs
+                .unbinding
+                .iter()
+                .filter(|(_, org)| s.orgs.none_waiting(org))
+                .map(|(k, org)| (k.clone(), org.clone()))
+                .collect()
+        });
+        let now = tokio::time::Instant::now();
+        let due: Vec<(String, String)> = {
+            let Ok(mut settling) = self.sign_ups_settling.lock() else {
+                return;
+            };
+            settling.retain(|k, _| recorded.iter().any(|(r, _)| r == k));
+            let mut due = Vec::new();
+            for (key, org) in recorded {
+                let next = settling
+                    .entry(key.clone())
+                    .or_insert(now + SIGN_UP_SETTLE_GRACE);
+                if *next <= now && due.len() < SIGN_UP_SETTLES_AT_ONCE {
+                    *next = now + SIGN_UP_SETTLE_RETRY;
+                    due.push((key, org));
+                }
+            }
+            due
+        };
+        for (key, org) in due {
+            let node = Arc::clone(&me);
+            drop(tokio::spawn(async move {
+                node.unbind_if_spent(&key, &org).await;
+            }));
+        }
+    }
+
+    /// The unbind a request takes once the invite it spent may be spent out
+    /// ([`Node::unbind_if_spent`]); root's leader takes the same step for any it misses
+    /// ([`Node::settle_sign_ups`]).
+    pub(crate) async fn unbind_after_request(&self, invite_key: &str, org: &str) {
+        #[cfg(feature = "testing")]
+        if crate::testing::request_unbind_skipped(&self.config.public_url) {
+            return;
+        }
+        self.unbind_if_spent(invite_key, org).await;
+    }
+
     /// Drop `invite_key` from root's routing directory once its tenant no longer holds the
     /// invite (used up or revoked) and every member the tenant admitted to `org` has an
     /// account on root: the directory names live invites only, and root admits a sign-up's
@@ -4535,7 +4611,7 @@ impl Node {
         // A deleted organization's tenant is mirrored no more, and one not yet
         // seeded holds nothing to mirror (its empty state would read as the
         // organization gone).
-        if !self.sys(|s| s.tenant_groups.contains_key(org))
+        if self.sys(|s| s.tenant_groups.get(org).copied()) != Some(g.id())
             || !g.read_local(|m, _| m.state.orgs.records.contains_key(org))
         {
             return;
@@ -4560,6 +4636,7 @@ impl Node {
             for chunk in tenant_sync::chunks(records) {
                 let cmd = SystemCmd::MirrorTenant {
                     org: org.to_owned(),
+                    group: g.id(),
                     base,
                     through,
                     records: chunk,
@@ -4576,9 +4653,10 @@ impl Node {
             if mirrored || tokio::time::Instant::now() >= deadline {
                 return;
             }
-            // Deleted meanwhile: root refuses every mirror of it
-            // (`tenant_sync::MIRROR_OF_DELETED_ORG`), so stop rather than retry.
-            if !self.sys(|s| s.tenant_groups.contains_key(org)) {
+            // Deleted meanwhile, or its id another organization's now: root refuses every
+            // mirror of this group (`tenant_sync::MIRROR_OF_DELETED_ORG`,
+            // `MIRROR_OF_EARLIER_ORG`), so stop rather than retry.
+            if self.sys(|s| s.tenant_groups.get(org).copied()) != Some(g.id()) {
                 return;
             }
         }

@@ -561,7 +561,7 @@ async fn sign_up_confirmed(
     // Root admitted the account by the use spent for it: the directory entry goes once the
     // invite has no use left and no other sign-up it admitted still waits for its account.
     if let Some((key, org)) = spent {
-        node.unbind_if_spent(&key, &org).await;
+        node.unbind_after_request(&key, &org).await;
     }
     Ok(session_answer(&account_id, &token, &session))
 }

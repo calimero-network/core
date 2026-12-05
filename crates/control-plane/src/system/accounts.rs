@@ -411,6 +411,9 @@ fn create_account(
     let id = account.account_id.clone();
     let _prev = state.accounts.records.insert(id.clone(), account);
     state.orgs.account_made(&id);
+    if let Some(r) = &invite {
+        state.orgs.account_made_by_invite(&r.invite_key);
+    }
     if let Some(entry) = signed_in {
         state.record_activity(&id, entry);
     }

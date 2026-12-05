@@ -442,6 +442,12 @@ pub fn apply_sync(
 pub const MIRROR_OF_DELETED_ORG: &str =
     "a tenant mirror of an organization no longer bound: it was deleted";
 
+/// Why root refuses a `MirrorTenant` read from another tenant group than the one it binds
+/// the organization to: an organization deleted since, whose id a new one took
+/// (`Node::mirror_tenant` stops on it rather than retrying).
+pub const MIRROR_OF_EARLIER_ORG: &str =
+    "a tenant mirror from another group than the organization's: an earlier organization under this id";
+
 /// One of a tenant's records root mirrors: its value at the tenant, or `None`
 /// once the tenant dropped it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -555,16 +561,18 @@ pub fn mirror_diff(org: &str, root: &SystemState, tenant: &SystemState) -> Vec<T
 }
 
 /// Apply a `MirrorTenant` on root: refused for an organization root no longer
-/// binds (deleted after the mirror was computed), and unless computed against
-/// the mirror of `org` as it stands (`base`); then each record replaces the
-/// mirror's.
+/// binds (deleted after the mirror was computed) or binds to another tenant group than
+/// `group` (deleted, and its id taken by a new organization, after the mirror was read from
+/// the old one's group), and unless computed against the mirror of `org` as it stands
+/// (`base`); then each record replaces the mirror's.
 ///
 /// # Errors
-/// The organization is deleted, or the mirror was computed against another
-/// mirror than this one.
+/// The organization is deleted, its id is another organization's now, or the mirror was
+/// computed against another mirror than this one.
 pub fn apply_mirror(
     s: &mut SystemState,
     org: &OrgId,
+    group: u64,
     base: u64,
     through: u64,
     records: Vec<TenantRecord>,
@@ -574,8 +582,10 @@ pub fn apply_mirror(
     // logs applied such a mirror; none is replayed by this release, which
     // follows the rc.41 hard cutover in `.github/upgrade-from`
     // (https://calimero-network.github.io/core/operate/compatibility/#declaring-a-hard-cutover).
-    if !s.tenant_groups.contains_key(org) {
-        return Err(MIRROR_OF_DELETED_ORG.into());
+    match s.tenant_groups.get(org) {
+        None => return Err(MIRROR_OF_DELETED_ORG.into()),
+        Some(bound) if *bound != group => return Err(MIRROR_OF_EARLIER_ORG.into()),
+        Some(_) => {}
     }
     if s.mirrored.get(org).copied().unwrap_or_default() != base {
         return Err("a stale tenant mirror: computed against another mirror".into());

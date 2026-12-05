@@ -7793,6 +7793,10 @@ pub enum SystemCmd {
     /// <https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     MirrorTenant {
         org: OrgId,
+        /// The tenant group the records were read from: refused unless root still binds `org`
+        /// to it, so a mirror of a deleted organization never lands on a new one that took
+        /// its id.
+        group: u64,
         base: u64,
         through: u64,
         #[serde(default)]

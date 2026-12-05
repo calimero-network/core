@@ -63,6 +63,16 @@ pub struct Orgs {
     /// every member's account. Left out when empty.
     #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
     pub waiting: TrackedMap<OrgId, BTreeSet<AccountId>>,
+    /// Root only: the invited sign-ups whose account committed and whose invite may now leave
+    /// the routing directory (invite key -> its organization), the recorded state of the
+    /// sign-up flow's last step. `CreateAccount` with an organization invite writes it,
+    /// `UnbindInvite` and `DeleteOrg` clear it, and root's leader drives each entry
+    /// (`Node::settle_sign_ups`), so a crash between the account and the unbind, or the
+    /// sign-up's node going away, still unbinds the spent invite
+    /// ([design, section 4](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#4-cross-family-flows-are-recorded-and-fewer)).
+    /// An invite with uses left stays here until it is spent or revoked. Left out when empty.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub unbinding: TrackedMap<String, OrgId>,
 }
 
 impl Orgs {
@@ -73,6 +83,7 @@ impl Orgs {
         self.invite_org = TrackedMap::load(store, "invite_org");
         self.held_deleted = TrackedMap::load(store, "held_deleted_orgs");
         self.waiting = TrackedMap::load(store, "org_waiting");
+        self.unbinding = TrackedMap::load(store, "org_unbinding");
     }
 
     /// Hand the changed keys of each map to `store` ([`SystemState::flush`]).
@@ -82,6 +93,7 @@ impl Orgs {
         self.invite_org.flush("invite_org", store);
         self.held_deleted.flush("held_deleted_orgs", store);
         self.waiting.flush("org_waiting", store);
+        self.unbinding.flush("org_unbinding", store);
     }
 
     /// Every row of these maps, into `out` ([`SystemState::to_rows`]).
@@ -91,6 +103,7 @@ impl Orgs {
         self.invite_org.write_all("invite_org", out);
         self.held_deleted.write_all("held_deleted_orgs", out);
         self.waiting.write_all("org_waiting", out);
+        self.unbinding.write_all("org_unbinding", out);
     }
 
     /// Account `account` was made: no organization waits for it any more.
@@ -109,6 +122,14 @@ impl Orgs {
             if empty {
                 let _gone = self.waiting.remove(&org);
             }
+        }
+    }
+
+    /// An invited sign-up's account committed: record that its invite, bound to `org` in the
+    /// routing directory, may leave it once spent ([`Orgs::unbinding`]).
+    pub(super) fn account_made_by_invite(&mut self, invite_key: &str) {
+        if let Some(org) = self.invite_org.get(invite_key).cloned() {
+            let _prev = self.unbinding.insert(invite_key.to_owned(), org);
         }
     }
 
@@ -781,6 +802,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         }
         SystemCmd::MirrorTenant {
             org,
+            group,
             base,
             through,
             records,
@@ -788,7 +810,7 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             if *m.role != crate::system::shard::ShardId::Root {
                 return Err("a tenant's records are mirrored only on root".into());
             }
-            super::tenant_sync::apply_mirror(&mut *m.state, &org, base, through, records)?;
+            super::tenant_sync::apply_mirror(&mut *m.state, &org, group, base, through, records)?;
             return Ok(Value::Null);
         }
         _ => {}
@@ -836,6 +858,9 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
         SystemCmd::UnbindInvite { invite_key, org } => {
             if state.orgs.invite_org.get(&invite_key) == Some(&org) {
                 let _gone = state.orgs.invite_org.remove(&invite_key);
+            }
+            if state.orgs.unbinding.get(&invite_key) == Some(&org) {
+                let _settled = state.orgs.unbinding.remove(&invite_key);
             }
             Ok(Value::Null)
         }
@@ -1308,6 +1333,7 @@ fn delete_org(
     // Its invites' routing entries go too: a token of a deleted organization
     // finds no tenant to redeem on.
     state.orgs.invite_org.retain(|_, o| o != org);
+    state.orgs.unbinding.retain(|_, o| o != org);
     unbind_publishers(state, org);
     let apps: Vec<String> = state
         .apps
