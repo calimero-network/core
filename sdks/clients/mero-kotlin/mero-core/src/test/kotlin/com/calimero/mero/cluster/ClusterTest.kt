@@ -79,8 +79,12 @@ class ClusterTest {
             val r = alice.apps.intents(app = app, method = "set", args = kv("a", "1"), idempotencyKey = "k1")
             assertTrue(r.index > 0)
             assertEquals(1, r.events.size)
-            val replay = alice.apps.intents(app = app, method = "set", args = kv("a", "other"), idempotencyKey = "k1")
+            val replay = alice.apps.intents(app = app, method = "set", args = kv("a", "1"), idempotencyKey = "k1")
             assertEquals(r.index, replay.index)
+            // The key spent on other arguments is refused.
+            assertEquals("IDEMPOTENCY_KEY_REUSED", refused<CalimeroError> {
+                alice.apps.intents(app = app, method = "set", args = kv("a", "other"), idempotencyKey = "k1")
+            }.code)
 
             assertEquals(JsonPrimitive("1"), again.apps.views(app = app, method = "get", args = kv("a")).result)
             assertEquals(JsonPrimitive("1"), again.view(app, "get", kv("a"), stale = true, minIndex = r.index).result)
