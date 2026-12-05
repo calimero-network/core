@@ -483,10 +483,40 @@ async fn an_uninstall_of_a_release_its_actor_may_not_use_logs_nothing() {
             .map(|r| r.node.system.status().last_log.unwrap_or(0))
             .collect()
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while logged(&c).windows(2).any(|w| w[0] != w[1]) && std::time::Instant::now() < deadline {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+    // Root's own bookkeeping goes on after the requests above are answered: each session and
+    // tenant group's leader records the group formed and its voters (`NoteGroupVoters`) from
+    // its reconcile ([Removing nodes](https://calimero-network.github.io/core/protocol/replication/#removing-nodes),
+    // "Recorded on root"). Wait until every node's root has all of it, so the log grows no
+    // more of itself, rather than for a moment when the nodes happen to agree.
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "root records every system-family group's voters",
+        || {
+            let all_applied = logged(&c).windows(2).all(|w| w[0] == w[1]);
+            all_applied
+                && c.nodes.iter().flatten().all(|r| {
+                    let n = &r.node;
+                    let tenants = n.sys(|s| s.tenant_groups.clone());
+                    let sessions = n
+                        .session_voters()
+                        .into_iter()
+                        .map(|(k, v)| (calimero_node::system::shard::session_group(k), Some(v)));
+                    let tenants = tenants
+                        .iter()
+                        .map(|(org, g)| (*g, n.tenant_voters(org.as_str())));
+                    let groups: Vec<(u64, Option<Vec<u64>>)> = sessions.chain(tenants).collect();
+                    !groups.is_empty()
+                        && groups.iter().all(|(g, voters)| {
+                            n.sys(|s| {
+                                s.formed_groups.contains(g)
+                                    && voters.is_some()
+                                    && s.group_voters.get(g) == voters.as_ref()
+                            })
+                        })
+                })
+        },
+    )
+    .await;
     let before = logged(&c);
 
     let p = bob.packages();
