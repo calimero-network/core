@@ -2509,6 +2509,7 @@ mod tests {
         crate::stored::read(&entry[1..]).unwrap()
     }
 
+    mod job_deliveries;
     mod job_ticks;
     mod jobs;
     mod pipelines;
