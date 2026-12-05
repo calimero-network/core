@@ -615,11 +615,28 @@ async fn a_bundle_over_the_inline_limit_is_uploaded_to_storage_first() {
         r.lock().unwrap().stored = Some((object, body.to_vec()));
         StatusCode::OK
     }
+    // Vercel refuses a function body over 4.5 MB before the function runs.
+    const VERCEL_BODY_LIMIT: usize = 4_500_000;
+    // Vercel's edge proxy takes the request before it refuses it, so the
+    // client reads a `413`. This registry reads the whole body too, then
+    // refuses: axum's `DefaultBodyLimit` would answer from `Content-Length`
+    // before reading any of it and close the connection while meroctl was
+    // still writing, which meroctl reports as a broken pipe, not the refusal.
     async fn push(
         State(r): State<Shared>,
         headers: HeaderMap,
-        Json(body): Json<Value>,
+        body: axum::body::Bytes,
     ) -> (StatusCode, Json<Value>) {
+        if body.len() > VERCEL_BODY_LIMIT {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(serde_json::json!({
+                    "error": "FUNCTION_PAYLOAD_TOO_LARGE",
+                    "message": "Request Entity Too Large"
+                })),
+            );
+        }
+        let body: Value = serde_json::from_slice(&body).unwrap();
         let auth = headers["authorization"].to_str().unwrap().to_owned();
         r.lock().unwrap().pushed = Some((auth, body));
         (
@@ -627,13 +644,11 @@ async fn a_bundle_over_the_inline_limit_is_uploaded_to_storage_first() {
             Json(serde_json::json!({"package": "p", "version": "1.0.0"})),
         )
     }
-    // Vercel refuses a function body over 4.5 MB before the function runs.
-    const VERCEL_BODY_LIMIT: usize = 4_500_000;
     let serve = |with_upload_url: bool| async move {
         let shared: Shared = Arc::default();
         let mut app = axum::Router::new().route(
             "/api/bundles/push",
-            post(push).layer(DefaultBodyLimit::max(VERCEL_BODY_LIMIT)),
+            post(push).layer(DefaultBodyLimit::disable()),
         );
         if with_upload_url {
             app = app
