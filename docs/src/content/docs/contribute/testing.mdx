@@ -548,8 +548,11 @@ on the old release, in the mixed cluster (a relay across releases), after the ro
 and after the restart. A case that passes `node=` keeps it. After each phase the
 runner reads every node's `calimero_relayed_requests_total` and
 `calimero_org_fresh_reads_without_copy_total`: a reading phase that relayed
-nothing fails (requests stopped reaching nodes without a copy), and so does any
-node that judged an organization on root's mirror instead of relaying it. The
+nothing fails (requests stopped reaching nodes without a copy), and so does any of
+this tree's nodes that judged an organization on root's mirror instead of
+relaying it (the release rolled from is published, so what its nodes did is
+reported, not failed). A request a node refuses because it could not catch up
+with the cluster (`503`, before it acts) is sent again, as `calimero-client` does. The
 results (`target/upgrade-path.json`'s `relays`, and the job summary) say how many
 requests each phase relayed and which case groups sent requests to a node without
 a copy. The `org-held-elsewhere` case checks the placement itself: every node

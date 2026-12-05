@@ -55,6 +55,10 @@ MIN_NEW_NODES = 3
 MOVE_TIMEOUT_S = 180  # one app's move: its data streams to three new replicas
 MOVE_JOBS = int(os.environ.get("ROLLOUT_MOVE_JOBS", "8"))  # apps moved at once after the first
 STEP_TIMEOUT_S = 120
+# A node that could not catch up with the cluster refuses before it acts (`require_caught_up`) and
+# asks to be tried again, as calimero-client does for a 503: meroctl's `raw` does not, so `cli` does.
+NOT_CAUGHT_UP = "could not catch up with the cluster"
+CAUGHT_UP_TRIES = 3
 
 
 class RolloutError(AssertionError):
@@ -133,12 +137,16 @@ class Fleet(Cluster):
         env.update(env_extra or {})
         home = Path(home) if home else self.workdir / "cfg"
         home.mkdir(parents=True, exist_ok=True)
-        out = subprocess.run([self.meroctl, "--home", str(home), "--api", self.url(i), "--allow-mock",
-                              *rv2.spelled_for(self.meroctl, args)],
-                             env=env, capture_output=True, text=True, timeout=180)
-        if out.returncode != 0:
-            raise rv2.CliError(args, out.stderr)
-        return json.loads(out.stdout) if out.stdout.strip() else None
+        for attempt in range(1, CAUGHT_UP_TRIES + 1):
+            out = subprocess.run([self.meroctl, "--home", str(home), "--api", self.url(i), "--allow-mock",
+                                  *rv2.spelled_for(self.meroctl, args)],
+                                 env=env, capture_output=True, text=True, timeout=180)
+            if out.returncode == 0:
+                return json.loads(out.stdout) if out.stdout.strip() else None
+            if NOT_CAUGHT_UP not in out.stderr or attempt == CAUGHT_UP_TRIES:
+                raise rv2.CliError(args, out.stderr)
+            time.sleep(attempt)
+        return None
 
     def operate(self, *args, node=None):
         """An operator decision through meroctl, signed with the operator key when the node asks."""

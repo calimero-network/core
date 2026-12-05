@@ -457,12 +457,19 @@ def run_relayed(w, cases, step, results, **kw):
     finally:
         relayed, bad = upgrade_relay.since(before, upgrade_relay.relays(w.fleet))
         by_group = {g: n - steered.get(g, 0) for g, n in holders.steered.items() if n > steered.get(g, 0)}
-        RELAYS[label] = {"relayed": relayed, "steered": by_group}
+        # This tree's nodes are held to it; the release rolled from is published and cannot change, so
+        # what its nodes did is reported, not failed.
+        ours = {n: c for n, c in bad.items() if w.fleet.release.get(n) == TO_RELEASE}
+        theirs = {n: c for n, c in bad.items() if n not in ours}
+        RELAYS[label] = {"relayed": relayed, "steered": by_group, "withoutCopy": bad}
         say(f"   relays ({label}): {relayed} requests relayed; sent first to a node without a copy: "
             f"{sum(by_group.values())} ({len(by_group)} case groups)")
+        if theirs:
+            say(f"   relays ({label}): nodes of {w.fixtures['from_version']} judged an organization they hold no "
+                f"copy of: {theirs} (that release's, reported)")
         error = None
-        if bad:
-            error = f"nodes judged an organization they hold no copy of instead of relaying it: {bad}"
+        if ours:
+            error = f"this tree's nodes judged an organization they hold no copy of instead of relaying it: {ours}"
         elif label in MUST_RELAY and not relayed:
             error = f"no request was relayed in {label}: none reached a node holding no copy"
         results.append({"case": "(relays)", "step": label, "status": "fail" if error else "pass", "seconds": 0,
