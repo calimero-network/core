@@ -298,6 +298,7 @@ fn a_run_starts_on_the_bundle_that_ran_it_whatever_is_installed_later() {
     let upgrade = ComponentCmd::Upgrade {
         bundle: "b2".into(),
         compute_bundle: None,
+        job_delivery: None,
         base_index: w.last,
     };
     let _a = w.push(&upgrade);
@@ -317,6 +318,7 @@ fn a_run_pins_the_compute_component_the_groups_bundle_shipped_with() {
     let upgrade = |w: &World, bundle: &str, compute: Option<&str>| ComponentCmd::Upgrade {
         bundle: bundle.into(),
         compute_bundle: compute.map(str::to_owned),
+        job_delivery: None,
         base_index: w.last,
     };
     w.start("r1");

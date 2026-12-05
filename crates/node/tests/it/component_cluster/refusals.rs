@@ -261,6 +261,7 @@ async fn the_abi_gate_reads_the_bundle_the_app_runs() {
                 &calimero_node::component::ComponentCmd::Upgrade {
                     bundle: kv.clone(),
                     compute_bundle: None,
+                    job_delivery: None,
                     base_index: m.state.last_index,
                 },
             ))
