@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use calimero_app_host::{
-    FileError, FileInfo, FileRead, FileWrite, Files, HostCore, HostDenied, Invocation,
-    InvocationKind, MemoryFiles, NewFile, ReadError, ReaderId, Status, StreamPart, TrapKind,
-    WriterId, EGRESS_OFF, FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED,
+    Abi, FileError, FileInfo, FileRead, FileWrite, Files, HostCore, HostDenied, Invocation,
+    InvocationKind, MemoryFiles, NewFile, NoRuns, ReadError, ReaderId, Status, StreamPart,
+    TrapKind, WriterId, EGRESS_OFF, FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED,
     FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, MAX_NEW_FILES, MAX_OPEN_FILES,
     MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, MAX_XCALL_REFS,
     NO_SUCH_FILE, READ_TOO_LARGE, RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE,
@@ -1187,4 +1187,29 @@ fn the_refs_an_xcall_delivered_are_known_to_its_delivery_and_to_no_other_run() {
             "{kind:?}"
         );
     }
+}
+
+/// A call of the app's job delivery method also knows the refs its delivery carried; a call of
+/// any other method knows none.
+#[test]
+fn the_ref_a_job_delivered_is_known_to_the_call_of_the_job_delivery_method_only() {
+    let files = MemoryFiles::default();
+    let id = files.insert_received(b"delivered");
+    let abi = Abi::from_json(&serde_json::json!({
+        "abiVersion": 1,
+        "methods": {
+            "onDelivered": { "kind": "call", "jobDelivery": true },
+            "plain": { "kind": "call" },
+        }
+    }))
+    .unwrap();
+    let call_of = |method: &str| {
+        let inv = Invocation {
+            method: method.into(),
+            ..inv(InvocationKind::Call)
+        };
+        host(inv, Arc::new(files.clone())).with_compute(abi.clone(), Arc::new(NoRuns))
+    };
+    assert_eq!(call_of("onDelivered").bytes_received(), vec![id]);
+    assert!(call_of("plain").bytes_received().is_empty());
 }

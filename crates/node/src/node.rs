@@ -454,6 +454,10 @@ pub struct CallRequest {
     /// along on `internal/call`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_usage: Option<crate::component::budget::Units>,
+    /// A job's delivered file: which job and delivery. Set only by the app's own leader
+    /// (`Node::deliver_job_files`), its one ref in `refs`; peers pass it along on `internal/call`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<crate::component::job_deliveries::DeliveryFrom>,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
@@ -519,6 +523,7 @@ impl CallRequest {
             site: None,
             body: None,
             refs: Vec::new(),
+            delivery: None,
         }
     }
 
