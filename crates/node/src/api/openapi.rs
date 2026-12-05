@@ -415,6 +415,18 @@ impl Op {
         for &(status, code) in self.errors {
             add(status, code);
         }
+        // What the router and its extractors refuse before the handler runs
+        // (`api::json_rejections`): a body, query or path parameter that does not parse, a body
+        // past its limit, a JSON body without its content type.
+        if !matches!(self.body, Body::None) || self.query.is_some() || self.path.contains('{') {
+            add(400, "BAD_REQUEST");
+        }
+        if !matches!(self.body, Body::None) {
+            add(413, "TOO_LARGE");
+        }
+        if matches!(self.body, Body::Json(_) | Body::OptionalJson(_)) {
+            add(415, "UNSUPPORTED_MEDIA_TYPE");
+        }
         match self.who {
             Who::Anyone => {}
             Who::AppAccess | Who::SignedIn => add(401, "UNAUTHENTICATED"),
@@ -577,6 +589,16 @@ const COMMON_CODES: &[(u16, &str, &str)] = &[
     ),
     (409, "CONFLICT", "the state does not allow it now"),
     (
+        413,
+        "TOO_LARGE",
+        "the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
+    ),
+    (
+        415,
+        "UNSUPPORTED_MEDIA_TYPE",
+        "a JSON body was sent without `Content-Type: application/json`",
+    ),
+    (
         412,
         "CONFIRM_REQUIRED",
         "a passkey assertion is needed; `details` carries the challenge",
@@ -622,7 +644,11 @@ says more (the challenge of a `412 CONFIRM_REQUIRED`, the statement of a `428 \
 OPERATOR_SIGNATURE_REQUIRED`, `leaderUrl` of a `421 NOT_LEADER`). Each operation lists \
 the codes it raises itself and those its credential implies, per status in \
 `x-calimero-codes` (every error answer is the one `Error` schema); any operation may also answer \
-`400 BAD_REQUEST`, `400 REJECTED`, `421 NOT_LEADER` and `503 UNAVAILABLE`. A route that \
+`400 BAD_REQUEST`, `400 REJECTED`, `421 NOT_LEADER` and `503 UNAVAILABLE`. A request refused \
+before its handler runs has the same shape: a body, query or path parameter that does not \
+parse is `400 BAD_REQUEST`, a body past its limit `413 TOO_LARGE`, a JSON body sent without \
+`Content-Type: application/json` `415 UNSUPPORTED_MEDIA_TYPE`, a path no route has \
+`404 NOT_FOUND` and a method its route does not take `405 METHOD_NOT_ALLOWED`. A route that \
 takes a session may answer `421 WRONG_NODE` (no `details`): try another node. \
 `x-calimero-details` on an error response maps each of its codes that carries `details` to \
 that value's schema, and `x-calimero-error-details` at the root maps every such code: one \

@@ -126,9 +126,17 @@ pub fn search_query(
         crate::SearchMode::Prefix => search::SearchMode::Prefix,
         crate::SearchMode::Substring => search::SearchMode::Substring,
         crate::SearchMode::Fuzzy => search::SearchMode::Fuzzy,
+        crate::SearchMode::Any { min_match } => {
+            return Ok(page_of(search::query_any(
+                table, text, min_match, cursor, limit,
+            )?));
+        }
     };
-    let page = search::query(table, text, mode, cursor, limit)?;
-    Ok(crate::search::RawPage {
+    Ok(page_of(search::query(table, text, mode, cursor, limit)?))
+}
+
+fn page_of(page: search::SearchPage) -> crate::search::RawPage {
+    crate::search::RawPage {
         hits: page
             .hits
             .into_iter()
@@ -140,7 +148,7 @@ pub fn search_query(
             .collect(),
         next: page.next,
         total: page.total,
-    })
+    }
 }
 
 pub fn xcall(app: &str, method: &str, args: &[u8]) -> std::result::Result<(), String> {

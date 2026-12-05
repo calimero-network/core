@@ -389,15 +389,42 @@ impl search::Host for StoreData {
         cursor: u32,
         limit: u32,
     ) -> Result<std::result::Result<search::SearchPage, String>> {
+        let mode = match mode {
+            search::SearchMode::Words => host::SearchMode::Words,
+            search::SearchMode::Prefix => host::SearchMode::Prefix,
+            search::SearchMode::Substring => host::SearchMode::Substring,
+            search::SearchMode::Fuzzy => host::SearchMode::Fuzzy,
+        };
+        self.search(table, text, mode, cursor, limit)
+    }
+
+    fn query_any(
+        &mut self,
+        table: String,
+        text: String,
+        min_match: u32,
+        cursor: u32,
+        limit: u32,
+    ) -> Result<std::result::Result<search::SearchPage, String>> {
+        let mode = host::SearchMode::Any { min_match };
+        self.search(table, text, mode, cursor, limit)
+    }
+}
+
+impl StoreData {
+    /// `search.query` and `search.query-any`: one query of the host core's index.
+    fn search(
+        &mut self,
+        table: String,
+        text: String,
+        mode: host::SearchMode,
+        cursor: u32,
+        limit: u32,
+    ) -> Result<std::result::Result<search::SearchPage, String>> {
         let query = host::SearchQuery {
             table,
             text,
-            mode: match mode {
-                search::SearchMode::Words => host::SearchMode::Words,
-                search::SearchMode::Prefix => host::SearchMode::Prefix,
-                search::SearchMode::Substring => host::SearchMode::Substring,
-                search::SearchMode::Fuzzy => host::SearchMode::Fuzzy,
-            },
+            mode,
             cursor,
             limit,
         };
@@ -704,6 +731,13 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
                               limit: u32| {
             search::Host::query(d, table, text, mode, cursor, limit)
         });
+        charged!(
+            i,
+            "query-any",
+            |d, table: String, text: String, min_match: u32, cursor: u32, limit: u32| {
+                search::Host::query_any(d, table, text, min_match, cursor, limit)
+            }
+        );
     }
     {
         let mut i = calimero(linker, "runs")?;

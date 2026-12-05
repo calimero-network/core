@@ -75,6 +75,7 @@ mod refresh;
 mod refused_writes;
 mod release_lookups;
 mod removed_surface;
+mod request_rejections;
 mod restore;
 mod rollback;
 mod rooms;
