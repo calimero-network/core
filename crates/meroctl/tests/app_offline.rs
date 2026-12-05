@@ -561,6 +561,151 @@ async fn publish_pushes_the_bundle_to_the_registry() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("https://"));
 }
 
+/// A bundle whose hex body would pass the registry's 4.5 MB request cap (Vercel's)
+/// goes to storage first: `POST /api/bundles/upload-url`, the raw `.mpk` PUT to
+/// the URL it returns with its headers replayed, then the push with
+/// `_upload: { object }` and no `_binary`. A registry without the route gets the
+/// inline push, and its refusal says the bundle is too large for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bundle_over_the_inline_limit_is_uploaded_to_storage_first() {
+    use std::sync::{Arc, Mutex};
+
+    use axum::extract::{DefaultBodyLimit, Path as UrlPath, State};
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::{post, put};
+    use axum::Json;
+    use rand_chacha::rand_core::{Rng, SeedableRng};
+
+    #[derive(Default)]
+    struct Registry {
+        url: String,
+        stored: Option<(String, Vec<u8>)>,
+        pushed: Option<(String, Value)>,
+        upload_auth: Option<String>,
+    }
+    type Shared = Arc<Mutex<Registry>>;
+    async fn upload_url(State(r): State<Shared>, headers: HeaderMap) -> Json<Value> {
+        let mut r = r.lock().unwrap();
+        r.upload_auth = Some(headers["authorization"].to_str().unwrap().to_owned());
+        let object = "uploads/owner/0b8a7e2c-5d1f-4c3a-9e6b-2f4d8c1a7b90.mpk";
+        Json(serde_json::json!({
+            "object": object,
+            "url": format!("{}/storage/{object}", r.url),
+            "method": "PUT",
+            "headers": {
+                "Content-Type": "application/octet-stream",
+                "x-goog-content-length-range": "0,52428800"
+            },
+            "expiresAt": "2099-01-01T00:00:00Z"
+        }))
+    }
+    async fn storage(
+        State(r): State<Shared>,
+        UrlPath(object): UrlPath<String>,
+        headers: HeaderMap,
+        body: axum::body::Bytes,
+    ) -> StatusCode {
+        // A signed URL takes exactly the signed headers, and never the API key.
+        if headers.contains_key("authorization")
+            || headers["x-goog-content-length-range"] != "0,52428800"
+            || headers["content-type"] != "application/octet-stream"
+        {
+            return StatusCode::FORBIDDEN;
+        }
+        r.lock().unwrap().stored = Some((object, body.to_vec()));
+        StatusCode::OK
+    }
+    async fn push(
+        State(r): State<Shared>,
+        headers: HeaderMap,
+        Json(body): Json<Value>,
+    ) -> (StatusCode, Json<Value>) {
+        let auth = headers["authorization"].to_str().unwrap().to_owned();
+        r.lock().unwrap().pushed = Some((auth, body));
+        (
+            StatusCode::CREATED,
+            Json(serde_json::json!({"package": "p", "version": "1.0.0"})),
+        )
+    }
+    // Vercel refuses a function body over 4.5 MB before the function runs.
+    const VERCEL_BODY_LIMIT: usize = 4_500_000;
+    let serve = |with_upload_url: bool| async move {
+        let shared: Shared = Arc::default();
+        let mut app = axum::Router::new().route(
+            "/api/bundles/push",
+            post(push).layer(DefaultBodyLimit::max(VERCEL_BODY_LIMIT)),
+        );
+        if with_upload_url {
+            app = app
+                .route("/api/bundles/upload-url", post(upload_url))
+                .route(
+                    "/storage/{*object}",
+                    put(storage).layer(DefaultBodyLimit::disable()),
+                );
+        }
+        let app = app.with_state(Arc::clone(&shared));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        shared.lock().unwrap().url = url.clone();
+        let _server = tokio::spawn(async move { axum::serve(listener, app).await });
+        (url, shared)
+    };
+
+    // A frontend asset that does not compress: a 3 MB `.mpk`, 6 MB as hex.
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path().to_owned();
+    std::fs::create_dir_all(d.join("dist/assets")).unwrap();
+    std::fs::write(d.join("dist/index.html"), "<!doctype html><title>x</title>").unwrap();
+    let mut asset = vec![0; 3 * 1024 * 1024];
+    rand_chacha::ChaCha8Rng::seed_from_u64(7).fill_bytes(&mut asset);
+    std::fs::write(d.join("dist/assets/photo.png"), asset).unwrap();
+    let _ = pack(&d, &["--frontend", "dist"], true).unwrap();
+    let mpk = std::fs::read(d.join("out.mpk")).unwrap();
+    assert!(mpk.len() * 2 > VERCEL_BODY_LIMIT);
+
+    let publish = |url: String| {
+        let d = d.clone();
+        tokio::task::spawn_blocking(move || {
+            meroctl(
+                &d,
+                &[
+                    "app",
+                    "publish",
+                    "out.mpk",
+                    "--registry",
+                    &url,
+                    "--api-key",
+                    "secret",
+                ],
+            )
+        })
+    };
+    let (url, registry) = serve(true).await;
+    let out = publish(url).await.unwrap();
+    assert_eq!(ok(&out)["version"], "1.0.0");
+    let (upload_auth, stored, pushed) = {
+        let r = registry.lock().unwrap();
+        (r.upload_auth.clone(), r.stored.clone(), r.pushed.clone())
+    };
+    assert_eq!(upload_auth.as_deref(), Some("Bearer secret"));
+    let (object, stored) = stored.expect("the .mpk was PUT to storage");
+    assert_eq!(stored, mpk);
+    let (auth, body) = pushed.expect("pushed");
+    assert_eq!(auth, "Bearer secret");
+    assert_eq!(body["package"], "p");
+    assert_eq!(body["_upload"], serde_json::json!({ "object": object }));
+    assert!(body.get("_binary").is_none());
+
+    // A registry without upload-url: the inline push, refused for its size.
+    let (url, registry) = serve(false).await;
+    let out = publish(url).await.unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("413"), "{stderr}");
+    assert!(stderr.contains("upload-url"), "{stderr}");
+    assert!(registry.lock().unwrap().pushed.is_none());
+}
+
 /// What a registry needs to list a new package: `metadata` (name, description,
 /// icon, category), plus the slug, links, outbound and upgrades, from the crate's
 /// `[package.metadata.calimero]` as `mero-component bundle` read them; flags win.
