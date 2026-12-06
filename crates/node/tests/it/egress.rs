@@ -532,3 +532,144 @@ async fn an_instances_egress_is_turned_off_and_back_on_only_on_the_page() {
     let got = enrich(&alice, &app, "beta").await.unwrap();
     assert!(got.starts_with("200 "), "{got}");
 }
+
+/// A package the operator manages is the operator's alone to enable, in every organization:
+/// once it manages the package, the organization's own approval no longer lets its instance
+/// call out, and an owner's approval is refused `403 OPERATOR_MANAGED` on every path (the
+/// route, the consent page, a sign-in's follow-up). The operator's cluster-wide approval, though
+/// owners hold outbound approvals here, lets an instance in any of the owner's organizations
+/// call out; an organization's egress switch still turns its own instance off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_the_operator_enables_a_package_it_manages_in_every_organization() {
+    let (c, alice, mut pk, org, app) = approved_app().await;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let signer = calimero_bundle::derive_signer_id_did_key(publisher.verifying_key().as_bytes());
+    let other = alice
+        .orgs()
+        .create("other org", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let elsewhere = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "kv", "package": PACKAGE, "org": other }),
+        ))
+        .await
+        .map(wire)
+        .unwrap()["appId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let not_approved = |refused: &str| {
+        assert!(
+            refused.contains("AwaitingApproval") || refused.contains("NotApproved"),
+            "{refused}"
+        );
+    };
+    let got = enrich(&alice, &app, "a").await.unwrap();
+    assert!(got.starts_with("200 "), "{got}");
+    not_approved(&enrich(&alice, &elsewhere, "a").await.unwrap_err());
+
+    // The operator manages it, signed; owners still hold outbound approvals here.
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let ops_post = async |path: &str, body: Value| {
+        ops.transport()
+            .approved(
+                Request::new(Method::POST, path).json(body),
+                None,
+                Some(&crate::common::operator_sign),
+            )
+            .await
+    };
+    let e = ops_post("ops/outbound", json!({ "package": PACKAGE }))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("FORBIDDEN"), "not managed yet: {e}");
+    let managed = ops_post(
+        "ops/managed-packages",
+        json!({ "package": PACKAGE, "signer": signer }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        managed,
+        json!({ "managedPackages": { PACKAGE: signer } }),
+        "{managed}"
+    );
+    let listed = ops
+        .transport()
+        .json(Request::new(Method::GET, "ops/managed-packages"))
+        .await
+        .unwrap();
+    assert_eq!(listed, managed);
+
+    // The organization's approval no longer reaches its instance.
+    not_approved(&enrich(&alice, &app, "b").await.unwrap_err());
+
+    // No owner approves it: the route, the consent page and a sign-in's follow-up.
+    let e = alice
+        .orgs()
+        .outbound_approval(
+            &org,
+            PACKAGE,
+            Some(typed(json!("manifest"))),
+            Some(true),
+            Some(&mut pk),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("OPERATOR_MANAGED"), "{e}");
+    assert!(
+        matches!(e, calimero_client::Error::Api { status: 403, .. }),
+        "{e}"
+    );
+    let e = alice
+        .consent()
+        .page_create(typed(json!({
+            "kind": "outbound",
+            "scope": "account",
+            "subject": { "package": PACKAGE, "prefixes": [PREFIX] },
+            "returnTo": format!("{ORIGIN}/back"),
+        })))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("OPERATOR_MANAGED"), "{e}");
+    let then =
+        json!([{ "approveOutbound": { "org": org, "package": PACKAGE, "prefixes": [PREFIX] } }]);
+    let s = sign_in_approving(&c, 1, &mut pk, then).await;
+    assert!(s["sessionToken"].is_string(), "{s}");
+    assert_eq!(s["then"][0]["error"]["error"], "OPERATOR_MANAGED", "{s}");
+
+    // The operator's approval: an instance in each organization calls out.
+    let approved = ops_post("ops/outbound", json!({ "package": PACKAGE }))
+        .await
+        .unwrap();
+    assert_eq!(
+        approved["approval"]["prefixes"],
+        json!([PREFIX]),
+        "{approved}"
+    );
+    for (instance, key) in [(&app, "c"), (&elsewhere, "c")] {
+        let got = enrich(&alice, instance, key).await.unwrap();
+        assert!(got.starts_with("200 "), "{got}");
+    }
+
+    // An organization's egress switch still turns its own instance off, and no other.
+    let _off = post(
+        &alice,
+        &format!("orgs/{other}/egress"),
+        json!({ "egress": false }),
+        Some(&mut pk),
+    )
+    .await
+    .unwrap();
+    let refused = enrich(&alice, &elsewhere, "d").await.unwrap_err();
+    assert!(refused.contains("EgressOff"), "{refused}");
+    let got = enrich(&alice, &app, "d").await.unwrap();
+    assert!(got.starts_with("200 "), "{got}");
+}

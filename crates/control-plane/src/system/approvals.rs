@@ -6,7 +6,8 @@
 //! is one call to a function of its own, in the order of the arms, and each
 //! refusal of this area's own rules is a named [`Rejection`] below.
 //!
-//! This area owns its tables ([`Approvals`]): the operator's outbound approvals, release deadlines and approved releases.
+//! This area owns its tables ([`Approvals`]): the operator's outbound approvals, the packages
+//! it manages, release deadlines and approved releases.
 //!
 //! Design: [Areas own their tables](https://github.com/calimero-network/core/blob/master/docs/design/control-plane-code.md#3-areas-own-their-tables)
 
@@ -36,6 +37,14 @@ pub struct Approvals {
     /// the mero-tee releases it approved to hold every app's data.
     #[serde(default)]
     pub operator_releases: Tracked<BTreeSet<String>>,
+    /// The packages the operator manages (`SetManagedPackage`): package -> the signer it
+    /// manages it as. While a package's pinned signer is that one, only the operator's
+    /// approval ([`Self::operator_outbound`]) lets its apps call out, in every organization
+    /// and whatever [`Governance::outbound`] says, and no organization approves it.
+    ///
+    /// Spec: [Packages the operator manages](https://calimero-network.github.io/core/protocol/governance/#packages-the-operator-manages)
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub managed_packages: TrackedMap<String, String>,
 }
 
 impl Approvals {
@@ -44,6 +53,7 @@ impl Approvals {
         self.operator_outbound = TrackedMap::load(store, "operator_outbound");
         self.release_deadlines = TrackedMap::load(store, "release_deadlines");
         self.operator_releases = Tracked::load(store, "operator_releases");
+        self.managed_packages = TrackedMap::load(store, "managed_packages");
     }
 
     /// Hand what changed to `store` ([`SystemState::flush`]).
@@ -51,6 +61,7 @@ impl Approvals {
         self.operator_outbound.flush("operator_outbound", store);
         self.release_deadlines.flush("release_deadlines", store);
         self.operator_releases.flush("operator_releases", store);
+        self.managed_packages.flush("managed_packages", store);
     }
 
     /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
@@ -58,6 +69,7 @@ impl Approvals {
         self.operator_outbound.write_all("operator_outbound", out);
         self.release_deadlines.write_all("release_deadlines", out);
         self.operator_releases.write("operator_releases", out);
+        self.managed_packages.write_all("managed_packages", out);
     }
 }
 
@@ -93,6 +105,14 @@ pub struct VersionDeadline {
     pub version: String,
     pub after: String,
     pub after_secs: u64,
+}
+
+/// What `SetManagedPackage` answers, and `GET /ops/managed-packages`: every package the
+/// operator manages after the change, by name, with the signer it manages it as.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedPackages {
+    pub managed_packages: BTreeMap<String, String>,
 }
 
 /// What an outbound approval answers (`#OutboundApproved`): the approval the scope holds now
@@ -151,6 +171,16 @@ const OUTBOUND_BY_OPERATOR: Rejection = Rejection::new(
 const OUTBOUND_BY_OWNERS: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "this cluster's outbound hosts are approved by each app's owner",
+);
+/// A package managed as a signer that is not its pinned one.
+const NOT_ITS_SIGNER: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "the package's releases are signed by another signer",
+);
+/// A new managed package past [`MAX_MANAGED_PACKAGES`].
+const TOO_MANY_MANAGED: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "too many managed packages; stop managing one first",
 );
 /// An outbound approval by someone without org-wide `MANAGE_APPLICATION`.
 const NEEDS_MANAGE_APPLICATION: Rejection = Rejection::new(
@@ -240,6 +270,14 @@ pub(super) fn authorize(proofs: &Proofs<'_>, cmd: &SystemCmd) -> Result<Option<S
         }
         // The operator signs its own approvals; a sign-in is an account's.
         SystemCmd::SetOutboundApproval { .. } => Err(CONSENT_FOR_ANOTHER_CHANGE),
+        SystemCmd::SetManagedPackage {
+            package,
+            signer,
+            managed,
+            proof,
+        } => proofs.operator_signed(proof, "__manage_package", &|args| {
+            *args == managed_package_args(package, signer, *managed)
+        }),
         SystemCmd::SetEgress {
             org,
             app,
@@ -383,6 +421,12 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             replace,
             (&actor, &SystemState::judged_orgs(standings)),
         ),
+        SystemCmd::SetManagedPackage {
+            package,
+            signer,
+            managed,
+            ..
+        } => set_managed_package(state, package, signer, managed),
         SystemCmd::SetEgress {
             org,
             app,
@@ -489,7 +533,8 @@ fn set_release_approval(
 
 /// Approve outbound prefixes for a package's signer, merged into the
 /// approval the scope holds: the party governance names, an org-wide
-/// `MANAGE_APPLICATION` holder for an organization whose egress is on.
+/// `MANAGE_APPLICATION` holder for an organization whose egress is on. A package the operator
+/// manages is the operator's alone, at the cluster's scope, whatever governance says.
 fn set_outbound_approval(
     state: &mut SystemState,
     scope: &ReleaseScope,
@@ -500,6 +545,10 @@ fn set_outbound_approval(
 ) -> Result<Value, Rejection> {
     let record = state.packages.records.get(package).ok_or(NO_SUCH_PACKAGE)?;
     let signer = record.signer_id.clone();
+    let managed = state.operator_manages(package, &signer);
+    if managed && *scope != ReleaseScope::Cluster {
+        return Err(crate::system::OPERATOR_MANAGED);
+    }
     // The newest release the actor reads (the operator, holding the cluster's approvals,
     // the newest of all).
     let gated = *scope != ReleaseScope::Cluster;
@@ -518,7 +567,7 @@ fn set_outbound_approval(
         .map(|version| version.outbound.clone())
         .unwrap_or_default();
     let operator = state.governance().outbound == Authority::Operator;
-    if operator != (*scope == ReleaseScope::Cluster) {
+    if !managed && operator != (*scope == ReleaseScope::Cluster) {
         return Err(if operator {
             OUTBOUND_BY_OPERATOR
         } else {
@@ -563,6 +612,45 @@ fn outbound_approvals_of<'s>(
             Ok(&mut organization.outbound_approvals)
         }
     }
+}
+
+/// The operator manages `package` as signed by `signer`, or stops managing it: a package
+/// whose pinned signer is `signer`, within [`MAX_MANAGED_PACKAGES`]. Stopping changes nothing
+/// for a package it does not manage as that signer.
+fn set_managed_package(
+    state: &mut SystemState,
+    package: String,
+    signer: String,
+    managed: bool,
+) -> Result<Value, Rejection> {
+    let managed_packages = &mut state.approvals.managed_packages;
+    if managed {
+        let record = state
+            .packages
+            .records
+            .get(&package)
+            .ok_or(NO_SUCH_PACKAGE)?;
+        if record.signer_id != signer {
+            return Err(NOT_ITS_SIGNER);
+        }
+        if !managed_packages.contains_key(&package)
+            && managed_packages.len() >= MAX_MANAGED_PACKAGES
+        {
+            return Err(TOO_MANY_MANAGED);
+        }
+        let _prev = managed_packages.insert(package, signer);
+    } else if managed_packages.get(&package) == Some(&signer) {
+        let _gone = managed_packages.remove(&package);
+    }
+    Ok(json!(ManagedPackages {
+        managed_packages: managed_packages.clone().into_inner(),
+    }))
+}
+
+/// What a `SetManagedPackage` signature states (`cluster / __manage_package`).
+#[must_use]
+pub fn managed_package_args(package: &str, signer: &str, managed: bool) -> Value {
+    json!({ "package": package, "signer": signer, "managed": managed })
 }
 
 /// Turn egress off or on for an organization, or for one instance of it: its

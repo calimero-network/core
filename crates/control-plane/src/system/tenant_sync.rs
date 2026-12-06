@@ -101,6 +101,9 @@ pub struct ClusterRecords {
     pub operator_releases: BTreeSet<String>,
     pub operator_outbound: BTreeMap<String, crate::types::OutboundApproval>,
     pub release_deadlines: BTreeMap<String, u64>,
+    /// Left out when empty, so the records of a cluster managing no package write as before.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub managed_packages: BTreeMap<String, String>,
     pub unbound_publishers: BTreeMap<String, u64>,
     pub deployers: BTreeMap<String, DeployerGrant>,
     pub cluster_owner: Option<Deployer>,
@@ -119,6 +122,7 @@ impl ClusterRecords {
             operator_releases: s.approvals.operator_releases.clone(),
             operator_outbound: s.approvals.operator_outbound.clone().into_inner(),
             release_deadlines: s.approvals.release_deadlines.clone().into_inner(),
+            managed_packages: s.approvals.managed_packages.clone().into_inner(),
             unbound_publishers: s.packages.unbound_publishers.clone().into_inner(),
             deployers: s.deployments.deployers.clone().into_inner(),
             cluster_owner: s.deployments.cluster_owner.clone(),
@@ -142,6 +146,7 @@ impl ClusterRecords {
             .approvals
             .release_deadlines
             .replace(self.release_deadlines);
+        let _old = s.approvals.managed_packages.replace(self.managed_packages);
         let _old = s
             .packages
             .unbound_publishers
@@ -755,6 +760,9 @@ mod tests {
     fn a_replica_takes_roots_records_and_refuses_a_stale_sync() {
         let mut root = SystemState::default();
         root.approvals.release_deadlines.insert("1.0.0".into(), 5);
+        root.approvals
+            .managed_packages
+            .insert("p".into(), "did:key:x".into());
         root.packages
             .unbound_publishers
             .insert("did:key:x".into(), 1);
@@ -764,6 +772,10 @@ mod tests {
         apply_sync(&mut tenant, "acme", 0, 9, diff).unwrap();
         assert_eq!(tenant.root_through, 9);
         assert_eq!(tenant.approvals.release_deadlines.get("1.0.0"), Some(&5));
+        assert!(
+            tenant.operator_manages("p", "did:key:x"),
+            "an org's approval is judged there"
+        );
         assert!(root_diff(&tenant, &root, "acme", &BTreeSet::new(), true, None).is_empty());
         // Computed against the replica before that sync: refused.
         root.packages.unbound_publishers.clear();
