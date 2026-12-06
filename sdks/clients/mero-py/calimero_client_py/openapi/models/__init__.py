@@ -370,6 +370,8 @@ from .login_begin_body_then_item_approve_outbound import (
 )
 from .login_finish_body import LoginFinishBody
 from .logout_response_200 import LogoutResponse200
+from .managed_packages import ManagedPackages
+from .managed_packages_managed_packages import ManagedPackagesManagedPackages
 from .member_body import MemberBody
 from .member_metadata_response_200 import MemberMetadataResponse200
 from .member_remove_teams_response_200 import MemberRemoveTeamsResponse200
@@ -397,6 +399,7 @@ from .ops_apps import OpsApps
 from .ops_cluster_owner_body import OpsClusterOwnerBody
 from .ops_groups import OpsGroups
 from .ops_groups_groups_item import OpsGroupsGroupsItem
+from .ops_managed_package_set_body import OpsManagedPackageSetBody
 from .ops_orgs import OpsOrgs
 from .ops_orgs_orgs_item import OpsOrgsOrgsItem
 from .ops_outbound_body import OpsOutboundBody
@@ -1154,6 +1157,8 @@ __all__ = (
     "LoginBeginBodyThenItemApproveOutbound",
     "LoginFinishBody",
     "LogoutResponse200",
+    "ManagedPackages",
+    "ManagedPackagesManagedPackages",
     "MemberBody",
     "MemberMetadataResponse200",
     "MemberRemoveTeamsResponse200",
@@ -1181,6 +1186,7 @@ __all__ = (
     "OpsClusterOwnerBody",
     "OpsGroups",
     "OpsGroupsGroupsItem",
+    "OpsManagedPackageSetBody",
     "OpsOrgs",
     "OpsOrgsOrgsItem",
     "OpsOutboundBody",

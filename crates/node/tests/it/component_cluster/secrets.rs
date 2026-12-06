@@ -1477,3 +1477,166 @@ async fn an_operator_secret_change_signed_for_an_outdated_version_is_refused_as_
         .unwrap();
     assert_eq!(set["name"], json!("FIRST_KEY"), "{set}");
 }
+
+/// The operator grants its secret to a deployment: every instance created from it gets the
+/// value, the members its unit creates with it too, and no instance of the same package
+/// created otherwise, whose run falls back to the node's value. A grant to a deployment that
+/// does not exist is refused, and deleting the deployment drops its grant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_operator_secret_granted_to_a_deployment_reaches_the_instances_made_from_it() {
+    const PREFIX: &str = "https://echo.outbound.test/v1/";
+    const HOST: &str = "echo.outbound.test";
+    const TOP: &str = "com.calimero.deployment-granted";
+    const MEMBER: &str = "com.calimero.deployment-granted-member";
+    const OPERATORS: &str = "the-deployments-granted-value";
+    const NODES: &str = "nodes-value";
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[28; 32]);
+    let signer = calimero_bundle::derive_signer_id_did_key(publisher.verifying_key().as_bytes());
+    let settings = calimero_outbound::OutboundSettings {
+        enabled: true,
+        hosts: vec![HOST.to_owned()],
+        testing: Some(calimero_outbound::OutboundTestSettings {
+            echo: true,
+            turnstile: false,
+            secrets: [(
+                "ECHO_KEY".to_owned(),
+                calimero_outbound::TestSecretSettings {
+                    value: NODES.to_owned(),
+                    packages: vec![TOP.to_owned(), MEMBER.to_owned()],
+                    signers: vec![signer.clone()],
+                    hosts: vec![HOST.to_owned()],
+                },
+            )]
+            .into(),
+        }),
+        ..calimero_outbound::OutboundSettings::default()
+    };
+    let service = calimero_outbound::OutboundService::from_settings(&settings).unwrap();
+    let c = Cluster::start_with(3, |cfg| cfg.outbound.clone_from(&service)).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let home = home_org(&alice).await;
+    let secrets: &[(&str, &str)] = &[("ECHO_KEY", HOST)];
+    let releases = [
+        mpk_full(
+            MEMBER,
+            "0.1.0",
+            &variant(&kv_wasm(), "member"),
+            &publisher,
+            &[PREFIX],
+            Some(secrets),
+            Value::Null,
+        ),
+        mpk_full(
+            TOP,
+            "0.1.0",
+            &kv_wasm(),
+            &publisher,
+            &[PREFIX],
+            Some(secrets),
+            json!({ "vault": { "package": MEMBER, "range": "^0.1" } }),
+        ),
+    ];
+    for mpk in releases {
+        let _ = alice.packages().upload(mpk, Some(&home)).await.unwrap();
+    }
+    for package in [TOP, MEMBER] {
+        let _ = alice
+            .orgs()
+            .outbound_approval(
+                &home,
+                package,
+                Some(typed(json!("manifest"))),
+                Some(false),
+                Some(&mut pk),
+            )
+            .await
+            .map(wire)
+            .unwrap();
+    }
+    let d = own_deployment(&alice, &mut pk).await;
+    let _ = alice
+        .deployments()
+        .offer(&d, "top", TOP, "0.1.0", Some(&mut pk))
+        .await
+        .unwrap();
+    let made = from_offer(&alice, &d, TOP).await.unwrap();
+    let deployed = made["appId"].as_str().unwrap().to_owned();
+    let member = made["links"]["vault"].as_str().unwrap().to_owned();
+    let direct = alice
+        .apps()
+        .create(AppCreateRequest {
+            name: Some("direct".to_owned()),
+            package: Some(TOP.to_owned()),
+            org: Some(home.clone()),
+            ..AppCreateRequest::default()
+        })
+        .await
+        .map(wire)
+        .unwrap();
+    let direct_member = direct["links"]["vault"].as_str().unwrap().to_owned();
+    let direct = direct["appId"].as_str().unwrap().to_owned();
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let put = async |path: &str, body: Value| {
+        ops.transport()
+            .approved(
+                Request::new(Method::PUT, path).json(body),
+                None,
+                Some(&common::operator_sign),
+            )
+            .await
+    };
+    let _ = put(
+        "ops/secrets/ECHO_KEY",
+        json!({ "value": OPERATORS, "packages": [TOP, MEMBER], "signers": [signer],
+            "hosts": [HOST] }),
+    )
+    .await
+    .unwrap();
+    let mut round = 0;
+
+    // A deployment that does not exist is no grantee.
+    let e = put(
+        &format!("ops/secrets/ECHO_KEY/grants/deployment:{}", "0".repeat(32)),
+        json!({}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.code(), Some("REJECTED"), "{e}");
+
+    // Granted to the deployment: its instance and the member its unit made, nothing else.
+    let grant = format!("ops/secrets/ECHO_KEY/grants/deployment:{d}");
+    let granted = put(&grant, json!({})).await.unwrap();
+    assert_eq!(
+        granted["grants"],
+        json!([format!("deployment:{d}")]),
+        "{granted}"
+    );
+    for (app, value) in [
+        (&deployed, OPERATORS),
+        (&member, OPERATORS),
+        (&direct, NODES),
+        (&direct_member, NODES),
+    ] {
+        assert_eq!(
+            echoed_secret(&alice, app, &mut round).await,
+            json!([value.len()]),
+            "{app}"
+        );
+    }
+
+    // Deleted once nothing comes from it: its grant goes.
+    let _ = alice.apps().delete(&deployed).await.unwrap();
+    let _ = alice
+        .deployments()
+        .withdraw(&d, "top", Some(&mut pk))
+        .await
+        .unwrap();
+    let _ = alice.deployments().delete(&d, Some(&mut pk)).await.unwrap();
+    let grants = ops
+        .transport()
+        .json(Request::new(Method::GET, "ops/secrets/ECHO_KEY/grants"))
+        .await
+        .unwrap();
+    assert_eq!(grants, json!({ "grants": [] }));
+}

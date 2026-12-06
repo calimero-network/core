@@ -127,6 +127,8 @@ from .openapi.api.ops import ops_deployer_revoke_post as _ops_deployer_revoke_po
 from .openapi.api.ops import ops_deployments_granted as _ops_deployments_granted
 from .openapi.api.ops import ops_groups as _ops_groups
 from .openapi.api.ops import ops_job_node_attestation as _ops_job_node_attestation
+from .openapi.api.ops import ops_managed_package_set as _ops_managed_package_set
+from .openapi.api.ops import ops_managed_packages as _ops_managed_packages
 from .openapi.api.ops import ops_metrics as _ops_metrics
 from .openapi.api.ops import ops_org_upgrade as _ops_org_upgrade
 from .openapi.api.ops import ops_orgs as _ops_orgs
@@ -352,6 +354,7 @@ from .openapi.models import MetadataBody
 from .openapi.models import OfferBody
 from .openapi.models import OperatorSecretChange
 from .openapi.models import OpsClusterOwnerBody
+from .openapi.models import OpsManagedPackageSetBody
 from .openapi.models import OpsOutboundBody
 from .openapi.models import OpsPackageInstallBody
 from .openapi.models import OpsPoolsSetBody
@@ -3516,6 +3519,19 @@ _OPS_JOB_NODE_ATTESTATION = Operation(
     body="none",
     answer="json",
 )
+_OPS_MANAGED_PACKAGE_SET = Operation(
+    _ops_managed_package_set,
+    "ops_managed_package_set",
+    body=OpsManagedPackageSetBody,
+    answer="json",
+    operator=True,
+)
+_OPS_MANAGED_PACKAGES = Operation(
+    _ops_managed_packages,
+    "ops_managed_packages",
+    body="none",
+    answer="json",
+)
 _OPS_METRICS = Operation(
     _ops_metrics,
     "ops_metrics",
@@ -3940,6 +3956,42 @@ class Ops(Group):
         """
         return self._run(_OPS_JOB_NODE_ATTESTATION, (id,), {}, None)
 
+    def managed_package_set(
+        self, *, package, signer, managed=UNSET, operator_proof=None
+    ):
+        """Manage a package (`POST /ops/managed-packages`, `ops_managed_package_set`).
+
+        In any governance. While the operator manages a package (installed, and still signed by `signer`), only its approval (`POST /ops/outbound`) lets the package's apps call out, in every organization, and an organization's approval of it is refused `403 OPERATOR_MANAGED`; an organization's egress switch still turns its apps' requests off. `managed: false` stops managing it. Signed over `cluster / __manage_package / { package, signer, managed }`; `400 REJECTED` for a package not installed or signed by another signer, or past 64 managed packages.
+
+        **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+
+        Args:
+            package: body `package`
+            signer: body `signer`
+            managed: body `managed`
+            operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
+
+        Returns: ManagedPackages
+        """
+        return self._run(
+            _OPS_MANAGED_PACKAGE_SET,
+            (),
+            {},
+            {"package": package, "signer": signer, "managed": managed},
+            operator_proof=operator_proof,
+        )
+
+    def managed_packages(self):
+        """The packages the operator manages (`GET /ops/managed-packages`, `ops_managed_packages`).
+
+        On fresh state: each package the operator manages, with the signer it manages it as.
+
+        **Who:** the ops token.
+
+        Returns: ManagedPackages
+        """
+        return self._run(_OPS_MANAGED_PACKAGES, (), {}, None)
+
     def metrics(self):
         """Prometheus metrics (`GET /ops/metrics`, `ops_metrics`).
 
@@ -4007,7 +4059,7 @@ class Ops(Group):
     def outbound(self, *, package, prefixes=UNSET, replace=UNSET, operator_proof=None):
         """Approve outbound prefixes (`POST /ops/outbound`, `ops_outbound`).
 
-        Where the operator holds outbound approvals.
+        Where the operator holds outbound approvals, or, whoever holds them, for a package the operator manages (`POST /ops/managed-packages`): the approval covers its apps in every organization.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -4479,7 +4531,7 @@ class Ops(Group):
     def secret_grant(self, *, name, grantee, version=UNSET, operator_proof=None):
         """Grant an operator's secret (`PUT /ops/secrets/{name}/grants/{grantee}`, `ops_secret_grant`).
 
-        To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization deleted. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
+        To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet, or every instance created from a deployment (`deployment:<id>`), its units' members included, which must exist; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization or a deployment deleted. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids or a deployment that does not exist, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -5441,7 +5493,7 @@ class Orgs(Group):
     ):
         """Approve outbound prefixes for the organization's apps (`POST /orgs/{org}/outbound`, `org_outbound_approval`).
 
-        The owner; `412` first. `409 EGRESS_OFF` while the organization's egress is off.
+        The owner; `412` first. `409 EGRESS_OFF` while the organization's egress is off; `403 OPERATOR_MANAGED` for a package the operator manages, whose prefixes only the operator approves.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 

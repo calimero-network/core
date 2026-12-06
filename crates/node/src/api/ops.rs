@@ -1120,7 +1120,7 @@ async fn ops_secret_clear(
     .await
 }
 
-/// The instances and organizations the operator's secret `name` is granted to.
+/// The instances, organizations and deployments the operator's secret `name` is granted to.
 async fn ops_secret_grants(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -1140,8 +1140,8 @@ async fn ops_secret_grants(
     .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))
 }
 
-/// Grant the operator's secret `name` to `grantee` (`app:<id>`, `org:<id>`), which need not
-/// exist yet; one it holds is answered as it stands.
+/// Grant the operator's secret `name` to `grantee` (`app:<id>`, `org:<id>`, which need not
+/// exist yet, or `deployment:<id>`, which must); one it holds is answered as it stands.
 async fn ops_secret_grant(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,

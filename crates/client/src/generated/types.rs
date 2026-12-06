@@ -1207,7 +1207,7 @@ pub struct OperatorSecretList {
     pub extra: Map<String, Value>,
 }
 
-/// An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was set (Unix seconds), the packages, signers and hosts it is scoped to, and the instances it is granted to (`app:<id>`, `org:<id>`; none: no instance gets it).
+/// An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was set (Unix seconds), the packages, signers and hosts it is scoped to, and the instances it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`; none: no instance gets it).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OperatorSecretView {
     pub name: String,
@@ -1223,7 +1223,7 @@ pub struct OperatorSecretView {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/secrets/{name}/grants`: the instances and organizations it is granted to (`app:<id>`, `org:<id>`).
+/// `GET /ops/secrets/{name}/grants`: the instances, organizations and deployments it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OperatorSecretGrants {
     pub grants: Vec<String>,
@@ -5892,6 +5892,16 @@ pub struct ApprovedReleases {
 pub struct OutboundApproved {
     pub signer: String,
     pub approval: OutboundApproval,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The packages the operator manages, by name, with the signer (`did:key`) it manages each as.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ManagedPackages {
+    #[serde(rename = "managedPackages")]
+    pub managed_packages: BTreeMap<String, String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

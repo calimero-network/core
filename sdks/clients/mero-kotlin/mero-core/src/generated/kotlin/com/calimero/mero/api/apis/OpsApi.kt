@@ -40,6 +40,7 @@ import com.calimero.mero.api.models.DeployerRevoked
 import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.GovernanceSet
 import com.calimero.mero.api.models.InviteKey
+import com.calimero.mero.api.models.ManagedPackages
 import com.calimero.mero.api.models.NodeRemoved
 import com.calimero.mero.api.models.OperatorSecretChange
 import com.calimero.mero.api.models.OperatorSecretCleared
@@ -49,6 +50,7 @@ import com.calimero.mero.api.models.OperatorSecretView
 import com.calimero.mero.api.models.OpsApps
 import com.calimero.mero.api.models.OpsClusterOwnerRequest
 import com.calimero.mero.api.models.OpsGroups
+import com.calimero.mero.api.models.OpsManagedPackageSetRequest
 import com.calimero.mero.api.models.OpsOrgs
 import com.calimero.mero.api.models.OpsOutboundRequest
 import com.calimero.mero.api.models.OpsPackageInstallRequest
@@ -952,6 +954,150 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     }
 
     /**
+     * POST /ops/managed-packages
+     * Manage a package
+     * In any governance. While the operator manages a package (installed, and still signed by &#x60;signer&#x60;), only its approval (&#x60;POST /ops/outbound&#x60;) lets the package&#39;s apps call out, in every organization, and an organization&#39;s approval of it is refused &#x60;403 OPERATOR_MANAGED&#x60;; an organization&#39;s egress switch still turns its apps&#39; requests off. &#x60;managed: false&#x60; stops managing it. Signed over &#x60;cluster / __manage_package / { package, signer, managed }&#x60;; &#x60;400 REJECTED&#x60; for a package not installed or signed by another signer, or past 64 managed packages.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param opsManagedPackageSetRequest 
+     * @return ManagedPackages
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsManagedPackageSet(opsManagedPackageSetRequest: OpsManagedPackageSetRequest) : ManagedPackages = withContext(Dispatchers.IO) {
+        val localVarResponse = opsManagedPackageSetWithHttpInfo(opsManagedPackageSetRequest = opsManagedPackageSetRequest)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as ManagedPackages
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /ops/managed-packages
+     * Manage a package
+     * In any governance. While the operator manages a package (installed, and still signed by &#x60;signer&#x60;), only its approval (&#x60;POST /ops/outbound&#x60;) lets the package&#39;s apps call out, in every organization, and an organization&#39;s approval of it is refused &#x60;403 OPERATOR_MANAGED&#x60;; an organization&#39;s egress switch still turns its apps&#39; requests off. &#x60;managed: false&#x60; stops managing it. Signed over &#x60;cluster / __manage_package / { package, signer, managed }&#x60;; &#x60;400 REJECTED&#x60; for a package not installed or signed by another signer, or past 64 managed packages.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * @param opsManagedPackageSetRequest 
+     * @return ApiResponse<ManagedPackages?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsManagedPackageSetWithHttpInfo(opsManagedPackageSetRequest: OpsManagedPackageSetRequest) : ApiResponse<ManagedPackages?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsManagedPackageSetRequestConfig(opsManagedPackageSetRequest = opsManagedPackageSetRequest)
+
+        return@withContext request<OpsManagedPackageSetRequest, ManagedPackages>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsManagedPackageSet
+     *
+     * @param opsManagedPackageSetRequest 
+     * @return RequestConfig
+     */
+    fun opsManagedPackageSetRequestConfig(opsManagedPackageSetRequest: OpsManagedPackageSetRequest) : RequestConfig<OpsManagedPackageSetRequest> {
+        val localVariableBody = opsManagedPackageSetRequest
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/json"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/ops/managed-packages",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /ops/managed-packages
+     * The packages the operator manages
+     * On fresh state: each package the operator manages, with the signer it manages it as.  **Who:** the ops token.
+     * @return ManagedPackages
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsManagedPackages() : ManagedPackages = withContext(Dispatchers.IO) {
+        val localVarResponse = opsManagedPackagesWithHttpInfo()
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as ManagedPackages
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /ops/managed-packages
+     * The packages the operator manages
+     * On fresh state: each package the operator manages, with the signer it manages it as.  **Who:** the ops token.
+     * @return ApiResponse<ManagedPackages?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsManagedPackagesWithHttpInfo() : ApiResponse<ManagedPackages?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsManagedPackagesRequestConfig()
+
+        return@withContext request<Unit, ManagedPackages>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsManagedPackages
+     *
+     * @return RequestConfig
+     */
+    fun opsManagedPackagesRequestConfig() : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/ops/managed-packages",
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
      * GET /ops/metrics
      * Prometheus metrics
      * Including per-app usage for billing. &#x60;--metrics-listen ADDR&#x60; also serves it as plain &#x60;GET /metrics&#x60; there.  **Who:** the ops token.
@@ -1185,7 +1331,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/outbound
      * Approve outbound prefixes
-     * Where the operator holds outbound approvals.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Where the operator holds outbound approvals, or, whoever holds them, for a package the operator manages (&#x60;POST /ops/managed-packages&#x60;): the approval covers its apps in every organization.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param opsOutboundRequest 
      * @return OutboundApproved
      * @throws IllegalStateException If the request is not correctly configured
@@ -1217,7 +1363,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/outbound
      * Approve outbound prefixes
-     * Where the operator holds outbound approvals.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * Where the operator holds outbound approvals, or, whoever holds them, for a package the operator manages (&#x60;POST /ops/managed-packages&#x60;): the approval covers its apps in every organization.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param opsOutboundRequest 
      * @return ApiResponse<OutboundApproved?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -2959,7 +3105,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * PUT /ops/secrets/{name}/grants/{grantee}
      * Grant an operator&#39;s secret
-     * To one instance (&#x60;app:&lt;id&gt;&#x60;) or every instance of an organization (&#x60;org:&lt;id&gt;&#x60;), which need not exist yet; an organization&#39;s grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root&#39;s mirror of its organization takes the change), as does an organization deleted. Granting one it holds changes nothing. Signed over &#x60;cluster / __grant_operator_secret / { name, grantee, version }&#x60;, the body carrying &#x60;version&#x60; beside &#x60;operatorProof&#x60; as for a set; &#x60;400 REJECTED&#x60; for a grantee not shaped as the cluster mints ids, &#x60;404&#x60; when the operator holds none of that name, at most 4,096 grants per secret (&#x60;429 QUOTA_EXCEEDED&#x60;).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * To one instance (&#x60;app:&lt;id&gt;&#x60;) or every instance of an organization (&#x60;org:&lt;id&gt;&#x60;), which need not exist yet, or every instance created from a deployment (&#x60;deployment:&lt;id&gt;&#x60;), its units&#39; members included, which must exist; an organization&#39;s grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root&#39;s mirror of its organization takes the change), as does an organization or a deployment deleted. Granting one it holds changes nothing. Signed over &#x60;cluster / __grant_operator_secret / { name, grantee, version }&#x60;, the body carrying &#x60;version&#x60; beside &#x60;operatorProof&#x60; as for a set; &#x60;400 REJECTED&#x60; for a grantee not shaped as the cluster mints ids or a deployment that does not exist, &#x60;404&#x60; when the operator holds none of that name, at most 4,096 grants per secret (&#x60;429 QUOTA_EXCEEDED&#x60;).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param name 
      * @param grantee 
      * @param operatorSecretChange May be absent. (optional)
@@ -2993,7 +3139,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * PUT /ops/secrets/{name}/grants/{grantee}
      * Grant an operator&#39;s secret
-     * To one instance (&#x60;app:&lt;id&gt;&#x60;) or every instance of an organization (&#x60;org:&lt;id&gt;&#x60;), which need not exist yet; an organization&#39;s grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root&#39;s mirror of its organization takes the change), as does an organization deleted. Granting one it holds changes nothing. Signed over &#x60;cluster / __grant_operator_secret / { name, grantee, version }&#x60;, the body carrying &#x60;version&#x60; beside &#x60;operatorProof&#x60; as for a set; &#x60;400 REJECTED&#x60; for a grantee not shaped as the cluster mints ids, &#x60;404&#x60; when the operator holds none of that name, at most 4,096 grants per secret (&#x60;429 QUOTA_EXCEEDED&#x60;).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * To one instance (&#x60;app:&lt;id&gt;&#x60;) or every instance of an organization (&#x60;org:&lt;id&gt;&#x60;), which need not exist yet, or every instance created from a deployment (&#x60;deployment:&lt;id&gt;&#x60;), its units&#39; members included, which must exist; an organization&#39;s grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root&#39;s mirror of its organization takes the change), as does an organization or a deployment deleted. Granting one it holds changes nothing. Signed over &#x60;cluster / __grant_operator_secret / { name, grantee, version }&#x60;, the body carrying &#x60;version&#x60; beside &#x60;operatorProof&#x60; as for a set; &#x60;400 REJECTED&#x60; for a grantee not shaped as the cluster mints ids or a deployment that does not exist, &#x60;404&#x60; when the operator holds none of that name, at most 4,096 grants per secret (&#x60;429 QUOTA_EXCEEDED&#x60;).  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param name 
      * @param grantee 
      * @param operatorSecretChange May be absent. (optional)

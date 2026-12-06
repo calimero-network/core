@@ -94,7 +94,8 @@ def sync_detailed(
 ) -> Response[Union[Error, OutboundApproved]]:
     """Approve outbound prefixes
 
-     Where the operator holds outbound approvals.
+     Where the operator holds outbound approvals, or, whoever holds them, for a package the operator
+    manages (`POST /ops/managed-packages`): the approval covers its apps in every organization.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -129,7 +130,8 @@ def sync(
 ) -> Optional[Union[Error, OutboundApproved]]:
     """Approve outbound prefixes
 
-     Where the operator holds outbound approvals.
+     Where the operator holds outbound approvals, or, whoever holds them, for a package the operator
+    manages (`POST /ops/managed-packages`): the approval covers its apps in every organization.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -159,7 +161,8 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, OutboundApproved]]:
     """Approve outbound prefixes
 
-     Where the operator holds outbound approvals.
+     Where the operator holds outbound approvals, or, whoever holds them, for a package the operator
+    manages (`POST /ops/managed-packages`): the approval covers its apps in every organization.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -192,7 +195,8 @@ async def asyncio(
 ) -> Optional[Union[Error, OutboundApproved]]:
     """Approve outbound prefixes
 
-     Where the operator holds outbound approvals.
+     Where the operator holds outbound approvals, or, whoever holds them, for a package the operator
+    manages (`POST /ops/managed-packages`): the approval covers its apps in every organization.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its

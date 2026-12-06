@@ -50,7 +50,8 @@ mod updates;
 pub use accounts::{AccountRows, Accounts, ActivityRows, CredentialRows};
 pub use approvals::Approvals;
 pub use approvals::{
-    egress_args, ApprovedReleases, Deadlines, EgressSet, OutboundApproved, VersionDeadline,
+    egress_args, managed_package_args, ApprovedReleases, Deadlines, EgressSet, ManagedPackages,
+    OutboundApproved, VersionDeadline,
 };
 pub use apps::Apps;
 pub use byte_caps::ByteCaps;
@@ -1581,6 +1582,16 @@ pub const EGRESS_OFF: Rejection = Rejection::new(
     "egress is off for this organization: turn it on before approving outbound hosts",
 );
 
+/// A refusal: the package is one the operator manages
+/// ([`Approvals::managed_packages`]), so only the operator approves its outbound prefixes,
+/// for every app of it; the API answers it `403 OPERATOR_MANAGED`.
+///
+/// Spec: [Packages the operator manages](https://calimero-network.github.io/core/protocol/governance/#packages-the-operator-manages)
+pub const OPERATOR_MANAGED: Rejection = Rejection::new(
+    RejectionKind::OperatorManaged,
+    "the cluster's operator manages this package: only it approves its outbound prefixes",
+);
+
 /// Who turned egress off for an app ([`SystemState::egress_off`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EgressOff {
@@ -2089,26 +2100,38 @@ pub struct OperatorSecret {
     pub grants: BTreeSet<Grantee>,
 }
 
-/// Whom an operator secret is granted to: one instance, or every instance of an
-/// organization. Its JSON is `app:<id>` or `org:<id>`.
+/// Whom an operator secret is granted to: one instance, every instance of an
+/// organization, or every instance created from a deployment (its unit's members
+/// included). Its JSON is `app:<id>`, `org:<id>` or `deployment:<id>`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub enum Grantee {
     App(AppId),
     Org(OrgId),
+    /// Gated by [`cluster_version::Feature::DeploymentGrants`].
+    ///
+    /// Spec: [The cluster operator's secrets](https://calimero-network.github.io/core/protocol/secrets/#the-cluster-operators-secrets)
+    Deployment(String),
 }
 
 impl Grantee {
     /// Whether it names an id shaped as this cluster mints them: [`TYPED_ID_CHARS`]
-    /// base64url characters, not starting with `-`.
+    /// base64url characters, not starting with `-`, for an instance or an organization; 32
+    /// lowercase hex digits ([`deployment_id`]) for a deployment.
     #[must_use]
     pub fn is_well_formed(&self) -> bool {
-        let (Self::App(id) | Self::Org(id)) = self;
-        id.len() == TYPED_ID_CHARS
-            && !id.starts_with('-')
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        match self {
+            Self::App(id) | Self::Org(id) => {
+                id.len() == TYPED_ID_CHARS
+                    && !id.starts_with('-')
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            }
+            Self::Deployment(id) => {
+                id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            }
+        }
     }
 }
 
@@ -2117,6 +2140,7 @@ impl From<Grantee> for String {
         match g {
             Grantee::App(a) => format!("app:{a}"),
             Grantee::Org(o) => format!("org:{o}"),
+            Grantee::Deployment(d) => format!("deployment:{d}"),
         }
     }
 }
@@ -2128,9 +2152,12 @@ impl TryFrom<String> for Grantee {
         if let Some(a) = s.strip_prefix("app:") {
             return Ok(Self::App(a.to_owned()));
         }
+        if let Some(d) = s.strip_prefix("deployment:") {
+            return Ok(Self::Deployment(d.to_owned()));
+        }
         s.strip_prefix("org:")
             .map(|o| Self::Org(o.to_owned()))
-            .ok_or("a grantee is `app:<id>` or `org:<id>`")
+            .ok_or("a grantee is `app:<id>`, `org:<id>` or `deployment:<id>`")
     }
 }
 
@@ -2236,6 +2263,9 @@ pub const DEADLINE_PREFIX: &str = "new work stopped";
 
 /// How many releases may carry a deadline at once.
 pub const MAX_RELEASE_DEADLINES: usize = 64;
+
+/// How many packages the operator may manage at once ([`Approvals::managed_packages`]).
+pub const MAX_MANAGED_PACKAGES: usize = 64;
 
 /// The longest release version a deadline names.
 pub const MAX_RELEASE_VERSION_BYTES: usize = 64;
@@ -3359,15 +3389,18 @@ impl SystemState {
         (!set.is_empty()).then_some(set)
     }
 
-    /// What `app`'s organization approved for apps signed by `signer` to call
-    /// out to.
+    /// What `app`'s organization approved for apps of `package` signed by `signer` to call
+    /// out to: the operator's approval where it holds outbound approvals, or where it
+    /// manages the package ([`Self::operator_manages`]), whatever the organization approved.
     #[must_use]
     pub fn outbound_approval(
         &self,
         app: &AppRecord,
-        signer: &str,
+        (package, signer): (&str, &str),
     ) -> Option<&crate::types::OutboundApproval> {
-        if self.governance().outbound == Authority::Operator {
+        if self.governance().outbound == Authority::Operator
+            || self.operator_manages(package, signer)
+        {
             return self.approvals.operator_outbound.get(signer);
         }
         self.orgs
@@ -3375,6 +3408,26 @@ impl SystemState {
             .get(&app.org)?
             .outbound_approvals
             .get(signer)
+    }
+
+    /// Whether the operator manages `package` signed by `signer`
+    /// ([`Approvals::managed_packages`]): then only its cluster-wide approval lets the
+    /// package's apps call out, in every organization, and no organization approves it.
+    ///
+    /// Spec: [Packages the operator manages](https://calimero-network.github.io/core/protocol/governance/#packages-the-operator-manages)
+    #[must_use]
+    pub fn operator_manages(&self, package: &str, signer: &str) -> bool {
+        self.approvals
+            .managed_packages
+            .get(package)
+            .is_some_and(|managed| managed == signer)
+    }
+
+    /// [`Self::operator_manages`] for `package` as its pinned signer signs it now.
+    #[must_use]
+    pub fn operator_manages_package(&self, package: &str) -> bool {
+        self.signer_of(package)
+            .is_some_and(|signer| self.operator_manages(package, signer))
     }
 
     /// Who turned egress off for `app`, if anyone: its organization
@@ -4424,8 +4477,9 @@ impl SystemState {
 
     /// The operator's secrets a run of `app_id` on a release of `package` signed by `signer`,
     /// declaring `declared`, may attach: scoped to that package, signer and the binding's host,
-    /// and granted to the instance or to the organization it is in now, so a moved instance
-    /// loses an org's grant.
+    /// and granted to the instance, to the organization it is in now, so a moved instance
+    /// loses an org's grant, or to the deployment it was created from while that deployment
+    /// stands.
     ///
     /// Spec: [The cluster operator's secrets](https://calimero-network.github.io/core/protocol/secrets/#the-cluster-operators-secrets)
     pub fn operator_secrets_for<'a>(
@@ -4435,11 +4489,12 @@ impl SystemState {
         declared: &'a BTreeMap<String, calimero_bundle::BundleSecret>,
     ) -> impl Iterator<Item = (&'a String, &'a OperatorSecret)> + 'a {
         let app = Grantee::App(app_id.to_owned());
-        let org = self
-            .apps
-            .records
-            .get(app_id)
-            .map(|a| Grantee::Org(a.org.clone()));
+        let record = self.apps.records.get(app_id);
+        let org = record.map(|a| Grantee::Org(a.org.clone()));
+        let deployment = record
+            .and_then(|a| a.deployment.as_ref())
+            .filter(|d| self.deployments.records.contains_key(*d))
+            .map(|d| Grantee::Deployment(d.clone()));
         self.deployments
             .operator_secrets
             .iter()
@@ -4449,14 +4504,16 @@ impl SystemState {
                     .is_some_and(|d| s.hosts.contains(&d.host))
                     && s.packages.contains(package)
                     && s.signers.contains(signer)
-                    && (s.grants.contains(&app)
-                        || org.as_ref().is_some_and(|o| s.grants.contains(o)))
+                    && [Some(&app), org.as_ref(), deployment.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .any(|g| s.grants.contains(g))
             })
     }
 
     /// Drop `grantee`'s grants of the operator's secrets: an instance deleted, moved or handed
-    /// on, or an organization deleted, is not the one granted, and an id used again inherits
-    /// nothing. A drop moves the version, so a grant signed before it is stale.
+    /// on, or an organization or a deployment deleted, is not the one granted, and an id used
+    /// again inherits nothing. A drop moves the version, so a grant signed before it is stale.
     pub(crate) fn forget_operator_grants(&mut self, grantee: &Grantee) {
         let held: Vec<String> = self
             .deployments
@@ -5905,7 +5962,7 @@ impl SystemCmd {
             | Self::ClearOperatorSecret { .. }
             | Self::GrantOperatorSecret { .. }
             | Self::RevokeOperatorSecret { .. } => Area::Deployments,
-            Self::SetOutboundApproval { .. } => Area::Approvals,
+            Self::SetOutboundApproval { .. } | Self::SetManagedPackage { .. } => Area::Approvals,
             Self::SetEgress { .. } => Area::Approvals,
             Self::DeleteOrg { .. } => Area::Orgs,
             Self::SeedTenant { .. } | Self::RestoreTenant { .. } => Area::Orgs,
@@ -7682,6 +7739,22 @@ pub enum SystemCmd {
         /// consent of its own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at_sign_in: Option<usize>,
+    },
+    /// The operator manages (`managed: true`) or stops managing `package` signed by `signer`
+    /// ([`Approvals::managed_packages`]), signed over `cluster / __manage_package / { package,
+    /// signer, managed }`: while it manages it, only its cluster-wide outbound approval
+    /// covers the package's apps, in every organization, and no organization approves the
+    /// package (`403 OPERATOR_MANAGED`). Gated by
+    /// [`cluster_version::Feature::ManagedPackages`].
+    ///
+    /// Spec: [Packages the operator manages](https://calimero-network.github.io/core/protocol/governance/#packages-the-operator-manages)
+    SetManagedPackage {
+        package: String,
+        signer: String,
+        managed: bool,
+        /// The operator's signature over it ([`crate::proof`]).
+        #[serde(default)]
+        proof: Value,
     },
     /// Turn egress off (`egress: false`) or back on for every app of an organization, or
     /// with `app` for that instance alone ([`crate::types::Org::egress_off`],

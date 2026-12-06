@@ -13,10 +13,11 @@ T = TypeVar("T", bound="OperatorSecretGrants")
 
 @_attrs_define
 class OperatorSecretGrants:
-    """`GET /ops/secrets/{name}/grants`: the instances and organizations it is granted to (`app:<id>`, `org:<id>`).
+    """`GET /ops/secrets/{name}/grants`: the instances, organizations and deployments it is granted to (`app:<id>`,
+    `org:<id>`, `deployment:<id>`).
 
-    Attributes:
-        grants (list[str]):
+        Attributes:
+            grants (list[str]):
     """
 
     grants: list[str]
