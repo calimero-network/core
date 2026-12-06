@@ -256,6 +256,85 @@ async fn a_node_is_drained_of_its_votes_before_it_is_removed() {
     }
 }
 
+/// Root's record of a group's voters follows them once they are settled, even when it still names
+/// a node that is a learner of the group: one a move named and then left (it picked another node,
+/// or another leader finished the change), which stays a learner as a replica of the
+/// organization's app or because root names it. The group's leader took such a learner for a move
+/// still under way and never wrote the record again, so a drained node it named was never removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn roots_record_drops_a_learner_a_settled_group_does_not_vote_on() {
+    // Four replicas an app, so one runs beside the group's three voters as its learner.
+    let c = Cluster::start_dense_with(5, |cfg| cfg.replicas = 4).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let voters = voters_of(&c, &org, 3).await;
+    recorded_on_root(&c, &org, &voters, 0).await;
+    let bundle = alice
+        .packages()
+        .bundle_put(harness::kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(harness::typed(
+            json!({ "name": "kv", "bundle": &bundle, "org": &org }),
+        ))
+        .await
+        .unwrap()
+        .app_id;
+    let replicas = c.nodes[0]
+        .as_ref()
+        .unwrap()
+        .node
+        .sys(|s| s.apps.records.get(&app).map(|a| a.replicas.clone()))
+        .unwrap();
+    let learner = *replicas
+        .iter()
+        .find(|r| !voters.contains(r))
+        .expect("a replica beside the voters");
+    let leader = || {
+        c.nodes
+            .iter()
+            .flatten()
+            .find(|r| r.node.tenant_status(&org).is_some_and(|s| s.is_leader))
+            .map(|r| &r.node)
+    };
+    harness::poll::until(FOUNDED, "the replica is the group's learner", || {
+        leader().is_some_and(|n| {
+            n.tenant_status(&org)
+                .is_some_and(|s| s.learners.contains(&learner))
+        })
+    })
+    .await;
+
+    // What a move leaves: root names the learner beside the voters.
+    let node = leader().unwrap();
+    let group = node.sys(|s| s.tenant_groups.get(&org).copied()).unwrap();
+    let mut named = voters.clone();
+    named.push(learner);
+    named.sort_unstable();
+    let _noted = node
+        .sys_write(&calimero_node::system::SystemCmd::NoteGroupVoters {
+            group,
+            voters: named,
+        })
+        .await
+        .unwrap();
+
+    recorded_on_root(&c, &org, &voters, 0).await;
+    assert_eq!(
+        voters_of(&c, &org, 3).await,
+        voters,
+        "the group's voters stay"
+    );
+}
+
 /// A node that holds no copy of an organization (here one told to read it as such a node does,
 /// `Node::read_org_remotely`) reads the standing a governance command carries (`Node::standing`:
 /// deployments and outbound approvals judge one across several organizations) from the

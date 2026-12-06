@@ -2550,8 +2550,8 @@ impl Node {
         if let Some(cmd) = lag {
             self.write_tenant(g, &format!("session:{k}"), &cmd).await;
         }
-        self.tend_placed_voters(g).await;
-        self.record_group_voters(g).await;
+        let settled = self.tend_placed_voters(g).await;
+        self.record_group_voters(g, settled).await;
         self.add_system_learners(g).await;
         // Spread leadership only over a membership that has settled on the
         // system voters: handing a group to a voter on its way out (removed, or
@@ -4244,8 +4244,10 @@ impl Node {
         // Backstop of the write path: the replica of root's
         // registries and root's mirror of the tenant, each brought
         // level when a write did not (a node that failed between).
-        let _cut = self.while_org_lives(org, self.tend_placed_voters(g)).await;
-        let _cut = self.while_org_lives(org, self.record_group_voters(g)).await;
+        let settled = self.while_org_lives(org, self.tend_placed_voters(g)).await;
+        let _cut = self
+            .while_org_lives(org, self.record_group_voters(g, settled.unwrap_or(false)))
+            .await;
         let _cut = self
             .while_org_lives(org, self.tend_tenant_learners(g, org))
             .await;
@@ -4877,8 +4879,10 @@ impl Node {
     /// once root's record differs, so a node
     /// that holds no copy of the group knows whom to ask
     /// ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
-    /// A write that does not land is tried again on the next reconcile.
-    async fn record_group_voters(&self, g: &Group<SystemMachine>) {
+    /// A write that does not land is tried again on the next reconcile. `settled`: this
+    /// reconcile's `Node::tend_placed_voters` left the voters where placement wants them, so no
+    /// move is under way.
+    async fn record_group_voters(&self, g: &Group<SystemMachine>, settled: bool) {
         let st = g.status();
         if !st.is_leader || !st.voters.contains(&self.config.node_id) {
             return;
@@ -4899,16 +4903,21 @@ impl Node {
         }
         // A move of the group's voters names the new ones on root before they join
         // (`Node::tend_placed_voters`), so they hold the group; root keeps naming them while
-        // one is still a learner catching up.
-        let moving = recorded.as_ref().is_some_and(|r| {
-            self.sys(|s| {
-                r.iter().any(|v| {
-                    st.learners.contains(v)
-                        && s.replica_node(v).is_some()
-                        && !s.fleet.draining_nodes.contains(v)
+        // one is still a learner catching up. Once the voters are settled no move is under way,
+        // and a learner root still names is one a move named and then left (it chose another
+        // node, or the change was retried elsewhere): kept as a learner because root names it
+        // (`Node::tenant_learners_wanted`), it would hold the stale record, and a drained node
+        // in it, forever.
+        let moving = !settled
+            && recorded.as_ref().is_some_and(|r| {
+                self.sys(|s| {
+                    r.iter().any(|v| {
+                        st.learners.contains(v)
+                            && s.replica_node(v).is_some()
+                            && !s.fleet.draining_nodes.contains(v)
+                    })
                 })
-            })
-        });
+            });
         if moving {
             return;
         }
@@ -4926,13 +4935,14 @@ impl Node {
     /// loaded). A voter that is down but registered stays, as an app's replica does: three
     /// voters keep their quorum through one failure, and only a removal moves one. The new
     /// voters join as learners first (every system member is one already) and are caught up by
-    /// the voter change.
-    async fn tend_placed_voters(&self, g: &Group<SystemMachine>) {
+    /// the voter change. Whether the voters are settled: placement wants them as they are and
+    /// this reconcile changed nothing, so no move is under way.
+    async fn tend_placed_voters(&self, g: &Group<SystemMachine>) -> bool {
         let st = g.status();
         // A leader that voted itself out leads only until the group elects another: it changes
         // nothing more (openraft takes a membership change from a group's voting leader only).
         if !st.is_leader || !st.voters.contains(&self.config.node_id) {
-            return;
+            return false;
         }
         let mut keep: Vec<NodeId> = self.sys(|s| {
             st.voters
@@ -4952,7 +4962,7 @@ impl Node {
         }
         let need = crate::placement::FAMILY_VOTERS.saturating_sub(keep.len());
         if keep.len() == st.voters.len() && need == 0 {
-            return;
+            return true;
         }
         let members = self.placeable_members();
         let added =
@@ -4962,7 +4972,7 @@ impl Node {
         // Never to no voters, and only for a change: a group whose voters all drain with no
         // node to take them keeps them until one joins.
         if want.is_empty() || want == have {
-            return;
+            return true;
         }
         let joining: Vec<(NodeId, String)> = added
             .iter()
@@ -4982,7 +4992,7 @@ impl Node {
                 };
                 if let Err(e) = Box::pin(self.sys_write(&cmd)).await {
                     debug!(group, error = %e.message, "moving voters not yet named on root");
-                    return;
+                    return false;
                 }
             }
         }
@@ -4993,11 +5003,13 @@ impl Node {
         )
         .await;
         if joined.iter().any(Result::is_err) {
-            return;
+            return false;
         }
+        // Settled only from the next reconcile on, which reads the changed voters.
         if let Err(e) = g.change_voters(want).await {
             debug!(error = %e, "placed group voters not yet changed");
         }
+        false
     }
 
     /// Keep tenant group `g`'s learners, on its voting leader: the
