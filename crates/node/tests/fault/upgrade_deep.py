@@ -310,8 +310,8 @@ class Person:
         self.passkey = a.passkey
         self.home = a.home
 
-    def order(self, node=None):
-        return self.a.order(node)
+    def order(self, node=None, about=None):
+        return self.a.order(node, about)
 
     # ---- sessions
     def sessions(self) -> dict:
@@ -339,7 +339,7 @@ class Person:
     # ---- meroctl over a passkey session, plain HTTP over the API key
     def cli(self, *args, node=None):
         last = None
-        for n in self.order(node):
+        for n in self.order(node, about=args):
             try:
                 self.session(n)
                 return self.w.fleet.cli(n, *args, home=self.home)
@@ -362,7 +362,9 @@ class Person:
 
     def http(self, method, path, body=None, key=None, token=None, node=None, timeout=60):
         bearer = token or key or self.key
-        return self.a._send(node, lambda n: _http(method, self.w.fleet.url(n) + path, body, bearer, timeout))
+        about = path if body is None else [path, json.dumps(body)]
+        return self.a._send(node, lambda n: _http(method, self.w.fleet.url(n) + path, body, bearer, timeout),
+                            about=about)
 
     def call(self, app, method, args=None, key=None, node=None, timeout=60):
         return self.http("POST", f"apps/{app}/intents", {"method": method, "args": args or {}}, key=key,
@@ -439,7 +441,7 @@ class Bound:
     def raw(self, method, path, body=None, approve=True, node=None):
         """Any route over the bound session; a `412 CONFIRM_REQUIRED` answered with the
         passkey from the frontend's origin when `approve`."""
-        n = node if node is not None else self.p.order()[0]
+        n = node if node is not None else self.p.order(about=path)[0]
         args = ["raw", method, path] + ([json.dumps(body)] if body is not None else [])
         if approve and method.lower() != "get":
             args += ["--dev-passkey", str(self.p.passkey)]

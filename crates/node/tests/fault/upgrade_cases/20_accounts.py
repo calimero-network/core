@@ -141,6 +141,13 @@ class Activity(DeepCase):
         log = person(w, "ann").get("auth/activity")["activity"]
         have = {json.dumps(e, sort_keys=True) for e in log}
         lost = [e for e in s["log"] if json.dumps(e, sort_keys=True) not in have]
+        # A sign-in with the passkey of the newest entry, itself a sign-in, moves that entry's time instead of
+        # adding one (`types::record_activity`): a later sign-in on a node without a session (one the roll
+        # added, or another the five-node run sent a request to) does that to the newest seeded entry.
+        if lost and lost[0] is s["log"][0] and lost[0]["kind"] == "signIn":
+            same = {k: v for k, v in lost[0].items() if k != "at"}
+            if any({k: v for k, v in e.items() if k != "at"} == same and e["at"] >= lost[0]["at"] for e in log):
+                lost = lost[1:]
         check(not lost, f"activity entries lost: {lost[:3]}")
 
     def exercise(self, w, s):

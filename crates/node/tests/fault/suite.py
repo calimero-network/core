@@ -104,16 +104,18 @@ class Account:
         args = ["raw", method, path] + ([json.dumps(body)] if body is not None else [])
         return self.cli(*args, "--dev-passkey", str(self.passkey))
 
-    def order(self, node=None):
+    def order(self, node=None, about=None):
+        """The nodes to try, this account's own first. `about` is what the request names (its path,
+        or meroctl's arguments), for a subclass that orders by it (`upgrade_path.Account`)."""
         if node is not None:
             return [int(node)]
         running = self.c.running() or self.c.ids
         home = self.index % len(running)
         return running[home:] + running[:home]
 
-    def _send(self, node, f):
+    def _send(self, node, f, about=None):
         last = None
-        for n in self.order(node):
+        for n in self.order(node, about):
             try:
                 return f(n)
             except Exception as e:  # noqa: BLE001
@@ -127,7 +129,8 @@ class Account:
         body = {"method": method, "args": args or {}}
         if idem:
             body["idempotencyKey"] = idem
-        return self._send(node, lambda n: rv2.http("POST", self.c.url(n) + f"apps/{app}/intents", body, h, timeout))
+        return self._send(node, lambda n: rv2.http("POST", self.c.url(n) + f"apps/{app}/intents", body, h, timeout),
+                          about=f"apps/{app}")
 
     def view(self, app, method, args=None, node=None, key=None, stale=False, min_index=0, timeout=30):
         h = {"authorization": f"Bearer {key or self.key}"}
@@ -136,7 +139,8 @@ class Account:
             body["consistency"] = "stale"
         if min_index:
             body["minIndex"] = int(min_index)
-        return self._send(node, lambda n: rv2.http("POST", self.c.url(n) + f"apps/{app}/views", body, h, timeout))
+        return self._send(node, lambda n: rv2.http("POST", self.c.url(n) + f"apps/{app}/views", body, h, timeout),
+                          about=f"apps/{app}")
 
     def wait_for(self, app, method, args, equals, node=None, stale=False, min_index=0, timeout=20):
         """merobox's `wait_for`: the view, until its result equals `equals`."""

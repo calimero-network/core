@@ -21,6 +21,7 @@ import rollout  # noqa: E402
 import rv2  # noqa: E402
 import upgrade_deep  # noqa: E402
 import upgrade_path  # noqa: E402
+import upgrade_relay  # noqa: E402
 
 
 def world(jobs):
@@ -344,6 +345,152 @@ class ViewRetry(unittest.TestCase):
         timeout = rv2.HttpError(503, {"error": "TIMEOUT"})
         with mock.patch.object(upgrade_deep.time, "sleep"), self.assertRaises(rv2.HttpError):
             self.person([timeout] * upgrade_deep.VIEW_TRIES).view("app", "m")
+
+
+ORG_A, ORG_B, APP_A = "A" * 22, "B" * 22, "a" * 22
+
+
+class HoldingFleet:
+    """Five replica nodes: `ORG_A` held by 1-3, `ORG_B` by 3-5, app `APP_A` in `ORG_A`."""
+
+    members = [1, 2, 3, 4, 5]
+    paused: set = set()
+    held = {ORG_A: {1, 2, 3}, ORG_B: {3, 4, 5}}
+
+    def running(self):
+        return self.members
+
+    def ops_get(self, path, node=None):
+        limit = int(path.split("limit=")[1].split("&")[0]) if "limit=" in path else 100
+        if not 1 <= limit <= 100:  # the node's MAX_REPORT_PAGE
+            raise rv2.HttpError(400, {"error": "BAD_LIMIT", "message": "limit is 1 to 100"})
+        if path.startswith("ops/groups"):
+            return {"groups": [{"family": "tenant", "key": org, "role": "voter"}
+                               for org, nodes in self.held.items() if node in nodes]
+                    + [{"family": "root", "key": "", "role": "voter"}], "next": None}
+        if path.startswith("ops/apps"):
+            return {"apps": [{"app": APP_A, "scope": {"kind": "org", "org": ORG_A}}], "next": None}
+        raise AssertionError(path)
+
+
+class Holders(unittest.TestCase):
+    """The five-node leg sends a request about an organization first to a node holding no copy."""
+
+    def holders(self):
+        return upgrade_relay.Holders(HoldingFleet())
+
+    def test_an_organizations_route_goes_first_to_a_node_without_a_copy(self):
+        h = self.holders()
+        self.assertEqual(h.order([1, 2, 3, 4, 5], f"orgs/{ORG_A}/members", "g"), [4, 5, 1, 2, 3])
+        self.assertEqual(h.order([3, 4, 5, 1, 2], f"orgs/{ORG_B}", "g"), [1, 2, 3, 4, 5])
+        self.assertEqual(h.steered, {"g": 2})
+
+    def test_an_apps_route_goes_to_a_node_without_its_organization(self):
+        self.assertEqual(self.holders().order([2, 3, 4, 5, 1], f"apps/{APP_A}/views", None), [4, 5, 2, 3, 1])
+
+    def test_meroctl_arguments_naming_an_id_are_steered(self):
+        h = self.holders()
+        self.assertEqual(h.order([1, 2, 3, 4, 5], ("app", "export", APP_A, "--ref", "x"), "g"), [4, 5, 1, 2, 3])
+        self.assertEqual(h.order([1, 2, 3, 4, 5], ("raw", "get", f"orgs/{ORG_B}/teams"), "g"), [1, 2, 3, 4, 5])
+
+    def test_a_request_naming_two_organizations_goes_where_both_are_held(self):
+        h = self.holders()
+        move = ("raw", "post", f"apps/{APP_A}/move", f'{{"toOrg": "{ORG_B}", "bringMembers": true}}')
+        self.assertEqual(h.order([1, 2, 3, 4, 5], move, "g"), [3, 1, 2, 4, 5])
+        self.assertEqual(h.order([5, 4, 3, 2, 1], [f"apps/{APP_A}/move", f'{{"toOrg": "{ORG_B}"}}'], "g"),
+                         [3, 5, 4, 2, 1])
+        self.assertEqual(h.steered, {})
+
+    def test_once_only_this_trees_nodes_run_a_request_naming_two_organizations_is_relayed(self):
+        fleet = HoldingFleet()
+        fleet.release = {n: "new" for n in fleet.members}
+        h = upgrade_relay.Holders(fleet, ours="new")
+        move = ("raw", "post", f"apps/{APP_A}/move", f'{{"toOrg": "{ORG_B}"}}')
+        self.assertEqual(h.order([1, 2, 3, 4, 5], move, "g"), [4, 5, 1, 2, 3])
+        fleet.release[1] = "old"
+        self.assertEqual(h.order([1, 2, 3, 4, 5], move, "g"), [3, 1, 2, 4, 5])
+
+    def test_an_organization_a_body_names_is_waited_for_until_it_is_placed(self):
+        fleet = HoldingFleet()
+        fleet.held = {ORG_A: {1, 2, 3}}  # ORG_B is made a moment ago: no node lists it yet
+        h = upgrade_relay.Holders(fleet)
+        calls = []
+
+        def placed(_s):
+            calls.append(1)
+            fleet.held = {ORG_A: {1, 2, 3}, ORG_B: {3, 4, 5}}
+
+        move = ("raw", "post", f"apps/{APP_A}/move", f'{{"toOrg": "{ORG_B}"}}')
+        with mock.patch.object(upgrade_relay.time, "sleep", placed):
+            self.assertEqual(h.order([1, 2, 3, 4, 5], move, "g"), [3, 1, 2, 4, 5])
+        self.assertTrue(calls)
+
+    def test_a_request_naming_nothing_keeps_the_accounts_order(self):
+        h = self.holders()
+        for about in (None, "auth/me", ("whoami",), "orgs/" + "Z" * 22):
+            self.assertEqual(h.order([3, 4, 5, 1, 2], about, "g"), [3, 4, 5, 1, 2])
+        self.assertEqual(h.steered, {})
+
+    def test_a_refused_query_is_raised_not_read_as_holding_nothing(self):
+        h = self.holders()
+        with mock.patch.object(upgrade_relay, "PAGE", 1000), self.assertRaises(rv2.HttpError):
+            h.order([1, 2, 3, 4, 5], f"orgs/{ORG_A}", "g")
+
+    def test_relays_count_from_zero_after_a_restart_and_name_a_node_judging_without_a_copy(self):
+        before = {1: (10, 0), 2: (5, 0), 3: (7, 1)}
+        after = {1: (12, 0), 2: (1, 0), 3: (7, 3)}  # node 2 restarted
+        self.assertEqual(upgrade_relay.since(before, after), (3, {3: 2}))
+
+
+class DrainingRemoval(unittest.TestCase):
+    """Removing an old node waits while its drain makes progress, and fails once it stalls."""
+
+    class Fleet:
+        def __init__(self, counts):
+            self.counts = list(counts)
+
+        def remove(self, i):
+            if not self.counts:
+                return
+            n = self.counts.pop(0)
+            raise rv2.CliError(("ops", "remove-node", str(i)),
+                               f"Error: 409: node {i} is draining: {n} tenant or session groups still vote on it")
+
+    def run_drain(self, counts, timeout):
+        with mock.patch.object(rollout, "STEP_TIMEOUT_S", timeout), contextlib.redirect_stdout(io.StringIO()):
+            rollout._remove_draining(self.Fleet(counts), 1, every=0.01)
+
+    def test_a_drain_that_keeps_falling_is_waited_for_past_the_step_timeout(self):
+        t0 = time.time()
+        self.run_drain([9, 9, 8, 7, 6, 5, 4, 3, 2, 1], timeout=0.03)  # ten tries take longer than 0.03 s
+        self.assertGreater(time.time() - t0, 0.03)
+
+    def test_a_drain_that_stalls_fails(self):
+        with self.assertRaises(rollout.RolloutError):
+            self.run_drain([3] * 1000, timeout=0.05)
+
+    def test_a_stalled_drain_names_how_each_node_sees_the_groups_left(self):
+        class Hosting(self.Fleet):
+            members = (5, 6)
+
+            def remove(self, i):
+                raise rv2.CliError(("ops", "remove-node", str(i)), f"Error: 503 UNAVAILABLE: node {i} is draining: "
+                                   "2 tenant or session groups still vote on it (groups 4294967297, 4294967300); "
+                                   "they are moving off it: retry in a moment")
+
+            def ops_get(self, path, node=None):
+                if node == 5:
+                    raise rv2.HttpError(503, "down")
+                return {"groups": [{"group": 4294967297, "role": "leader", "leader": 6, "term": 3,
+                                    "voters": [6, 7, 8], "learners": [5]},
+                                   {"group": 1, "role": "voter"}]}
+
+        with mock.patch.object(rollout, "STEP_TIMEOUT_S", 0.02), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaises(rollout.RolloutError) as e:
+            rollout._remove_draining(Hosting([]), 5, every=0.01)
+        said = str(e.exception)
+        self.assertIn("group 4294967297: 5: HttpError; 6: leader leader 6 term 3 voters [6, 7, 8] learners [5]", said)
+        self.assertIn("group 4294967300: 5: HttpError", said)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ import random
 import time
 from pathlib import Path
 
-from upgrade_deep import (DeepCase, anyone, check, decision, eq, kv_wasm, new_org, ops, ops_text,
+from upgrade_deep import (DeepCase, anyone, check, decision, eq, host, kv_wasm, new_org, ops, ops_text,
                           person, refused, same_read, scrub, signed_ops, snap, subset, until)
 from upgrade_deep import not_covered
 from rv2 import HttpError
@@ -524,7 +524,9 @@ class RestoreBackup(DeepCase):
                     "the file written after the backup")
 
     def exercise(self, w, s):
-        out = w.fleet.operate("restore", s["app"], "--backup", s["backup"])
+        # Sent to a node that holds a replica of the app, as every node does on three nodes: see the
+        # `not_covered` entry below for a restore sent to a node that holds none.
+        out = w.fleet.operate("restore", s["app"], "--backup", s["backup"], node=host(w, s["app"]))
         eq((out.get("backup") or {}).get("name"), s["backup"], "the backup the restore names")
         s["want"] = {"kept": "before the backup", "lost": None}
         got = until("the restored app answers", lambda: self._keys(w, s), 60)
@@ -614,6 +616,13 @@ class JobNodeAttestation(DeepCase):
 
 # What no case in this file seeds yet, and why (the matrix lists it as not covered).
 
+not_covered("Operations", "A restore (`ops restore --backup`) sent to a node that holds a backup of the app but no "
+            "replica of it (it held one before the app moved)",
+            "found by the five-node run: the restore records that node as the seed and the app's other replicas start "
+            "its new, empty group, so none of them serves the old files' segments (`internal/segment` serves only a "
+            "segment a hosted group lists) and the seed cannot hand them over; the app stays `409 APP_RESTORING`. On "
+            "three nodes every node is a replica. `restore-backup` sends its restore to a replica until the restore "
+            "fetches what it lacks before it records the restore")
 not_covered("Governance", "The egress switch (`POST /orgs/{org}/egress`, `POST /apps/{app}/egress`; `Org::egress_off`, "
             "`AppRecord::egress_off`, `SetEgress`)",
             "no case seeds it yet. "

@@ -6,6 +6,8 @@
 #   scripts/upgrade-path.sh                 # build this tree, fetch the release, run
 #   FROM=1.0.0-rc.15 scripts/upgrade-path.sh
 #   GOVERNANCE=granted scripts/upgrade-path.sh   # the nightly run: owner governance, granted deployments
+#   NODES=5 scripts/upgrade-path.sh         # five nodes, rolled onto five: organizations held by some nodes only,
+#                                           # every request about one sent first to a node holding no copy (relayed)
 #
 # Steps: read the pinned release (a `hard-cutover:` line reports the cutover and stops);
 # fetch its merod, meroctl (and mero-sign, for a release that shipped it) and kv fixture (scripts/fetch-release.sh) and build
@@ -17,7 +19,7 @@
 # lacks an artifact fails.
 #
 # Work: $CARGO_TARGET_DIR (default target)/upgrade-from and /upgrade-path; results in
-# target/upgrade-path.json. WORKFLOW_PORT_OFFSET moves its ports (7671-7680).
+# target/upgrade-path.json. WORKFLOW_PORT_OFFSET moves its ports (7671-7680; 7671-7682 with NODES=5).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -103,7 +105,8 @@ scripts/build-upgrade-deep-fixtures.sh "$FROM_DIR"
 touch "$RELEASE_FIXTURES_DONE"
 
 status=0
-python3 -I crates/node/tests/fault/upgrade_path.py --governance "${GOVERNANCE:-open}" --from-dir "$FROM_DIR" \
+python3 -I crates/node/tests/fault/upgrade_path.py --governance "${GOVERNANCE:-open}" --nodes "${NODES:-3}" \
+  --from-dir "$FROM_DIR" \
   --to-merod "$TARGET/release/merod" --to-meroctl "$TARGET/release/meroctl" \
   --kv-next "$TARGET/upgrade-path-fixtures/kv-next.mpk" --pipelines-mpk "$TARGET/upgrade-path-fixtures/pipelines.mpk" \
   --build-status "$BUILD_STATUS" \
@@ -123,8 +126,10 @@ fi
 python3 -I - "$TARGET/upgrade-path.json" "$FROM" >>"$SUMMARY" <<'EOF' || true
 import json, sys
 r = json.load(open(sys.argv[1]))
-print(f"### Upgrade path ({r.get('governance', 'open')}): {sys.argv[2]} -> this tree\n")
+print(f"### Upgrade path ({r.get('governance', 'open')}, {r.get('nodes', 3)} nodes): {sys.argv[2]} -> this tree\n")
 print("Phases: " + ", ".join(f"{k} {v:.0f} s" for k, v in r.get("phases", {}).items()) + "\n")
+if r.get("relays"):
+    print("Relayed: " + ", ".join(f"{k} {v['relayed']}" for k, v in r["relays"].items()) + "\n")
 print("Rollout: " + ", ".join(f"{k} {v:.0f} s" for k, v in r["rollout"].items()) + f"; whole run {r['seconds']:.0f} s\n")
 print("| Case | Step | Result | Seconds |\n| --- | --- | --- | ---: |")
 for x in r["results"]:

@@ -1,7 +1,8 @@
 """The upgrade path: a cluster on a released merod rolled forward to this tree's, as production does.
 
 Every other test runs one build on fresh state. This one starts a 3-node cluster
-(and a job node) on the merod of a published release (`--from-dir`, which
+(`--nodes`; CI also runs 5, where organizations are held by some nodes only and
+requests go first to a node without a copy, `upgrade_relay.py`) (and a job node) on the merod of a published release (`--from-dir`, which
 `scripts/fetch-release.sh` fills from the release's own assets), writes data
 through the public API with that release's meroctl, rolls the cluster onto this
 tree's merod exactly as mdma rolls a Calimero Cloud cluster (rollout.py:
@@ -76,15 +77,14 @@ sys.modules.setdefault("upgrade_path", sys.modules[__name__])
 import rollout  # noqa: E402
 import rv2  # noqa: E402
 import suite  # noqa: E402
+import upgrade_relay  # noqa: E402
 from rollout import Fleet, wait  # noqa: E402
 from rv2 import ROOT, HttpError, PackageRegistry  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
-BASE_PORT = 7670  # replicas 1-6, job nodes 9 and 10 (+ WORKFLOW_PORT_OFFSET)
-OLD_IDS = [1, 2, 3]
-NEW_IDS = [4, 5, 6]
-OLD_JOB, NEW_JOB = 9, 10
+BASE_PORT = 7670  # replicas 1-2n, job nodes max(9, 2n+1) and the next (+ WORKFLOW_PORT_OFFSET)
+NODES = 3  # replica nodes before the roll, and added by it (--nodes, UPGRADE_NODES)
 # The mero-tee releases the two sets of nodes attest (mock quotes): distinct, so
 # the operator's approval and the release gates are on the path.
 FROM_RELEASE = "2.3.1000"
@@ -165,7 +165,7 @@ class Account(suite.Account):
     session_url = None
 
     def cli(self, *args, node=None):
-        target = node or self.order()[0]
+        target = node or self.order(about=args)[0]
         self._carry_session(self.c.url(target))
         out = self.c.cli(target, *args, home=self.home)
         self.session_url = self.c.url(target)
@@ -180,22 +180,28 @@ class Account(suite.Account):
             sessions[url] = sessions[self.session_url]
             path.write_text(json.dumps(sessions, indent=2))
 
-    def order(self, node=None):
+    def order(self, node=None, about=None):
+        """The nodes to try, this account's own first; on more than three nodes, those holding no
+        copy of the organization `about` names (a path, or meroctl's arguments) before the rest
+        (`upgrade_relay.Holders`), so the request is relayed."""
         if node is not None:
             return [int(node)]
         up = [i for i in self.c.members if i in self.c.running() and i not in self.c.paused] or self.c.members
         home = self.index % len(up)
-        return up[home:] + up[:home]
+        nodes = up[home:] + up[:home]
+        holders = getattr(self.c, "holders", None)
+        return holders.order(nodes, about, getattr(_ctx, "group", None)) if holders else nodes
 
     def http(self, method, path, body=None, key=None, node=None, timeout=60):
         h = {"authorization": f"Bearer {key or self.key}"}
-        return self._send(node, lambda n: rv2.http(method, self.c.url(n) + path, body, h, timeout))
+        about = path if body is None else [path, json.dumps(body)]
+        return self._send(node, lambda n: rv2.http(method, self.c.url(n) + path, body, h, timeout), about=about)
 
     def raw_bytes(self, method, path, data, key=None, node=None, content_type="application/octet-stream",
                   headers=None, timeout=120):
         """`method path` with a raw body; the JSON answer."""
         h = {"authorization": f"Bearer {key or self.key}", "content-type": content_type, **(headers or {})}
-        return self._send(node, lambda n: _raw(method, self.c.url(n) + path, data, h, timeout))
+        return self._send(node, lambda n: _raw(method, self.c.url(n) + path, data, h, timeout), about=path)
 
     def put_file(self, app, data, method="putBody", args=None, node=None, key=None):
         """A file of the app: `data` as the byte body of a call to `method`, which keeps it and answers
@@ -432,6 +438,47 @@ def run_step(w, cases, step, results, fatal=False, label=None, jobs=None):
         raise Failed(stops[0])
 
 
+RELAYS: dict[str, dict] = {}  # on more than three nodes: what each phase relayed (upgrade_relay)
+# The phases whose cases read every case's data back: on more than three nodes each relays some of it.
+MUST_RELAY = ("seed", "mixed", "verify", "verify after restart")
+
+
+def run_relayed(w, cases, step, results, **kw):
+    """`run_step`, and on more than three nodes what it relayed: the requests the nodes relayed to a
+    holder (none in a reading phase fails it: the requests stopped reaching nodes without a copy), any
+    node that judged an organization on root's mirror instead of relaying (always a failure), and
+    each case group's requests that went first to a node holding no copy."""
+    holders = getattr(w.fleet, "holders", None)
+    if holders is None:
+        return run_step(w, cases, step, results, **kw)
+    label = kw.get("label") or step
+    before, steered = upgrade_relay.relays(w.fleet), dict(holders.steered)
+    try:
+        return run_step(w, cases, step, results, **kw)
+    finally:
+        relayed, bad = upgrade_relay.since(before, upgrade_relay.relays(w.fleet))
+        by_group = {g: n - steered.get(g, 0) for g, n in holders.steered.items() if n > steered.get(g, 0)}
+        # This tree's nodes are held to it; the release rolled from is published and cannot change, so
+        # what its nodes did is reported, not failed.
+        ours = {n: c for n, c in bad.items() if w.fleet.release.get(n) == TO_RELEASE}
+        theirs = {n: c for n, c in bad.items() if n not in ours}
+        RELAYS[label] = {"relayed": relayed, "steered": by_group, "withoutCopy": bad}
+        say(f"   relays ({label}): {relayed} requests relayed; sent first to a node without a copy: "
+            f"{sum(by_group.values())} ({len(by_group)} case groups)")
+        if theirs:
+            say(f"   relays ({label}): nodes of {w.fixtures['from_version']} judged an organization they hold no "
+                f"copy of: {theirs} (that release's, reported)")
+        error = None
+        if ours:
+            error = f"this tree's nodes judged an organization they hold no copy of instead of relaying it: {ours}"
+        elif label in MUST_RELAY and not relayed:
+            error = f"no request was relayed in {label}: none reached a node holding no copy"
+        results.append({"case": "(relays)", "step": label, "status": "fail" if error else "pass", "seconds": 0,
+                        "error": error})
+        if error:
+            say(f"   FAIL (relays) ({label}): {error}")
+
+
 def wait_for_build(status_file, timeout=BUILD_WAIT_S):
     """Block until the build of this tree's binaries (started alongside the seed) has ended."""
     deadline = time.time() + timeout
@@ -476,6 +523,10 @@ def main(argv=None):
     ap.add_argument("--build-status", help="a file that holds the exit status of this tree's build once it ends: "
                     "the roll waits for it, so the build can run while the old cluster seeds; without it the "
                     "binaries must exist already")
+    ap.add_argument("--nodes", type=int, default=int(os.environ.get("UPGRADE_NODES", NODES)),
+                    help="replica nodes the old cluster starts with, and the roll adds (at least 3): above 3, "
+                         "an organization lives on some nodes only, and requests go first to one that holds no "
+                         "copy of it, so they are relayed (upgrade_relay.py)")
     ap.add_argument("--jobs", type=int, default=int(os.environ.get("UPGRADE_JOBS", JOBS)),
                     help="case groups that run at once within a phase; 1 runs them one by one, with live output")
     ap.add_argument("--cases", default=str(HERE / "upgrade_cases"))
@@ -504,10 +555,17 @@ def main(argv=None):
         if not Path(p).exists():
             raise SystemExit(f"missing {p}")
 
+    if args.nodes < 3:
+        raise SystemExit("--nodes is at least 3 (mdma adds at least 3 nodes in a roll)")
+    old_ids = list(range(1, args.nodes + 1))
+    new_ids = list(range(args.nodes + 1, 2 * args.nodes + 1))
+    old_job = max(9, 2 * args.nodes + 1)
+    new_job = old_job + 1
     load_cases(Path(args.cases))
     only = {n.strip() for n in (args.only or "").split(",") if n.strip()}
     cases = [c() for c in CASES if args.governance in c.governance and (not only or c.name in only)]
     say(f"upgrade path ({args.governance}): merod {fixtures['from_version']} ({old_merod}) -> {new_merod}")
+    say(f"nodes: {old_ids} on the release, {new_ids} added by the roll; job nodes {old_job} and {new_job}")
     say(f"cases: {[c.name for c in cases]}")
 
     offset = int(os.environ.get("WORKFLOW_PORT_OFFSET", "0"))
@@ -516,8 +574,11 @@ def main(argv=None):
     wd.mkdir(parents=True)
     registry = PackageRegistry(wd / "registry")
     fleet = Fleet(wd, base_port=BASE_PORT + offset, cluster="upgrade-path", binary=old_merod,
-                  meroctl=old_meroctl, release=FROM_RELEASE, registry=registry,
+                  meroctl=old_meroctl, release=FROM_RELEASE, registry=registry, n=args.nodes,
                   **({"release_approvals": "owner", "deployers": "owner"} if args.governance == "granted" else {}))
+    # Three nodes each hold every organization; on more, requests go first to one that holds no copy.
+    fleet.holders = upgrade_relay.Holders(fleet, ours=TO_RELEASE) if args.nodes > 3 else None
+
     def built():
         if args.build_status:
             wait_for_build(args.build_status)
@@ -529,11 +590,11 @@ def main(argv=None):
     t0 = time.time()
     try:
         fleet.start()
-        fleet.start_job(OLD_JOB, old_merod, FROM_RELEASE)
-        run_step(w, cases, "seed", results, fatal=True, jobs=min(w.jobs, SEED_JOBS) if args.build_status else None)
+        fleet.start_job(old_job, old_merod, FROM_RELEASE)
+        run_relayed(w, cases, "seed", results, fatal=True, jobs=min(w.jobs, SEED_JOBS) if args.build_status else None)
 
         def mixed():
-            run_step(w, cases, "mixed", results)
+            run_relayed(w, cases, "mixed", results)
 
         w.phase = "build"
         say("== waiting for the build of this tree")
@@ -541,21 +602,21 @@ def main(argv=None):
         w.this_tree()
         PHASES["build wait"] = round(time.time() - t, 1)
         w.phase = "rollout"
-        timings = rollout.roll_forward(fleet, new_merod, TO_RELEASE, NEW_IDS, log=say, on_mixed=mixed,
+        timings = rollout.roll_forward(fleet, new_merod, TO_RELEASE, new_ids, log=say, on_mixed=mixed,
                                        approve=w.approve_release)
         # Clients move to this tree's meroctl; the job node is replaced as the replicas were.
         fleet.meroctl = new_meroctl
         # The pair a cloud roll has between its steps: new replicas, the old job node still registered.
-        fleet.restart(OLD_JOB)
-        run_step(w, cases, "old_job", results, label="old job node")
-        fleet.start_job(NEW_JOB, new_merod, TO_RELEASE)
-        fleet.retire_job(OLD_JOB)
-        run_step(w, cases, "verify", results)
-        run_step(w, cases, "extend", results)
+        fleet.restart(old_job)
+        run_relayed(w, cases, "old_job", results, label="old job node")
+        fleet.start_job(new_job, new_merod, TO_RELEASE)
+        fleet.retire_job(old_job)
+        run_relayed(w, cases, "verify", results)
+        run_relayed(w, cases, "extend", results)
         w.phase = "restart"
-        for node in NEW_IDS:
+        for node in new_ids:
             restart_from_disk(w, node)
-        run_step(w, cases, "verify", results, label="verify after restart")
+        run_relayed(w, cases, "verify", results, label="verify after restart")
     except Exception as e:  # noqa: BLE001
         results.append({"case": "(runner)", "step": w.phase, "status": "fail", "seconds": 0,
                         "error": f"{type(e).__name__}: {e}"})
@@ -575,7 +636,7 @@ def main(argv=None):
         Path(args.json).parent.mkdir(parents=True, exist_ok=True)
         Path(args.json).write_text(json.dumps({
             "from": fixtures["from_version"], "to": new_merod, "governance": args.governance, "seconds": total, "rollout": timings,
-            "phases": PHASES, "results": results, "workdir": str(wd)}, indent=2) + "\n")
+            "nodes": args.nodes, "phases": PHASES, "relays": RELAYS, "results": results, "workdir": str(wd)}, indent=2) + "\n")
     if not failed and not args.keep:
         shutil.rmtree(wd, ignore_errors=True)
     return 1 if failed else 0
