@@ -93,8 +93,8 @@ See the [node API reference](/operate/admin-api/#errors) for the full list.
 | `409 OLD_CLUSTER_ANSWERS` | A node of the cluster the backups came from still answers | Stop it for good first: two clusters must never hold the same data. |
 | `400 BAD_RECOVERY_KEY` / `BAD_RECOVERY_FILE` | The key does not open the file, or the file is damaged | Use the backup key the holder had set when the file was written; try an older file (`--recovery-file`). |
 | `400 UNATTESTED_RECOVERY_FILE` | The file's writer's attestation fails this node's peer policy (`--peer-profiles`, `--peer-min-release`) | Recover on nodes whose peer policy accepts the release that wrote it. |
-| `409 RECOVERY_SEGMENTS_MISSING` | A segment of an app's file is missing from the disk, or altered | Copy the whole holder directory, `seg-*` included. |
-| `409 APP_RESTORING` | The app waits for its restore, or one is under way | Restore it (`ops restore`), or wait; send the same restore again if it stopped half way. |
+| `409 RECOVERY_SEGMENTS_MISSING` | A segment of an app's file is missing from the disk, or altered; for `ops restore --backup`, no node hosting the app serves a segment of the backup's files (the file was deleted since) | Copy the whole holder directory, `seg-*` included; restore a newer backup. |
+| `409 APP_RESTORING` | The app waits for its restore, or one is under way | Restore it (`ops restore`), or wait; its seed takes up one that stopped half way after 30 seconds, or send the same restore again. |
 | `400 BAD_BACKUP`, `409 BACKUP_FROM_NEWER_RELEASE`, `409 BUNDLE_GONE` | A `--backup-dir` restore's checks ([Restore an app](/operate/runbooks/#restore-an-app)) | See the runbook. |
 | `no cluster key in ... opens with this node's storage key` | `--restore-from` on a release that kept no copy of the cluster key, or whose mero-kms is gone | Found it on a release the message names; if none is left, use the recovery disk. |
 

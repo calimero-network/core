@@ -74,7 +74,11 @@ pub async fn open(declared: bool) -> World {
 
 /// [`open`] on a cluster whose nodes `configure` changes.
 pub async fn open_with(declared: bool, configure: impl Fn(&mut calimero_node::Config)) -> World {
-    let c = Cluster::start_with(3, configure).await;
+    open_in(Cluster::start_with(3, configure).await, declared).await
+}
+
+/// [`open`] on cluster `c`, which has at least three nodes.
+pub async fn open_in(c: Cluster, declared: bool) -> World {
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
     let (carol0, mut carol_pk) = signed_up(&c, 2, "carol").await;
