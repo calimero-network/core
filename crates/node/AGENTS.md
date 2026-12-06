@@ -121,7 +121,9 @@ that implements it. A module's own detail is in its `//!` doc. Read
   Every route naming one where the route layer does not see it (body, query, another path
   parameter) is in `relay::NOT_SEEN_BY_THE_LAYER`, relayed or answered here with why; the
   openapi test `every_route_naming_an_organization_or_an_app_relays_or_answers_here` fails on
-  one left out.
+  one left out. The operator's routes relay too: the node reached judges the ops token and
+  vouches for it to the holder (`relay::OPERATOR_HEADER`, taken only from an identified
+  peer); an `/ops/` route that acts on the node reached is in `relay::OPS_ANSWERED_HERE`.
   `Node::org_fresh` on such a node fails at once and counts (`Node::fresh_without_copy`), so
   a route that should relay never judges on root's mirror. A system write about such an
   organization is written by a holder (`internal/system/write`, `Node::sys_write_on_holder`).
