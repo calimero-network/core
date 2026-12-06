@@ -978,6 +978,10 @@ impl Node {
 
     /// Prepares `bundle` and keeps the result ([`Self::prepared_for`]).
     async fn prepare_now(&self, bundle: &str) -> Result<Prepared, ApiError> {
+        #[cfg(feature = "testing")]
+        if let Some(delay) = crate::testing::prepare_delay(&self.config.public_url) {
+            tokio::time::sleep(delay).await;
+        }
         let component = self.bundle_wasm(bundle).await?;
         self.usage.learn(bundle, &component);
         let prepared = self.prepare_bytes(bundle, component).await?;
@@ -988,6 +992,34 @@ impl Node {
         let _new = live.insert(bundle.to_owned());
         self.engines.keep(bundle, prepared.clone(), &live);
         Ok(prepared)
+    }
+
+    /// Prepares the components of the apps `app_id` reaches by name that this node holds (its
+    /// unit's members, `links`, and the apps attached to it, `attached`), before a run of
+    /// `app_id` starts. A synchronous xcall waits for its target inside the caller's wall
+    /// clock ([`CALL_WALL_CLOCK`](calimero_app_host::CALL_WALL_CLOCK) for a call or a view),
+    /// and a node that never ran the target (one that just took its replica in a rollout)
+    /// would spend that clock fetching, verifying and compiling it, ending the run
+    /// `503 TIMEOUT` however often it is retried while that takes longer
+    /// ([Synchronous calls](https://calimero-network.github.io/core/protocol/xcall/#synchronous-calls-and-views)).
+    /// A target that does not prepare is left for its xcall to refuse.
+    async fn prepare_linked(&self, app_id: &str) {
+        let targets: Vec<AppRecord> = self.sys(|s| {
+            s.apps.records.get(app_id).map_or_else(Vec::new, |a| {
+                a.links
+                    .values()
+                    .chain(a.attached.values())
+                    .filter_map(|t| s.apps.records.get(t))
+                    .filter(|t| t.executor == Executor::Component)
+                    .cloned()
+                    .collect()
+            })
+        });
+        for target in targets {
+            if self.app_group(target.group).is_some() {
+                let _prepared = self.prepared_for(&self.running_bundle(&target)).await;
+            }
+        }
     }
 
     /// Run the engine's `prepare` on `component` (validation, ABI, compilation),
@@ -1837,6 +1869,7 @@ impl Node {
             .prepared_for(&bundle)
             .await
             .map_err(|e| WriteError::Unavailable(e.message))?;
+        self.prepare_linked(&req.app_id).await;
         // The caller's standing (org role, teams, read-only rows) is read from the
         // system state below: it includes every change committed before the call,
         // wherever it was committed. A client's call carries the index of the
@@ -2928,6 +2961,7 @@ impl Node {
             req.action.is_some(),
             req.public_view,
         )?;
+        self.prepare_linked(&req.app_id).await;
         if record
             && !prepared
                 .abi

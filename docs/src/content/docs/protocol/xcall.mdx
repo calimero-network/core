@@ -173,7 +173,12 @@ refused request in its place.
 | How long a run waits (`SYNC_XCALL_WAIT`): for one call, or for a whole batch (one deadline); never past the run's own wall clock, which then ends it `Timeout` | 3 s |
 
 A request still running at the deadline is told it timed out; a call may still
-commit in its target, and the sender's retry replays it. A component built
+commit in its target, and the sender's retry replays it. A node that never ran
+the target (one that just took its replica in a rollout) must first fetch and
+compile its component, which can take longer than the wall clock itself, so the
+apps a run reaches by name (its unit's members and the apps attached to it) are
+prepared on that node before the run starts: the sender's wall clock is spent
+on the target's run, not on its compile. A component built
 before 0.5.4 makes its xcalls one at a time with `xcall.call` and
 `xcall.view`, which nodes keep serving.
 
@@ -372,6 +377,9 @@ A call goes through `call_component` with the host core's derived key, `Caller::
 reaches no further); a view through `Node::view` (strong).
 The run's thread waits at most `SYNC_XCALL_WAIT` (3 s) while the runtime runs it, and never past its
 own deadline; two apps calling each other at once both end `Timeout` at their deadline.
+Before a call or view runs, `Node::prepare_linked` prepares the components of the apps its record
+names in `links` and `attached` that this node holds, so a synchronous xcall to one never compiles it
+inside the run's wall clock.
 A batch (`xcall.batch`, `NodeXcall::batch`) prepares each request as the same call or view would
 (`prepare_call`, `prepare_view`), spawns them all on the runtime and waits for them with one
 `SYNC_XCALL_WAIT` deadline (`wait_all`), so a run holds its own proposal lock for the slowest
