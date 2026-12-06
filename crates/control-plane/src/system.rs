@@ -4521,7 +4521,8 @@ impl SystemState {
     }
 
     /// Through which grantees the operator's secret `name` reaches `app_id` now: the instance,
-    /// its organization, or both; what a run carrying it spends counts toward each.
+    /// its organization, the deployment it was created from while that deployment stands, or
+    /// any of them together; what a run carrying it spends counts toward each.
     ///
     /// Spec: [The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)
     #[must_use]
@@ -4529,12 +4530,13 @@ impl SystemState {
         let Some(secret) = self.deployments.operator_secrets.get(name) else {
             return Vec::new();
         };
-        let org = self
-            .apps
-            .records
-            .get(app_id)
-            .map(|a| Grantee::Org(a.org.clone()));
-        [Some(Grantee::App(app_id.to_owned())), org]
+        let record = self.apps.records.get(app_id);
+        let org = record.map(|a| Grantee::Org(a.org.clone()));
+        let deployment = record
+            .and_then(|a| a.deployment.as_ref())
+            .filter(|d| self.deployments.records.contains_key(*d))
+            .map(|d| Grantee::Deployment(d.clone()));
+        [Some(Grantee::App(app_id.to_owned())), org, deployment]
             .into_iter()
             .flatten()
             .filter(|g| secret.grants.contains(g))

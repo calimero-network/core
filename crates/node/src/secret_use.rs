@@ -135,6 +135,7 @@ impl Ceilings {
             let who = match g {
                 Grantee::App(_) => "the instance",
                 Grantee::Org(_) => "its organization",
+                Grantee::Deployment(_) => "its deployment",
             };
             limits
                 .reached(&used)

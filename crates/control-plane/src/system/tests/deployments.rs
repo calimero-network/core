@@ -3326,6 +3326,13 @@ fn a_deployment_grant_reaches_the_instances_made_from_it_until_it_is_deleted() {
     ] {
         assert_eq!(reaches(&m, app), reached, "{app}");
     }
+    // What a run carrying it spends counts toward the deployment, as toward any grantee the
+    // operator's ceiling limits.
+    assert_eq!(
+        m.state.operator_grantees("API_KEY", "member"),
+        vec![Grantee::Deployment(D.into())]
+    );
+    assert!(m.state.operator_grantees("API_KEY", "loose").is_empty());
 
     // An instance naming a deployment that no longer stands gets nothing of its grant.
     let _ok = m
