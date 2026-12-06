@@ -26,6 +26,11 @@ pub const TRANSCRIPTIONS_ENDPOINT: &str = "https://cloud-api.near.ai/v1/audio/tr
 pub const MAX_AUDIO_BYTES: usize = 240 * 1024;
 /// The usage unit a transcription reports, followed by `:<model>`: the audio's length in ms.
 const AUDIO_MS: &str = "audio_ms";
+/// The longest model name [`transcribe`] sends: it goes into the form as text.
+pub const MAX_MODEL_BYTES: usize = 128;
+/// The longest a piece's reported length counts as, seconds: [`MAX_AUDIO_BYTES`] of the most
+/// compressed audio a transcription takes holds far less, so a longer one is the reply's error.
+const MAX_PIECE_SECS: f64 = 3_600.0;
 /// The header that has the node read the answer as server-sent events, and its value.
 const STREAM_HEADER: (&str, &str) = ("calimero-stream", "sse");
 /// The event that ends a completion's stream.
@@ -567,7 +572,7 @@ pub fn transcribe(ctx: &mut ActionCtx, audio: &Audio) -> Result<Transcript, Erro
             clippy::cast_sign_loss,
             reason = "a piece is seconds long"
         )]
-        let ms = (t.duration.max(0.0) * 1000.0).round() as u64;
+        let ms = (t.duration * 1000.0).round() as u64;
         let _ms = env::usage(&unit(AUDIO_MS, &audio.model), ms);
     })
 }
@@ -588,6 +593,22 @@ fn transcription_request(audio: &Audio, scope: &str) -> Result<Request, Error> {
     let Some((_, ext)) = AUDIO_TYPES.iter().find(|(m, _)| *m == audio.mime) else {
         return unusable(format!("audio of type {} is not taken", audio.mime));
     };
+    // The model and the language go into the form as text: only what a model id or a language
+    // code is made of, so no value can end its field or add another.
+    let model_ok = |m: &str| {
+        (1..=MAX_MODEL_BYTES).contains(&m.len())
+            && m.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_./:".contains(&b))
+    };
+    if !model_ok(&audio.model) {
+        return unusable("the model is not a model id".into());
+    }
+    let language = audio.language.as_deref().filter(|l| !l.is_empty());
+    if language
+        .is_some_and(|l| !(2..=3).contains(&l.len()) || !l.bytes().all(|b| b.is_ascii_lowercase()))
+    {
+        return unusable("the language is not a 2 or 3 letter code".into());
+    }
     let digest = hex::encode(
         Sha256::new()
             .chain_update(scope.as_bytes())
@@ -609,7 +630,7 @@ fn transcription_request(audio: &Audio, scope: &str) -> Result<Request, Error> {
     field("model", &audio.model);
     field("response_format", "verbose_json");
     field("timestamp_granularities[]", "segment");
-    if let Some(language) = audio.language.as_deref().filter(|l| !l.is_empty()) {
+    if let Some(language) = language {
         field("language", language);
     }
     body.extend_from_slice(
@@ -659,18 +680,25 @@ fn transcript(status: u16, body: &[u8]) -> Result<Transcript, Error> {
     let r: TranscriptionResponse = serde_json::from_slice(body).map_err(|e| Error::Unusable {
         reason: format!("NEAR AI's answer is not a transcription: {e}"),
     })?;
+    // Times as the app can use them: finite, from 0 to the longest a piece is, never ending
+    // before they start; a segment with a time that is not a number is dropped.
+    let secs = |t: f64| t.is_finite().then(|| t.clamp(0.0, MAX_PIECE_SECS));
     let segments: Vec<Segment> = r
         .segments
         .into_iter()
-        .map(|s| Segment {
-            start: s.start,
-            end: s.end.max(s.start),
-            text: s.text.trim().to_owned(),
+        .filter_map(|s| {
+            let (start, end) = (secs(s.start)?, secs(s.end)?);
+            Some(Segment {
+                start,
+                end: end.max(start),
+                text: s.text.trim().to_owned(),
+            })
         })
         .filter(|s| !s.text.is_empty())
         .collect();
     let duration = r
         .duration
+        .and_then(secs)
         .unwrap_or_else(|| segments.last().map_or(0.0, |s| s.end));
     Ok(Transcript {
         text: r.text.trim().to_owned(),

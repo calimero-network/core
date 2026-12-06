@@ -622,3 +622,72 @@ fn the_key_is_bound_to_the_transcriptions_endpoint_too() {
         .collect();
     assert_eq!(paths, ["/v1/chat/completions", "/v1/audio/transcriptions"]);
 }
+
+#[test]
+fn a_model_or_language_that_could_change_the_form_is_not_sent() {
+    let mut audio = speech(b"OggS", "audio/ogg");
+    audio.model = "openai/whisper\r\n--x\r\ncontent-disposition: form-data; name=\"model\"".into();
+    let e = transcription_request(&audio, "s").expect_err("refused");
+    assert_eq!(e, unusable("the model is not a model id"));
+    audio.model = "x".repeat(MAX_MODEL_BYTES + 1);
+    assert!(transcription_request(&audio, "s").is_err());
+    let mut audio = speech(b"OggS", "audio/ogg");
+    for bad in ["EN", "e", "engl", "en\r\n", "e\"n"] {
+        audio.language = Some(bad.into());
+        let e = transcription_request(&audio, "s").expect_err("refused");
+        assert_eq!(
+            e,
+            unusable("the language is not a 2 or 3 letter code"),
+            "{bad:?}"
+        );
+    }
+    audio.language = Some(String::new());
+    let request = transcription_request(&audio, "s").expect("no language: the model detects it");
+    assert!(!String::from_utf8_lossy(&request.body).contains("name=\"language\""));
+}
+
+#[test]
+fn the_largest_piece_fits_the_nodes_outbound_body() {
+    let audio = Audio {
+        model: "m".repeat(MAX_MODEL_BYTES),
+        mime: "audio/webm".into(),
+        bytes: vec![0; MAX_AUDIO_BYTES],
+        language: Some("eng".into()),
+    };
+    let request = transcription_request(&audio, "a scope").expect("a request");
+    assert!(
+        request.body.len() <= calimero_primitives::outbound::MAX_REQUEST_BODY,
+        "{} bytes",
+        request.body.len()
+    );
+}
+
+#[test]
+fn times_that_are_not_numbers_or_out_of_range_are_dropped_or_bounded() {
+    // serde_json reads no NaN, so a huge or negative number stands in for a broken reply.
+    let body = json!({
+        "text": "a b",
+        "duration": 1e300,
+        "segments": [
+            { "start": -5.0, "end": 2.0, "text": "a" },
+            { "start": 3.0, "end": 1.0, "text": "b" }
+        ]
+    });
+    let t = transcript(200, body.to_string().as_bytes()).expect("a transcript");
+    assert_eq!(t.duration, MAX_PIECE_SECS);
+    assert_eq!(
+        t.segments,
+        vec![
+            Segment {
+                start: 0.0,
+                end: 2.0,
+                text: "a".into()
+            },
+            Segment {
+                start: 3.0,
+                end: 3.0,
+                text: "b".into()
+            },
+        ]
+    );
+}
