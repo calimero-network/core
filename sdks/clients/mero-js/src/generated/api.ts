@@ -2423,7 +2423,7 @@ export interface paths {
         put?: never;
         /**
          * Snapshot the apps this node leads
-         * @description Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote.
+         * @description Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the backup.
          *
          *     **Who:** the ops token.
          */
@@ -4878,10 +4878,21 @@ export interface components {
             apps: components["schemas"]["ReportApp"][];
             next: string | null;
         };
-        /** @description What `POST /ops/backup` answers: how many backups were written. */
+        /** @description What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups the node stopped holding while the backup ran and so skipped (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. */
         BackupWritten: {
             /** Format: int64 */
             written: number;
+            backedUp?: string[];
+            skipped?: string[];
+            behind?: components["schemas"]["BackupBehind"][];
+        };
+        /** @description A group `POST /ops/backup` backed up behind what the node applied: the fresh snapshot it asked for did not come in time, so it took the one before (`index`; `null`: the group had none) of what the node had applied (`applied`). */
+        BackupBehind: {
+            subject: string;
+            /** Format: int64 */
+            index: number | null;
+            /** Format: int64 */
+            applied: number;
         };
         /** @description `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here). */
         CapabilityCard: {

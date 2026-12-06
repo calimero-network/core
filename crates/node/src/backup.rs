@@ -71,6 +71,37 @@ pub fn file_name(index: u64, group: u64, snapshot_id: &str) -> String {
     format!("{index:020}.{group}.{snapshot_id}.snap")
 }
 
+/// What a backup did with each group it listed (`Node::backup`, `POST /ops/backup`'s
+/// answer): nothing a backup leaves out is silent
+/// ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#backups)).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupReport {
+    /// How many snapshots it wrote (a snapshot the directory holds already is not written again).
+    pub written: usize,
+    /// The subjects (an app id, [`SYSTEM`], a session or tenant subject) whose backup the
+    /// directory now holds, written now or before.
+    pub backed_up: Vec<String>,
+    /// The subjects of the groups the node stopped holding while the backup ran, so it
+    /// backed up none of them.
+    pub skipped: Vec<String>,
+    /// The groups whose backup is behind what the node applied: the snapshot asked for did
+    /// not come in time, so the one before it was taken (or none was there).
+    pub behind: Vec<BehindGroup>,
+}
+
+/// A group [`BackupReport::behind`] names.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BehindGroup {
+    /// Its subject, as [`BackupReport::backed_up`] names it.
+    pub subject: String,
+    /// The index of the snapshot backed up; `None`: the group had no snapshot to back up.
+    pub index: Option<u64>,
+    /// What the node had applied when the backup asked for a fresh snapshot.
+    pub applied: u64,
+}
+
 /// The subject of the system group's backups: `{backup-dir}/system/`, where
 /// an app's id would be. No app id is this word.
 pub const SYSTEM: &str = "system";

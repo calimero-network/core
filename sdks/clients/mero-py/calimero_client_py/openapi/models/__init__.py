@@ -112,6 +112,7 @@ from .assertion import Assertion
 from .attestation_doc import AttestationDoc
 from .attestation_form import AttestationForm
 from .attestation_purpose import AttestationPurpose
+from .backup_behind import BackupBehind
 from .backup_key_answer import BackupKeyAnswer
 from .backup_key_answer_holder_type_0 import BackupKeyAnswerHolderType0
 from .backup_key_answer_holder_type_0_kind import BackupKeyAnswerHolderType0Kind
@@ -936,6 +937,7 @@ __all__ = (
     "AttestationDoc",
     "AttestationForm",
     "AttestationPurpose",
+    "BackupBehind",
     "BackupKeyAnswer",
     "BackupKeyAnswerHolderType0",
     "BackupKeyAnswerHolderType0Kind",
