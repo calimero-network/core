@@ -498,21 +498,29 @@ def ops_text(w, path, node):
 
 def signed_ops(w, method, path, body=None):
     """An operator decision over the ops route: the node answers `428 OPERATOR_SIGNATURE_REQUIRED`
-    with the bytes to sign, and the retry carries the operator key's signature over them."""
-    try:
-        return ops(w, method, path, body)
-    except HttpError as e:
-        if e.status != 428 or not isinstance(e.body, dict):
-            raise
-        details = e.body["details"]
-    seed = bytes.fromhex(OPERATOR_SEED)
-    sig = ed25519_sign.sign(seed, base64.b64decode(details["message"])).hex()
-    signed = {**(body or {}), "operatorProof": {"nonce": details["nonce"], "signature": sig}}
-    # A versioned decision names, beside its proof, the version its statement made.
-    version = json.loads(details["args"]).get("version")
-    if isinstance(version, int) and "version" not in signed:
-        signed["version"] = version
-    return ops(w, method, path, signed)
+    with the bytes to sign, and the retry carries the operator key's signature over them. A
+    versioned decision another case's landed first is refused `409` stale (cases run at once):
+    it is asked for and signed again."""
+    for attempt in range(5):
+        try:
+            return ops(w, method, path, body)
+        except HttpError as e:
+            if e.status != 428 or not isinstance(e.body, dict):
+                raise
+            details = e.body["details"]
+        seed = bytes.fromhex(OPERATOR_SEED)
+        sig = ed25519_sign.sign(seed, base64.b64decode(details["message"])).hex()
+        signed = {**(body or {}), "operatorProof": {"nonce": details["nonce"], "signature": sig}}
+        # A versioned decision names, beside its proof, the version its statement made.
+        version = json.loads(details["args"]).get("version")
+        if isinstance(version, int) and "version" not in signed:
+            signed["version"] = version
+        try:
+            return ops(w, method, path, signed)
+        except HttpError as e:
+            stale = e.status == 409 and isinstance(e.body, dict) and e.body.get("error", "").endswith("_VERSION")
+            if not stale or attempt == 4:
+                raise
 
 
 def _http(method, url, body, bearer, timeout):
