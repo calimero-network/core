@@ -156,6 +156,30 @@ pub(crate) fn compile_delay(public_url: &str) -> Option<Duration> {
         .map(|(_, d)| *d)
 }
 
+/// Nodes whose first preparing of a component takes long, by public URL.
+static SLOW_PREPARES: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make each preparing of a component the node at `public_url` has not prepared yet (its
+/// bytes fetched and compiled, `Node::prepared_for`) wait `delay` first, as fetching,
+/// verifying and compiling a release does on a loaded machine, so a test sees what a
+/// request that prepares a component on its way waits for.
+pub fn slow_prepares(public_url: &str, delay: Duration) {
+    if let Ok(mut s) = SLOW_PREPARES.lock() {
+        s.retain(|(u, _)| u != public_url);
+        s.push((public_url.to_owned(), delay));
+    }
+}
+
+/// The delay [`slow_prepares`] set for the node at `public_url`.
+pub(crate) fn prepare_delay(public_url: &str) -> Option<Duration> {
+    SLOW_PREPARES
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(u, _)| u == public_url)
+        .map(|(_, d)| *d)
+}
+
 /// Nodes whose shared HTTP client (peers, job nodes, attestation) has a test's timeout
 /// instead of [`crate::node::SHARED_HTTP_TIMEOUT`], by data directory: a test's own
 /// temporary directory, where a public URL's port can be handed to a later test's node.

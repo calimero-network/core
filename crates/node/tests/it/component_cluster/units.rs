@@ -916,3 +916,71 @@ async fn an_owner_attaches_an_app_and_the_instance_reads_it_with_linked() {
     let record = alice.apps().get(&notes).await.map(wire).unwrap();
     assert!(record.get("attached").is_none(), "{record}");
 }
+
+/// An instance reads its member synchronously (`xcall.view`) through a node that has not
+/// prepared the member's component yet, as a node that just took both apps' replicas in a
+/// rollout has not. Preparing it there (fetching, verifying and compiling the release) is
+/// slow on a loaded machine, here made to take longer than a run's wall clock
+/// (`CALL_WALL_CLOCK`, 2 s): the member is prepared before the instance's run starts, so the
+/// view answers rather than ending `503 TIMEOUT` on every try
+/// ([Synchronous calls](https://calimero-network.github.io/core/protocol/xcall/#synchronous-calls-and-views)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_instance_reads_its_member_through_a_node_that_never_ran_the_member() {
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[29; 32]);
+    let c = Cluster::start(3).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let uses = json!({
+        "captcha": { "package": "com.calimero.unit-captcha", "range": "^0.1", "version": "0.1.0" },
+    });
+    for (package, wasm, uses) in [
+        ("com.calimero.unit-captcha", wasm("fixture-captcha"), Value::Null),
+        ("com.calimero.unit-forms", kv_wasm(), uses),
+    ] {
+        let _ = alice
+            .packages()
+            .upload(
+                mpk_using(package, "0.1.0", &wasm, &publisher, &[], uses),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let made = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "forms", "package": "com.calimero.unit-forms" }),
+        ))
+        .await
+        .map(wire)
+        .unwrap();
+    let forms = made["appId"].as_str().unwrap().to_owned();
+    let captcha = made["links"]["captcha"].as_str().unwrap().to_owned();
+
+    // A node that neither installed the packages (it compiled them) nor leads the member (its
+    // init ran there): it has never prepared the member's component.
+    let leader = crate::harness::poll::found(
+        crate::harness::poll::EVENTUALLY,
+        "the member's leader",
+        || c.app_leader(&captcha),
+    )
+    .await;
+    let n = (1..3).find(|i| *i != leader).unwrap();
+    let node = &c.nodes[n].as_ref().unwrap().node;
+    calimero_node::testing::slow_prepares(&node.config.public_url, Duration::from_secs(3));
+    let cl = c.client(n);
+    cl.use_session(alice.session().await.unwrap()).await;
+    let seen = cl
+        .apps()
+        .view(
+            &forms,
+            "captchaStatus",
+            Some(json!({ "captcha": captcha, "challenge": "none" })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .map(|a| a.result)
+        .map_err(|e| e.to_string());
+    assert_eq!(seen, Ok(json!("unknown")), "the member read through node {}", n + 1);
+}
