@@ -390,6 +390,51 @@ pub(crate) fn backup_file_write(dir: &std::path::Path) {
     let _left = slowed(-1);
 }
 
+/// Backup directories where a backup holds once it has listed the groups it backs up, each
+/// with how many backups wait there now.
+static HELD_BACKUPS: Mutex<Vec<(std::path::PathBuf, usize)>> = Mutex::new(Vec::new());
+
+/// Make a backup into `dir` hold once it has listed the groups it backs up, until
+/// [`release_backups`]: a test changes which groups the node holds meanwhile.
+/// [`backup_held`] says whether one waits there.
+pub fn hold_backups(dir: &std::path::Path) {
+    if let Ok(mut h) = HELD_BACKUPS.lock() {
+        h.retain(|(d, _)| d != dir);
+        h.push((dir.to_owned(), 0));
+    }
+}
+
+/// Let backups into `dir` go on, one held now included.
+pub fn release_backups(dir: &std::path::Path) {
+    if let Ok(mut h) = HELD_BACKUPS.lock() {
+        h.retain(|(d, _)| d != dir);
+    }
+}
+
+/// Whether a backup into `dir` waits now where [`hold_backups`] holds it.
+#[must_use]
+pub fn backup_held(dir: &std::path::Path) -> bool {
+    HELD_BACKUPS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|(d, n)| d == dir && *n > 0))
+}
+
+/// Where a backup into `dir` has listed its groups: waits while [`hold_backups`] holds it.
+pub(crate) async fn backup_listed(dir: &std::path::Path) {
+    let held = |n: isize| {
+        let mut h = HELD_BACKUPS.lock().ok()?;
+        let e = h.iter_mut().find(|(d, _)| d == dir)?;
+        e.1 = e.1.saturating_add_signed(n);
+        Some(())
+    };
+    if held(1).is_none() {
+        return;
+    }
+    while held(0).is_some() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 /// Whether every node in this process fails to take a restore point ([`fail_restore_points`]).
 static FAIL_RESTORE_POINTS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);

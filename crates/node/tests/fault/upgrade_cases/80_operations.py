@@ -9,7 +9,7 @@ import random
 import time
 from pathlib import Path
 
-from upgrade_deep import (DeepCase, anyone, check, decision, eq, host, kv_wasm, new_org, ops, ops_text,
+from upgrade_deep import (DeepCase, anyone, check, decision, eq, host, hosts, kv_wasm, new_org, ops, ops_text,
                           person, refused, rolled_from, same_read, scrub, signed_ops, snap, subset, until)
 from upgrade_deep import not_covered
 from rv2 import HttpError
@@ -88,17 +88,18 @@ class UpgradePolicies(DeepCase):
         eq(s["policy"]["source"], "default", "the update policy dropped")
 
 
-def _backup(w, node):
-    """How many files `POST /ops/backup` wrote on `node`. The harness's nodes share one backup directory, so
-    a write racing another's fails with a 500 `No such file or directory`: that is tried again. So is a 500
-    `raft stopped` from a node of the release rolled from: 1.0.0-rc.42 fails a whole backup for a tenant group
-    it stops holding while the backup runs, which on more than three nodes it drops as a non-holder
-    (https://github.com/calimero-network/core/issues/5961); a new backup lists the groups it holds again.
-    This tree's nodes skip such a group, so there the 500 fails the case."""
+def _backup_answer(w, node, every=False):
+    """What `POST /ops/backup` (`?all=true` with `every`) answers on `node`. The harness's nodes share one
+    backup directory, so a write racing another's fails with a 500 `No such file or directory`: that is tried
+    again. So is a 500 `raft stopped` from a node of the release rolled from: 1.0.0-rc.42 fails a whole backup
+    for a tenant group it stops holding while the backup runs, which on more than three nodes it drops as a
+    non-holder (https://github.com/calimero-network/core/issues/5961); a new backup lists the groups it holds
+    again. This tree's nodes skip such a group, so there the 500 fails the case."""
     deadline = time.time() + 20
+    path = "ops/backup?all=true" if every else "ops/backup"
     while True:
         try:
-            out = ops(w, "POST", "ops/backup", {}, node=node)
+            out = ops(w, "POST", path, {}, node=node)
             break
         except HttpError as e:
             racing = "No such file or directory" in str(e.body)
@@ -107,7 +108,12 @@ def _backup(w, node):
                 raise
             time.sleep(0.5)
     check(out is not None and isinstance(out.get("written"), int), f"a backup on node {node}: {out}")
-    return out["written"]
+    return out
+
+
+def _backup(w, node):
+    """How many files `POST /ops/backup` wrote on `node`."""
+    return _backup_answer(w, node)["written"]
 
 
 @case
@@ -156,6 +162,52 @@ class OpsState(DeepCase):
         # every snapshot older than it was backed up before. Asked again, the new one is written.
         until("a backup written on the new release",
               lambda: check(sum(_backup(w, n) for n in w.members()) > 0, "no node wrote a backup"), 60, 2)
+
+
+@case
+class BackupReport(DeepCase):
+    name = "ops-backup-report"
+    area = "Ops"
+    since = "1.0.0-rc.43"
+    seeds = ("an app, then a backup of every group on each node (`POST /ops/backup?all=true`), whose answer names "
+             "the groups it backed up, skipped and backed up behind what the node applied")
+    verifies = ("a backup of every group on each node answers the groups it backed up (the system group and the "
+                "app on each of its replicas), and that each one it skipped or backed up behind is one it listed")
+
+    def _back_up_all(self, w, s):
+        for node in w.members():
+            out = _backup_answer(w, node, every=True)
+            for key in ("backedUp", "skipped", "behind"):
+                check(isinstance(out.get(key), list), f"node {node}'s backup answers `{key}`: {out}")
+            backed = set(out["backedUp"])
+            behind = {b.get("subject") for b in out["behind"]}
+            for b in out["behind"]:
+                check(isinstance(b.get("applied"), int) and b.get("subject"), f"node {node}: a group behind: {b}")
+                check(b["index"] is None or b["subject"] in backed, f"node {node}: behind but not backed up: {b}")
+            # A node never stops holding the system group, nor an app it holds a replica of here; on more
+            # than three nodes a tenant group may leave it meanwhile, and that one is skipped.
+            named = backed | behind
+            check("system" in named and "system" not in out["skipped"],
+                  f"node {node} names the system group's backup: {out}")
+            if node in hosts(w, s["app"]):
+                check(s["app"] in named and s["app"] not in out["skipped"],
+                      f"node {node} holds a replica of the app and names its backup: {out}")
+            check(not (set(out["skipped"]) & backed), f"node {node}: a group both skipped and backed up: {out}")
+
+    def populate(self, w):
+        bex = person(w, "bex")
+        app = bex.deploy(kv_wasm(w), "backed-up")
+        bex.call(app, "set", {"key": "k", "value": "before the backup"})
+        s = {"app": app}
+        self._back_up_all(w, s)
+        return s
+
+    def check(self, w, s):
+        eq(person(w, "bex").result(s["app"], "get", {"key": "k"}), "before the backup", "the app's key")
+
+    def exercise(self, w, s):
+        person(w, "bex").call(s["app"], "set", {"key": "k", "value": "before the backup"})
+        self._back_up_all(w, s)
 
 
 @case

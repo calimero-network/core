@@ -984,13 +984,18 @@ async fn ops_backup(
     Query(q): Query<BackupQuery>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let n = if q.all {
+    let report = if q.all {
         node.backup_everything().await
     } else {
         node.backup().await
     }
     .map_err(|e| ApiError::internal(&e.to_string()))?;
-    Ok(Json(json!(BackupWritten { written: n as u64 })))
+    Ok(Json(json!(BackupWritten {
+        written: report.written as u64,
+        backed_up: report.backed_up,
+        skipped: report.skipped,
+        behind: report.behind,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1553,8 +1558,18 @@ pub(super) struct OpsPools {
     capacity: BTreeMap<String, u64>,
 }
 
-/// What `POST /ops/backup` answers: how many backups were written.
+/// What `POST /ops/backup` answers: how many backups were written, and which groups it
+/// backed up, skipped (the node stopped holding them meanwhile) and backed up behind what
+/// the node applied ([`crate::backup::BackupReport`]).
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct BackupWritten {
     written: u64,
+    /// The three below are left out when empty, as a node before 1.0.0-rc.43 leaves them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    backed_up: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skipped: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    behind: Vec<crate::backup::BehindGroup>,
 }

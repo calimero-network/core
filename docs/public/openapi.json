@@ -19385,7 +19385,7 @@
         ],
         "x-calimero-group": "ops",
         "summary": "Snapshot the apps this node leads",
-        "description": "Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote.\n\n**Who:** the ops token.",
+        "description": "Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the backup.\n\n**Who:** the ops token.",
         "security": [
           {
             "opsToken": []
@@ -35517,12 +35517,57 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "backedUp": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "behind": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BackupBehind"
+            }
           }
         },
         "required": [
           "written"
         ],
-        "description": "What `POST /ops/backup` answers: how many backups were written."
+        "description": "What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups the node stopped holding while the backup ran and so skipped (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three."
+      },
+      "BackupBehind": {
+        "type": "object",
+        "properties": {
+          "subject": {
+            "type": "string"
+          },
+          "index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "applied": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "subject",
+          "index",
+          "applied"
+        ],
+        "description": "A group `POST /ops/backup` backed up behind what the node applied: the fresh snapshot it asked for did not come in time, so it took the one before (`index`; `null`: the group had none) of what the node had applied (`applied`)."
       },
       "CapabilityCard": {
         "type": "object",

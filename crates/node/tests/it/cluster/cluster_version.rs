@@ -115,7 +115,7 @@ async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
         .unwrap();
     let old_leader = c.app_leader(&kv).unwrap();
     let old = &c.nodes[old_leader].as_ref().unwrap().node;
-    assert!(old.backup().await.unwrap() >= 1);
+    assert!(old.backup().await.unwrap().written >= 1);
     let backups = old.config.backup_dir.clone().unwrap();
 
     // The next release: its own KMS, so another K_r.
