@@ -5,12 +5,21 @@
 //! only on its voters and the nodes that run its apps
 //! ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
 //! A client may still reach any node. A route naming an organization (`{org}`) or an app
-//! (`{app}`), but no `internal/` or `ops/` route, whose organization this node reads remotely (`Node::reads_org_remotely`) is relayed
-//! here, before its handler runs: the method, path, query, headers and body go to a node that
-//! holds the organization over the peer channel (`Node::peer_relay`), and its answer comes back
-//! as it streams, so an event stream passes through. That node judges the caller's credential
-//! (a bearer token any node reads) and the request as if the client had reached it; a passkey
-//! challenge it begins is taken from it by whichever node the confirmation reaches.
+//! (`{app}`), but no `internal/` route, whose organization this node reads remotely
+//! (`Node::reads_org_remotely`) is relayed here, before its handler runs: the method, path,
+//! query, headers and body go to a node that holds the organization over the peer channel
+//! (`Node::peer_relay`), and its answer comes back as it streams, so an event stream passes
+//! through. That node judges the caller's credential (a bearer token any node reads) and the
+//! request as if the client had reached it; a passkey challenge it begins is taken from it by
+//! whichever node the confirmation reaches.
+//!
+//! The operator's routes (`/ops/*`) relay too, but the ops token is each node's own
+//! configuration, so it is judged here, where the operator reached: a request that carries it
+//! goes on without it, vouched for by [`OPERATOR_HEADER`], which the holder takes only from an
+//! identified peer of this cluster; one without it is answered here, refused as this node's
+//! handler refuses it. An `/ops/` route that names an app or organization and acts on this
+//! node itself is listed in [`OPS_ANSWERED_HERE`], with why
+//! ([An organization a node holds no copy of](https://calimero-network.github.io/core/protocol/reads/#an-organization-a-node-holds-no-copy-of)).
 //!
 //! An organization's request goes to the leader that last answered for its tenant group, then
 //! to its voters (root's `group_voters`); an app's to its replicas, each of which holds its
@@ -47,6 +56,24 @@ pub const CHOSEN_ORG_HEADER: &str = "x-calimero-relay-org";
 /// requests about that organization or app instead of paying this relay
 /// ([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
 pub const HOLDERS_HEADER: &str = "x-calimero-holders";
+
+/// On a relayed operator's request (`/ops/*`), that the relaying node checked the operator's
+/// token against its own configuration; the token itself is not passed on. A node takes it
+/// only from an identified peer of this cluster ([`settle_vouch`]), and then holds this
+/// process's own [`vouch_secret`] under it instead, which [`operator_vouched`] compares, so a
+/// client's own never counts, whatever route reads it.
+pub const OPERATOR_HEADER: &str = "x-calimero-relay-operator";
+
+/// The `/ops/` routes that name an app or organization in their path (`{app}`, `{org}`) and
+/// still act on the node the operator reached, never relayed: `(method, path, why)`. The API's
+/// test `every_route_naming_an_organization_or_an_app_relays_or_answers_here` checks each is
+/// a route.
+pub(crate) const OPS_ANSWERED_HERE: &[(&str, &str, &str)] = &[(
+    "post",
+    "/ops/apps/{app}/restore",
+    "the restore reads this node's own backup or recovery directory, and this node seeds the \
+     restored state; a holder elsewhere holds other files",
+)];
 
 /// The path parameters the route layer ([`relay`]) relays on: a route naming either is passed
 /// to a holder of the organization it names, or of the app's.
@@ -249,6 +276,53 @@ pub(crate) const NOT_SEEN_BY_THE_LAYER: &[(&str, &str, &str, Answered)] = &[
     ),
     (
         "post",
+        "/ops/deployers",
+        "body.deployer.org",
+        Answered::Here(
+            "the operator's grant to an organization, kept on root, which every node holds",
+        ),
+    ),
+    (
+        "post",
+        "/ops/cluster-owner",
+        "body.owner.org",
+        Answered::Here("the cluster's owner, kept on root, which every node holds"),
+    ),
+    (
+        "post",
+        "/ops/quotas",
+        "body.org",
+        Answered::Here(
+            "an organization's quotas as a payer, kept on root (`fleet.org_quotas`), which \
+             every node holds",
+        ),
+    ),
+    (
+        "post",
+        "/ops/quotas",
+        "body.orgs",
+        Answered::Here("what `GET /ops/quotas` answers, read back and ignored"),
+    ),
+    (
+        "put",
+        "/ops/secrets/{name}/grants/{grantee}",
+        "{grantee}",
+        Answered::Here(
+            "the grant of the operator's secret, kept on root with the secret, which every \
+             node holds",
+        ),
+    ),
+    (
+        "delete",
+        "/ops/secrets/{name}/grants/{grantee}",
+        "{grantee}",
+        Answered::Here(
+            "the grant of the operator's secret, kept on root with the secret, which every \
+             node holds",
+        ),
+    ),
+    (
+        "post",
         "/deployments/{id}/apps",
         "body.app",
         Answered::Here(
@@ -277,6 +351,7 @@ const NOT_RELAYED: &[&str] = &[
     "x-calimero-node",
     CHOSEN_ORG_HEADER,
     HOLDERS_HEADER,
+    OPERATOR_HEADER,
 ];
 
 /// The route layer (`api::router`): relays a request for an organization this node holds no
@@ -284,11 +359,20 @@ const NOT_RELAYED: &[&str] = &[
 pub(super) async fn relay(
     State(node): State<Arc<Node>>,
     params: RawPathParams,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Response {
     let path = req.uri().path();
-    if path.starts_with("/internal/") || path.starts_with("/ops/") {
+    if path.starts_with("/internal/") {
+        return next.run(req).await;
+    }
+    let ops = path.starts_with("/ops/");
+    settle_vouch(&node, &mut req).await;
+    let route = req
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map_or_else(|| "OTHER".to_owned(), |m| m.as_str().to_owned());
+    if passes_through(&req.method().as_str().to_ascii_lowercase(), &route) {
         return next.run(req).await;
     }
     let mut org = None;
@@ -308,14 +392,67 @@ pub(super) async fn relay(
         return ApiError::unavailable("relayed to a node that holds no copy of the organization")
             .into_response();
     }
-    let route = req
-        .extensions()
-        .get::<axum::extract::MatchedPath>()
-        .map_or_else(|| "OTHER".to_owned(), |m| m.as_str().to_owned());
-    match pass_on(&node, &holders, &route, req).await {
+    // The operator is judged here, against this node's own token; a request this node would
+    // refuse is refused by its handler, never passed on.
+    let vouch = ops && super::operator(&node, req.headers()).is_ok();
+    if ops && !vouch {
+        return next.run(req).await;
+    }
+    match pass_on(&node, &holders, &route, req, vouch).await {
         Ok(resp) => resp,
         Err(e) => e.into_response(),
     }
+}
+
+/// Whether the route layer lets route `path` (its template) with `method` (lower case) through
+/// to its handler whatever it names: a peer route, or one of [`OPS_ANSWERED_HERE`]. The API's
+/// test `every_route_naming_an_organization_or_an_app_relays_or_answers_here` reads it too, so
+/// a route the layer skips while it names `{org}` or `{app}` fails it unless listed with why.
+pub(crate) fn passes_through(method: &str, path: &str) -> bool {
+    path.starts_with("/internal/")
+        || OPS_ANSWERED_HERE
+            .iter()
+            .any(|(m, p, _)| *m == method && *p == path)
+}
+
+/// This process's own value for a vouched operator ([`OPERATOR_HEADER`]): random, never sent
+/// to anyone, so only [`settle_vouch`] can have put it on a request.
+fn vouch_secret() -> &'static str {
+    static SECRET: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| hex::encode(calimero_identity::random::<32>()));
+    &SECRET
+}
+
+/// Settle [`OPERATOR_HEADER`] on a request before any handler reads it: from an identified
+/// peer of this cluster (a relaying node, over its attested channel and with the cluster
+/// secret) it becomes [`vouch_secret`]; from anyone else it is removed.
+async fn settle_vouch(node: &Node, req: &mut Request) {
+    if !req.headers().contains_key(OPERATOR_HEADER) {
+        return;
+    }
+    let key = req
+        .extensions()
+        .get::<calimero_sealed::PeerKey>()
+        .copied()
+        .map(axum::Extension);
+    let from_peer = super::internal::peer(node, req.headers(), key)
+        .await
+        .is_ok();
+    let headers = req.headers_mut();
+    let _was = headers.remove(OPERATOR_HEADER);
+    if from_peer {
+        if let Ok(v) = axum::http::HeaderValue::from_str(vouch_secret()) {
+            let _prev = headers.insert(OPERATOR_HEADER, v);
+        }
+    }
+}
+
+/// Whether a relaying node vouched for the operator on this request ([`OPERATOR_HEADER`], as
+/// [`settle_vouch`] left it): the operator's check (`api::operator`) takes it for the token.
+pub(crate) fn operator_vouched(headers: &HeaderMap) -> bool {
+    headers
+        .get(OPERATOR_HEADER)
+        .is_some_and(|v| super::ct_eq(v.as_bytes(), vouch_secret().as_bytes()))
 }
 
 /// [`holders_for`] once root names the voters of the organization's tenant group
@@ -416,17 +553,28 @@ pub(crate) async fn chosen_org(
 }
 
 /// Send `req` to the first of `holders` that answers, and answer what it answered.
+///
+/// `vouch`: an operator's request this node judged, sent without the ops token and with
+/// [`OPERATOR_HEADER`].
 async fn pass_on(
     node: &Node,
     holders: &[u64],
     route: &str,
     req: Request,
+    vouch: bool,
 ) -> Result<Response, ApiError> {
     let (parts, body) = req.into_parts();
     let body = axum::body::to_bytes(body, calimero_sealed::server::MAX_SEALED_BYTES)
         .await
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
-    let headers = relayed_headers(&parts.headers);
+    let mut headers = relayed_headers(&parts.headers);
+    if vouch {
+        let _token = headers.remove(reqwest::header::AUTHORIZATION);
+        let _prev = headers.insert(
+            reqwest::header::HeaderName::from_static(OPERATOR_HEADER),
+            reqwest::header::HeaderValue::from_static("1"),
+        );
+    }
     send(
         node,
         holders,

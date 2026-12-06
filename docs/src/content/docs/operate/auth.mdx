@@ -373,6 +373,11 @@ The Ops API (`/ops/*`) takes the operator's token as a bearer token.
   this node").
 - The comparison is constant-time. The token is the same for every node only
   if you configure it so; each node checks its own configuration.
+- The node you reach checks the token. When it holds no copy of the
+  organization or app a route names, it passes the request on to a node that
+  does, without the token, over the attested channel between the cluster's
+  nodes; that node takes its peer's word that the token was valid
+  ([An organization a node holds no copy of](/protocol/reads/#an-organization-a-node-holds-no-copy-of)).
 
 The ops token is not an account: it never reads app state, and what the
 operator installs is recorded as the actor `operator`, which no account can
