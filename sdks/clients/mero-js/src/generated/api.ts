@@ -2423,7 +2423,7 @@ export interface paths {
         put?: never;
         /**
          * Snapshot the apps this node leads
-         * @description Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote.
+         * @description Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups backed up, the groups dropped from the node while it ran (skipped, not a failure; any other group's failure answers `500`), and the ones backed up from a snapshot behind what the node had applied.
          *
          *     **Who:** the ops token.
          */
@@ -4878,10 +4878,13 @@ export interface components {
             apps: components["schemas"]["ReportApp"][];
             next: string | null;
         };
-        /** @description What `POST /ops/backup` answers: how many backups were written. */
+        /** @description What `POST /ops/backup` answers: how many backups were written (`written`), and each group by its subject (an app id, `system`, `session-{k}`, `tenant-{org}`): `backedUp`, whose snapshot is in the backup directory now; `skipped`, dropped from the node while the backup ran (not backed up, and no failure); `behind`, backed up from a snapshot behind what the node had applied. Each is left out while empty. */
         BackupWritten: {
             /** Format: int64 */
             written: number;
+            backedUp?: string[];
+            skipped?: string[];
+            behind?: string[];
         };
         /** @description `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here). */
         CapabilityCard: {

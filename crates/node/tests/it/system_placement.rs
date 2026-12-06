@@ -1027,3 +1027,125 @@ async fn an_app_moves_through_its_replica_to_an_organization_the_replica_holds_n
         "no fresh read without a copy"
     );
 }
+
+/// A backup of every group a node holds (`POST /ops/backup?all=true`) lists the groups first,
+/// then backs each up. A tenant group the node holds only as an app's replica, dropped from it
+/// while the backup runs (the app deleted, so the node is no longer meant to hold its
+/// organization), is skipped and named in the answer, and the backup goes on with every group
+/// the node still holds. Before, the dropped group's snapshot answered `raft stopped` and the
+/// whole backup failed with it (calimero-network/core#5961).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_tenant_group_dropped_while_a_backup_runs_is_skipped_and_named() {
+    let c = Cluster::start(5).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let from = alice
+        .orgs()
+        .create("From", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let bundle = alice
+        .packages()
+        .bundle_put(harness::kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(harness::typed(
+            json!({ "name": "kv", "bundle": &bundle, "org": &from }),
+        ))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let replicas = c.nodes[0]
+        .as_ref()
+        .unwrap()
+        .node
+        .sys(|s| s.apps.records.get(&app).map(|a| a.replicas.clone()))
+        .unwrap();
+    // An organization whose group votes apart from one of the app's replicas (three voters
+    // and three replicas of five nodes, so one of a few organizations has one). Moved there,
+    // the app makes that replica hold the organization's group as a learner, for the app
+    // alone.
+    let mut found = None;
+    for i in 0..ORGS {
+        let org = alice
+            .orgs()
+            .create(&format!("To {i}"), None, None)
+            .await
+            .unwrap()
+            .org_id;
+        let voters = voters_of(&c, &org, 3).await;
+        if let Some(r) = replicas.iter().find(|r| !voters.contains(r)) {
+            found = Some((org, (*r - 1) as usize));
+            break;
+        }
+    }
+    let (org, learner) = found.expect("an organization voting apart from a replica of the app");
+    // The target's admin is judged by its group's leader, which may not yet have applied the
+    // organization's founding when it was just made.
+    let at = std::time::Instant::now();
+    let moved = loop {
+        match alice
+            .apps()
+            .app_move(&app, &org, Some(false), Some(&mut alice_pk))
+            .await
+        {
+            Ok(m) => break m,
+            Err(e) if at.elapsed() < FOUNDED => {
+                eprintln!("move not yet: {e}");
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            Err(e) => panic!("the app moves to the organization: {e}"),
+        }
+    };
+    assert_eq!(moved.org, org);
+    let node = std::sync::Arc::clone(&c.nodes[learner].as_ref().unwrap().node);
+    let grace = node.config.tenant_drop_grace + FOUNDED;
+    harness::poll::until(grace, "the app's replica holds the organization", || {
+        node.hosts_tenant(&org)
+    })
+    .await;
+
+    let dir = node.config.backup_dir.clone().unwrap();
+    calimero_node::testing::hold_backups(&dir);
+    let backup = {
+        let node = std::sync::Arc::clone(&node);
+        tokio::spawn(async move { node.backup_everything().await })
+    };
+    harness::poll::until(FOUNDED, "the backup has listed its groups", || {
+        calimero_node::testing::backup_held(&dir)
+    })
+    .await;
+    let _gone = alice.apps().delete(&app).await.unwrap();
+    harness::poll::until(grace, "the replica drops the organization's group", || {
+        !node.hosts_tenant(&org)
+    })
+    .await;
+    calimero_node::testing::release_backups(&dir);
+
+    let out = backup
+        .await
+        .unwrap()
+        .expect("a group dropped from the node does not fail the backup");
+    let tenant = calimero_node::backup::tenant_subject(&org);
+    assert!(
+        out.skipped.contains(&tenant),
+        "the dropped tenant group is named as skipped: {out:?}"
+    );
+    assert!(
+        !out.backed_up.contains(&tenant),
+        "the dropped tenant group is not backed up: {out:?}"
+    );
+    assert!(
+        out.backed_up
+            .iter()
+            .any(|s| s == calimero_node::backup::SYSTEM),
+        "the groups the node still holds are backed up: {out:?}"
+    );
+    assert!(
+        out.behind.iter().all(|s| out.backed_up.contains(s)),
+        "only groups backed up are behind: {out:?}"
+    );
+}

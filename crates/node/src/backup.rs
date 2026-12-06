@@ -71,6 +71,23 @@ pub fn file_name(index: u64, group: u64, snapshot_id: &str) -> String {
     format!("{index:020}.{group}.{snapshot_id}.snap")
 }
 
+/// What one backup into `--backup-dir` did (`Node::backup`), each group named by its
+/// subject (an app id, [`SYSTEM`], [`session_subject`], [`tenant_subject`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Outcome {
+    /// How many snapshots it wrote (one already there is not written again).
+    pub written: usize,
+    /// The groups whose snapshot is in the directory now: written by it, or there already.
+    pub backed_up: Vec<String>,
+    /// The groups it listed that the node no longer held when it came to them (dropped
+    /// from the node meanwhile: a tenant group it is no longer meant to hold, an app
+    /// deleted or moved off): not backed up, and no failure.
+    pub skipped: Vec<String>,
+    /// The groups of `backed_up` whose snapshot is behind what the node had applied: no
+    /// fresher one was taken in time (`Node::fresh_snapshot`).
+    pub behind: Vec<String>,
+}
+
 /// The subject of the system group's backups: `{backup-dir}/system/`, where
 /// an app's id would be. No app id is this word.
 pub const SYSTEM: &str = "system";

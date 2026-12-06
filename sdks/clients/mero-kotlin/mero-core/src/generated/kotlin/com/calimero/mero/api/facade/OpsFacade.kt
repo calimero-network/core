@@ -37,7 +37,7 @@ class OpsFacade internal constructor(
     /**
      * Snapshot the apps this node leads
      *
-     * Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote.
+     * Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups backed up, the groups dropped from the node while it ran (skipped, not a failure; any other group's failure answers `500`), and the ones backed up from a snapshot behind what the node had applied.
      *
      * **Who:** the ops token.
      *

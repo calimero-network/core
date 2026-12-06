@@ -984,13 +984,18 @@ async fn ops_backup(
     Query(q): Query<BackupQuery>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let n = if q.all {
+    let out = if q.all {
         node.backup_everything().await
     } else {
         node.backup().await
     }
     .map_err(|e| ApiError::internal(&e.to_string()))?;
-    Ok(Json(json!(BackupWritten { written: n as u64 })))
+    Ok(Json(json!(BackupWritten {
+        written: out.written as u64,
+        backed_up: out.backed_up,
+        skipped: out.skipped,
+        behind: out.behind,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1553,8 +1558,16 @@ pub(super) struct OpsPools {
     capacity: BTreeMap<String, u64>,
 }
 
-/// What `POST /ops/backup` answers: how many backups were written.
+/// What `POST /ops/backup` answers: how many backups were written, and which groups were
+/// backed up, skipped (dropped from the node meanwhile) and behind (each left out while none).
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct BackupWritten {
     written: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    backed_up: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skipped: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    behind: Vec<String>,
 }

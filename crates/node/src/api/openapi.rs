@@ -940,8 +940,8 @@ fn components() -> Vec<Component> {
         .of::<super::AppsReport>(),
         component(
             "BackupWritten",
-            "What `POST /ops/backup` answers: how many backups were written.",
-            "{ written: uint }",
+            "What `POST /ops/backup` answers: how many backups were written (`written`), and each group by its subject (an app id, `system`, `session-{k}`, `tenant-{org}`): `backedUp`, whose snapshot is in the backup directory now; `skipped`, dropped from the node while the backup ran (not backed up, and no failure); `behind`, backed up from a snapshot behind what the node had applied. Each is left out while empty.",
+            "{ written: uint, backedUp?: string[], skipped?: string[], behind?: string[] }",
         )
         .of::<super::ops::BackupWritten>(),
         component(
@@ -3365,7 +3365,7 @@ fn operations() -> Vec<Op> {
             .operator()
             .errors(&[(400, "BAD_BACKUP_KEY"), (403, "FORBIDDEN"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/ops/backup", "ops_backup", Ops, "Snapshot the apps this node leads")
-            .about("Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote.")
+            .about("Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups backed up, the groups dropped from the node while it ran (skipped, not a failure; any other group's failure answers `500`), and the ones backed up from a snapshot behind what the node had applied.")
             .query::<super::BackupQuery>("{ all?: bool }")
             .ok("#BackupWritten"),
         post("/ops/releases", "ops_release", Ops, "Approve a mero-tee release for every app")

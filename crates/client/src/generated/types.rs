@@ -753,10 +753,17 @@ pub struct AppsReport {
     pub extra: Map<String, Value>,
 }
 
-/// What `POST /ops/backup` answers: how many backups were written.
+/// What `POST /ops/backup` answers: how many backups were written (`written`), and each group by its subject (an app id, `system`, `session-{k}`, `tenant-{org}`): `backedUp`, whose snapshot is in the backup directory now; `skipped`, dropped from the node while the backup ran (not backed up, and no failure); `behind`, backed up from a snapshot behind what the node had applied. Each is left out while empty.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BackupWritten {
     pub written: u64,
+    #[serde(rename = "backedUp")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backed_up: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind: Option<Vec<String>>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

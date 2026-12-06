@@ -29,16 +29,28 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * What `POST /ops/backup` answers: how many backups were written.
+ * What `POST /ops/backup` answers: how many backups were written (`written`), and each group by its subject (an app id, `system`, `session-{k}`, `tenant-{org}`): `backedUp`, whose snapshot is in the backup directory now; `skipped`, dropped from the node while the backup ran (not backed up, and no failure); `behind`, backed up from a snapshot behind what the node had applied. Each is left out while empty.
  *
  * @param written 
+ * @param backedUp 
+ * @param skipped 
+ * @param behind 
  */
 @Serializable
 
 data class BackupWritten (
 
     @SerialName(value = "written")
-    val written: kotlin.Long
+    val written: kotlin.Long,
+
+    @SerialName(value = "backedUp")
+    val backedUp: kotlin.collections.List<kotlin.String>? = null,
+
+    @SerialName(value = "skipped")
+    val skipped: kotlin.collections.List<kotlin.String>? = null,
+
+    @SerialName(value = "behind")
+    val behind: kotlin.collections.List<kotlin.String>? = null
 
 ) {
 

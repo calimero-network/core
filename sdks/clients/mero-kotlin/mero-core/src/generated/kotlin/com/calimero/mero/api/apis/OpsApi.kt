@@ -204,7 +204,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/backup
      * Snapshot the apps this node leads
-     * Into &#x60;--backup-dir&#x60;. With &#x60;all&#x3D;true&#x60;, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (&#x60;merod --bootstrap --restore-from&#x60;). &#x60;written&#x60;: how many snapshots it wrote.  **Who:** the ops token.
+     * Into &#x60;--backup-dir&#x60;. With &#x60;all&#x3D;true&#x60;, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (&#x60;merod --bootstrap --restore-from&#x60;). &#x60;written&#x60;: how many snapshots it wrote; &#x60;backedUp&#x60;, &#x60;skipped&#x60; and &#x60;behind&#x60; name the groups backed up, the groups dropped from the node while it ran (skipped, not a failure; any other group&#39;s failure answers &#x60;500&#x60;), and the ones backed up from a snapshot behind what the node had applied.  **Who:** the ops token.
      * @param all  (optional)
      * @return BackupWritten
      * @throws IllegalStateException If the request is not correctly configured
@@ -236,7 +236,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * POST /ops/backup
      * Snapshot the apps this node leads
-     * Into &#x60;--backup-dir&#x60;. With &#x60;all&#x3D;true&#x60;, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (&#x60;merod --bootstrap --restore-from&#x60;). &#x60;written&#x60;: how many snapshots it wrote.  **Who:** the ops token.
+     * Into &#x60;--backup-dir&#x60;. With &#x60;all&#x3D;true&#x60;, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (&#x60;merod --bootstrap --restore-from&#x60;). &#x60;written&#x60;: how many snapshots it wrote; &#x60;backedUp&#x60;, &#x60;skipped&#x60; and &#x60;behind&#x60; name the groups backed up, the groups dropped from the node while it ran (skipped, not a failure; any other group&#39;s failure answers &#x60;500&#x60;), and the ones backed up from a snapshot behind what the node had applied.  **Who:** the ops token.
      * @param all  (optional)
      * @return ApiResponse<BackupWritten?>
      * @throws IllegalStateException If the request is not correctly configured

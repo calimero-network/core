@@ -448,8 +448,16 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
                     () = tokio::time::sleep(Duration::from_secs(60)) => {}
                 }
                 let Some(node) = weak.upgrade() else { return };
-                if let Err(e) = node.backup().await {
-                    warn!(error = %e, "backup failed");
+                match node.backup().await {
+                    Ok(out) => {
+                        if !out.skipped.is_empty() {
+                            info!(skipped = ?out.skipped, "backup skipped groups this node no longer holds");
+                        }
+                        if !out.behind.is_empty() {
+                            warn!(behind = ?out.behind, "backup wrote snapshots behind what this node applied");
+                        }
+                    }
+                    Err(e) => warn!(error = %e, "backup failed"),
                 }
             }
         }));

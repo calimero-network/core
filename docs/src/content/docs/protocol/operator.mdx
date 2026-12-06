@@ -268,6 +268,15 @@ backup format and the `merod` and mero-tee release that wrote it, sealed under
 file name. Only a node holding the cluster's K_c can open either
 (`backup::find`, `backup::latest`). The directory stands in for object storage.
 
+A backup lists the groups it backs up, then backs each up in turn. A group the
+node no longer holds when it comes to it (a tenant group dropped from a node no
+longer meant to hold it, an app deleted or moved off) is skipped, not a
+failure; any other group's failure fails the backup. `POST /ops/backup`
+answers `{ written, backedUp?, skipped?, behind? }`: how many snapshots it
+wrote, the groups backed up, the ones skipped, and the ones backed up from a
+snapshot behind what the node had applied (no fresher one was taken within
+5 seconds).
+
 ### Restore
 
 `POST /ops/apps/{app}/restore` puts an app back to a backup the receiving node
