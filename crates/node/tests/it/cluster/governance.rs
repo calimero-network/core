@@ -234,197 +234,216 @@ async fn the_operator_installs_the_releases_it_upgrades_to() {
         .is_err());
 }
 
+/// Owner-governed: each app's owner holds releases, upgrades and outbound hosts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn the_deployment_decides_who_upgrades_and_users_can_prove_it() {
-    use calimero_node::system::{Authority, Governance};
+async fn the_owner_governed_deployment_decides_who_upgrades_and_users_can_prove_it() {
+    use calimero_node::system::Authority;
+    the_deployment_decides_who_upgrades_and_users_can_prove_it(calimero_node::system::Governance {
+        releases: Authority::Owner,
+        app_upgrades: Authority::Owner,
+        outbound: Authority::Owner,
+        ..calimero_node::system::Governance::default()
+    })
+    .await;
+}
+
+/// Operator-governed: the operator holds releases, upgrades and outbound hosts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_operator_governed_deployment_decides_who_upgrades_and_users_can_prove_it() {
+    use calimero_node::system::Authority;
+    the_deployment_decides_who_upgrades_and_users_can_prove_it(calimero_node::system::Governance {
+        releases: Authority::Operator,
+        app_upgrades: Authority::Operator,
+        outbound: Authority::Operator,
+        ..calimero_node::system::Governance::default()
+    })
+    .await;
+}
+
+/// A managed cluster whose operator rolls out node releases, while each app's owner keeps its
+/// code and its outbound hosts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_managed_deployment_decides_who_upgrades_and_users_can_prove_it() {
+    use calimero_node::system::Authority;
+    the_deployment_decides_who_upgrades_and_users_can_prove_it(calimero_node::system::Governance {
+        releases: Authority::Operator,
+        app_upgrades: Authority::Owner,
+        outbound: Authority::Owner,
+        ..calimero_node::system::Governance::default()
+    })
+    .await;
+}
+
+/// Who holds upgrades, releases and outbound hosts under deployment `g`, and what a user
+/// proves of it. One test per deployment, each a cluster of its own.
+async fn the_deployment_decides_who_upgrades_and_users_can_prove_it(
+    g: calimero_node::system::Governance,
+) {
+    use calimero_node::system::Authority;
     let (owner, operator) = (Authority::Owner, Authority::Operator);
-    let deployments = [
-        Governance {
-            releases: owner,
-            app_upgrades: owner,
-            outbound: owner,
-            ..Governance::default()
-        },
-        Governance {
-            releases: operator,
-            app_upgrades: operator,
-            outbound: operator,
-            ..Governance::default()
-        },
-        // A managed cluster whose operator rolls out node releases, while
-        // each app's owner keeps its code and its outbound hosts.
-        Governance {
-            releases: operator,
-            app_upgrades: owner,
-            outbound: owner,
-            ..Governance::default()
-        },
-    ];
-    for g in deployments {
-        let op = |a: Authority| a == Authority::Operator;
-        let configured = g.clone();
-        let c = Cluster::start_with(3, move |cfg| cfg.governance = configured.clone()).await;
-        let (alice, mut pk) = signed_up(&c, 0, "alice").await;
-        let kv = kv_wasm();
-        let (app, _ctx) = deploy(&alice, "kv", kv.clone(), json!({})).await;
-        let next = alice
-            .packages()
-            .bundle_put(variant(&kv, "next"))
-            .await
-            .map(|b| b.hash)
-            .unwrap();
-        let publisher = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
-        let _ = alice
-            .packages()
-            .upload(
-                mpk_declaring(
-                    "com.test.gov",
-                    "0.1.0",
-                    &variant(&kv, "pkg"),
-                    &publisher,
-                    &["https://api.example.com/v1/"],
-                ),
-                None,
-            )
-            .await
-            .unwrap();
-
-        // What the user proves.
-        let proven = alice.verify_app_cluster(&app).await.unwrap();
-        assert_eq!(proven.keys.len(), 3, "{g:?}");
-        assert_eq!(proven.governance, g, "{g:?}");
-        let nonce = calimero_identity::random::<32>();
-        let docs = alice
-            .apps()
-            .attestation(&app, &hex::encode(nonce))
-            .await
-            .map(wire)
-            .unwrap();
-        let mut doc: calimero_client::attest::AttestationDoc =
-            serde_json::from_value(docs["replicas"][0]["attestation"].clone()).unwrap();
-        let mock = Policy {
-            allow_mock: true,
-            ..Policy::default()
-        };
-        let cluster = docs["cluster"].as_str().unwrap();
-        let node = docs["replicas"][0]["node"].as_u64().unwrap();
-        let other = docs["replicas"][1]["node"].as_u64().unwrap();
-        assert!(
-            calimero_client::attest::verify_receipt_key(&doc, &nonce, cluster, node, &mock)
-                .await
-                .is_ok()
-        );
-        // One replica's quote does not stand for another's, relabelled or
-        // not, nor for a node of another cluster.
-        let mut relabelled = doc.clone();
-        relabelled.node = other;
-        assert!(
-            calimero_client::attest::verify_receipt_key(&relabelled, &nonce, cluster, other, &mock)
-                .await
-                .is_err(),
-            "{g:?}: replica {node}'s quote verified as replica {other}'s"
-        );
-        assert!(
-            calimero_client::attest::verify_receipt_key(&doc, &nonce, "elsewhere", node, &mock)
-                .await
-                .is_err(),
-            "{g:?}: a quote verified for another cluster"
-        );
-        let mut forged = g.clone();
-        forged.app_upgrades = if op(g.app_upgrades) { owner } else { operator };
-        doc.governance = Some(forged);
-        assert!(
-            calimero_client::attest::verify_receipt_key(&doc, &nonce, cluster, node, &mock)
-                .await
-                .is_err(),
-            "{g:?}: a forged governance verified"
-        );
-
-        let ops = c.client(1);
-        ops.use_api_key("ops-secret").await;
-        let status = ops.ops().status().await.map(wire).unwrap();
-        assert_eq!(status["governance"], json!(g), "{g:?}");
-
-        // App upgrades: exactly one of the two may.
-        let by_operator = harness::ops_signed(
-            &ops,
-            &format!("ops/apps/{app}/upgrade"),
-            json!({ "bundle": next }),
-        )
-        .await;
-        assert_eq!(
-            by_operator.is_ok(),
-            op(g.app_upgrades),
-            "{g:?}: {by_operator:?}"
-        );
-        let by_owner = alice
-            .apps()
-            .upgrade(&app, typed(json!({ "bundle": next })), Some(&mut pk))
-            .await
-            .map(wire);
-        assert_eq!(by_owner.is_ok(), !op(g.app_upgrades), "{g:?}: {by_owner:?}");
-        let a = alice.apps().get(&app).await.map(wire).unwrap();
-        assert_eq!(
-            a["bundle"],
-            json!(next),
-            "{g:?}: upgraded by whoever holds it"
-        );
-        let _ = alice
-            .apps()
-            .call(
-                &app,
-                "set",
-                Some(json!({ "key": "k", "value": "v" })),
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-
-        // Release approvals.
-        let ops_release =
-            harness::ops_signed(&ops, "ops/releases", json!({ "version": "9.0.0" })).await;
-        assert_eq!(
-            ops_release.is_ok(),
-            op(g.releases),
-            "{g:?}: {ops_release:?}"
-        );
-        let owner_release = alice
-            .orgs()
-            .release_approval(&home_org(&alice).await, "9.0.0", None, Some(&mut pk))
-            .await
-            .map(wire);
-        assert_eq!(
-            owner_release.is_ok(),
-            !op(g.releases),
-            "{g:?}: {owner_release:?}"
-        );
-
-        // Outbound approvals.
-        let ops_outbound =
-            harness::ops_signed(&ops, "ops/outbound", json!({ "package": "com.test.gov" })).await;
-        assert_eq!(
-            ops_outbound.is_ok(),
-            op(g.outbound),
-            "{g:?}: {ops_outbound:?}"
-        );
-        let owner_outbound = alice
-            .orgs()
-            .outbound_approval(
-                &home_org(&alice).await,
+    let op = |a: Authority| a == operator;
+    let configured = g.clone();
+    let c = Cluster::start_with(3, move |cfg| cfg.governance = configured.clone()).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let kv = kv_wasm();
+    let (app, _ctx) = deploy(&alice, "kv", kv.clone(), json!({})).await;
+    let next = alice
+        .packages()
+        .bundle_put(variant(&kv, "next"))
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+    let _ = alice
+        .packages()
+        .upload(
+            mpk_declaring(
                 "com.test.gov",
-                Some(typed(json!("manifest"))),
-                Some(false),
-                Some(&mut pk),
-            )
+                "0.1.0",
+                &variant(&kv, "pkg"),
+                &publisher,
+                &["https://api.example.com/v1/"],
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+
+    // What the user proves.
+    let proven = alice.verify_app_cluster(&app).await.unwrap();
+    assert_eq!(proven.keys.len(), 3, "{g:?}");
+    assert_eq!(proven.governance, g, "{g:?}");
+    let nonce = calimero_identity::random::<32>();
+    let docs = alice
+        .apps()
+        .attestation(&app, &hex::encode(nonce))
+        .await
+        .map(wire)
+        .unwrap();
+    let mut doc: calimero_client::attest::AttestationDoc =
+        serde_json::from_value(docs["replicas"][0]["attestation"].clone()).unwrap();
+    let mock = Policy {
+        allow_mock: true,
+        ..Policy::default()
+    };
+    let cluster = docs["cluster"].as_str().unwrap();
+    let node = docs["replicas"][0]["node"].as_u64().unwrap();
+    let other = docs["replicas"][1]["node"].as_u64().unwrap();
+    assert!(
+        calimero_client::attest::verify_receipt_key(&doc, &nonce, cluster, node, &mock)
             .await
-            .map(wire);
-        assert_eq!(
-            owner_outbound.is_ok(),
-            !op(g.outbound),
-            "{g:?}: {owner_outbound:?}"
-        );
-    }
+            .is_ok()
+    );
+    // One replica's quote does not stand for another's, relabelled or
+    // not, nor for a node of another cluster.
+    let mut relabelled = doc.clone();
+    relabelled.node = other;
+    assert!(
+        calimero_client::attest::verify_receipt_key(&relabelled, &nonce, cluster, other, &mock)
+            .await
+            .is_err(),
+        "{g:?}: replica {node}'s quote verified as replica {other}'s"
+    );
+    assert!(
+        calimero_client::attest::verify_receipt_key(&doc, &nonce, "elsewhere", node, &mock)
+            .await
+            .is_err(),
+        "{g:?}: a quote verified for another cluster"
+    );
+    let mut forged = g.clone();
+    forged.app_upgrades = if op(g.app_upgrades) { owner } else { operator };
+    doc.governance = Some(forged);
+    assert!(
+        calimero_client::attest::verify_receipt_key(&doc, &nonce, cluster, node, &mock)
+            .await
+            .is_err(),
+        "{g:?}: a forged governance verified"
+    );
+
+    let ops = c.client(1);
+    ops.use_api_key("ops-secret").await;
+    let status = ops.ops().status().await.map(wire).unwrap();
+    assert_eq!(status["governance"], json!(g), "{g:?}");
+
+    // App upgrades: exactly one of the two may.
+    let by_operator = harness::ops_signed(
+        &ops,
+        &format!("ops/apps/{app}/upgrade"),
+        json!({ "bundle": next }),
+    )
+    .await;
+    assert_eq!(
+        by_operator.is_ok(),
+        op(g.app_upgrades),
+        "{g:?}: {by_operator:?}"
+    );
+    let by_owner = alice
+        .apps()
+        .upgrade(&app, typed(json!({ "bundle": next })), Some(&mut pk))
+        .await
+        .map(wire);
+    assert_eq!(by_owner.is_ok(), !op(g.app_upgrades), "{g:?}: {by_owner:?}");
+    let a = alice.apps().get(&app).await.map(wire).unwrap();
+    assert_eq!(
+        a["bundle"],
+        json!(next),
+        "{g:?}: upgraded by whoever holds it"
+    );
+    let _ = alice
+        .apps()
+        .call(
+            &app,
+            "set",
+            Some(json!({ "key": "k", "value": "v" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    // Release approvals.
+    let ops_release =
+        harness::ops_signed(&ops, "ops/releases", json!({ "version": "9.0.0" })).await;
+    assert_eq!(
+        ops_release.is_ok(),
+        op(g.releases),
+        "{g:?}: {ops_release:?}"
+    );
+    let owner_release = alice
+        .orgs()
+        .release_approval(&home_org(&alice).await, "9.0.0", None, Some(&mut pk))
+        .await
+        .map(wire);
+    assert_eq!(
+        owner_release.is_ok(),
+        !op(g.releases),
+        "{g:?}: {owner_release:?}"
+    );
+
+    // Outbound approvals.
+    let ops_outbound =
+        harness::ops_signed(&ops, "ops/outbound", json!({ "package": "com.test.gov" })).await;
+    assert_eq!(
+        ops_outbound.is_ok(),
+        op(g.outbound),
+        "{g:?}: {ops_outbound:?}"
+    );
+    let owner_outbound = alice
+        .orgs()
+        .outbound_approval(
+            &home_org(&alice).await,
+            "com.test.gov",
+            Some(typed(json!("manifest"))),
+            Some(false),
+            Some(&mut pk),
+        )
+        .await
+        .map(wire);
+    assert_eq!(
+        owner_outbound.is_ok(),
+        !op(g.outbound),
+        "{g:?}: {owner_outbound:?}"
+    );
 }
 
 /// Credentials, memberships and invites are a person's decisions: each
