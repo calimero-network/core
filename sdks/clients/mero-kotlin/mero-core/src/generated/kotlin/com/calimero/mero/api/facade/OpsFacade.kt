@@ -205,6 +205,41 @@ class OpsFacade internal constructor(
         api(null, null, emptySet()).ops.opsJobNodeAttestation(id = id)
 
     /**
+     * Manage a package
+     *
+     * In any governance. While the operator manages a package (installed, and still signed by `signer`), only its approval (`POST /ops/outbound`) lets the package's apps call out, in every organization, and an organization's approval of it is refused `403 OPERATOR_MANAGED`; an organization's egress switch still turns its apps' requests off. `managed: false` stops managing it. Signed over `cluster / __manage_package / { package, signer, managed }`; `400 REJECTED` for a package not installed or signed by another signer, or past 64 managed packages.
+     *
+     * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+     *
+     * `POST /ops/managed-packages` (`ops_managed_package_set`).
+     *
+     * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: signed by [operator], else the client's ([CalimeroClient.operator]); with neither, [com.calimero.mero.OperatorSignatureRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun managedPackageSet(
+        `package`: kotlin.String,
+        signer: kotlin.String,
+        managed: kotlin.Boolean? = null,
+        operator: DeviceSigner? = null,
+    ): ManagedPackages =
+        api(null, operator, emptySet()).ops.opsManagedPackageSet(opsManagedPackageSetRequest = OpsManagedPackageSetRequest(`package` = `package`, signer = signer, managed = managed))
+
+    /**
+     * The packages the operator manages
+     *
+     * On fresh state: each package the operator manages, with the signer it manages it as.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/managed-packages` (`ops_managed_packages`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun managedPackages(): ManagedPackages =
+        api(null, null, emptySet()).ops.opsManagedPackages()
+
+    /**
      * Prometheus metrics
      *
      * Including per-app usage for billing. `--metrics-listen ADDR` also serves it as plain `GET /metrics` there.
@@ -258,7 +293,7 @@ class OpsFacade internal constructor(
     /**
      * Approve outbound prefixes
      *
-     * Where the operator holds outbound approvals.
+     * Where the operator holds outbound approvals, or, whoever holds them, for a package the operator manages (`POST /ops/managed-packages`): the approval covers its apps in every organization.
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *
@@ -688,7 +723,7 @@ class OpsFacade internal constructor(
     /**
      * Grant an operator's secret
      *
-     * To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization deleted. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
+     * To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet, or every instance created from a deployment (`deployment:<id>`), its units' members included, which must exist; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization or a deployment deleted. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids or a deployment that does not exist, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *
