@@ -177,8 +177,10 @@ commit in its target, and the sender's retry replays it. A node that never ran
 the target (one that just took its replica in a rollout) must first fetch and
 compile its component, which can take longer than the wall clock itself, so the
 apps a run reaches by name (its unit's members and the apps attached to it) are
-prepared on that node before the run starts: the sender's wall clock is spent
-on the target's run, not on its compile. A component built
+prepared on that node before the run starts, whether it holds them or forwards
+the xcall to a replica that does, and a node that takes a replica of such an app
+prepares it as it takes it: the sender's wall clock is spent on the target's run,
+not on its compile. A component built
 before 0.5.4 makes its xcalls one at a time with `xcall.call` and
 `xcall.view`, which nodes keep serving.
 
@@ -378,8 +380,10 @@ reaches no further); a view through `Node::view` (strong).
 The run's thread waits at most `SYNC_XCALL_WAIT` (3 s) while the runtime runs it, and never past its
 own deadline; two apps calling each other at once both end `Timeout` at their deadline.
 Before a call or view runs, `Node::prepare_linked` prepares the components of the apps its record
-names in `links` and `attached` that this node holds, so a synchronous xcall to one never compiles it
-inside the run's wall clock.
+names in `links` and `attached`, held here or not (the xcall checks the target's ABI here before it
+runs or forwards it), and a node that starts hosting an app another names that way prepares it in
+the background (`Node::warm_named_target`), so a synchronous xcall to one never compiles it inside the
+run's wall clock, on the caller or on the replica it is forwarded to.
 A batch (`xcall.batch`, `NodeXcall::batch`) prepares each request as the same call or view would
 (`prepare_call`, `prepare_view`), spawns them all on the runtime and waits for them with one
 `SYNC_XCALL_WAIT` deadline (`wait_all`), so a run holds its own proposal lock for the slowest

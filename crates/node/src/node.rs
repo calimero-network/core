@@ -3593,6 +3593,7 @@ impl Node {
             g.initialize(voters).await?;
         }
         info!(app = %app.app_id, group = app.group, "hosting app group");
+        self.warm_named_target(app);
         Ok(g)
     }
 
