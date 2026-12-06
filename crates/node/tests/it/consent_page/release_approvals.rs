@@ -612,8 +612,8 @@ async fn an_apps_frontend_asks_about_the_outbound_hosts_of_an_app_its_release_cr
     );
     let back = format!("{app_origin}/1.0.0/");
     let in_app = c.client(1);
-    let mut in_app_key = SoftAuthenticator::with_key(&alice_key, "localhost", &app_origin);
-    let _s = in_app.sign_in(&mut in_app_key).await.unwrap();
+    let mut in_app_passkey = SoftAuthenticator::with_key(&alice_key, "localhost", &app_origin);
+    let _s = in_app.sign_in(&mut in_app_passkey).await.unwrap();
     let ask = |package: &str| {
         json!({
             "kind": "outbound",
@@ -635,7 +635,8 @@ async fn an_apps_frontend_asks_about_the_outbound_hosts_of_an_app_its_release_cr
     );
     assert_eq!(model["outbound"]["new"], json!([AI]), "{model}");
     let signer = model["publisher"]["signer"].as_str().unwrap().to_owned();
-    let mut page_key = SoftAuthenticator::with_key(&in_app_key, "localhost", &origin(&c.urls[1]));
+    let mut page_key =
+        SoftAuthenticator::with_key(&in_app_passkey, "localhost", &origin(&c.urls[1]));
     let ((code, done), args) = page.approve(&c, &mut page_key).await;
     assert_eq!(code, 200, "{done}");
     assert_eq!(args["package"], inference, "{args}");
