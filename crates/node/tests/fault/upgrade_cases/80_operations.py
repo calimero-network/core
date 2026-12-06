@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from upgrade_deep import (DeepCase, anyone, check, decision, eq, host, kv_wasm, new_org, ops, ops_text,
-                          person, refused, same_read, scrub, signed_ops, snap, subset, until)
+                          person, refused, rolled_from, same_read, scrub, signed_ops, snap, subset, until)
 from upgrade_deep import not_covered
 from rv2 import HttpError
 from upgrade_path import case
@@ -90,14 +90,20 @@ class UpgradePolicies(DeepCase):
 
 def _backup(w, node):
     """How many files `POST /ops/backup` wrote on `node`. The harness's nodes share one backup directory, so
-    a write racing another's fails with a 500 `No such file or directory`: only that is tried again."""
+    a write racing another's fails with a 500 `No such file or directory`: that is tried again. So is a 500
+    `raft stopped` from a node of the release rolled from: 1.0.0-rc.42 fails a whole backup for a tenant group
+    it stops holding while the backup runs, which on more than three nodes it drops as a non-holder
+    (https://github.com/calimero-network/core/issues/5961); a new backup lists the groups it holds again.
+    This tree's nodes skip such a group, so there the 500 fails the case."""
     deadline = time.time() + 20
     while True:
         try:
             out = ops(w, "POST", "ops/backup", {}, node=node)
             break
         except HttpError as e:
-            if e.status != 500 or "No such file or directory" not in str(e.body) or time.time() > deadline:
+            racing = "No such file or directory" in str(e.body)
+            dropped = rolled_from(w, node) and "raft stopped" in str(e.body)
+            if e.status != 500 or not (racing or dropped) or time.time() > deadline:
                 raise
             time.sleep(0.5)
     check(out is not None and isinstance(out.get("written"), int), f"a backup on node {node}: {out}")

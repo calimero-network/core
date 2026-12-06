@@ -347,6 +347,63 @@ class ViewRetry(unittest.TestCase):
             self.person([timeout] * upgrade_deep.VIEW_TRIES).view("app", "m")
 
 
+class CallRetry(unittest.TestCase):
+    """A call's `503 TIMEOUT` is sent again, under the same idempotency key, only to a node of the release
+    rolled from: on this tree's nodes it fails the case, so a regression there is not hidden."""
+
+    def person(self, release, outcomes):
+        sent = []
+        calls = iter(outcomes)
+
+        def http(method, url, body, bearer, timeout):
+            sent.append(body)
+            o = next(calls)
+            if isinstance(o, Exception):
+                raise o
+            return o
+
+        p = upgrade_deep.Person.__new__(upgrade_deep.Person)
+        p.key = "k"
+        p.w = mock.Mock(fleet=mock.Mock(release={1: release}, url=lambda n: f"http://node{n}/"))
+        p.a = mock.Mock(_send=lambda node, f, about=None: f(1))
+        return p, sent, http
+
+    def call(self, release, outcomes):
+        p, sent, http = self.person(release, outcomes)
+        with mock.patch.object(upgrade_deep, "_http", http), mock.patch.object(upgrade_deep.time, "sleep") as slept:
+            try:
+                return p.call("app", "m"), sent, slept
+            except rv2.HttpError as e:
+                return e, sent, slept
+
+    TIMEOUT = rv2.HttpError(503, {"error": "TIMEOUT", "details": {"retryAfter": 2}})
+
+    def test_a_timeout_on_the_release_rolled_from_is_sent_again_with_the_same_key(self):
+        got, sent, slept = self.call(upgrade_path.FROM_RELEASE, [self.TIMEOUT, self.TIMEOUT, {"result": 1}])
+        self.assertEqual(got, {"result": 1})
+        keys = {b.get("idempotencyKey") for b in sent}
+        self.assertEqual(len(sent), 3)
+        self.assertEqual(len(keys), 1, sent)
+        self.assertIsNotNone(keys.pop())
+        slept.assert_called_with(2.0)
+
+    def test_it_gives_up_after_the_tries(self):
+        got, sent, _ = self.call(upgrade_path.FROM_RELEASE, [self.TIMEOUT] * upgrade_deep.OLD_RUN_TRIES)
+        self.assertIsInstance(got, rv2.HttpError)
+        self.assertEqual(len(sent), upgrade_deep.OLD_RUN_TRIES)
+
+    def test_a_timeout_on_this_trees_node_is_not_sent_again(self):
+        got, sent, _ = self.call(upgrade_path.TO_RELEASE, [self.TIMEOUT, {"result": 1}])
+        self.assertIsInstance(got, rv2.HttpError)
+        self.assertEqual(sent, [{"method": "m", "args": {}}])
+
+    def test_another_refusal_on_the_release_rolled_from_is_not_sent_again(self):
+        got, sent, _ = self.call(upgrade_path.FROM_RELEASE,
+                                 [rv2.HttpError(503, {"error": "UNAVAILABLE"}), {"result": 1}])
+        self.assertIsInstance(got, rv2.HttpError)
+        self.assertEqual(len(sent), 1)
+
+
 ORG_A, ORG_B, APP_A = "A" * 22, "B" * 22, "a" * 22
 
 
