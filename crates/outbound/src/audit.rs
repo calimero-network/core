@@ -198,6 +198,8 @@ pub(crate) fn refusal_kind(reason: &eyre::Report) -> AuditFailure {
         Some(OutboundRefusal::NotApproved) => AuditFailure::NotApproved,
         Some(OutboundRefusal::AwaitingApproval) => AuditFailure::AwaitingApproval,
         Some(OutboundRefusal::EgressOff) => AuditFailure::EgressOff,
+        // Refused as its binding's, above: a credential that was not attached.
+        Some(OutboundRefusal::SecretLimitReached) => AuditFailure::Secret,
         None => AuditFailure::Refused,
     }
 }

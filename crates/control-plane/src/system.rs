@@ -60,7 +60,12 @@ pub use deployments::{
     check_operator_secret, operator_secret_statement, AppOffered, AppWithdrawn, ClusterOwnerNamed,
     DeployerGranted, DeployerRevoked, DeploymentAccepted, DeploymentDeleted, DeploymentMade,
     DeploymentOffered, DeploymentSecretCleared, DeploymentSecretSet, DeploymentTransferCancelled,
-    GovernanceSet, OperatorSecretCleared, OperatorSecretView, BAD_GRANTEE,
+    GovernanceSet, OperatorSecretCleared, OperatorSecretView, SecretCap, SecretLimits, SecretUse,
+    SecretUseNote, BAD_GRANTEE, SECRET_TOTAL,
+};
+pub use deployments::{
+    unit_matches, utc_month, MAX_SECRET_LIMIT_PATTERN_BYTES, MAX_SECRET_LIMIT_UNITS,
+    MAX_SECRET_USE_NOTES,
 };
 pub use fleet::Fleet;
 pub use orgs::tenant_marks_lag;
@@ -2087,6 +2092,10 @@ pub struct OperatorSecret {
     /// Empty: no instance gets it.
     #[serde(default)]
     pub grants: BTreeSet<Grantee>,
+    /// What each grantee's runs may spend with it in a UTC month; empty: no ceiling, and
+    /// left out then, so a secret set before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "SecretLimits::is_empty")]
+    pub limits: SecretLimits,
 }
 
 /// Whom an operator secret is granted to: one instance, or every instance of an
@@ -4454,6 +4463,27 @@ impl SystemState {
             })
     }
 
+    /// Through which grantees the operator's secret `name` reaches `app_id` now: the instance,
+    /// its organization, or both; what a run carrying it spends counts toward each.
+    ///
+    /// Spec: [The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)
+    #[must_use]
+    pub fn operator_grantees(&self, name: &str, app_id: &str) -> Vec<Grantee> {
+        let Some(secret) = self.deployments.operator_secrets.get(name) else {
+            return Vec::new();
+        };
+        let org = self
+            .apps
+            .records
+            .get(app_id)
+            .map(|a| Grantee::Org(a.org.clone()));
+        [Some(Grantee::App(app_id.to_owned())), org]
+            .into_iter()
+            .flatten()
+            .filter(|g| secret.grants.contains(g))
+            .collect()
+    }
+
     /// Drop `grantee`'s grants of the operator's secrets: an instance deleted, moved or handed
     /// on, or an organization deleted, is not the one granted, and an id used again inherits
     /// nothing. A drop moves the version, so a grant signed before it is stale.
@@ -4469,6 +4499,7 @@ impl SystemState {
             if let Some(s) = self.deployments.operator_secrets.get_mut(name) {
                 let _gone = s.grants.remove(grantee);
             }
+            self.forget_secret_use(name, grantee);
         }
         if !held.is_empty() {
             *self.deployments.operator_secrets_version += 1;
@@ -5904,7 +5935,8 @@ impl SystemCmd {
             Self::SetOperatorSecret { .. }
             | Self::ClearOperatorSecret { .. }
             | Self::GrantOperatorSecret { .. }
-            | Self::RevokeOperatorSecret { .. } => Area::Deployments,
+            | Self::RevokeOperatorSecret { .. }
+            | Self::NoteOperatorSecretUse { .. } => Area::Deployments,
             Self::SetOutboundApproval { .. } => Area::Approvals,
             Self::SetEgress { .. } => Area::Approvals,
             Self::DeleteOrg { .. } => Area::Orgs,
@@ -7615,12 +7647,22 @@ pub enum SystemCmd {
         packages: BTreeSet<String>,
         signers: BTreeSet<String>,
         hosts: BTreeSet<String>,
+        /// The monthly ceiling per grantee ([`SecretLimits`]); left out when empty, so an
+        /// entry without one applies as before.
+        #[serde(default, skip_serializing_if = "SecretLimits::is_empty")]
+        limits: SecretLimits,
         at: u64,
         /// [`DeploymentTables::operator_secrets_version`](crate::system::DeploymentTables::operator_secrets_version) once it applies.
         version: u64,
         /// The operator's signature over it ([`crate::proof`]).
         #[serde(default)]
         proof: Value,
+    },
+    /// A node adds what runs on it spent with the operator's limited secrets
+    /// ([`SecretUseNote`]): requests it sent carrying one, and units those runs reported.
+    /// Written by the node, never by a caller, and it moves no version.
+    NoteOperatorSecretUse {
+        uses: Vec<SecretUseNote>,
     },
     /// The operator removes its secret `name`, signed over [`operator_secret_statement`].
     ClearOperatorSecret {

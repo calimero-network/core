@@ -45,6 +45,7 @@ import com.calimero.mero.api.models.OperatorSecretChange
 import com.calimero.mero.api.models.OperatorSecretCleared
 import com.calimero.mero.api.models.OperatorSecretGrants
 import com.calimero.mero.api.models.OperatorSecretList
+import com.calimero.mero.api.models.OperatorSecretUsage
 import com.calimero.mero.api.models.OperatorSecretView
 import com.calimero.mero.api.models.OpsApps
 import com.calimero.mero.api.models.OpsClusterOwnerRequest
@@ -3192,7 +3193,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * PUT /ops/secrets/{name}
      * Set an operator&#39;s secret
-     * A value for every instance it grants whose release declares the name, runs a package in &#x60;packages&#x60; signed by one of &#x60;signers&#x60;, and binds it to one of &#x60;hosts&#x60;; an instance&#39;s own value and its deployment&#39;s come first. Setting it again keeps its grants. Signed over &#x60;cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }&#x60;, never the value; &#x60;version&#x60; is the operator&#39;s secrets&#39; change count plus one, which the &#x60;428&#x60; names (&#x60;args.version&#x60;); the signed request sends it back as &#x60;version&#x60; beside &#x60;operatorProof&#x60; (&#x60;400&#x60; without it), and one another change outdated is refused &#x60;409 OPERATOR_SECRET_VERSION&#x60; before its signature is judged. &#x60;400 BAD_SECRET&#x60; for a name outside A-Z, 0-9 and &#x60;_&#x60; or a value outside 1 to 4,096 bytes; &#x60;400 REJECTED&#x60; for &#x60;packages&#x60;, &#x60;signers&#x60; (&#x60;did:key&#x60; of an Ed25519 key) or &#x60;hosts&#x60; (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (&#x60;429 QUOTA_EXCEEDED&#x60;);  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * A value for every instance it grants whose release declares the name, runs a package in &#x60;packages&#x60; signed by one of &#x60;signers&#x60;, and binds it to one of &#x60;hosts&#x60;; an instance&#39;s own value and its deployment&#39;s come first. Setting it again keeps its grants. Signed over &#x60;cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }&#x60;, never the value; &#x60;version&#x60; is the operator&#39;s secrets&#39; change count plus one, which the &#x60;428&#x60; names (&#x60;args.version&#x60;); the signed request sends it back as &#x60;version&#x60; beside &#x60;operatorProof&#x60; (&#x60;400&#x60; without it), and one another change outdated is refused &#x60;409 OPERATOR_SECRET_VERSION&#x60; before its signature is judged. &#x60;400 BAD_SECRET&#x60; for a name outside A-Z, 0-9 and &#x60;_&#x60; or a value outside 1 to 4,096 bytes; &#x60;400 REJECTED&#x60; for &#x60;packages&#x60;, &#x60;signers&#x60; (&#x60;did:key&#x60; of an Ed25519 key) or &#x60;hosts&#x60; (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (&#x60;429 QUOTA_EXCEEDED&#x60;); &#x60;limits&#x60; sets its monthly ceiling per grantee (#SecretLimits; none: no ceiling, which an operator granting a paid credential should not leave), signed as &#x60;limits&#x60; beside the rest when given, &#x60;400 REJECTED&#x60; when malformed, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings it.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param name 
      * @param opsSecretSetRequest 
      * @return OperatorSecretView
@@ -3225,7 +3226,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * PUT /ops/secrets/{name}
      * Set an operator&#39;s secret
-     * A value for every instance it grants whose release declares the name, runs a package in &#x60;packages&#x60; signed by one of &#x60;signers&#x60;, and binds it to one of &#x60;hosts&#x60;; an instance&#39;s own value and its deployment&#39;s come first. Setting it again keeps its grants. Signed over &#x60;cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }&#x60;, never the value; &#x60;version&#x60; is the operator&#39;s secrets&#39; change count plus one, which the &#x60;428&#x60; names (&#x60;args.version&#x60;); the signed request sends it back as &#x60;version&#x60; beside &#x60;operatorProof&#x60; (&#x60;400&#x60; without it), and one another change outdated is refused &#x60;409 OPERATOR_SECRET_VERSION&#x60; before its signature is judged. &#x60;400 BAD_SECRET&#x60; for a name outside A-Z, 0-9 and &#x60;_&#x60; or a value outside 1 to 4,096 bytes; &#x60;400 REJECTED&#x60; for &#x60;packages&#x60;, &#x60;signers&#x60; (&#x60;did:key&#x60; of an Ed25519 key) or &#x60;hosts&#x60; (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (&#x60;429 QUOTA_EXCEEDED&#x60;);  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
+     * A value for every instance it grants whose release declares the name, runs a package in &#x60;packages&#x60; signed by one of &#x60;signers&#x60;, and binds it to one of &#x60;hosts&#x60;; an instance&#39;s own value and its deployment&#39;s come first. Setting it again keeps its grants. Signed over &#x60;cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }&#x60;, never the value; &#x60;version&#x60; is the operator&#39;s secrets&#39; change count plus one, which the &#x60;428&#x60; names (&#x60;args.version&#x60;); the signed request sends it back as &#x60;version&#x60; beside &#x60;operatorProof&#x60; (&#x60;400&#x60; without it), and one another change outdated is refused &#x60;409 OPERATOR_SECRET_VERSION&#x60; before its signature is judged. &#x60;400 BAD_SECRET&#x60; for a name outside A-Z, 0-9 and &#x60;_&#x60; or a value outside 1 to 4,096 bytes; &#x60;400 REJECTED&#x60; for &#x60;packages&#x60;, &#x60;signers&#x60; (&#x60;did:key&#x60; of an Ed25519 key) or &#x60;hosts&#x60; (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (&#x60;429 QUOTA_EXCEEDED&#x60;); &#x60;limits&#x60; sets its monthly ceiling per grantee (#SecretLimits; none: no ceiling, which an operator granting a paid credential should not leave), signed as &#x60;limits&#x60; beside the rest when given, &#x60;400 REJECTED&#x60; when malformed, &#x60;409 FEATURE_NOT_ACTIVE&#x60; below the cluster version that brings it.  **Who:** the ops token. **Operator signature:** answers &#x60;428 OPERATOR_SIGNATURE_REQUIRED&#x60; first; send it again with &#x60;operatorProof&#x60;, the operator key&#39;s signature over &#x60;details.message&#x60; and its &#x60;nonce&#x60;.
      * @param name 
      * @param opsSecretSetRequest 
      * @return ApiResponse<OperatorSecretView?>
@@ -3259,6 +3260,79 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
         return RequestConfig(
             method = RequestMethod.PUT,
             path = "/ops/secrets/{name}".replace("{"+"name"+"}", encodeURIComponent(name.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /ops/secrets/{name}/usage
+     * What each grantee spent with an operator&#39;s secret this month
+     * On fresh state: in all (&#x60;total&#x60;) and for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs&#39; use every 10 s); &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token.
+     * @param name 
+     * @return OperatorSecretUsage
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun opsSecretUsage(name: kotlin.String) : OperatorSecretUsage = withContext(Dispatchers.IO) {
+        val localVarResponse = opsSecretUsageWithHttpInfo(name = name)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as OperatorSecretUsage
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /ops/secrets/{name}/usage
+     * What each grantee spent with an operator&#39;s secret this month
+     * On fresh state: in all (&#x60;total&#x60;) and for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs&#39; use every 10 s); &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token.
+     * @param name 
+     * @return ApiResponse<OperatorSecretUsage?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun opsSecretUsageWithHttpInfo(name: kotlin.String) : ApiResponse<OperatorSecretUsage?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = opsSecretUsageRequestConfig(name = name)
+
+        return@withContext request<Unit, OperatorSecretUsage>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation opsSecretUsage
+     *
+     * @param name 
+     * @return RequestConfig
+     */
+    fun opsSecretUsageRequestConfig(name: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/ops/secrets/{name}/usage".replace("{"+"name"+"}", encodeURIComponent(name.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

@@ -160,6 +160,7 @@ from .openapi.api.ops import ops_secret_grant as _ops_secret_grant
 from .openapi.api.ops import ops_secret_grants as _ops_secret_grants
 from .openapi.api.ops import ops_secret_revoke as _ops_secret_revoke
 from .openapi.api.ops import ops_secret_set as _ops_secret_set
+from .openapi.api.ops import ops_secret_usage as _ops_secret_usage
 from .openapi.api.ops import ops_secrets as _ops_secrets
 from .openapi.api.ops import ops_served as _ops_served
 from .openapi.api.ops import ops_set_backup_key as _ops_set_backup_key
@@ -3698,6 +3699,12 @@ _OPS_SECRET_SET = Operation(
     answer="json",
     operator=True,
 )
+_OPS_SECRET_USAGE = Operation(
+    _ops_secret_usage,
+    "ops_secret_usage",
+    body="none",
+    answer="json",
+)
 _OPS_SECRETS = Operation(
     _ops_secrets,
     "ops_secrets",
@@ -4550,12 +4557,13 @@ class Ops(Group):
         packages,
         signers,
         hosts,
+        limits=UNSET,
         version=UNSET,
         operator_proof=None,
     ):
         """Set an operator's secret (`PUT /ops/secrets/{name}`, `ops_secret_set`).
 
-        A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }`, never the value; `version` is the operator's secrets' change count plus one, which the `428` names (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400` without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`);
+        A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }`, never the value; `version` is the operator's secrets' change count plus one, which the `428` names (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400` without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `limits` sets its monthly ceiling per grantee (#SecretLimits; none: no ceiling, which an operator granting a paid credential should not leave), signed as `limits` beside the rest when given, `400 REJECTED` when malformed, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
 
         **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
 
@@ -4565,6 +4573,7 @@ class Ops(Group):
             packages: body `packages`
             signers: body `signers`
             hosts: body `hosts`
+            limits: body `limits`
             version: body `version`
             operator_proof: an operator seed (hex), a signer, a ready `operatorProof`, or False
 
@@ -4579,10 +4588,25 @@ class Ops(Group):
                 "packages": packages,
                 "signers": signers,
                 "hosts": hosts,
+                "limits": limits,
                 "version": version,
             },
             operator_proof=operator_proof,
         )
+
+    def secret_usage(self, *, name):
+        """What each grantee spent with an operator's secret this month (`GET /ops/secrets/{name}/usage`, `ops_secret_usage`).
+
+        On fresh state: in all (`total`) and for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs' use every 10 s); `404` when the operator holds none of that name.
+
+        **Who:** the ops token.
+
+        Args:
+            name: path
+
+        Returns: OperatorSecretUsage
+        """
+        return self._run(_OPS_SECRET_USAGE, (name,), {}, None)
 
     def secrets(self):
         """The operator's secrets (`GET /ops/secrets`, `ops_secrets`).

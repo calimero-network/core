@@ -212,7 +212,8 @@ Generated from core's `docs/public/openapi.json`.
 | `secret_grant(name, grantee, version=…, operator_proof=None)` | `PUT /ops/secrets/{name}/grants/{grantee}` | Grant an operator's secret. **operator**. *Refusals:* `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION`, `429 QUOTA_EXCEEDED` |
 | `secret_grants(name)` | `GET /ops/secrets/{name}/grants` | Whom an operator's secret is granted to |
 | `secret_revoke(name, grantee, version=…, operator_proof=None)` | `DELETE /ops/secrets/{name}/grants/{grantee}` | Revoke a grant of an operator's secret. **operator**. *Refusals:* `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION` |
-| `secret_set(name, value, packages, signers, hosts, version=…, operator_proof=None)` | `PUT /ops/secrets/{name}` | Set an operator's secret. **operator**. *Refusals:* `400 BAD_SECRET`, `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
+| `secret_set(name, value, packages, signers, hosts, limits=…, version=…, operator_proof=None)` | `PUT /ops/secrets/{name}` | Set an operator's secret. **operator**. *Refusals:* `400 BAD_SECRET`, `400 REJECTED`, `409 FEATURE_NOT_ACTIVE`, `409 OPERATOR_SECRET_VERSION`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
+| `secret_usage(name)` | `GET /ops/secrets/{name}/usage` | What each grantee spent with an operator's secret this month |
 | `secrets()` | `GET /ops/secrets` | The operator's secrets |
 | `served()` | `GET /ops/served-origins` | Custom domains to serve |
 | `set_backup_key(public_key, operator_proof=None)` | `POST /ops/backup-key` | Set the operator's backup key. **operator**. *Refusals:* `400 BAD_BACKUP_KEY`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |

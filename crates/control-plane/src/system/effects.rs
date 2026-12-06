@@ -168,7 +168,9 @@ pub fn effect_of(cmd: &SystemCmd) -> SysEffect {
         | C::SetOperatorSecret { .. }
         | C::ClearOperatorSecret { .. }
         | C::GrantOperatorSecret { .. }
-        | C::RevokeOperatorSecret { .. } => SysEffect::Quiet,
+        | C::RevokeOperatorSecret { .. }
+        // What runs spent with a limited secret: read by the outbound gate, never a view.
+        | C::NoteOperatorSecretUse { .. } => SysEffect::Quiet,
         C::RevokeSession { .. }
         | C::RevokeAllSessions { .. }
         | C::RevokeShardSessions { .. }
@@ -363,6 +365,7 @@ mod tests {
                 packages: ["p".to_owned()].into(),
                 signers: ["s".to_owned()].into(),
                 hosts: ["h".to_owned()].into(),
+                limits: crate::system::SecretLimits::default(),
                 at: 0,
                 version,
                 proof: proof.clone(),
