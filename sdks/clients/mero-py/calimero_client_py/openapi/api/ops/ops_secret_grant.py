@@ -112,13 +112,14 @@ def sync_detailed(
     """Grant an operator's secret
 
      To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist
-    yet; an organization's grant reaches an instance only while it is in that organization, and an
-    instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its
-    organization takes the change), as does an organization deleted. Granting one it holds changes
-    nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body
-    carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as
-    the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per
-    secret (`429 QUOTA_EXCEEDED`).
+    yet, or every instance created from a deployment (`deployment:<id>`), its units' members included,
+    which must exist; an organization's grant reaches an instance only while it is in that organization,
+    and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror
+    of its organization takes the change), as does an organization or a deployment deleted. Granting one
+    it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version
+    }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee
+    not shaped as the cluster mints ids or a deployment that does not exist, `404` when the operator
+    holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -162,13 +163,14 @@ def sync(
     """Grant an operator's secret
 
      To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist
-    yet; an organization's grant reaches an instance only while it is in that organization, and an
-    instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its
-    organization takes the change), as does an organization deleted. Granting one it holds changes
-    nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body
-    carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as
-    the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per
-    secret (`429 QUOTA_EXCEEDED`).
+    yet, or every instance created from a deployment (`deployment:<id>`), its units' members included,
+    which must exist; an organization's grant reaches an instance only while it is in that organization,
+    and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror
+    of its organization takes the change), as does an organization or a deployment deleted. Granting one
+    it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version
+    }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee
+    not shaped as the cluster mints ids or a deployment that does not exist, `404` when the operator
+    holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -207,13 +209,14 @@ async def asyncio_detailed(
     """Grant an operator's secret
 
      To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist
-    yet; an organization's grant reaches an instance only while it is in that organization, and an
-    instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its
-    organization takes the change), as does an organization deleted. Granting one it holds changes
-    nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body
-    carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as
-    the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per
-    secret (`429 QUOTA_EXCEEDED`).
+    yet, or every instance created from a deployment (`deployment:<id>`), its units' members included,
+    which must exist; an organization's grant reaches an instance only while it is in that organization,
+    and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror
+    of its organization takes the change), as does an organization or a deployment deleted. Granting one
+    it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version
+    }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee
+    not shaped as the cluster mints ids or a deployment that does not exist, `404` when the operator
+    holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -255,13 +258,14 @@ async def asyncio(
     """Grant an operator's secret
 
      To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist
-    yet; an organization's grant reaches an instance only while it is in that organization, and an
-    instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its
-    organization takes the change), as does an organization deleted. Granting one it holds changes
-    nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body
-    carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as
-    the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per
-    secret (`429 QUOTA_EXCEEDED`).
+    yet, or every instance created from a deployment (`deployment:<id>`), its units' members included,
+    which must exist; an organization's grant reaches an instance only while it is in that organization,
+    and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror
+    of its organization takes the change), as does an organization or a deployment deleted. Granting one
+    it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version
+    }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee
+    not shaped as the cluster mints ids or a deployment that does not exist, `404` when the operator
+    holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its

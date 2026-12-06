@@ -214,7 +214,8 @@ async fn outbound_judgment(
 }
 
 /// What an outbound approval is refused for before any passkey: a package with no release
-/// `account` reads (apply approves the newest one's prefixes), governance, egress off.
+/// `account` reads (apply approves the newest one's prefixes), one the operator manages
+/// (`403 OPERATOR_MANAGED`), governance, egress off.
 fn outbound_approvable(
     node: &Node,
     scope: &crate::system::ReleaseScope,
@@ -224,6 +225,7 @@ fn outbound_approvable(
     if outbound_release_fresh(node, package, account).is_none() {
         return Err(ApiError::not_found("no such package"));
     }
+    refuse_operator_managed(node, package)?;
     owner_holds(node, |g| g.outbound, "outbound approvals")?;
     if let crate::system::ReleaseScope::Org { org } = scope {
         refuse_egress_off(node, org)?;
@@ -287,6 +289,18 @@ async fn org_outbound_approval(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     set_outbound_approval(&node, &p, crate::system::ReleaseScope::Org { org }, body).await
+}
+
+/// `403 OPERATOR_MANAGED` for a package the operator manages: only the operator approves its
+/// outbound prefixes (`POST /ops/outbound`), for every organization. Asked before the passkey
+/// ceremony; the log asks again (`SetOutboundApproval`).
+///
+/// Spec: [Packages the operator manages](https://calimero-network.github.io/core/protocol/governance/#packages-the-operator-manages)
+pub(crate) fn refuse_operator_managed(node: &Node, package: &str) -> Result<(), ApiError> {
+    if node.sys(|s| s.operator_manages_package(package)) {
+        return Err(crate::node::rejected(crate::system::OPERATOR_MANAGED));
+    }
+    Ok(())
 }
 
 /// `409 EGRESS_OFF` while `org` turned egress off: it approves no outbound host until an
@@ -565,14 +579,18 @@ pub(super) struct OpsOutboundBody {
 }
 
 /// Approve URL prefixes a package's publisher may call out to, for every app,
-/// where the deployment gave the operator outbound approvals.
+/// where the deployment gave the operator outbound approvals, or for a package the operator
+/// manages (`POST /ops/managed-packages`) whoever holds them.
 async fn ops_outbound(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Json(body): Json<OpsOutboundBody>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    operator_holds(&node, |g| g.outbound, "outbound approvals")?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    if !node.sys(|s| s.operator_manages_package(&body.package)) {
+        operator_holds(&node, |g| g.outbound, "outbound approvals")?;
+    }
     let consent = operator_proof(
         &node,
         "cluster",
@@ -600,6 +618,63 @@ async fn ops_outbound(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct OpsManagedPackageBody {
+    /// The package, installed on the cluster.
+    package: String,
+    /// Its pinned signer (`did:key`), as the operator manages it.
+    signer: String,
+    /// `false` stops managing it.
+    #[serde(default = "yes")]
+    managed: bool,
+    #[serde(default)]
+    operator_proof: Option<OperatorProofBody>,
+}
+
+/// Manage a package, or stop managing it (`managed: false`), in any governance: while the
+/// operator manages it, only the operator's approval (`POST /ops/outbound`) lets its apps call
+/// out, in every organization, and an organization's approval of it is refused `403
+/// OPERATOR_MANAGED`. Signed by the operator over `cluster / __manage_package / { package,
+/// signer, managed }`; refused `400` for a package not installed or signed by another signer.
+///
+/// Spec: [Packages the operator manages](https://calimero-network.github.io/core/protocol/governance/#packages-the-operator-manages)
+async fn ops_managed_package_set(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Json(body): Json<OpsManagedPackageBody>,
+) -> ApiResult {
+    operator(&node, &headers)?;
+    let proof = operator_proof(
+        &node,
+        "cluster",
+        "__manage_package",
+        &crate::system::managed_package_args(&body.package, &body.signer, body.managed),
+        body.operator_proof,
+    )?;
+    Ok(Json(
+        node.sys_write(&SystemCmd::SetManagedPackage {
+            package: body.package,
+            signer: body.signer,
+            managed: body.managed,
+            proof,
+        })
+        .await?,
+    ))
+}
+
+/// The packages the operator manages, by name, with the signer it manages each as.
+async fn ops_managed_packages(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<crate::system::ManagedPackages>> {
+    operator(&node, &headers)?;
+    let _caught_up = node.sys_fresh().await;
+    Ok(Json(node.sys(|s| crate::system::ManagedPackages {
+        managed_packages: s.approvals.managed_packages.clone().into_inner(),
+    })))
+}
+
 /// This area's routes, merged into [`super::router`].
 pub(super) fn routes() -> Router<Arc<Node>> {
     Router::new()
@@ -613,4 +688,8 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         )
         .route("/releases", get(releases_public))
         .route("/ops/outbound", post(ops_outbound))
+        .route(
+            "/ops/managed-packages",
+            get(ops_managed_packages).post(ops_managed_package_set),
+        )
 }

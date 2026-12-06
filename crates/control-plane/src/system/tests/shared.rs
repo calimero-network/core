@@ -136,7 +136,7 @@ fn check(g: &Governance) {
     assert_eq!(owner_outbound, !op(g.outbound), "{g:?}: owner outbound");
     let approved = m
         .state
-        .outbound_approval(&app, "did:key:zP")
+        .outbound_approval(&app, ("p", "did:key:zP"))
         .map(|a| a.prefixes.clone());
     assert_eq!(
         approved,

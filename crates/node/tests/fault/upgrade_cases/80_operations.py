@@ -9,8 +9,8 @@ import random
 import time
 from pathlib import Path
 
-from upgrade_deep import (DeepCase, anyone, check, decision, eq, host, hosts, kv_wasm, new_org, ops, ops_text,
-                          person, refused, rolled_from, same_read, scrub, signed_ops, snap, subset, until)
+from upgrade_deep import (DeepCase, anyone, check, decision, eq, host, hosts, install, kv_wasm, new_org, ops,
+                          ops_text, person, refused, rolled_from, same_read, scrub, signed_ops, snap, subset, until)
 from upgrade_deep import not_covered
 from rv2 import HttpError
 from upgrade_path import case
@@ -337,6 +337,50 @@ class OperatorSecretCeiling(DeepCase):
     def exercise(self, w, s):
         signed_ops(w, "PUT", "ops/secrets/CAPPED_KEY", {"value": "capped-key-2", **OPERATOR_SCOPE})
         s["limits"] = None
+        self.check(w, s)
+
+
+@case
+class ManagedPackages(DeepCase):
+    name = "ops-managed-packages"
+    area = "Ops"
+    since = "1.0.0-rc.43"
+    seeds = ("a package the operator manages (`POST /ops/managed-packages`), and the operator's secret "
+             "`DEPLOYED_KEY` granted to a deployment (`deployment:<id>`)")
+    verifies = ("`GET /ops/managed-packages` names the package and its signer on every node, and an "
+                "organization's outbound approval of it is refused `OPERATOR_MANAGED`; the secret's grants name "
+                "the deployment; the operator stops managing the package, and deleting the deployment drops its "
+                "grant")
+
+    def populate(self, w):
+        moe = person(w, "moe")
+        package, _ = install(moe, w, "kv-c-1.0.0.mpk")
+        signer = moe.get(f"packages/{package}")["signerId"]
+        managed = signed_ops(w, "POST", "ops/managed-packages", {"package": package, "signer": signer})
+        org = new_org(moe, "Managed Org")
+        d = moe.raw("post", "deployments", {"name": "moe-labs", "owner": {"account": moe.id}})["id"]
+        signed_ops(w, "PUT", "ops/secrets/DEPLOYED_KEY", {"value": "deployed-key-1", **OPERATOR_SCOPE})
+        signed_ops(w, "PUT", f"ops/secrets/DEPLOYED_KEY/grants/deployment:{d}")
+        eq(managed, {"managedPackages": {package: signer}}, "the package as managed")
+        return {"package": package, "signer": signer, "org": org, "deployment": d, "managed": managed,
+                "grants": [f"deployment:{d}"]}
+
+    def check(self, w, s):
+        moe = person(w, "moe")
+        for n in w.members():
+            eq(ops(w, "GET", "ops/managed-packages", node=n), s["managed"], f"the managed packages on node {n}")
+        if s["managed"]["managedPackages"]:
+            refused("OPERATOR_MANAGED", lambda: moe.raw("post", f"orgs/{s['org']}/outbound", {
+                "package": s["package"], "prefixes": "manifest"}), "an organization's approval of a managed package")
+        eq(ops(w, "GET", "ops/secrets/DEPLOYED_KEY/grants"), {"grants": s["grants"]}, "the deployment's grant")
+
+    def exercise(self, w, s):
+        moe = person(w, "moe")
+        s["managed"] = signed_ops(w, "POST", "ops/managed-packages",
+                                  {"package": s["package"], "signer": s["signer"], "managed": False})
+        eq(s["managed"], {"managedPackages": {}}, "no package managed")
+        moe.raw("delete", f"deployments/{s['deployment']}")
+        s["grants"] = []
         self.check(w, s)
 
 

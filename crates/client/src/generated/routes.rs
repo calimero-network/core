@@ -2213,6 +2213,35 @@ impl Ops<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
+    /// Manage a package.
+    ///
+    /// `POST /ops/managed-packages` (`ops_managed_package_set`). Who: the ops token.
+    ///
+    /// Operator: answers `428 OPERATOR_SIGNATURE_REQUIRED` first where governance gives the decision to the operator; `operator` signs the statement it names, without it the refusal is returned.
+    pub async fn managed_package_set(
+        self,
+        package: &str,
+        signer: &str,
+        managed: Option<bool>,
+        operator: Option<&OperatorSigner<'_>>,
+    ) -> Result<ManagedPackages> {
+        let mut fields = Map::new();
+        route::put(&mut fields, "package", &package)?;
+        route::put(&mut fields, "signer", &signer)?;
+        route::put_some(&mut fields, "managed", managed)?;
+        let body = Value::Object(fields);
+        let req = Request::new(Method::POST, "ops/managed-packages").json(body);
+        route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// The packages the operator manages.
+    ///
+    /// `GET /ops/managed-packages` (`ops_managed_packages`). Who: the ops token.
+    pub async fn managed_packages(self) -> Result<ManagedPackages> {
+        let req = Request::new(Method::GET, "ops/managed-packages");
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Prometheus metrics.
     ///
     /// `GET /ops/metrics` (`ops_metrics`). Who: the ops token.

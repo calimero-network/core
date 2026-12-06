@@ -258,3 +258,168 @@ fn a_release_deadline_stops_new_work_until_the_release_is_approved() {
         .unwrap();
     assert!(m.state.stalled_for("b", T + 10).is_none());
 }
+
+/// The operator manages a package as its pinned signer, with its signature over exactly that
+/// change: from then on no organization approves the package (`403 OPERATOR_MANAGED`), though
+/// owners hold outbound approvals, the operator approves it at the cluster's scope, and an
+/// app of it in any organization reads the operator's approval alone, never its own
+/// organization's. Another signer, an unknown package, an unsigned or replayed change are
+/// refused; stopping hands the package back to its organizations' approvals.
+#[test]
+fn only_the_operator_approves_a_package_it_manages_for_every_organization() {
+    let mut m = SystemMachine::default();
+    let _ok = m
+        .run(SystemCmd::Genesis {
+            governance: all(Authority::Owner),
+            release: Some("2.0.0".into()),
+            operator_key: Some(operator_signer().1),
+            nodes: Vec::new(),
+        })
+        .unwrap();
+    let _ok = m.run_unproven(account("alice")).unwrap();
+    for id in ["org", "other"] {
+        let _prev = m
+            .state
+            .orgs
+            .records
+            .insert(id.into(), org(&[("alice", "owner")], &[], &[]));
+    }
+    let _prev = m.state.packages.records.insert(
+        "p".into(),
+        serde_json::from_value(json!({
+            "name": "p", "signerId": "did:key:z", "owner": "alice", "versions": { "1.0.0": {
+                "version": "1.0.0", "mpk": "00", "mpkSize": 1, "source": "upload",
+                "services": { "": "b1" }, "outbound": ["https://api.example.com/v1/"],
+                "installedBy": "alice", "installedAt": 0
+            } }
+        }))
+        .unwrap(),
+    );
+    let app = |org: &str| -> crate::types::AppRecord {
+        serde_json::from_value(json!({
+            "appId": org, "name": org, "group": 2, "bundle": "b1", "owner": "alice",
+            "org": org, "replicas": [1], "createdAt": 0
+        }))
+        .unwrap()
+    };
+    let outbound = |scope: ReleaseScope| SystemCmd::SetOutboundApproval {
+        scope,
+        package: "p".into(),
+        selection: calimero_primitives::outbound::OutboundSelection::Manifest,
+        replace: false,
+        actor: "alice".into(),
+        consent: Value::Null,
+        standings: Vec::new(),
+        reads_version: None,
+        at_sign_in: None,
+    };
+    let in_org = || ReleaseScope::Org { org: "org".into() };
+    let manage = |signer: &str, managed: bool| {
+        let args = crate::system::managed_package_args("p", signer, managed);
+        SystemCmd::SetManagedPackage {
+            package: "p".into(),
+            signer: signer.into(),
+            managed,
+            proof: signed("cluster", "__manage_package", &args),
+        }
+    };
+    let approved = |m: &SystemMachine, org: &str| {
+        m.state
+            .outbound_approval(&app(org), ("p", "did:key:z"))
+            .map(|a| a.prefixes.clone())
+    };
+    let prefixes = Some(vec!["https://api.example.com/v1/".to_owned()]);
+
+    // Unmanaged: the organization approves, the operator does not.
+    let _ok = m.run_unproven(outbound(in_org())).unwrap();
+    assert_eq!(approved(&m, "org"), prefixes);
+    assert_eq!(
+        m.run_unproven(outbound(ReleaseScope::Cluster)).unwrap_err(),
+        "this cluster's outbound hosts are approved by each app's owner"
+    );
+
+    // Refused: another signer, an unknown package, no signature, a signature over another
+    // change.
+    assert_eq!(
+        m.run(manage("did:key:other", true)).unwrap_err(),
+        "the package's releases are signed by another signer"
+    );
+    let mut unknown = manage("did:key:z", true);
+    if let SystemCmd::SetManagedPackage { package, .. } = &mut unknown {
+        *package = "q".into();
+    }
+    assert!(m.run(unknown).is_err(), "signed for another package");
+    let mut unsigned = manage("did:key:z", true);
+    if let SystemCmd::SetManagedPackage { proof, .. } = &mut unsigned {
+        *proof = Value::Null;
+    }
+    assert!(m.run(unsigned).is_err());
+    let mut other_change = manage("did:key:z", true);
+    if let SystemCmd::SetManagedPackage { managed, .. } = &mut other_change {
+        *managed = false;
+    }
+    assert!(m.run(other_change).is_err(), "signed for managing it");
+    assert!(m.state.approvals.managed_packages.is_empty());
+
+    // Managed: the organization's approval no longer reaches its app, no organization
+    // approves it, and the operator's approval covers an app of it in every organization.
+    let set = manage("did:key:z", true);
+    let got = m.run(set.clone()).unwrap();
+    assert_eq!(got, json!({ "managedPackages": { "p": "did:key:z" } }));
+    assert!(m.run(set).is_err(), "a signature applies once");
+    assert!(m.state.operator_manages_package("p"));
+    assert_eq!(approved(&m, "org"), None);
+    let refused = m.run_unproven(outbound(in_org())).unwrap_err();
+    assert_eq!(refused, crate::system::OPERATOR_MANAGED);
+    assert_eq!(refused.answered().status, 403);
+    let _ok = m.run_unproven(outbound(ReleaseScope::Cluster)).unwrap();
+    assert_eq!(approved(&m, "org"), prefixes);
+    assert_eq!(approved(&m, "other"), prefixes);
+
+    // Its signer changed: no longer the package managed.
+    m.state.packages.records.get_mut("p").unwrap().signer_id = "did:key:new".into();
+    assert!(!m.state.operator_manages_package("p"));
+    m.state.packages.records.get_mut("p").unwrap().signer_id = "did:key:z".into();
+
+    // Stopped: the organizations' approvals again, and the operator's no longer applies.
+    let got = m.run(manage("did:key:z", false)).unwrap();
+    assert_eq!(got, json!({ "managedPackages": {} }));
+    assert_eq!(approved(&m, "org"), prefixes);
+    assert_eq!(approved(&m, "other"), None);
+    assert_eq!(
+        m.run_unproven(outbound(ReleaseScope::Cluster)).unwrap_err(),
+        "this cluster's outbound hosts are approved by each app's owner"
+    );
+}
+
+/// At most [`MAX_MANAGED_PACKAGES`](crate::system::MAX_MANAGED_PACKAGES) packages are managed
+/// at once; managing one already managed again takes no room.
+#[test]
+fn the_operator_manages_a_bounded_number_of_packages() {
+    let mut m = SystemMachine::default();
+    let _ok = m.run_unproven(genesis(all(Authority::Owner))).unwrap();
+    let max = crate::system::MAX_MANAGED_PACKAGES;
+    for i in 0..=max {
+        let _prev = m.state.packages.records.insert(
+            format!("p{i}"),
+            serde_json::from_value(
+                json!({ "name": format!("p{i}"), "signerId": "did:key:z", "owner": "alice", "versions": {} }),
+            )
+            .unwrap(),
+        );
+    }
+    let manage = |i: usize| SystemCmd::SetManagedPackage {
+        package: format!("p{i}"),
+        signer: "did:key:z".into(),
+        managed: true,
+        proof: Value::Null,
+    };
+    for i in 0..max {
+        let _ok = m.run_unproven(manage(i)).unwrap();
+    }
+    assert_eq!(
+        m.run_unproven(manage(max)).unwrap_err(),
+        "too many managed packages; stop managing one first"
+    );
+    let _ok = m.run_unproven(manage(0)).unwrap();
+}

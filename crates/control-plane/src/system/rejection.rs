@@ -53,6 +53,8 @@ pub enum RejectionKind {
     ModuleInUse,
     /// `409 EGRESS_OFF`: [`super::EGRESS_OFF`].
     EgressOff,
+    /// `403 OPERATOR_MANAGED`: [`super::OPERATOR_MANAGED`].
+    OperatorManaged,
     /// `409 UNIT_MEMBER`: [`super::UNIT_MEMBER`].
     UnitMember,
     /// `409 NO_RECOVERY_KEY`: [`super::NO_RECOVERY_KEY`].
@@ -127,6 +129,7 @@ impl RejectionKind {
         Self::NotFound,
         Self::ModuleInUse,
         Self::EgressOff,
+        Self::OperatorManaged,
         Self::UnitMember,
         Self::NoRecoveryKey,
         Self::RecoveryPending,
@@ -175,6 +178,7 @@ impl RejectionKind {
             Self::NotFound => "NOT_FOUND",
             Self::ModuleInUse => "MODULE_IN_USE",
             Self::EgressOff => "EGRESS_OFF",
+            Self::OperatorManaged => "OPERATOR_MANAGED",
             Self::UnitMember => "UNIT_MEMBER",
             Self::NoRecoveryKey => "NO_RECOVERY_KEY",
             Self::RecoveryPending => "RECOVERY_PENDING",
@@ -215,6 +219,7 @@ impl RejectionKind {
             | Self::CannotGrantUnheld
             | Self::TeamNotSeen
             | Self::InviteCreatorLacks
+            | Self::OperatorManaged
             | Self::NotHandingOver => 403,
             Self::UndeclaredSecret | Self::NotFound | Self::NoTransfer => 404,
             Self::QuotaExceeded => 429,
@@ -441,7 +446,7 @@ mod tests {
     /// `node::rejected` answered for it when it matched the message.
     #[test]
     fn each_named_refusal_keeps_its_status_and_code() {
-        let named: [(&Rejection, u16, &str); 38] = [
+        let named: [(&Rejection, u16, &str); 39] = [
             (&system::NOT_A_DEPLOYER, 403, "DEPLOY_NOT_GRANTED"),
             (&system::GUESTS_NOT_ALLOWED, 409, "GUESTS_NOT_ALLOWED"),
             (&system::CANNOT_GRANT_UNHELD, 403, "CANNOT_GRANT_UNHELD"),
@@ -457,6 +462,7 @@ mod tests {
             ),
             (&system::MODULE_IN_USE, 409, "MODULE_IN_USE"),
             (&system::EGRESS_OFF, 409, "EGRESS_OFF"),
+            (&system::OPERATOR_MANAGED, 403, "OPERATOR_MANAGED"),
             (&system::UNIT_MEMBER, 409, "UNIT_MEMBER"),
             (&system::NO_RECOVERY_KEY, 409, "NO_RECOVERY_KEY"),
             (&system::RECOVERY_PENDING, 409, "RECOVERY_PENDING"),

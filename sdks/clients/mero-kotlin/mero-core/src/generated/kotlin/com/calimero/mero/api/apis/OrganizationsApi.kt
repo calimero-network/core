@@ -1615,7 +1615,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/outbound
      * Approve outbound prefixes for the organization&#39;s apps
-     * The owner; &#x60;412&#x60; first. &#x60;409 EGRESS_OFF&#x60; while the organization&#39;s egress is off.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The owner; &#x60;412&#x60; first. &#x60;409 EGRESS_OFF&#x60; while the organization&#39;s egress is off; &#x60;403 OPERATOR_MANAGED&#x60; for a package the operator manages, whose prefixes only the operator approves.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param orgOutboundApprovalRequest 
      * @return OutboundApproved
@@ -1648,7 +1648,7 @@ open class OrganizationsApi(basePath: kotlin.String = defaultBasePath, client: C
     /**
      * POST /orgs/{org}/outbound
      * Approve outbound prefixes for the organization&#39;s apps
-     * The owner; &#x60;412&#x60; first. &#x60;409 EGRESS_OFF&#x60; while the organization&#39;s egress is off.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * The owner; &#x60;412&#x60; first. &#x60;409 EGRESS_OFF&#x60; while the organization&#39;s egress is off; &#x60;403 OPERATOR_MANAGED&#x60; for a package the operator manages, whose prefixes only the operator approves.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param org 
      * @param orgOutboundApprovalRequest 
      * @return ApiResponse<OutboundApproved?>

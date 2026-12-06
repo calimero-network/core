@@ -129,8 +129,9 @@ pub(crate) mod view_stream;
 mod watches;
 
 pub(crate) use approvals::{
-    outbound_release_fresh, refuse_egress_off, set_egress, set_outbound_approval,
-    set_release_approval, EgressBody, OutboundApprovalBody, ReleaseApprovalBody,
+    outbound_release_fresh, refuse_egress_off, refuse_operator_managed, set_egress,
+    set_outbound_approval, set_release_approval, EgressBody, OutboundApprovalBody,
+    ReleaseApprovalBody,
 };
 // `POST /apps/{app}/egress`, routed beside its `GET` in `upgrades::routes`.
 use approvals::app_set_egress;
@@ -154,7 +155,7 @@ pub(crate) use upgrades::{
 // The request bodies the OpenAPI registry names as `super::<Body>`.
 #[cfg(test)]
 use {
-    approvals::{OpsDeadlineBody, OpsOutboundBody, OpsReleaseBody},
+    approvals::{OpsDeadlineBody, OpsManagedPackageBody, OpsOutboundBody, OpsReleaseBody},
     apps::{
         AccessBody, AppAttestQuery, AppInviteBody, AppListQuery, CreateAppBody, MoveBody,
         TransferBody,

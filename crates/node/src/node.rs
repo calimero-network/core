@@ -5338,7 +5338,7 @@ impl Node {
                     .signer_id
                     .clone();
                 let approval = s.apps.records.get(app_id).and_then(|app| {
-                    s.outbound_approval(app, &signer)
+                    s.outbound_approval(app, (&release.at.package, &signer))
                         .map(|a| calimero_outbound::Approval {
                             prefixes: a.prefixes.clone(),
                             reviewed: a.reviewed.clone(),

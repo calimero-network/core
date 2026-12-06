@@ -1138,6 +1138,21 @@ export function createRoutes(api: RouteClient) {
       jobNodeAttestation: (args: operations['ops_job_node_attestation']['parameters']['path'], options?: MethodOptions): Promise<operations['ops_job_node_attestation']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/ops/job-nodes/{id}/attestation","pathParams":["id"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_job_node_attestation']['responses'][200]['content']['application/json']>,
       /**
+       * The packages the operator manages.
+       *
+       * `GET /ops/managed-packages` (`ops_managed_packages`). **Who:** the ops token.
+       */
+      managedPackages: (args: Record<string, never> = {}, options?: MethodOptions): Promise<operations['ops_managed_packages']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/managed-packages","pathParams":[],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_managed_packages']['responses'][200]['content']['application/json']>,
+      /**
+       * Manage a package.
+       *
+       * `POST /ops/managed-packages` (`ops_managed_package_set`). **Who:** the ops token.
+       * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: give `operatorProof` (here or on the client).
+       */
+      managedPackageSet: (args: operations['ops_managed_package_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_managed_package_set']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/ops/managed-packages","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_managed_package_set']['responses'][200]['content']['application/json']>,
+      /**
        * Prometheus metrics.
        *
        * `GET /ops/metrics` (`ops_metrics`). **Who:** the ops token.

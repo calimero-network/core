@@ -632,7 +632,7 @@ const BAD_SECRET_NAME: Rejection = Rejection::new(
 /// A grant of an operator secret to an id this cluster never mints.
 pub const BAD_GRANTEE: Rejection = Rejection::new(
     RejectionKind::Rejected,
-    "a grantee is `app:<id>` or `org:<id>`, an id as the cluster mints them",
+    "a grantee is `app:<id>`, `org:<id>` or `deployment:<id>`, an id as the cluster mints them",
 );
 /// Unit limits with no request limit: units are what the app reports, so the node's own
 /// count of requests backs them.
@@ -1430,6 +1430,7 @@ fn delete_deployment(
     }
     let _gone = state.deployments.records.remove(&deployment);
     let _secrets = state.deployments.deployment_secrets.remove(&deployment);
+    state.forget_operator_grants(&Grantee::Deployment(deployment.clone()));
     Ok(json!(DeploymentDeleted { deployment }))
 }
 
@@ -1560,7 +1561,8 @@ fn set_operator_secret(
 }
 
 /// Grant the operator's secret `name` to `grantee`, within [`MAX_OPERATOR_SECRET_GRANTS`], or
-/// revoke its grant. A grant already as asked changes nothing, the version included.
+/// revoke its grant. A grant already as asked changes nothing, the version included. A
+/// deployment is granted only while it stands: its grant goes when it is deleted.
 fn change_operator_grant(
     state: &mut SystemState,
     name: &str,
@@ -1569,6 +1571,11 @@ fn change_operator_grant(
 ) -> Result<Value, Rejection> {
     if !grantee.is_well_formed() {
         return Err(BAD_GRANTEE);
+    }
+    if let Grantee::Deployment(id) = &grantee {
+        if grant && !state.deployments.records.contains_key(id) {
+            return Err(NO_SUCH_DEPLOYMENT);
+        }
     }
     state.operator_grant_room(name, &grantee, grant)?;
     let secret = state

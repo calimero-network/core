@@ -46,6 +46,10 @@ pub enum Feature {
     /// `limits`, and the nodes' `NoteOperatorSecretUse`
     /// ([The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)).
     OperatorSecretLimits,
+    /// `SetManagedPackage`: packages only the operator approves outbound prefixes for.
+    ManagedPackages,
+    /// A grant of an operator's secret to a deployment (`Grantee::Deployment`).
+    DeploymentGrants,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -56,6 +60,8 @@ pub const FEATURES: &[Feature] = &[
     Feature::ClusterVersion,
     Feature::FoundingUntilVoters,
     Feature::OperatorSecretLimits,
+    Feature::ManagedPackages,
+    Feature::DeploymentGrants,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -72,6 +78,8 @@ impl Feature {
             Self::ClusterVersion => "clusterVersion",
             Self::FoundingUntilVoters => "foundingUntilVoters",
             Self::OperatorSecretLimits => "operatorSecretLimits",
+            Self::ManagedPackages => "managedPackages",
+            Self::DeploymentGrants => "deploymentGrants",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -82,9 +90,11 @@ impl Feature {
     #[must_use]
     pub const fn since(self) -> &'static str {
         match self {
-            Self::ClusterVersion | Self::FoundingUntilVoters | Self::OperatorSecretLimits => {
-                "1.0.0"
-            }
+            Self::ClusterVersion
+            | Self::FoundingUntilVoters
+            | Self::OperatorSecretLimits
+            | Self::ManagedPackages
+            | Self::DeploymentGrants => "1.0.0",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -309,6 +319,15 @@ impl SystemCmd {
                 vec![Feature::OperatorSecretLimits]
             }
             Self::NoteOperatorSecretUse { .. } => vec![Feature::OperatorSecretLimits],
+            Self::SetManagedPackage { .. } => vec![Feature::ManagedPackages],
+            Self::GrantOperatorSecret {
+                grantee: super::Grantee::Deployment(_),
+                ..
+            }
+            | Self::RevokeOperatorSecret {
+                grantee: super::Grantee::Deployment(_),
+                ..
+            } => vec![Feature::DeploymentGrants],
             _ => Vec::new(),
         }
     }

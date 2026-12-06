@@ -1066,7 +1066,7 @@ fn components() -> Vec<Component> {
         .of::<super::ops::OperatorSecretList>(),
         component(
             "OperatorSecretView",
-            "An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was set (Unix seconds), the packages, signers and hosts it is scoped to, and the instances it is granted to (`app:<id>`, `org:<id>`; none: no instance gets it).",
+            "An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was set (Unix seconds), the packages, signers and hosts it is scoped to, and the instances it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`; none: no instance gets it).",
             "{ name: string, fingerprint: string, setAt: uint, packages: string[], signers: string[], hosts: string[], grants: string[], limits?: #SecretLimits }",
         )
         .of::<crate::system::OperatorSecretView>(),
@@ -1084,7 +1084,7 @@ fn components() -> Vec<Component> {
         .of::<super::ops::OperatorSecretUsage>(),
         component(
             "OperatorSecretGrants",
-            "`GET /ops/secrets/{name}/grants`: the instances and organizations it is granted to (`app:<id>`, `org:<id>`).",
+            "`GET /ops/secrets/{name}/grants`: the instances, organizations and deployments it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`).",
             "{ grants: string[] }",
         )
         .of::<super::ops::OperatorSecretGrants>(),
@@ -2226,6 +2226,12 @@ fn components() -> Vec<Component> {
         )
         .of::<crate::system::OutboundApproved>(),
         component(
+            "ManagedPackages",
+            "The packages the operator manages, by name, with the signer (`did:key`) it manages each as.",
+            "{ managedPackages: { [string]: string } }",
+        )
+        .of::<crate::system::ManagedPackages>(),
+        component(
             "Uninstalled",
             "The versions an uninstall removed.",
             "{ removed: string[] }",
@@ -3142,7 +3148,7 @@ fn operations() -> Vec<Op> {
             .ok("#AppsReport")
             .errors(&[(404, "NOT_FOUND")]),
         post("/orgs/{org}/outbound", "org_outbound_approval", AccountHolder, "Approve outbound prefixes for the organization's apps")
-            .about("The owner; `412` first. `409 EGRESS_OFF` while the organization's egress is off.")
+            .about("The owner; `412` first. `409 EGRESS_OFF` while the organization's egress is off; `403 OPERATOR_MANAGED` for a package the operator manages, whose prefixes only the operator approves.")
             .json::<super::OutboundApprovalBody>(OUTBOUND)
             .ok("#OutboundApproved")
             .step_up(),
@@ -3437,10 +3443,19 @@ fn operations() -> Vec<Op> {
             .ok("#InviteKey")
             .operator(),
         post("/ops/outbound", "ops_outbound", Ops, "Approve outbound prefixes")
-            .about("Where the operator holds outbound approvals.")
+            .about("Where the operator holds outbound approvals, or, whoever holds them, for a package the operator manages (`POST /ops/managed-packages`): the approval covers its apps in every organization.")
             .json::<super::OpsOutboundBody>("{ package: string, prefixes?: #OutboundSelection, replace?: bool, operatorProof?: #OperatorProof }")
             .ok("#OutboundApproved")
             .operator(),
+        get("/ops/managed-packages", "ops_managed_packages", Ops, "The packages the operator manages")
+            .about("On fresh state: each package the operator manages, with the signer it manages it as.")
+            .ok("#ManagedPackages"),
+        post("/ops/managed-packages", "ops_managed_package_set", Ops, "Manage a package")
+            .about("In any governance. While the operator manages a package (installed, and still signed by `signer`), only its approval (`POST /ops/outbound`) lets the package's apps call out, in every organization, and an organization's approval of it is refused `403 OPERATOR_MANAGED`; an organization's egress switch still turns its apps' requests off. `managed: false` stops managing it. Signed over `cluster / __manage_package / { package, signer, managed }`; `400 REJECTED` for a package not installed or signed by another signer, or past 64 managed packages.")
+            .json::<super::OpsManagedPackageBody>("{ package: string, signer: string, managed?: bool, operatorProof?: #OperatorProof }")
+            .ok("#ManagedPackages")
+            .operator()
+            .errors(&[(400, "REJECTED"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/ops/apps/{app}/upgrade", "ops_upgrade", Ops, "Upgrade an app as the operator")
             .about("To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own.")
             .json::<super::OpsUpgradeBody>("{ bundle?: string, package?: string, version?: string, service?: string, migrate?: string, operatorProof?: #OperatorProof }")
@@ -3518,7 +3533,7 @@ fn operations() -> Vec<Op> {
             .ok("#OperatorSecretUsage")
             .errors(&[(404, "NOT_FOUND")]),
         put("/ops/secrets/{name}/grants/{grantee}", "ops_secret_grant", Ops, "Grant an operator's secret")
-            .about("To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization deleted. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).")
+            .about("To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet, or every instance created from a deployment (`deployment:<id>`), its units' members included, which must exist; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization or a deployment deleted. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids or a deployment that does not exist, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).")
             .raw_json::<super::OperatorSecretChange>("#OperatorSecretChange")
             .ok("#OperatorSecretView")
             .operator()
