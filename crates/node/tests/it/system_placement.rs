@@ -1050,38 +1050,40 @@ async fn roots_record_drops_a_learner_left_over_from_a_move_once_the_voters_are_
         .await
         .map(|b| b.hash)
         .unwrap();
-    // An organization with an app one of whose replicas is not a voter of its group, so that
-    // replica is a learner of the group: three voters and three replicas of five nodes, so one
-    // of a few organizations has one.
-    let mut found = None;
-    for i in 0..ORGS {
-        let org = alice
-            .orgs()
-            .create(&format!("Org {i}"), None, None)
-            .await
-            .unwrap()
-            .org_id;
-        let app = alice
-            .apps()
-            .create(harness::typed(
-                json!({ "name": format!("kv{i}"), "bundle": &bundle, "org": &org }),
-            ))
-            .await
-            .unwrap()
-            .app_id;
-        let replicas = c.nodes[0]
-            .as_ref()
-            .unwrap()
-            .node
-            .sys(|s| s.apps.records.get(&app).map(|a| a.replicas.clone()))
-            .unwrap();
-        let voters = voters_of(&c, &org, 3).await;
-        if let Some(r) = replicas.iter().find(|r| !voters.contains(r)) {
-            found = Some((org, voters, *r));
-            break;
-        }
-    }
-    let (org, mut voters, learner) = found.expect("an app replica that does not vote");
+    // An organization's app moved onto two of its group's voters and a node that is not one,
+    // which the group's leader then adds as a learner (its apps are placed on its voters, so
+    // the operator moves it).
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let app = alice
+        .apps()
+        .create(harness::typed(
+            json!({ "name": "kv", "bundle": &bundle, "org": &org }),
+        ))
+        .await
+        .unwrap()
+        .app_id;
+    let mut voters = voters_of(&c, &org, 3).await;
+    let learner = (1..=5u64).find(|n| !voters.contains(n)).unwrap();
+    harness::poll::until(FOUNDED, "the app has a leader", || {
+        c.app_leader(&app).is_some()
+    })
+    .await;
+    let ops = c.client(c.app_leader(&app).unwrap());
+    ops.use_api_key("ops-secret").await;
+    let _moved = ops
+        .ops()
+        .set_replicas(
+            &app,
+            vec![voters[0], voters[1], learner],
+            Some(&harness::operator_sign),
+        )
+        .await
+        .unwrap();
     voters.sort_unstable();
     recorded_on_root(&c, &org, &voters, 0).await;
     let leader_learners = || {
