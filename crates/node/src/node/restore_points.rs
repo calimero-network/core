@@ -50,7 +50,7 @@ fn unavailable(why: &str) -> ApiError {
 
 impl Node {
     /// This node's restore point directory.
-    fn restore_points_dir(&self) -> PathBuf {
+    pub(super) fn restore_points_dir(&self) -> PathBuf {
         self.config.data_dir.join(RESTORE_POINTS_DIR)
     }
 

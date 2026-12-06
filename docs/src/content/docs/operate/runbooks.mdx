@@ -216,7 +216,13 @@ state a bad release or a bad write corrupted, or one whose replicas were lost.
    state runs is still installed (`409 BUNDLE_GONE`: install that release
    again), and every node runs this release (`409 UPGRADE_PENDING`).
 
-4. The app moves to a new group: the node seeds it from the backup alone,
+4. The node puts every segment the backup's files list in its own store,
+   from the nodes hosting the app now, so any node that holds the backup can
+   take the restore, a replica of the app or not (`409
+   RECOVERY_SEGMENTS_MISSING`, before anything changes, while one is on no
+   node that serves it).
+
+5. The app moves to a new group: the node seeds it from the backup alone,
    then adds the app's other replicas, which copy the restored state, and
    makes them voters. The answer is `{ app, group, rows, backup: { name,
    index, format, merod, release }, status }`. The old group is dropped on
@@ -225,8 +231,11 @@ state a bad release or a bad write corrupted, or one whose replicas were lost.
 </Steps>
 
 If the restore stops half way (the seed restarts, a replica never catches
-up: `503`), the app stays in `APP_RESTORING`; send the same restore again,
-which starts over in a newer group. One move or restore of an app runs at a
+up: `503`), the app stays in `APP_RESTORING` until the seed takes it up again,
+30 seconds after it stopped and every 30 seconds after that, while it leads
+the new group, from the backup the restore logged (its log warns `a restore
+that had stopped did not end`). Sending the same restore again also starts it
+over, in a newer group. One move or restore of an app runs at a
 time (`409 MOVE_IN_PROGRESS`).
 
 **Versions.** A backup restores on the release that wrote it or any later

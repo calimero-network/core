@@ -329,6 +329,163 @@ async fn a_restored_app_streams_the_bytes_of_its_files() {
     }
 }
 
+/// A restore sent to a node that holds the app's backup but none of its replicas (it held one
+/// before the app moved): the seed fetches the bytes of the backup's files from the replicas
+/// before the restore is logged, so it can hand them over, and the restore finishes on every
+/// replica with the file streaming again. Before, the old replicas stopped serving those
+/// segments once the restore was logged, the seed could not hand them over, and the app
+/// answered `409 APP_RESTORING` for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_sent_to_a_node_without_a_replica_finishes() {
+    use crate::common::egress::{file_bytes, open_in, stream};
+    use crate::common::Cluster;
+    let w = open_in(Cluster::start(4).await, false).await;
+    let node = |i: usize| &w.c.nodes[i].as_ref().unwrap().node;
+    let replicas = node(0).sys(|s| s.apps.records[&w.app].replicas.clone());
+    assert_eq!(replicas.len(), 3, "{replicas:?}");
+    let out = (0..4)
+        .find(|i| !replicas.contains(&node(*i).config.node_id))
+        .expect("a node without a replica");
+    let at = crate::harness::poll::found(
+        crate::harness::poll::EVENTUALLY,
+        "the app has a leader",
+        || w.c.app_leader(&w.app),
+    )
+    .await;
+    let _written = node(at).backup().await.unwrap();
+    // The backup, as the node without a replica would hold it from before the app moved.
+    let dir = |i: usize| node(i).config.backup_dir.clone().unwrap().join(&w.app);
+    std::fs::create_dir_all(dir(out)).unwrap();
+    let mut names = Vec::new();
+    for e in std::fs::read_dir(dir(at)).unwrap().filter_map(Result::ok) {
+        let name = e.file_name().into_string().unwrap();
+        let _bytes = std::fs::copy(e.path(), dir(out).join(&name)).unwrap();
+        if name.ends_with(".snap") {
+            names.push(name);
+        }
+    }
+    names.sort();
+    let name = names.pop().expect("a backup of the app");
+
+    let ops = w.c.client(out);
+    ops.use_api_key("ops-secret").await;
+    let sent = ops
+        .transport()
+        .approved(
+            Request::new(Method::POST, format!("ops/apps/{}/restore", w.app))
+                .json(json!({ "backup": name })),
+            None,
+            Some(&crate::common::operator_sign),
+        )
+        .await;
+    let done = match sent {
+        Ok(done) => done,
+        Err(e) => {
+            let now = stream(&w, &w.alice).await.map(|b| b.len());
+            panic!(
+                "the restore through node {out}, which holds no replica, did not finish: {e}; \
+                 the app's file now answers {now:?}"
+            )
+        }
+    };
+    let group = done["group"].as_u64().unwrap();
+    for i in 0..4 {
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            &format!("node {i} applied the end of the restore"),
+            || {
+                node(i).sys(|s| {
+                    s.apps.records[&w.app].restore.is_none()
+                        && s.apps.records[&w.app].group == group
+                })
+            },
+        )
+        .await;
+    }
+    for i in 0..4 {
+        let on_node = w.c.client(i);
+        on_node.use_session(w.alice.session().await.unwrap()).await;
+        assert_eq!(
+            stream(&w, &on_node).await.unwrap(),
+            file_bytes(),
+            "node {i}"
+        );
+    }
+}
+
+/// A restore that stops after it was logged (a replica refuses the bytes the seed hands it) leaves
+/// the app answering `409 APP_RESTORING` only until the seed takes it up again
+/// (`node::restore::RESUME_AFTER`, shortened to a second): once the replica
+/// takes bytes again, the restore ends with no new request, and the restored file streams on
+/// every node. Before, nothing but a new restore ended it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_that_stopped_part_way_is_ended_by_its_seed() {
+    use crate::common::egress::{file_bytes, open_with, stream};
+    use calimero_node::node::PeerBlobs;
+    let w = open_with(false, |cfg| {
+        calimero_node::testing::restore_resume_after(&cfg.data_dir, Duration::from_secs(1));
+    })
+    .await;
+    let node = |i: usize| &w.c.nodes[i].as_ref().unwrap().node;
+    let at = crate::harness::poll::found(
+        crate::harness::poll::EVENTUALLY,
+        "the app has a leader",
+        || w.c.app_leader(&w.app),
+    )
+    .await;
+    let _written = node(at).backup().await.unwrap();
+    let mut names: Vec<String> =
+        std::fs::read_dir(node(at).config.backup_dir.clone().unwrap().join(&w.app))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().into_string().unwrap())
+            .filter(|n| n.ends_with(".snap"))
+            .collect();
+    names.sort();
+    let name = names.pop().expect("a backup of the app");
+    let others: Vec<usize> = (0..3).filter(|i| *i != at).collect();
+    for i in &others {
+        node(*i).set_peer_blobs(PeerBlobs::Refuse);
+    }
+    let ops = w.c.client(at);
+    ops.use_api_key("ops-secret").await;
+    let e = ops
+        .transport()
+        .approved(
+            Request::new(Method::POST, format!("ops/apps/{}/restore", w.app))
+                .json(json!({ "backup": name })),
+            None,
+            Some(&crate::common::operator_sign),
+        )
+        .await
+        .expect_err("a replica refuses the restored app's bytes");
+    assert!(e.is_unavailable(), "{e}");
+    let stuck = stream(&w, &w.alice).await.unwrap_err();
+    assert_eq!(stuck.code(), Some("APP_RESTORING"), "{stuck}");
+
+    for i in &others {
+        node(*i).set_peer_blobs(PeerBlobs::Accept);
+    }
+    // The seed takes a stopped restore up again after `RESUME_AFTER`, a second here.
+    for i in 0..3 {
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            &format!("node {i} applied the end of the restore"),
+            || node(i).sys(|s| s.apps.records[&w.app].restore.is_none()),
+        )
+        .await;
+    }
+    for i in 0..3 {
+        let on_node = w.c.client(i);
+        on_node.use_session(w.alice.session().await.unwrap()).await;
+        assert_eq!(
+            stream(&w, &on_node).await.unwrap(),
+            file_bytes(),
+            "node {i}"
+        );
+    }
+}
+
 /// What is refused before anything changes: a backup sealed for another
 /// app, one a newer release wrote, one in an unknown format, one the node
 /// does not hold. A backup from before manifests (format 0) is still read,

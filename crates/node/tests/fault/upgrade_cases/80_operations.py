@@ -576,7 +576,8 @@ class RestoreBackup(DeepCase):
     seeds = ("an app with a key and a file (a call's byte body), backed up on every node (`POST /ops/backup`), then given another "
              "key and another file: the second ones are not in the backup")
     verifies = ("the app answers with both keys as before; on the new release the operator restores the old "
-                "release's backup by name (`ops restore --backup`), not a newer one, and the restore names that "
+                "release's backup by name (`ops restore --backup`), not a newer one, through a node that holds no "
+                "replica of the app where there is one (five nodes), and the restore names that "
                 "backup: the app holds the first key and the first file (size and SHA-256) and neither of the "
                 "second, and takes new writes")
 
@@ -619,9 +620,13 @@ class RestoreBackup(DeepCase):
                     "the file written after the backup")
 
     def exercise(self, w, s):
-        # Sent to a node that holds a replica of the app, as every node does on three nodes: see the
-        # `not_covered` entry below for a restore sent to a node that holds none.
-        out = w.fleet.operate("restore", s["app"], "--backup", s["backup"], node=host(w, s["app"]))
+        # Sent to a node that holds the backup (the harness's nodes share one backup directory) but no
+        # replica of the app where there is one (the five-node run): the seed fetches the backup's
+        # segments before the restore is logged, so it hands them to the replicas. On three nodes every
+        # node is a replica.
+        replicas = hosts(w, s["app"])
+        out = w.fleet.operate("restore", s["app"], "--backup", s["backup"],
+                              node=next((n for n in w.members() if n not in replicas), replicas[0]))
         eq((out.get("backup") or {}).get("name"), s["backup"], "the backup the restore names")
         s["want"] = {"kept": "before the backup", "lost": None}
         got = until("the restored app answers", lambda: self._keys(w, s), 60)
@@ -711,13 +716,6 @@ class JobNodeAttestation(DeepCase):
 
 # What no case in this file seeds yet, and why (the matrix lists it as not covered).
 
-not_covered("Operations", "A restore (`ops restore --backup`) sent to a node that holds a backup of the app but no "
-            "replica of it (it held one before the app moved)",
-            "found by the five-node run: the restore records that node as the seed and the app's other replicas start "
-            "its new, empty group, so none of them serves the old files' segments (`internal/segment` serves only a "
-            "segment a hosted group lists) and the seed cannot hand them over; the app stays `409 APP_RESTORING`. On "
-            "three nodes every node is a replica. `restore-backup` sends its restore to a replica until the restore "
-            "fetches what it lacks before it records the restore")
 not_covered("Governance", "The egress switch (`POST /orgs/{org}/egress`, `POST /apps/{app}/egress`; `Org::egress_off`, "
             "`AppRecord::egress_off`, `SetEgress`)",
             "no case seeds it yet. "

@@ -350,6 +350,11 @@ Operator-signed (`<app> / __restore_app / { backup, sha256 }`, and for a pinned 
 `bundle` and `computeBundle` too, `SystemState::restore_args`), judged before the signature
 (`backup::find`, `Found::check_release`, the bundle the backup's head names still installed,
 `require_current_release`).
+Before it is logged, the receiving node fetches every segment the backup's files list
+(`Node::fetch_backup_segments`) from the nodes hosting the app's current group, which serve a
+segment only while a group they host lists it: after, none does but the seed's, which a node
+that held no replica of the app would otherwise lack (`409 RECOVERY_SEGMENTS_MISSING` while one
+is not to be had).
 `SystemCmd::RestoreApp` moves the app to a new group with the receiving node first
 (`AppRecord.restore`, so `ensure_app_group` forms it with that seed alone and `reconcile` never
 inits it); the seed `Group::replace_state`s the backup into it (rows opened and sealed again for the
@@ -358,6 +363,10 @@ past every restored id term: the new group's terms restart at 1, D52), `snapshot
 `purge_log_through` that entry so the others can only catch up from that snapshot, adds them as
 learners, makes them voters and logs `FinishRestore`.
 Calls and views answer `409 APP_RESTORING` meanwhile (`restore::refuse_while_restoring`).
+A restore that stopped is taken up again by its seed (`Node::resume_restore`, from `reconcile`)
+once it has stopped for `restore::RESUME_AFTER`, while the seed leads the new group: from the
+`componentRestored` step when the group holds the backup's state, else from the backup the
+restore logged (`PendingRestore::source`), in the seed's `--backup-dir` or restore points.
 The old group's files are kept (`reconcile` drops a stopped group's files only for a deleted app).
 
 ### Founding again
