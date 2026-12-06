@@ -2685,6 +2685,30 @@ async fn delegate_request(
     ))
 }
 
+/// Whether the newest release of `bound` that `account` reads creates
+/// `package` as a member of its unit (`uses` with `mode = "create"`). Such a
+/// member is part of the app: it is often the only piece that calls out, and
+/// its outbound hosts are approved for the organization the app runs in, so
+/// the app's own frontend is the one that asks for them.
+async fn creates_member(
+    node: &Node,
+    bound: &str,
+    package: &str,
+    account: &str,
+) -> Result<bool, ApiError> {
+    let Some(release) = crate::api::outbound_release_fresh(node, bound, account) else {
+        return Ok(false);
+    };
+    let at = crate::system::PackageRef {
+        package: bound.to_owned(),
+        version: release.version,
+        service: None,
+        compute: false,
+    };
+    let unit = crate::api::apps::unit_members(node, &at, account, None).await?;
+    Ok(unit.members.values().any(|(p, _)| p == package))
+}
+
 async fn outbound_request(
     node: &Node,
     account: &str,
@@ -2694,9 +2718,9 @@ async fn outbound_request(
 ) -> Result<(Action, Value), ApiError> {
     owner_holds(node, |g| g.outbound, "outbound approvals")?;
     let package = match (subject.package, bound) {
-        (Some(p), Some(b)) if p != b => {
+        (Some(p), Some(b)) if p != b && !creates_member(node, b, &p, account).await? => {
             return Err(ApiError::forbidden(
-                "an app's frontend may ask only about its own package",
+                "an app's frontend may ask only about its own package, or one its release creates with `uses`",
             ))
         }
         (Some(p), _) => p,

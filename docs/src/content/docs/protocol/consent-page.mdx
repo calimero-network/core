@@ -121,7 +121,9 @@ replaces each, are side by side in [Sessions & authority](/protocol/sessions-and
    publisher release, `403`), an instance from a deployment only to the
    release its deployment offers (`409 OUTSIDE_DEPLOYMENT`), and a release deadline that stops the
    upgrade (`409 RELEASE_DEADLINE`); organization membership; a
-   package-bound session only about its own package and apps. `/approve`
+   package-bound session only about its own package and apps (and, for
+   outbound, a package its newest release creates with `uses`, which runs as
+   part of the app). `/approve`
    asks again, before the passkey, so a capability revoked while the page
    is open is refused there. It
    resolves the subject from its own state and the releases' verified `.mpk`

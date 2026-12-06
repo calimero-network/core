@@ -560,3 +560,99 @@ async fn a_publisher_upgraded_package_is_upgraded_on_its_organizations_page() {
     assert_eq!(status(&e), 403, "{e}");
     assert!(e.to_string().contains("its publisher upgrades"), "{e}");
 }
+
+/// An app's frontend asks about the outbound hosts of an app its release creates with
+/// `uses` (the member is often the only part that calls out), and approving records the
+/// member's prefixes for the organization; it still may not ask about an unrelated
+/// package.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_apps_frontend_asks_about_the_outbound_hosts_of_an_app_its_release_creates() {
+    const AI: &str = "https://ai.example/v1/";
+    let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (alice, alice_key) = signed_up(&c, 0, "alice").await;
+    let org = home_org(&alice).await;
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[13; 32]);
+    let inference = "com.test.inference";
+    let other = "com.test.other";
+    for (package, d) in [
+        (
+            inference,
+            Declares {
+                outbound: &[AI],
+                name: Some("Inference"),
+                ..Declares::default()
+            },
+        ),
+        (
+            PACKAGE,
+            Declares {
+                uses: Some(json!({
+                    "ai": { "package": inference, "range": "^1", "mode": "create" }
+                })),
+                ..Declares::default()
+            },
+        ),
+        (
+            other,
+            Declares {
+                outbound: &[AI],
+                ..Declares::default()
+            },
+        ),
+    ] {
+        let (mpk, _) = release_of(package, "1.0.0", &kv_wasm(), &publisher, &d);
+        let _ = alice.packages().upload(mpk, None).await.unwrap();
+    }
+
+    // Alice in the frontend of `PACKAGE`: a session bound to it.
+    let port = url::Url::parse(&c.urls[1]).unwrap().port().unwrap();
+    let app_origin = format!(
+        "http://{}.localhost:{port}",
+        calimero_node::app_host::label(PACKAGE)
+    );
+    let back = format!("{app_origin}/1.0.0/");
+    let in_app = c.client(1);
+    let mut in_app_key = SoftAuthenticator::with_key(&alice_key, "localhost", &app_origin);
+    let _s = in_app.sign_in(&mut in_app_key).await.unwrap();
+    let ask = |package: &str| {
+        json!({
+            "kind": "outbound",
+            "scope": { "org": org },
+            "subject": { "package": package },
+            "returnTo": back,
+        })
+    };
+
+    let made = in_app
+        .post("consent/requests", ask(inference))
+        .await
+        .unwrap();
+    let page = Page::new(made["url"].as_str().unwrap());
+    let model = page.model().await;
+    assert_eq!(
+        model["app"],
+        json!({ "name": "Inference", "package": inference })
+    );
+    assert_eq!(model["outbound"]["new"], json!([AI]), "{model}");
+    let signer = model["publisher"]["signer"].as_str().unwrap().to_owned();
+    let mut page_key = SoftAuthenticator::with_key(&in_app_key, "localhost", &origin(&c.urls[1]));
+    let ((code, done), args) = page.approve(&c, &mut page_key).await;
+    assert_eq!(code, 200, "{done}");
+    assert_eq!(args["package"], inference, "{args}");
+    let o = get_until(&alice, &format!("orgs/{org}"), |o| {
+        o["outboundApprovals"][&signer]["prefixes"] == json!([AI])
+    })
+    .await;
+    assert_eq!(
+        o["outboundApprovals"][&signer]["prefixes"],
+        json!([AI]),
+        "{o}"
+    );
+
+    // A package its release does not create stays out of reach.
+    let e = in_app
+        .post("consent/requests", ask(other))
+        .await
+        .unwrap_err();
+    assert_eq!(status(&e), 403, "{e}");
+}
