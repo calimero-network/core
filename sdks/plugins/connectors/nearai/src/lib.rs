@@ -587,7 +587,8 @@ pub const MAX_FIELD_BYTES: usize = 256;
 ///
 /// # Errors
 ///
-/// [`Error::Unusable`] before sending for a file or field [`file_request`] refuses; else
+/// [`Error::Unusable`] before sending for an empty, too large or untaken file, or a field a form
+/// cannot carry; else
 /// [`Error::NotSent`] for a request that did not go out.
 pub fn send_file(
     ctx: &mut ActionCtx,
