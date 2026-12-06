@@ -497,3 +497,128 @@ fn a_models_unit_is_lowercased_with_other_bytes_replaced_and_cut_to_the_hosts_ca
     assert_eq!(long.len(), env::MAX_USAGE_UNIT_BYTES);
     assert!(long.bytes().skip(10).all(|b| b == b'm'), "{long}");
 }
+
+// ── transcriptions ─────────────────────────────────────────────────────────
+
+const SPEECH: &str = "openai/whisper-large-v3";
+
+fn speech(bytes: &[u8], mime: &str) -> Audio {
+    Audio {
+        model: SPEECH.into(),
+        mime: mime.into(),
+        bytes: bytes.to_vec(),
+        language: Some("en".into()),
+    }
+}
+
+#[test]
+fn audio_is_posted_as_a_form_with_a_stable_boundary_and_no_api_key() {
+    let audio = speech(b"OggS\x00fake", "audio/ogg");
+    let request = transcription_request(&audio, "run-7").expect("a request");
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.url, TRANSCRIPTIONS_ENDPOINT);
+    let names: Vec<&str> = request.headers.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["content-type", "idempotency-key"]);
+    let content_type = &request.headers[0].1;
+    let boundary = content_type
+        .strip_prefix("multipart/form-data; boundary=")
+        .expect("a form");
+    let body = String::from_utf8_lossy(&request.body);
+    for (name, value) in [
+        ("model", SPEECH),
+        ("response_format", "verbose_json"),
+        ("timestamp_granularities[]", "segment"),
+        ("language", "en"),
+    ] {
+        assert!(
+            body.contains(&format!(
+                "--{boundary}\r\ncontent-disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )),
+            "{name} in {body}"
+        );
+    }
+    assert!(body
+        .contains("name=\"file\"; filename=\"audio.ogg\"\r\ncontent-type: audio/ogg\r\n\r\nOggS"));
+    assert!(body.ends_with(&format!("\r\n--{boundary}--\r\n")));
+    // A retry sends the same bytes; another app or audio, other ones.
+    let again = transcription_request(&audio, "run-7").expect("a request");
+    assert_eq!(again.body, request.body);
+    let other = transcription_request(&audio, "run-8").expect("a request");
+    assert_ne!(other.headers[1].1, request.headers[1].1);
+}
+
+#[test]
+fn audio_that_is_empty_too_large_or_of_another_type_is_not_sent() {
+    let empty = transcription_request(&speech(b"", "audio/ogg"), "s").expect_err("refused");
+    assert_eq!(empty, unusable("the audio is empty"));
+    let big = vec![0_u8; MAX_AUDIO_BYTES + 1];
+    let e = transcription_request(&speech(&big, "audio/webm"), "s").expect_err("refused");
+    assert!(matches!(e, Error::Unusable { ref reason } if reason.contains("more than")));
+    let e = transcription_request(&speech(b"x", "video/mp4"), "s").expect_err("refused");
+    assert_eq!(e, unusable("audio of type video/mp4 is not taken"));
+}
+
+#[test]
+fn a_transcription_keeps_its_segments_and_length() {
+    let body = json!({
+        "text": " So the plan for today. ",
+        "language": "english",
+        "duration": 7.5,
+        "segments": [
+            { "id": 0, "start": 0.0, "end": 3.2, "text": " So the plan", "avg_logprob": -0.2 },
+            { "id": 1, "start": 3.2, "end": 7.5, "text": " for today. " },
+            { "id": 2, "start": 7.5, "end": 7.5, "text": "  " }
+        ]
+    });
+    let t = transcript(200, body.to_string().as_bytes()).expect("a transcript");
+    assert_eq!(
+        t,
+        Transcript {
+            text: "So the plan for today.".into(),
+            segments: vec![
+                Segment {
+                    start: 0.0,
+                    end: 3.2,
+                    text: "So the plan".into()
+                },
+                Segment {
+                    start: 3.2,
+                    end: 7.5,
+                    text: "for today.".into()
+                },
+            ],
+            duration: 7.5,
+        }
+    );
+    let e = transcript(413, br#"{"error":{"message":"file too large"}}"#).expect_err("an error");
+    assert_eq!(
+        e,
+        Error::Status {
+            status: 413,
+            message: Some("file too large".into())
+        }
+    );
+    let e = transcript(200, b"{}").expect_err("unusable");
+    assert!(matches!(e, Error::Unusable { .. }));
+}
+
+#[test]
+fn the_key_is_bound_to_the_transcriptions_endpoint_too() {
+    let manifest: toml::Value =
+        toml::from_str(include_str!("../Cargo.toml")).expect("the crate's Cargo.toml");
+    let connector = &manifest["package"]["metadata"]["calimero"]["connector"];
+    let outbound: Vec<&str> = connector["outbound"]
+        .as_array()
+        .expect("outbound")
+        .iter()
+        .filter_map(toml::Value::as_str)
+        .collect();
+    assert_eq!(outbound, [ENDPOINT, TRANSCRIPTIONS_ENDPOINT]);
+    let paths: Vec<&str> = connector["secrets"]["NEAR_AI_API_KEY"]["paths"]
+        .as_array()
+        .expect("paths")
+        .iter()
+        .filter_map(toml::Value::as_str)
+        .collect();
+    assert_eq!(paths, ["/v1/chat/completions", "/v1/audio/transcriptions"]);
+}

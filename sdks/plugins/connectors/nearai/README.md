@@ -8,6 +8,8 @@ pub fn chat_streamed(ctx: &mut ActionCtx, request: &Prompt) -> Result<Answer, Er
 ```
 
 `chat` posts the prompt to `https://cloud-api.near.ai/v1/chat/completions` with `content-type: application/json` and an `idempotency-key` hashed from the app, the action and the request body: the same on every retry of the action, different across apps and prompts.
+
+`transcribe` posts a piece of audio (`audio/webm`, `audio/ogg`, `audio/wav`, `audio/mpeg` or `audio/mp4`, at most 240 KiB, about 30 s of Opus) to `https://cloud-api.near.ai/v1/audio/transcriptions` as a form asking for `verbose_json` with segment times, and answers the text, its segments (start and end in seconds) and the piece's length. Its boundary and `idempotency-key` hash the app, the action and the audio, so a retry sends the same bytes. It reports the audio's length as `audio_ms:<model>`.
 It never sends a key: the node attaches the instance's `NEAR_AI_API_KEY` through the manifest's credential binding, and the app never sees it.
 What an app keeps, who may ask and how much stay the app's own.
 
@@ -33,7 +35,7 @@ List it in the app's `Cargo.toml`, and `meroctl app pack` signs the connector's 
 connectors = ["calimero-connector-nearai"]
 ```
 
-The connector declares them in its own `Cargo.toml`: the endpoint `https://cloud-api.near.ai/v1/chat/completions`, and `NEAR_AI_API_KEY` sent as `authorization: Bearer <key>` on it, with where a streamed answer carries its text.
+The connector declares them in its own `Cargo.toml`: the endpoints `https://cloud-api.near.ai/v1/chat/completions` and `https://cloud-api.near.ai/v1/audio/transcriptions`, and `NEAR_AI_API_KEY` sent as `authorization: Bearer <key>` on both, with where a streamed answer carries its text.
 `pack` prints both as it adds them.
 
 ## Call it from an action
