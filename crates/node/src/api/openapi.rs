@@ -5241,10 +5241,13 @@ mod tests {
     ];
 
     /// Whether a field named `name` names an organization or an app: `org`, `app`, their
-    /// plurals, or a camel-case name ending in `Org` or `App` (`toOrg`).
+    /// plurals, or a camel-case name ending in `Org` or `App` (`toOrg`), but not a count per
+    /// organization or app (`maxTeamsPerOrg`, an operator's quota).
     fn names_a_subject(name: &str) -> bool {
         matches!(name, "org" | "orgs" | "app" | "apps")
-            || ["Org", "App"].iter().any(|end| name.ends_with(end))
+            || ["Org", "App"]
+                .iter()
+                .any(|end| name.ends_with(end) && !name.ends_with(&format!("Per{end}")))
     }
 
     /// The fields of `shape`, at any depth, that name an organization or an app, as
@@ -5296,21 +5299,47 @@ mod tests {
     /// not see.
     #[test]
     fn every_route_naming_an_organization_or_an_app_relays_or_answers_here() {
-        use super::super::relay::{Answered, NOT_SEEN_BY_THE_LAYER, SUBJECT_PARAMS};
+        use super::super::relay::{
+            passes_through, Answered, NOT_SEEN_BY_THE_LAYER, OPS_ANSWERED_HERE, SUBJECT_PARAMS,
+        };
 
         let shapes = shapes();
         let ops = operations();
         let mut named = BTreeSet::new();
         let mut problems = Vec::new();
-        for (method, path, handler_name) in routes() {
-            if path.starts_with("/internal/") || path.starts_with("/ops/") {
+        let all = routes();
+        for (method, path, handler_name) in all.clone() {
+            // Peer routes name what they carry for a node that holds it; the operator's
+            // routes are relayed by the layer as every other route is.
+            if path.starts_with("/internal/") {
                 continue;
             }
             let params: Vec<&str> = path
                 .split('/')
                 .filter_map(|seg| seg.strip_prefix('{')?.strip_suffix('}'))
                 .collect();
-            let by_layer = params.iter().any(|p| SUBJECT_PARAMS.contains(p));
+            let on_subject = params.iter().any(|p| SUBJECT_PARAMS.contains(p));
+            let here = OPS_ANSWERED_HERE
+                .iter()
+                .find(|(m, p, _)| *m == method && *p == path);
+            if let Some((.., why)) = here {
+                assert!(!why.is_empty());
+                if !on_subject {
+                    problems.push(format!(
+                        "`relay::OPS_ANSWERED_HERE` lists {method} {path}, which names no \
+                         `{{org}}` or `{{app}}` the route layer would relay on: remove it"
+                    ));
+                }
+            }
+            let passes = passes_through(&method, &path);
+            if on_subject && passes && here.is_none() {
+                problems.push(format!(
+                    "the route layer lets {method} {path} through though it names `{{org}}` or \
+                     `{{app}}`: relay it, or list it in `relay::OPS_ANSWERED_HERE` with why any \
+                     node answers it"
+                ));
+            }
+            let by_layer = on_subject && !passes;
             let mut names = BTreeSet::new();
             for p in &params {
                 if by_layer || SUBJECT_PARAMS.contains(p) {
@@ -5361,6 +5390,18 @@ mod tests {
                     Some((.., Answered::Here(why))) => assert!(!why.is_empty()),
                 }
                 let _new = named.insert((method.clone(), path.clone(), name));
+            }
+        }
+        for (m, p, _) in OPS_ANSWERED_HERE {
+            if !all.iter().any(|(rm, rp, _)| rm == m && rp == p) {
+                problems.push(format!(
+                    "`relay::OPS_ANSWERED_HERE` lists {m} {p}, which is no route: remove it"
+                ));
+            }
+            if !p.starts_with("/ops/") {
+                problems.push(format!(
+                    "`relay::OPS_ANSWERED_HERE` lists {m} {p}, which is not an operator's route"
+                ));
             }
         }
         for (m, p, n, _) in NOT_SEEN_BY_THE_LAYER {

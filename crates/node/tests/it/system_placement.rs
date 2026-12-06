@@ -1119,3 +1119,80 @@ async fn roots_record_drops_a_learner_left_over_from_a_move_once_the_voters_are_
     // The group's voters are settled: its leader records them alone.
     recorded_on_root(&c, &org, &voters, 0).await;
 }
+
+/// The operator's request about an app, reaching a node that holds no copy of the app's
+/// organization, is judged there against that node's own ops token and goes on to a replica
+/// without it, vouched for over the peer channel: it is answered as on a replica (here
+/// `409 NOT_INSTALLED`, before `503`). A request without the token is refused where it arrived
+/// and relayed nowhere, and a client's own vouch header counts for nothing
+/// ([An organization a node holds no copy of](https://calimero-network.github.io/core/protocol/reads/#an-organization-a-node-holds-no-copy-of)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_operators_request_through_a_node_without_a_copy_is_vouched_for_by_that_node() {
+    use calimero_node::system::{Authority, Governance};
+
+    let c = Cluster::start_with(5, |cfg| {
+        cfg.governance = Governance {
+            app_upgrades: Authority::Operator,
+            ..Governance::default()
+        };
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(harness::kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(harness::typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let org = node
+        .sys(|s| s.apps.records.get(&app).map(|a| a.org.clone()))
+        .unwrap();
+    node.read_org_remotely(&org, true);
+    let path = format!("ops/apps/{app}/upgrade");
+    let upgrade = || {
+        calimero_client::Request::new(reqwest::Method::POST, path.clone())
+            .json(json!({ "package": "com.test.never-installed", "version": "1.0.0" }))
+    };
+
+    let before = node.relayed_requests();
+    let wrong = c.client(0);
+    wrong.use_api_key("not-the-ops-token").await;
+    let e = wrong.transport().json(upgrade()).await.unwrap_err();
+    assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
+    let forged = c.client(0);
+    let e = forged
+        .transport()
+        .json(upgrade().header(
+            reqwest::header::HeaderName::from_static("x-calimero-relay-operator"),
+            reqwest::header::HeaderValue::from_static("1"),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
+    assert_eq!(
+        node.relayed_requests(),
+        before,
+        "a request without the ops token is refused where it arrived"
+    );
+
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let e = ops.transport().json(upgrade()).await.unwrap_err();
+    assert_eq!(e.code(), Some("NOT_INSTALLED"), "{e}");
+    assert!(
+        node.relayed_requests() > before,
+        "the operator's request went to a replica through the relay"
+    );
+    assert_eq!(
+        node.fresh_without_copy(),
+        0,
+        "no fresh read judged without a copy"
+    );
+}
