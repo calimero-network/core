@@ -934,7 +934,11 @@ async fn an_instance_reads_its_member_through_a_node_that_never_ran_the_member()
         "captcha": { "package": "com.calimero.unit-captcha", "range": "^0.1", "version": "0.1.0" },
     });
     for (package, wasm, uses) in [
-        ("com.calimero.unit-captcha", wasm("fixture-captcha"), Value::Null),
+        (
+            "com.calimero.unit-captcha",
+            wasm("fixture-captcha"),
+            Value::Null,
+        ),
         ("com.calimero.unit-forms", kv_wasm(), uses),
     ] {
         let _ = alice
@@ -970,17 +974,23 @@ async fn an_instance_reads_its_member_through_a_node_that_never_ran_the_member()
     calimero_node::testing::slow_prepares(&node.config.public_url, Duration::from_secs(3));
     let cl = c.client(n);
     cl.use_session(alice.session().await.unwrap()).await;
+    // Sent once: the client's own retries would hide a first try that timed out.
     let seen = cl
-        .apps()
-        .view(
-            &forms,
-            "captchaStatus",
-            Some(json!({ "captcha": captcha, "challenge": "none" })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
+        .transport()
+        .json(
+            Request::new(Method::POST, format!("apps/{forms}/views")).json(json!({
+                "method": "captchaStatus",
+                "args": { "captcha": captcha, "challenge": "none" },
+                "consistency": "strong",
+            })),
         )
         .await
-        .map(|a| a.result)
+        .map(|v| v["result"].clone())
         .map_err(|e| e.to_string());
-    assert_eq!(seen, Ok(json!("unknown")), "the member read through node {}", n + 1);
+    assert_eq!(
+        seen,
+        Ok(json!("unknown")),
+        "the member read through node {}",
+        n + 1
+    );
 }
