@@ -35,6 +35,8 @@ calimero-app-build.workspace = true
 calimero-sdk = { workspace = true, features = ["testing"] }
 # The node's reading of a streamed answer, checked against this crate's reading of a whole one.
 calimero-outbound.workspace = true
+# The node's limit on an outbound body, which the largest transcription must fit.
+calimero-primitives.workspace = true
 toml.workspace = true
 
 [lints]

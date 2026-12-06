@@ -26,6 +26,11 @@ pub const TRANSCRIPTIONS_ENDPOINT: &str = "https://cloud-api.near.ai/v1/audio/tr
 pub const MAX_AUDIO_BYTES: usize = 240 * 1024;
 /// The usage unit a transcription reports, followed by `:<model>`: the audio's length in ms.
 const AUDIO_MS: &str = "audio_ms";
+/// The longest model name [`transcribe`] sends: it goes into the form as text.
+pub const MAX_MODEL_BYTES: usize = 128;
+/// The longest a piece's reported length counts as, seconds: [`MAX_AUDIO_BYTES`] of the most
+/// compressed audio a transcription takes holds far less, so a longer one is the reply's error.
+const MAX_PIECE_SECS: f64 = 3_600.0;
 /// The header that has the node read the answer as server-sent events, and its value.
 const STREAM_HEADER: (&str, &str) = ("calimero-stream", "sse");
 /// The event that ends a completion's stream.
@@ -538,6 +543,24 @@ pub struct Segment {
     pub text: String,
 }
 
+/// A file sent in a form: its type and its bytes, as a file holds them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct File<'a> {
+    pub mime: &'a str,
+    pub bytes: &'a [u8],
+}
+
+/// An endpoint that takes a file in a form: its URL (which the connector's manifest declares,
+/// and which the key is bound to), the file types it takes with the extension each file is
+/// named with, and the largest file one request carries. A new kind of file (a document, an
+/// image) is one more of these and a function that reads its answer.
+#[derive(Clone, Copy, Debug)]
+pub struct FileEndpoint {
+    pub url: &'static str,
+    pub types: &'static [(&'static str, &'static str)],
+    pub max_bytes: usize,
+}
+
 /// The audio types a transcription takes, by the file name extension the form gives them.
 const AUDIO_TYPES: [(&str, &str); 6] = [
     ("audio/webm", "webm"),
@@ -548,13 +571,45 @@ const AUDIO_TYPES: [(&str, &str); 6] = [
     ("audio/mp4", "m4a"),
 ];
 
+/// NEAR AI's audio transcriptions, as a [`FileEndpoint`].
+pub const TRANSCRIPTIONS: FileEndpoint = FileEndpoint {
+    url: TRANSCRIPTIONS_ENDPOINT,
+    types: &AUDIO_TYPES,
+    max_bytes: MAX_AUDIO_BYTES,
+};
+
+/// The longest a form field's value is.
+pub const MAX_FIELD_BYTES: usize = 256;
+
+/// Sends `file` with `fields` to `endpoint` as a form, and answers the response's status and
+/// body for the caller to read. No `authorization`: the node attaches the bound key, and only
+/// to the URLs the manifest binds it to.
+///
+/// # Errors
+///
+/// [`Error::Unusable`] before sending for an empty, too large or untaken file, or a field a form
+/// cannot carry; else
+/// [`Error::NotSent`] for a request that did not go out.
+pub fn send_file(
+    ctx: &mut ActionCtx,
+    endpoint: &FileEndpoint,
+    fields: &[(&str, &str)],
+    file: &File<'_>,
+) -> Result<(u16, Vec<u8>), Error> {
+    let request = file_request(endpoint, fields, file, &retry_scope(ctx))?;
+    let response = ctx.fetch(&request).map_err(|e| Error::NotSent {
+        reason: fetch_reason(e),
+    })?;
+    Ok((response.status, response.body))
+}
+
 /// Sends `audio` to NEAR AI's speech model and parses what was said, reporting the audio's
 /// length as the app's usage (`audio_ms:<model>`).
 ///
 /// # Errors
 ///
 /// [`Error::Unusable`] before sending for audio that is empty, too large or of a type it does
-/// not take; else as [`chat`].
+/// not take, or a model or language that is not one; else as [`chat`].
 pub fn transcribe(ctx: &mut ActionCtx, audio: &Audio) -> Result<Transcript, Error> {
     let request = transcription_request(audio, &retry_scope(ctx))?;
     let response = ctx.fetch(&request).map_err(|e| Error::NotSent {
@@ -565,63 +620,128 @@ pub fn transcribe(ctx: &mut ActionCtx, audio: &Audio) -> Result<Transcript, Erro
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
-            reason = "a piece is seconds long"
+            reason = "a piece's length is bounded to an hour"
         )]
-        let ms = (t.duration.max(0.0) * 1000.0).round() as u64;
+        let ms = (t.duration * 1000.0).round() as u64;
         let _ms = env::usage(&unit(AUDIO_MS, &audio.model), ms);
     })
 }
 
-/// The multipart POST of `audio`; no `authorization`: the node attaches the bound key. The
-/// boundary and the retry key hash app, action and audio, so a retry sends the same bytes.
+/// The transcription form for `audio`: its model and language checked as what they are.
 fn transcription_request(audio: &Audio, scope: &str) -> Result<Request, Error> {
-    let unusable = |reason: String| Err(Error::Unusable { reason });
-    if audio.bytes.is_empty() {
-        return unusable("the audio is empty".into());
+    let unusable = |reason: &str| {
+        Err(Error::Unusable {
+            reason: reason.into(),
+        })
+    };
+    let model_ok = (1..=MAX_MODEL_BYTES).contains(&audio.model.len())
+        && audio
+            .model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./:".contains(&b));
+    if !model_ok {
+        return unusable("the model is not a model id");
     }
-    if audio.bytes.len() > MAX_AUDIO_BYTES {
+    let language = audio.language.as_deref().filter(|l| !l.is_empty());
+    if language
+        .is_some_and(|l| !(2..=3).contains(&l.len()) || !l.bytes().all(|b| b.is_ascii_lowercase()))
+    {
+        return unusable("the language is not a 2 or 3 letter code");
+    }
+    let mut fields = vec![
+        ("model", audio.model.as_str()),
+        ("response_format", "verbose_json"),
+        ("timestamp_granularities[]", "segment"),
+    ];
+    if let Some(language) = language {
+        fields.push(("language", language));
+    }
+    let file = File {
+        mime: &audio.mime,
+        bytes: &audio.bytes,
+    };
+    file_request(&TRANSCRIPTIONS, &fields, &file, scope)
+}
+
+/// The multipart POST of `file` and `fields` to `endpoint`. Every field comes before the file,
+/// field names and values are only characters that cannot end a field or start another, and
+/// the boundary is one the file does not contain, so nothing in the caller's bytes reads as a
+/// field. The boundary and the retry key hash app, action, fields and file: a retry sends the
+/// same bytes.
+fn file_request(
+    endpoint: &FileEndpoint,
+    fields: &[(&str, &str)],
+    file: &File<'_>,
+    scope: &str,
+) -> Result<Request, Error> {
+    let unusable = |reason: String| Err(Error::Unusable { reason });
+    if file.bytes.is_empty() {
+        return unusable("the file is empty".into());
+    }
+    if file.bytes.len() > endpoint.max_bytes {
         return unusable(format!(
-            "the audio is {} bytes, more than the {MAX_AUDIO_BYTES} one request takes",
-            audio.bytes.len()
+            "the file is {} bytes, more than the {} one request takes",
+            file.bytes.len(),
+            endpoint.max_bytes
         ));
     }
-    let Some((_, ext)) = AUDIO_TYPES.iter().find(|(m, _)| *m == audio.mime) else {
-        return unusable(format!("audio of type {} is not taken", audio.mime));
+    let Some((_, ext)) = endpoint.types.iter().find(|(m, _)| *m == file.mime) else {
+        return unusable(format!("a file of type {} is not taken", file.mime));
     };
-    let digest = hex::encode(
-        Sha256::new()
-            .chain_update(scope.as_bytes())
+    let name_ok = |n: &str| {
+        !n.is_empty()
+            && n.len() <= 64
+            && n.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-[].".contains(&b))
+    };
+    let value_ok = |v: &str| {
+        v.len() <= MAX_FIELD_BYTES && v.bytes().all(|b| (0x20..0x7f).contains(&b) && b != b'"')
+    };
+    if let Some((name, _)) = fields.iter().find(|(n, v)| !name_ok(n) || !value_ok(v)) {
+        return unusable(format!(
+            "the form field {name:?} is not one a form can carry"
+        ));
+    }
+    let mut hash = Sha256::new()
+        .chain_update(scope.as_bytes())
+        .chain_update([0])
+        .chain_update(endpoint.url.as_bytes());
+    for (name, value) in fields {
+        hash = hash
             .chain_update([0])
-            .chain_update(audio.model.as_bytes())
+            .chain_update(name.as_bytes())
             .chain_update([0])
-            .chain_update(audio.language.as_deref().unwrap_or("").as_bytes())
-            .chain_update([0])
-            .chain_update(&audio.bytes)
-            .finalize(),
-    );
-    let boundary = format!("calimero-{}", &digest[..32]);
-    let mut body = Vec::with_capacity(audio.bytes.len() + 1024);
-    let mut field = |name: &str, value: &str| {
+            .chain_update(value.as_bytes());
+    }
+    let digest = hex::encode(hash.chain_update([0]).chain_update(file.bytes).finalize());
+    // A boundary the file does not contain: the first of the digest's that is absent.
+    let boundary = (0..)
+        .map(|n: u32| format!("calimero-{}-{n}", &digest[..24]))
+        .find(|b| {
+            let marker = format!("--{b}");
+            !file
+                .bytes
+                .windows(marker.len())
+                .any(|w| w == marker.as_bytes())
+        })
+        .expect("a file of bounded size lacks some boundary");
+    let mut body = Vec::with_capacity(file.bytes.len() + 1024);
+    for (name, value) in fields {
         body.extend_from_slice(
-            format!("--{boundary}\r\ncontent-disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes(),
+            format!("--{boundary}\r\ncontent-disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+                .as_bytes(),
         );
-    };
-    field("model", &audio.model);
-    field("response_format", "verbose_json");
-    field("timestamp_granularities[]", "segment");
-    if let Some(language) = audio.language.as_deref().filter(|l| !l.is_empty()) {
-        field("language", language);
     }
     body.extend_from_slice(
         format!(
-            "--{boundary}\r\ncontent-disposition: form-data; name=\"file\"; filename=\"audio.{ext}\"\r\ncontent-type: {}\r\n\r\n",
-            audio.mime
+            "--{boundary}\r\ncontent-disposition: form-data; name=\"file\"; filename=\"file.{ext}\"\r\ncontent-type: {}\r\n\r\n",
+            file.mime
         )
         .as_bytes(),
     );
-    body.extend_from_slice(&audio.bytes);
+    body.extend_from_slice(file.bytes);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    Ok(Request::post(TRANSCRIPTIONS_ENDPOINT, body)
+    Ok(Request::post(endpoint.url, body)
         .header(
             "content-type",
             &format!("multipart/form-data; boundary={boundary}"),
@@ -659,18 +779,25 @@ fn transcript(status: u16, body: &[u8]) -> Result<Transcript, Error> {
     let r: TranscriptionResponse = serde_json::from_slice(body).map_err(|e| Error::Unusable {
         reason: format!("NEAR AI's answer is not a transcription: {e}"),
     })?;
+    // Times as the app can use them: finite, from 0 to the longest a piece is, never ending
+    // before they start; a segment with a time that is not a number is dropped.
+    let secs = |t: f64| t.is_finite().then(|| t.clamp(0.0, MAX_PIECE_SECS));
     let segments: Vec<Segment> = r
         .segments
         .into_iter()
-        .map(|s| Segment {
-            start: s.start,
-            end: s.end.max(s.start),
-            text: s.text.trim().to_owned(),
+        .filter_map(|s| {
+            let (start, end) = (secs(s.start)?, secs(s.end)?);
+            Some(Segment {
+                start,
+                end: end.max(start),
+                text: s.text.trim().to_owned(),
+            })
         })
         .filter(|s| !s.text.is_empty())
         .collect();
     let duration = r
         .duration
+        .and_then(secs)
         .unwrap_or_else(|| segments.last().map_or(0.0, |s| s.end));
     Ok(Transcript {
         text: r.text.trim().to_owned(),
