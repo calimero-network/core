@@ -3600,6 +3600,7 @@ impl Node {
             g.initialize(voters).await?;
         }
         info!(app = %app.app_id, group = app.group, "hosting app group");
+        self.warm_named_target(app);
         Ok(g)
     }
 
@@ -4906,16 +4907,29 @@ impl Node {
         }
         // A move of the group's voters names the new ones on root before they join
         // (`Node::tend_placed_voters`), so they hold the group; root keeps naming them while
-        // one is still a learner catching up.
-        let moving = recorded.as_ref().is_some_and(|r| {
-            self.sys(|s| {
-                r.iter().any(|v| {
-                    st.learners.contains(v)
-                        && s.replica_node(v).is_some()
-                        && !s.fleet.draining_nodes.contains(v)
+        // one is still a learner catching up, that is while the move is under way: a voter
+        // still has to go (unregistered or draining) or the group is short of voters. Once
+        // the voters are settled, a learner root still names is left from a move that chose
+        // another node (it re-picks by load, which its own naming raised, and names nothing
+        // when the node it picks is a learner already): kept, root would name it, and the node
+        // being drained, for good, and that node's removal would wait forever
+        // ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
+        let settled = voters.len() >= crate::placement::FAMILY_VOTERS
+            && self.sys(|s| {
+                voters
+                    .iter()
+                    .all(|v| s.replica_node(v).is_some() && !s.fleet.draining_nodes.contains(v))
+            });
+        let moving = !settled
+            && recorded.as_ref().is_some_and(|r| {
+                self.sys(|s| {
+                    r.iter().any(|v| {
+                        st.learners.contains(v)
+                            && s.replica_node(v).is_some()
+                            && !s.fleet.draining_nodes.contains(v)
+                    })
                 })
-            })
-        });
+            });
         if moving {
             return;
         }

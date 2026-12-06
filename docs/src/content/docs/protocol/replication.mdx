@@ -491,8 +491,11 @@ Tenant and session groups are placed across the fleet once the cluster version b
 - **Recorded on root.** Each group's leader
   records its voters on root when root's record differs (`NoteGroupVoters`,
   `SystemState::group_voters`, `Node::record_group_voters`), so a node that holds no copy of a
-  group knows whom to ask. Root refuses a group it does not know as formed, and drops a tenant
-  group's record with its organization
+  group knows whom to ask. While a move is under way (a voter still to go, or fewer than three),
+  the leader keeps root naming a new voter that is still a learner catching up; once its voters
+  are settled it records them alone, so a learner left named by a move that then chose another
+  node never keeps a drained node's removal waiting. Root refuses a group it does not know as
+  formed, and drops a tenant group's record with its organization
   ([design](https://github.com/calimero-network/core/blob/master/docs/design/organizations-on-their-replicas.md)).
 - **Removing a node** first drains it: while a tenant or session group still votes on the node or
   is led by it, `DELETE /ops/nodes/{id}` writes `DrainNode` on the removal's signature (unspent;
