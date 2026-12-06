@@ -338,26 +338,28 @@ async fn a_restored_app_streams_the_bytes_of_its_files() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_restore_sent_to_a_node_without_a_replica_finishes() {
     use crate::common::egress::{file_bytes, open_in, stream};
-    let w = open_in(Cluster::start_dense(4).await, false).await;
-    let replicas = w.c.nodes[0]
-        .as_ref()
-        .unwrap()
-        .node
-        .sys(|s| s.apps.records[&w.app].replicas.clone());
+    use crate::common::Cluster;
+    let w = open_in(Cluster::start(4).await, false).await;
+    let node = |i: usize| &w.c.nodes[i].as_ref().unwrap().node;
+    let replicas = node(0).sys(|s| s.apps.records[&w.app].replicas.clone());
     assert_eq!(replicas.len(), 3, "{replicas:?}");
     let out = (0..4)
-        .find(|i| !replicas.contains(&w.c.nodes[*i].as_ref().unwrap().node.config.node_id))
+        .find(|i| !replicas.contains(&node(*i).config.node_id))
         .expect("a node without a replica");
-    let at = leader_of(&w.c, &w.app).await;
-    let _written = w.c.nodes[at].as_ref().unwrap().node.backup().await.unwrap();
+    let at = crate::harness::poll::found(
+        crate::harness::poll::EVENTUALLY,
+        "the app has a leader",
+        || w.c.app_leader(&w.app),
+    )
+    .await;
+    let _written = node(at).backup().await.unwrap();
     // The backup, as the node without a replica would hold it from before the app moved.
-    let from = backup_dir(&w.c, at).join(&w.app);
-    let to = backup_dir(&w.c, out).join(&w.app);
-    std::fs::create_dir_all(&to).unwrap();
+    let dir = |i: usize| node(i).config.backup_dir.clone().unwrap().join(&w.app);
+    std::fs::create_dir_all(dir(out)).unwrap();
     let mut names = Vec::new();
-    for e in std::fs::read_dir(&from).unwrap().filter_map(Result::ok) {
+    for e in std::fs::read_dir(dir(at)).unwrap().filter_map(Result::ok) {
         let name = e.file_name().into_string().unwrap();
-        let _bytes = std::fs::copy(e.path(), to.join(&name)).unwrap();
+        let _bytes = std::fs::copy(e.path(), dir(out).join(&name)).unwrap();
         if name.ends_with(".snap") {
             names.push(name);
         }
@@ -365,7 +367,18 @@ async fn a_restore_sent_to_a_node_without_a_replica_finishes() {
     names.sort();
     let name = names.pop().expect("a backup of the app");
 
-    let done = match restore(&w.c, out, &w.app, json!({ "backup": name })).await {
+    let ops = w.c.client(out);
+    ops.use_api_key("ops-secret").await;
+    let sent = ops
+        .transport()
+        .approved(
+            Request::new(Method::POST, format!("ops/apps/{}/restore", w.app))
+                .json(json!({ "backup": name })),
+            None,
+            Some(&crate::common::operator_sign),
+        )
+        .await;
+    let done = match sent {
         Ok(done) => done,
         Err(e) => {
             let now = stream(&w, &w.alice).await.map(|b| b.len());
@@ -377,9 +390,19 @@ async fn a_restore_sent_to_a_node_without_a_replica_finishes() {
     };
     let group = done["group"].as_u64().unwrap();
     for i in 0..4 {
-        restore_finished_on(&w.c, i, &w.app, group).await;
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            &format!("node {i} applied the end of the restore"),
+            || {
+                node(i).sys(|s| {
+                    s.apps.records[&w.app].restore.is_none()
+                        && s.apps.records[&w.app].group == group
+                })
+            },
+        )
+        .await;
     }
-    for i in 0..3 {
+    for i in 0..4 {
         let on_node = w.c.client(i);
         on_node.use_session(w.alice.session().await.unwrap()).await;
         assert_eq!(
