@@ -177,8 +177,11 @@ class BackupReport(DeepCase):
     def _back_up_all(self, w, s):
         for node in w.members():
             out = _backup_answer(w, node, every=True)
+            # Each list is left out when empty.
             for key in ("backedUp", "skipped", "behind"):
-                check(isinstance(out.get(key), list), f"node {node}'s backup answers `{key}`: {out}")
+                out.setdefault(key, [])
+                check(isinstance(out[key], list), f"node {node}'s backup answers `{key}` as a list: {out}")
+            check(out["backedUp"], f"node {node}'s backup names the groups it backed up: {out}")
             backed = set(out["backedUp"])
             behind = {b.get("subject") for b in out["behind"]}
             for b in out["behind"]:
