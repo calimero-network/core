@@ -673,6 +673,10 @@ pub struct Node {
     /// When this node first found each tenant group it hosts no longer meant for it
     /// (`Node::meant_to_hold`); dropped after [`TENANT_DROP_GRACE`].
     unmeant_since: Mutex<HashMap<crate::types::OrgId, tokio::time::Instant>>,
+    /// Held while this node backs up (`Node::back_up`): the backup every 60 seconds and
+    /// one the operator asks for would otherwise copy the same snapshot into the same
+    /// temporary file of `--backup-dir`, and the second to rename it fails.
+    backing_up: tokio::sync::Mutex<()>,
     /// Held while this node places a new tenant or session group and records it
     /// (`FoundGroup`), so the groups it founds in one reconcile each count the ones before
     /// in their load rather than all picking the same voters.
@@ -1369,6 +1373,7 @@ impl Node {
             org_leaders: org_read::OrgLeaders::default(),
             founding_seen: Mutex::default(),
             unmeant_since: Mutex::default(),
+            backing_up: tokio::sync::Mutex::new(()),
             placing: tokio::sync::Mutex::new(()),
             inflight,
             apps: RwLock::new(HashMap::new()),
@@ -6779,6 +6784,8 @@ impl Node {
         let Some(dir) = self.config.backup_dir.clone() else {
             return Ok(report);
         };
+        // One backup at a time on this node: two of one snapshot share its temporary file.
+        let _one = self.backing_up.lock().await;
         let release = self.own_release();
         let _kept = off_workers(|| {
             crate::backup::keep_cluster_key(

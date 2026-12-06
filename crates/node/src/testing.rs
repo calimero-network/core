@@ -380,6 +380,14 @@ pub fn backup_file_waiting(dir: &std::path::Path) -> bool {
         .is_ok_and(|s| s.iter().any(|(d, _, n)| d == dir && *n > 0))
 }
 
+/// How many backup file writes into `dir` wait now where [`slow_backup_files`] holds them.
+#[must_use]
+pub fn backup_files_waiting(dir: &std::path::Path) -> usize {
+    SLOW_BACKUP_FILES
+        .lock()
+        .map_or(0, |s| s.iter().find(|(d, ..)| d == dir).map_or(0, |e| e.2))
+}
+
 /// Where a backup writes a file into `dir`: holds the thread as
 /// [`slow_backup_files`] says, nothing otherwise.
 pub(crate) fn backup_file_write(dir: &std::path::Path) {

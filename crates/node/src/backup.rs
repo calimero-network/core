@@ -643,8 +643,6 @@ pub fn write(
     if out.exists() {
         return Ok(false);
     }
-    #[cfg(feature = "testing")]
-    crate::testing::backup_file_write(dir);
     // The manifest first, the file it names last: a backup is listed only
     // once both are there.
     // Each on the disk before the rename names it: a crash then never leaves a
@@ -663,6 +661,10 @@ pub fn write(
             |row| matches!(row, PortableRow::Hidden { tag, .. } if *tag == crate::app::rows::CRUNSCOPE),
         )?;
     }
+    // Held here, once the copy is written: two backups of one snapshot meet
+    // on the same temporary file.
+    #[cfg(feature = "testing")]
+    crate::testing::backup_file_write(dir);
     std::fs::File::open(&tmp)?.sync_all()?;
     manifest.sha256 = file_sha256(&tmp)?;
     let manifest_path = path.join(format!("{name}{MANIFEST_SUFFIX}"));
