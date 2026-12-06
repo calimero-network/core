@@ -2636,6 +2636,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ops/managed-packages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The packages the operator manages
+         * @description On fresh state: each package the operator manages, with the signer it manages it as.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_managed_packages"];
+        put?: never;
+        /**
+         * Manage a package
+         * @description In any governance. While the operator manages a package (installed, and still signed by `signer`), only its approval (`POST /ops/outbound`) lets the package's apps call out, in every organization, and an organization's approval of it is refused `403 OPERATOR_MANAGED`; an organization's egress switch still turns its apps' requests off. `managed: false` stops managing it. Signed over `cluster / __manage_package / { package, signer, managed }`; `400 REJECTED` for a package not installed or signed by another signer, or past 64 managed packages.
+         *
+         *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+         */
+        post: operations["ops_managed_package_set"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ops/metrics": {
         parameters: {
             query?: never;
@@ -2773,7 +2801,7 @@ export interface paths {
         put?: never;
         /**
          * Approve outbound prefixes
-         * @description Where the operator holds outbound approvals.
+         * @description Where the operator holds outbound approvals, or, whoever holds them, for a package the operator manages (`POST /ops/managed-packages`): the approval covers its apps in every organization.
          *
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -3154,7 +3182,7 @@ export interface paths {
         get?: never;
         /**
          * Grant an operator's secret
-         * @description To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization deleted. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
+         * @description To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet, or every instance created from a deployment (`deployment:<id>`), its units' members included, which must exist; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization or a deployment deleted. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids or a deployment that does not exist, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
          *
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -3701,7 +3729,7 @@ export interface paths {
         put?: never;
         /**
          * Approve outbound prefixes for the organization's apps
-         * @description The owner; `412` first. `409 EGRESS_OFF` while the organization's egress is off.
+         * @description The owner; `412` first. `409 EGRESS_OFF` while the organization's egress is off; `403 OPERATOR_MANAGED` for a package the operator manages, whose prefixes only the operator approves.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -5055,7 +5083,7 @@ export interface components {
                 [key: string]: components["schemas"]["OperatorSecretView"];
             };
         };
-        /** @description An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was set (Unix seconds), the packages, signers and hosts it is scoped to, and the instances it is granted to (`app:<id>`, `org:<id>`; none: no instance gets it). */
+        /** @description An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was set (Unix seconds), the packages, signers and hosts it is scoped to, and the instances it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`; none: no instance gets it). */
         OperatorSecretView: {
             name: string;
             fingerprint: string;
@@ -5066,7 +5094,7 @@ export interface components {
             hosts: string[];
             grants: string[];
         };
-        /** @description `GET /ops/secrets/{name}/grants`: the instances and organizations it is granted to (`app:<id>`, `org:<id>`). */
+        /** @description `GET /ops/secrets/{name}/grants`: the instances, organizations and deployments it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`). */
         OperatorSecretGrants: {
             grants: string[];
         };
@@ -7040,6 +7068,12 @@ export interface components {
         OutboundApproved: {
             signer: string;
             approval: components["schemas"]["OutboundApproval"];
+        };
+        /** @description The packages the operator manages, by name, with the signer (`did:key`) it manages each as. */
+        ManagedPackages: {
+            managedPackages: {
+                [key: string]: string;
+            };
         };
         /** @description The versions an uninstall removed. */
         Uninstalled: {
@@ -19105,6 +19139,136 @@ export interface operations {
             };
             /** @description `UNAVAILABLE`: the cluster cannot answer now */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_managed_packages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedPackages"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_managed_package_set: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    package: string;
+                    signer: string;
+                    managed?: boolean;
+                    operatorProof?: components["schemas"]["OperatorProof"];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedPackages"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `REJECTED`: the system log refused the command when it applied; `message` says why */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
+            428: {
                 headers: {
                     [name: string]: unknown;
                 };

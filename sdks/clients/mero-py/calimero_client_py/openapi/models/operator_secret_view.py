@@ -15,7 +15,7 @@ T = TypeVar("T", bound="OperatorSecretView")
 class OperatorSecretView:
     """An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was
     set (Unix seconds), the packages, signers and hosts it is scoped to, and the instances it is granted to (`app:<id>`,
-    `org:<id>`; none: no instance gets it).
+    `org:<id>`, `deployment:<id>`; none: no instance gets it).
 
         Attributes:
             name (str):
