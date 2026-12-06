@@ -134,6 +134,23 @@ impl From<StatsWire> for crate::app::StorageStats {
 /// fetches. Transfers that may take longer (job transfers) bound themselves.
 pub const SHARED_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// What a node holds of the system family ([`Node::family_held`], a test hook): the tenant
+/// and session groups it hosts and the entries it has applied on each kind of group.
+#[cfg(feature = "testing")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FamilyHeld {
+    /// Tenant groups (one per organization) this node hosts.
+    pub tenant_groups: usize,
+    /// Session groups (`shard::SESSION_SHARDS` at most) this node hosts.
+    pub session_groups: usize,
+    /// Entries applied on root (the system group).
+    pub root_applied: u64,
+    /// Entries applied across the tenant groups it hosts.
+    pub tenant_applied: u64,
+    /// Entries applied across the session groups it hosts.
+    pub session_applied: u64,
+}
+
 /// Node configuration.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -787,6 +804,9 @@ pub struct Node {
     sign_ups_settling: Mutex<HashMap<String, tokio::time::Instant>>,
     /// Apps whose replicas this node is moving now ([`Node::begin_move`]).
     moving: Mutex<HashSet<String>>,
+    /// The restores under way here, so one that stopped is taken up again
+    /// ([`Node::resume_restore`]).
+    seeding: restore::Seeding,
     /// Per account, the turn to make an API key on this node ([`Node::api_key_turn`]).
     api_key_turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// A promotion of learners to system voters is under way.
@@ -1402,6 +1422,7 @@ impl Node {
             joining: Mutex::default(),
             sign_ups_settling: Mutex::default(),
             moving: Mutex::default(),
+            seeding: restore::Seeding::default(),
             api_key_turns: Mutex::default(),
             promoting: std::sync::atomic::AtomicBool::new(false),
             cluster_version: Mutex::default(),
@@ -2354,10 +2375,10 @@ impl Node {
 
     /// Test hook: what this node holds of the system family, for `scale_load`'s per-node
     /// report: the tenant groups and session groups it hosts, and the entries it has applied
-    /// across root and those groups.
+    /// on root, across those tenant groups and across those session groups.
     #[cfg(feature = "testing")]
     #[must_use]
-    pub fn family_held(&self) -> (usize, usize, u64) {
+    pub fn family_held(&self) -> FamilyHeld {
         let tenants: Vec<Arc<Group<SystemMachine>>> = self
             .tenants
             .read()
@@ -2372,10 +2393,13 @@ impl Node {
             .values()
             .cloned()
             .collect();
-        let applied = self.system.applied()
-            + tenants.iter().map(|g| g.applied()).sum::<u64>()
-            + sessions.iter().map(|g| g.applied()).sum::<u64>();
-        (tenants.len(), sessions.len(), applied)
+        FamilyHeld {
+            tenant_groups: tenants.len(),
+            session_groups: sessions.len(),
+            root_applied: self.system.applied(),
+            tenant_applied: tenants.iter().map(|g| g.applied()).sum(),
+            session_applied: sessions.iter().map(|g| g.applied()).sum(),
+        }
     }
 
     /// Test hook: the group ids of the session groups (`shard::SESSION_SHARDS` of them).
@@ -4001,6 +4025,12 @@ impl Node {
                 .cloned()
                 .collect()
         });
+        let restoring: BTreeSet<String> = mine
+            .iter()
+            .filter(|a| a.restore.is_some())
+            .map(|a| a.app_id.clone())
+            .collect();
+        self.seeding.keep_only(&restoring);
         for app in mine {
             let g = match self.ensure_app_group(&app).await {
                 Ok(g) => g,
@@ -4009,6 +4039,10 @@ impl Node {
                     continue;
                 }
             };
+            // A restore that stopped half way is taken up again by the new group's leader.
+            if restoring.contains(&app.app_id) {
+                self.resume_restore(&app, &g);
+            }
             // An SDK 0.12 app runs nothing here, its init included. A component app
             // may be given a bundle by an upgrade before its init applied (its init
             // timed out), and still needs its init then, on that bundle.
