@@ -2656,6 +2656,11 @@ fn manages_app(node: &Node, app: &crate::types::AppRecord, account: Option<&str>
 // ---------------------------------------------------------------- ops (mdma)
 
 fn operator(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
+    // Relayed from a node that checked the token against its own configuration
+    // (`relay::OPERATOR_HEADER`, taken only from an identified peer).
+    if relay::operator_vouched(headers) {
+        return Ok(());
+    }
     let given = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())

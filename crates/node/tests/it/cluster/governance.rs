@@ -155,10 +155,7 @@ async fn a_write_too_large_for_the_log_is_refused_at_once_on_every_node() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn the_operator_installs_the_releases_it_upgrades_to() {
     use calimero_node::system::{Authority, Governance};
-    // Dense, never sparse (`CALIMERO_TEST_SPARSE`) until an operator's app upgrade relays: on a
-    // node without a copy of the organization it answers `503`
-    // (https://github.com/calimero-network/core/issues/5945).
-    let c = Cluster::start_dense_with(3, |cfg| {
+    let c = Cluster::start_with(3, |cfg| {
         cfg.governance = Governance {
             app_upgrades: Authority::Operator,
             ..Governance::default()
@@ -266,10 +263,7 @@ async fn the_deployment_decides_who_upgrades_and_users_can_prove_it() {
     for g in deployments {
         let op = |a: Authority| a == Authority::Operator;
         let configured = g.clone();
-        // Dense, never sparse (`CALIMERO_TEST_SPARSE`) until an operator's app upgrade relays: on a
-        // node without a copy of the organization it answers `503`
-        // (https://github.com/calimero-network/core/issues/5945).
-        let c = Cluster::start_dense_with(3, move |cfg| cfg.governance = configured.clone()).await;
+        let c = Cluster::start_with(3, move |cfg| cfg.governance = configured.clone()).await;
         let (alice, mut pk) = signed_up(&c, 0, "alice").await;
         let kv = kv_wasm();
         let (app, _ctx) = deploy(&alice, "kv", kv.clone(), json!({})).await;
