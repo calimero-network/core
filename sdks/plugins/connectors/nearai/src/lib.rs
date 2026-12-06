@@ -2,6 +2,8 @@
 //! [action](https://calimero-network.github.io/core/protocol/execution/#actions-component-apps):
 //! [`chat`] posts a [`Prompt`] to [`ENDPOINT`] and parses the reply into an [`Answer`] or an
 //! [`Error`]; [`chat_streamed`] asks for the reply streamed and reads it into the same.
+//! [`transcribe`] posts a piece of [`Audio`] to [`TRANSCRIPTIONS_ENDPOINT`] (speech to text)
+//! and parses the reply into a [`Transcript`] with its segments' times.
 //!
 //! The request carries no key: the app's manifest binds `NEAR_AI_API_KEY` to this endpoint
 //! and the node attaches it (README). What an app keeps, who may ask and how much stay the
@@ -17,6 +19,13 @@ use sha2::{Digest, Sha256};
 
 /// NEAR AI Cloud's chat completions: the URL an app's manifest declares in `outbound`.
 pub const ENDPOINT: &str = "https://cloud-api.near.ai/v1/chat/completions";
+/// NEAR AI Cloud's audio transcriptions: the other URL an app's manifest declares in `outbound`.
+pub const TRANSCRIPTIONS_ENDPOINT: &str = "https://cloud-api.near.ai/v1/audio/transcriptions";
+/// The most audio one [`transcribe`] sends: under the node's 256 KiB outbound body with room
+/// for the form around it. About 30 s of Opus at 32 kbit/s.
+pub const MAX_AUDIO_BYTES: usize = 240 * 1024;
+/// The usage unit a transcription reports, followed by `:<model>`: the audio's length in ms.
+const AUDIO_MS: &str = "audio_ms";
 /// The header that has the node read the answer as server-sent events, and its value.
 const STREAM_HEADER: (&str, &str) = ("calimero-stream", "sse");
 /// The event that ends a completion's stream.
@@ -490,6 +499,183 @@ fn event_data(stream: &str) -> impl Iterator<Item = String> + '_ {
             .filter_map(|l| l.strip_prefix("data: "))
             .collect();
         (!lines.is_empty()).then(|| lines.join("\n"))
+    })
+}
+
+// ── transcriptions ─────────────────────────────────────────────────────────
+
+/// A piece of speech to transcribe: its encoded bytes as a file holds them (`audio/webm`,
+/// `audio/ogg`, `audio/wav`, `audio/mpeg`, `audio/mp4`), at most [`MAX_AUDIO_BYTES`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, AbiType)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Audio {
+    /// The speech model, e.g. `openai/whisper-large-v3`.
+    pub model: String,
+    pub mime: String,
+    /// base64url in JSON, as the ABI writes bytes.
+    #[serde(with = "calimero_sdk::json::bytes_b64url")]
+    pub bytes: Vec<u8>,
+    /// The spoken language as an ISO-639-1 code; none: the model detects it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+}
+
+/// What was said, whole and in segments with their times in seconds from the piece's start.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, AbiType)]
+#[serde(rename_all = "camelCase")]
+pub struct Transcript {
+    pub text: String,
+    pub segments: Vec<Segment>,
+    /// The piece's length, seconds.
+    pub duration: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, AbiType)]
+#[serde(rename_all = "camelCase")]
+pub struct Segment {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+
+/// The audio types a transcription takes, by the file name extension the form gives them.
+const AUDIO_TYPES: [(&str, &str); 6] = [
+    ("audio/webm", "webm"),
+    ("audio/ogg", "ogg"),
+    ("audio/wav", "wav"),
+    ("audio/x-wav", "wav"),
+    ("audio/mpeg", "mp3"),
+    ("audio/mp4", "m4a"),
+];
+
+/// Sends `audio` to NEAR AI's speech model and parses what was said, reporting the audio's
+/// length as the app's usage (`audio_ms:<model>`).
+///
+/// # Errors
+///
+/// [`Error::Unusable`] before sending for audio that is empty, too large or of a type it does
+/// not take; else as [`chat`].
+pub fn transcribe(ctx: &mut ActionCtx, audio: &Audio) -> Result<Transcript, Error> {
+    let request = transcription_request(audio, &retry_scope(ctx))?;
+    let response = ctx.fetch(&request).map_err(|e| Error::NotSent {
+        reason: fetch_reason(e),
+    })?;
+    transcript(response.status, &response.body).inspect(|t| {
+        // Seconds to ms; a refused report leaves the transcript, as for `chat`.
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a piece is seconds long"
+        )]
+        let ms = (t.duration.max(0.0) * 1000.0).round() as u64;
+        let _ms = env::usage(&unit(AUDIO_MS, &audio.model), ms);
+    })
+}
+
+/// The multipart POST of `audio`; no `authorization`: the node attaches the bound key. The
+/// boundary and the retry key hash app, action and audio, so a retry sends the same bytes.
+fn transcription_request(audio: &Audio, scope: &str) -> Result<Request, Error> {
+    let unusable = |reason: String| Err(Error::Unusable { reason });
+    if audio.bytes.is_empty() {
+        return unusable("the audio is empty".into());
+    }
+    if audio.bytes.len() > MAX_AUDIO_BYTES {
+        return unusable(format!(
+            "the audio is {} bytes, more than the {MAX_AUDIO_BYTES} one request takes",
+            audio.bytes.len()
+        ));
+    }
+    let Some((_, ext)) = AUDIO_TYPES.iter().find(|(m, _)| *m == audio.mime) else {
+        return unusable(format!("audio of type {} is not taken", audio.mime));
+    };
+    let digest = hex::encode(
+        Sha256::new()
+            .chain_update(scope.as_bytes())
+            .chain_update([0])
+            .chain_update(audio.model.as_bytes())
+            .chain_update([0])
+            .chain_update(audio.language.as_deref().unwrap_or("").as_bytes())
+            .chain_update([0])
+            .chain_update(&audio.bytes)
+            .finalize(),
+    );
+    let boundary = format!("calimero-{}", &digest[..32]);
+    let mut body = Vec::with_capacity(audio.bytes.len() + 1024);
+    let mut field = |name: &str, value: &str| {
+        body.extend_from_slice(
+            format!("--{boundary}\r\ncontent-disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes(),
+        );
+    };
+    field("model", &audio.model);
+    field("response_format", "verbose_json");
+    field("timestamp_granularities[]", "segment");
+    if let Some(language) = audio.language.as_deref().filter(|l| !l.is_empty()) {
+        field("language", language);
+    }
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\ncontent-disposition: form-data; name=\"file\"; filename=\"audio.{ext}\"\r\ncontent-type: {}\r\n\r\n",
+            audio.mime
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(&audio.bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    Ok(Request::post(TRANSCRIPTIONS_ENDPOINT, body)
+        .header(
+            "content-type",
+            &format!("multipart/form-data; boundary={boundary}"),
+        )
+        .header("idempotency-key", &digest))
+}
+
+/// The part of a `verbose_json` transcription kept; serde skips the rest (words, language).
+#[derive(Deserialize)]
+struct TranscriptionResponse {
+    text: String,
+    #[serde(default)]
+    segments: Vec<SegmentResponse>,
+    #[serde(default)]
+    duration: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct SegmentResponse {
+    start: f64,
+    end: f64,
+    text: String,
+}
+
+/// NEAR AI's reply to one transcription, parsed from its known shape.
+fn transcript(status: u16, body: &[u8]) -> Result<Transcript, Error> {
+    if !(200..300).contains(&status) {
+        return Err(Error::Status {
+            status,
+            message: serde_json::from_slice::<ErrorBody>(body)
+                .ok()
+                .map(|e| e.error.message),
+        });
+    }
+    let r: TranscriptionResponse = serde_json::from_slice(body).map_err(|e| Error::Unusable {
+        reason: format!("NEAR AI's answer is not a transcription: {e}"),
+    })?;
+    let segments: Vec<Segment> = r
+        .segments
+        .into_iter()
+        .map(|s| Segment {
+            start: s.start,
+            end: s.end.max(s.start),
+            text: s.text.trim().to_owned(),
+        })
+        .filter(|s| !s.text.is_empty())
+        .collect();
+    let duration = r
+        .duration
+        .unwrap_or_else(|| segments.last().map_or(0.0, |s| s.end));
+    Ok(Transcript {
+        text: r.text.trim().to_owned(),
+        segments,
+        duration,
     })
 }
 
