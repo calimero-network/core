@@ -102,9 +102,9 @@ impl Seeding {
     }
 
     /// Whether `app`'s restore is due to be taken up again: no try runs and none ended,
-    /// nor was it first seen, within [`RESUME_AFTER`]. A first sighting only starts the
+    /// nor was it first seen, within `after`. A first sighting only starts the
     /// wait, so the try that logged the restore seeds it.
-    fn due(&self, app: &str) -> bool {
+    fn due(&self, app: &str, after: Duration) -> bool {
         let now = tokio::time::Instant::now();
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match all.get(app) {
@@ -112,7 +112,7 @@ impl Seeding {
                 let _prev = all.insert(app.to_owned(), Some(now));
                 false
             }
-            Some(Some(at)) if now.duration_since(*at) >= RESUME_AFTER => {
+            Some(Some(at)) if now.duration_since(*at) >= after => {
                 let _prev = all.insert(app.to_owned(), Some(now));
                 true
             }
@@ -715,7 +715,11 @@ impl Node {
     /// seeded from the backup the restore logged, in this node's `--backup-dir` or among
     /// its restore points.
     pub(crate) fn resume_restore(&self, app: &AppRecord, g: &Arc<Group<AppMachine>>) {
-        if !g.status().is_leader || !self.seeding.due(&app.app_id) {
+        #[cfg(feature = "testing")]
+        let after = crate::testing::RESTORE_RESUME.get(&self.config.data_dir);
+        #[cfg(not(feature = "testing"))]
+        let after = None;
+        if !g.status().is_leader || !self.seeding.due(&app.app_id, after.unwrap_or(RESUME_AFTER)) {
             return;
         }
         let Some(me) = self.shared() else {

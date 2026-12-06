@@ -414,14 +414,18 @@ async fn a_restore_sent_to_a_node_without_a_replica_finishes() {
 }
 
 /// A restore that stops after it was logged (a replica refuses the bytes the seed hands it) leaves
-/// the app answering `409 APP_RESTORING` only until the seed takes it up again: once the replica
+/// the app answering `409 APP_RESTORING` only until the seed takes it up again
+/// (`node::restore::RESUME_AFTER`, shortened to a second): once the replica
 /// takes bytes again, the restore ends with no new request, and the restored file streams on
 /// every node. Before, nothing but a new restore ended it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_restore_that_stopped_part_way_is_ended_by_its_seed() {
-    use crate::common::egress::{file_bytes, open, stream};
+    use crate::common::egress::{file_bytes, open_with, stream};
     use calimero_node::node::PeerBlobs;
-    let w = open(false).await;
+    let w = open_with(false, |cfg| {
+        calimero_node::testing::restore_resume_after(&cfg.data_dir, Duration::from_secs(1));
+    })
+    .await;
     let node = |i: usize| &w.c.nodes[i].as_ref().unwrap().node;
     let at = crate::harness::poll::found(
         crate::harness::poll::EVENTUALLY,
@@ -462,11 +466,10 @@ async fn a_restore_that_stopped_part_way_is_ended_by_its_seed() {
     for i in &others {
         node(*i).set_peer_blobs(PeerBlobs::Accept);
     }
-    // The seed takes a stopped restore up again `node::restore::RESUME_AFTER` (30 s) after it
-    // stopped.
+    // The seed takes a stopped restore up again after `RESUME_AFTER`, a second here.
     for i in 0..3 {
         crate::harness::poll::until(
-            Duration::from_secs(90),
+            crate::harness::poll::EVENTUALLY,
             &format!("node {i} applied the end of the restore"),
             || node(i).sys(|s| s.apps.records[&w.app].restore.is_none()),
         )
