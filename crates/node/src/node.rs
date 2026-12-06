@@ -6830,7 +6830,8 @@ impl Node {
                 out.skipped.push(subject);
             }
             Err(e) if !self.engine.hosts(g.id()) => {
-                info!(%subject, group = g.id(), error = %e, "backup skipped a group this node no longer holds");
+                debug!(error = %e, group = g.id(), "the snapshot of a group this node no longer holds failed");
+                info!(%subject, group = g.id(), "backup skipped a group this node no longer holds");
                 out.skipped.push(subject);
             }
             Err(e) => return Err(e),
