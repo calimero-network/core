@@ -62,7 +62,9 @@ async fn placed(cl: &Client, bundle: &str, name: &str) -> Vec<u64> {
 /// ([placement](https://calimero-network.github.io/core/protocol/replication/#placement)).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_new_app_is_placed_across_zones() {
-    let c = Cluster::start(4).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it gives its nodes zones by index and asserts
+    // where an app is placed.
+    let c = Cluster::start_dense(4).await;
     put_in_zones(&c, &["a", "a", "b", "c"]).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
@@ -88,7 +90,9 @@ async fn a_new_app_is_placed_across_zones() {
 /// the app spans a and b and fills its third replica from a again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn placement_across_zones_keeps_to_approved_releases() {
-    let c = Cluster::start_with(4, |cfg| {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it gives its nodes zones and releases by index
+    // and asserts where an app is placed.
+    let c = Cluster::start_dense_with(4, |cfg| {
         cfg.tee_release = Some(if cfg.node_id == 4 { "2.0.0" } else { "1.0.0" }.into());
     })
     .await;

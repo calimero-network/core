@@ -33,7 +33,7 @@ pub(crate) mod disk;
 mod engines;
 mod job;
 pub(crate) mod org_read;
-mod peers;
+pub(crate) mod peers;
 pub(crate) mod read_index;
 pub(crate) mod recovery_disk;
 pub(crate) mod restore;
@@ -4729,6 +4729,25 @@ impl Node {
         st.voters.into_iter().chain(st.learners).collect()
     }
 
+    /// The system members a tenant or session group may vote on: all of them, but those a test
+    /// keeps out of placement (`testing::never_place`).
+    fn placeable_members(&self) -> Vec<NodeId> {
+        let mut members = self.system_members();
+        members.retain(|id| self.placeable(*id));
+        members
+    }
+
+    /// Whether placement may pick node `id`: always, but in a test that keeps it out
+    /// (`testing::never_place`).
+    fn placeable(&self, id: NodeId) -> bool {
+        #[cfg(feature = "testing")]
+        if crate::testing::unplaced(&self.config.cluster, id) {
+            return false;
+        }
+        let _ = id;
+        true
+    }
+
     /// Every tenant and session group this node hosts (a system member hosts them all).
     fn family_groups(&self) -> Vec<Arc<Group<SystemMachine>>> {
         let mut groups: Vec<Arc<Group<SystemMachine>>> = self
@@ -4790,7 +4809,7 @@ impl Node {
     /// The voters a new tenant or session group `group` is founded with
     /// (`placement::family_voters`), its founder first.
     fn placed_voters(&self, group: GroupId) -> Vec<NodeId> {
-        let members = self.system_members();
+        let members = self.placeable_members();
         let load = self.family_load();
         self.sys(|s| {
             crate::placement::family_voters(
@@ -4935,7 +4954,7 @@ impl Node {
         if keep.len() == st.voters.len() && need == 0 {
             return;
         }
-        let members = self.system_members();
+        let members = self.placeable_members();
         let added =
             self.sys(|s| crate::placement::family_voters(s, &members, &keep, &load, need, g.id()));
         let want: std::collections::BTreeSet<NodeId> = keep.iter().chain(&added).copied().collect();
@@ -6615,6 +6634,7 @@ impl Node {
                 allowed.push(id);
             }
         }
+        allowed.retain(|id| self.placeable(*id));
         if let Some(min) = min_runtime {
             let runtimes = self.runtimes(&allowed).await;
             allowed.retain(|id| runtimes.get(id).is_none_or(|rt| !rt.short_of(min)));

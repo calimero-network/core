@@ -174,7 +174,32 @@ pub fn cluster_name() -> String {
     )
 }
 
+/// The environment variable that starts every [`Cluster`] sparse: set (to anything but
+/// empty or `0`), `Cluster::start(n)` starts `n` nodes that hold no copy of any organization
+/// and [`SPARSE_HOLDERS`] more that hold them all. CI runs the cluster tests this way too
+/// (`ci-checks.yml`, "Cluster tests on nodes without a copy").
+pub const SPARSE_ENV: &str = "CALIMERO_TEST_SPARSE";
+
+/// The nodes a sparse cluster adds after the ones a test asked for: an organization's tenant
+/// group votes on [`calimero_node`]'s three placed voters, and an app has three replicas, so
+/// three nodes hold every organization and app.
+pub const SPARSE_HOLDERS: usize = 3;
+
+/// Whether this process starts its clusters sparse ([`SPARSE_ENV`]).
+pub fn sparse() -> bool {
+    std::env::var(SPARSE_ENV).is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
 /// `n` nodes started in this process, each in its own temp dir.
+///
+/// Started sparse ([`SPARSE_ENV`]), the cluster has [`SPARSE_HOLDERS`] nodes more than `n`,
+/// at indexes `n..`: placement never picks nodes `0..n` (`testing::never_place`), so no
+/// tenant group votes on them and no app is placed on them, and a test's client, which talks
+/// to one of those, reaches a node that holds no copy of the organization or app it names. A
+/// route that judges such an organization there instead of relaying it to a holder fails the
+/// test, and as the cluster drops it asserts that no node counted a fresh read without a copy
+/// (`calimero_org_fresh_reads_without_copy_total`,
+/// [reads](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/reads.mdx)).
 pub struct Cluster {
     /// The cluster's name, its own in this process and run: the peer secret
     /// is derived from it, so a node of another test's cluster that a reused
@@ -183,6 +208,9 @@ pub struct Cluster {
     pub nodes: Vec<Option<Running>>,
     pub urls: Vec<String>,
     pub _dirs: Vec<tempfile::TempDir>,
+    /// The nodes the test asked for, which hold no copy when the cluster is sparse; `None` in
+    /// a cluster started as usual.
+    pub sparse: Option<usize>,
 }
 
 impl Cluster {
@@ -191,6 +219,32 @@ impl Cluster {
     }
 
     pub async fn start_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
+        if sparse() {
+            Self::start_sparse_with(n, configure).await
+        } else {
+            Self::start_dense_with(n, configure).await
+        }
+    }
+
+    /// [`Self::start_with`] with every node meant to hold every organization, sparse or not:
+    /// for a test about which nodes hold what (placement, replica moves, a group's quorum),
+    /// which names the nodes it stops or asks by index. Say why at the call.
+    pub async fn start_dense_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
+        Self::start_on(n, None, configure).await
+    }
+
+    /// [`Self::start_dense_with`] with no change to the nodes' configuration.
+    pub async fn start_dense(n: u64) -> Self {
+        Self::start_dense_with(n, |_| {}).await
+    }
+
+    /// `n` nodes that hold no copy of any organization and [`SPARSE_HOLDERS`] that hold them
+    /// all (see [`Cluster`]).
+    pub async fn start_sparse_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
+        Self::start_on(n + SPARSE_HOLDERS as u64, Some(n as usize), configure).await
+    }
+
+    async fn start_on(n: u64, sparse: Option<usize>, configure: impl Fn(&mut Config)) -> Self {
         // `free_port` hands the port back before a node binds it, so another
         // test can take it meanwhile: a cluster that loses that race starts
         // again on other ports.
@@ -208,6 +262,10 @@ impl Cluster {
                 .map(|(i, u)| (i as u64 + 1, u.clone()))
                 .collect();
             let name = cluster_name();
+            if let Some(unplaced) = sparse {
+                let ids: Vec<u64> = (1..=unplaced as u64).collect();
+                calimero_node::testing::never_place(&name, &ids);
+            }
             let mut nodes = Vec::new();
             let mut dirs = Vec::new();
             let mut failed = None;
@@ -241,6 +299,7 @@ impl Cluster {
             nodes,
             urls,
             _dirs: dirs,
+            sparse,
         };
         // Wait for the system group to elect and every node to know them all.
         for _ in 0..300 {
@@ -280,6 +339,41 @@ impl Cluster {
         }
     }
 
+    /// Panics if a node of this sparse cluster judged an organization it holds no copy of
+    /// (`Node::fresh_without_copy`), or if one placement keeps out votes in an organization's
+    /// group. A cluster started as usual passes.
+    pub fn assert_relayed(&self) {
+        let Some(unplaced) = self.sparse else {
+            return;
+        };
+        let counted: Vec<(u64, u64)> = self
+            .nodes
+            .iter()
+            .flatten()
+            .map(|r| (r.node.config.node_id, r.node.fresh_without_copy()))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        assert!(
+            counted.is_empty(),
+            "fresh reads of an organization on a node without a copy (node, count): {counted:?}; \
+             a route naming it judged it there instead of relaying it to a holder"
+        );
+        let Some(r) = self.nodes.iter().flatten().next() else {
+            return;
+        };
+        let voting: Vec<(String, Vec<u64>)> = r.node.sys(|s| {
+            s.tenant_groups
+                .iter()
+                .filter_map(|(org, g)| Some((org.to_string(), s.group_voters.get(g)?.clone())))
+                .filter(|(_, v)| v.iter().any(|id| *id <= unplaced as u64))
+                .collect()
+        });
+        assert!(
+            voting.is_empty(),
+            "organizations' groups vote on nodes placement keeps out: {voting:?}"
+        );
+    }
+
     pub fn app_leader(&self, app: &str) -> Option<usize> {
         self.nodes.iter().enumerate().find_map(|(i, r)| {
             let r = r.as_ref()?;
@@ -288,6 +382,14 @@ impl Cluster {
                 .filter(|g| g.status().is_leader)
                 .map(|_| i)
         })
+    }
+}
+
+impl Drop for Cluster {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.assert_relayed();
+        }
     }
 }
 

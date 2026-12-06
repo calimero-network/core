@@ -9,7 +9,9 @@ use super::*;
 /// first, which a silent leader lets lapse), and the groups go quiet again after.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn idle_groups_go_quiet_and_a_write_still_commits() {
-    let c = Cluster::start(3).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it waits for the tenant and app groups to go
+    // quiet on every node, which hosts them only as a holder.
+    let c = Cluster::start_dense(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let org = alice
         .orgs()
@@ -234,7 +236,9 @@ impl calimero_log::Transport for NoPeers {
 /// peer. Replicas that hold the same state are never reported.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_replica_whose_state_differs_from_its_leaders_is_reported() {
-    let mut c = Cluster::start(3).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it corrupts a follower it picks among the first
+    // three nodes.
+    let mut c = Cluster::start_dense(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let (app, _ctx) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     for i in 0..20 {

@@ -15,7 +15,8 @@
 //! An organization's request goes to the leader that last answered for its tenant group, then
 //! to its voters (root's `group_voters`); an app's to its replicas, each of which holds its
 //! organization. A read (`GET`, `HEAD`) that reaches no holder tries the next; any other
-//! request is sent once, so a write that may have applied is never sent twice. A relayed request
+//! request tries the next only past a holder it never reached (no channel, a refused
+//! connection), so a write that may have applied is never sent twice. A relayed request
 //! carries [`RELAYED_HEADER`], and a node that receives one for an organization it holds no copy
 //! of answers `503` rather than relaying it on.
 
@@ -439,8 +440,9 @@ async fn pass_on(
 }
 
 /// Send a request to the first of `holders` that answers, and answer what it answered: a read
-/// (`GET`, `HEAD`) tries the next holder, any other request only the first, so a write that
-/// may have applied is never sent twice. Each relay is counted under `route`, the request's
+/// (`GET`, `HEAD`) tries the next holder, any other request only the next past holders it
+/// never reached (`NotDelivered`: no channel, a refused connection), so a write that may have
+/// applied is never sent twice. Each relay is counted under `route`, the request's
 /// route template (`calimero_relayed_requests_total`).
 #[allow(
     clippy::too_many_arguments,
@@ -490,11 +492,23 @@ async fn send(
                 }
                 return Ok(out);
             }
-            Ok(Err(e)) => last = Some(e.to_string()),
-            Err(_) => last = Some(format!("no answer within {RELAY_TIMEOUT:?}")),
-        }
-        if !retries {
-            break;
+            // A holder that was never reached did not run the request, so even a write goes
+            // on to the next: one replica down must not fail every write relayed to its app.
+            Ok(Err(e)) => {
+                let delivered = e
+                    .downcast_ref::<crate::node::peers::NotDelivered>()
+                    .is_none();
+                last = Some(e.to_string());
+                if !retries && delivered {
+                    break;
+                }
+            }
+            Err(_) => {
+                last = Some(format!("no answer within {RELAY_TIMEOUT:?}"));
+                if !retries {
+                    break;
+                }
+            }
         }
     }
     Err(ApiError::unavailable(&format!(

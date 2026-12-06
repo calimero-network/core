@@ -489,8 +489,12 @@ round trip a follower's access check already pays
 Any other request naming such an organization (`{org}`) or one of its apps (`{app}`) is
 passed whole to a node that holds it (`api/relay.rs`): the organization's leader or voters, or
 the app's replicas. That node judges the caller and the request, and its answer streams back; a
-read tries the next holder when one does not answer, a write is sent once, and a relayed request
-that reaches another node without a copy is answered `503`. A request that names its
+read tries the next holder when one does not answer, a write is sent once (it goes on to the next
+holder only past one it never reached: no channel, a refused connection, so it never ran there),
+and a relayed request that reaches another node without a copy is answered `503`. The operator's
+routes (`/ops/*`) are not relayed: each node checks its own ops token, and an operator's app
+upgrade through a node without a copy answers `503`
+([open issue](https://github.com/calimero-network/core/issues/5945)). A request that names its
 organization in the body is relayed from its handler (`relay::for_subject`): a consent request
 about an organization or one of its apps is held by a node that holds it (the request's id names
 that node, and its page is that node's), and `POST /apps` goes to one at once when the body names
@@ -519,6 +523,8 @@ not name voters for yet, is waited for (`Node::await_org_placed`). Regressions:
 `an_invite_accepted_or_spent_through_a_node_without_a_copy`,
 `a_client_cannot_choose_the_organization_a_relaying_node_chose`,
 `a_relayed_read_goes_on_to_the_next_holder_when_one_is_down`,
+`the_first_call_after_a_leader_change_commits_without_a_rerun` (sparse: a write goes on past a
+stopped replica),
 `a_fresh_read_through_a_node_without_a_copy_fails_at_once_and_is_counted`,
 `an_app_moves_through_its_replica_to_an_organization_the_replica_holds_no_copy_of`,
 `a_key_with_follow_ups_through_a_node_without_a_copy_is_made_on_a_replica` and

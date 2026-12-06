@@ -18,15 +18,20 @@ struct RegistryRig {
     app: String,
 }
 
-async fn registry_rig() -> RegistryRig {
+/// `dense`: every node holds every organization, sparse or not (`Cluster::start_dense_with`).
+async fn registry_rig(dense: bool) -> RegistryRig {
     let registry = FakeRegistry::default();
     let url = registry.serve().await;
-    let c = Cluster::start_with(3, |cfg| {
+    let configure = |cfg: &mut calimero_node::Config| {
         cfg.registry = Some(url.clone());
         cfg.allow_unsigned_bundles = false;
         cfg.allow_package_uploads = false;
-    })
-    .await;
+    };
+    let c = if dense {
+        Cluster::start_dense_with(3, configure).await
+    } else {
+        Cluster::start_with(3, configure).await
+    };
     let (alice, alice_key) = signed_up(&c, 0, "alice").await;
     let publisher = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
     let kv = kv_wasm();
@@ -83,6 +88,8 @@ async fn registry_rig() -> RegistryRig {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn packages_install_from_the_registry_and_every_node_verifies_its_own_copy() {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it counts one registry fetch per node, each
+    // a replica of the app.
     let RegistryRig {
         registry,
         c,
@@ -91,7 +98,7 @@ async fn packages_install_from_the_registry_and_every_node_verifies_its_own_copy
         kv,
         app,
         ..
-    } = registry_rig().await;
+    } = registry_rig(true).await;
 
     // Production nodes take no raw WASM: it carries no publisher signature.
     let e = alice
@@ -143,6 +150,8 @@ async fn packages_install_from_the_registry_and_every_node_verifies_its_own_copy
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_registry_release_is_pinned_to_its_publisher_and_its_signed_bytes() {
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it counts one registry fetch per node, each
+    // a replica of the app.
     let RegistryRig {
         registry,
         c,
@@ -150,7 +159,7 @@ async fn a_registry_release_is_pinned_to_its_publisher_and_its_signed_bytes() {
         publisher,
         kv,
         ..
-    } = registry_rig().await;
+    } = registry_rig(true).await;
     let session = alice.session().await.unwrap();
 
     // The package is pinned to its publisher: another key cannot release it.
@@ -271,7 +280,7 @@ async fn a_registry_release_upgrades_in_place_and_uninstalls_once_nothing_runs_i
         kv,
         app,
         ..
-    } = registry_rig().await;
+    } = registry_rig(false).await;
 
     // Upgrade by version, within the package.
     let v101 = variant(&kv, "v101");

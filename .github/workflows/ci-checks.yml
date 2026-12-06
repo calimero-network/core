@@ -517,6 +517,34 @@ jobs:
           fi
           cargo nextest run --workspace ${PARTITION:+--partition "$PARTITION"} ${FILTER:+-E "$FILTER" --no-tests=pass} --no-fail-fast
 
+      # The node's cluster tests again, sparse (CALIMERO_TEST_SPARSE, tests/harness/cluster.rs):
+      # each cluster has three more nodes, which alone hold every organization and app, and
+      # the test's clients talk only to the others. Three nodes hold everything, so a route that
+      # judges an organization where it holds no copy instead of relaying it passes the run
+      # above; here it fails, and every cluster asserts as it drops that no node counted such
+      # a read (calimero_org_fresh_reads_without_copy_total). The `cluster::` module is the one
+      # that drives every API area through the client; a test about which nodes hold what
+      # starts its cluster with `Cluster::start_dense*`, saying why. Split over the four shards
+      # (the build is already there), and only when the change reaches the node's tests.
+      - name: Cluster tests on nodes without a copy
+        if: ${{ !cancelled() }}
+        env:
+          PARTITION: ${{ format('count:{0}/4', matrix.shard) }}
+          FILTER: ${{ needs.scope.outputs.tests }}
+          NEXTEST_TEST_THREADS: "8"
+          NEXTEST_PROFILE: ci
+          CALIMERO_TEST_SPARSE: "1"
+        run: |
+          if [ "$FILTER" = "none()" ]; then
+            echo "the merge queue ran every test this commit reaches"
+            exit 0
+          fi
+          SPARSE='binary_id(calimero-node::it) & test(/^cluster::/)'
+          # `--workspace`, as `Cargo test` built it: `-p calimero-node` alone resolves other
+          # features and rebuilds about 200 crates.
+          cargo nextest run --workspace ${PARTITION:+--partition "$PARTITION"} \
+            -E "${FILTER:+($FILTER) & }$SPARSE" --no-tests=pass --no-fail-fast
+
       # The doctests, in the shard that already built the libraries they link.
       - name: Cargo doctests
         if: ${{ !cancelled() && matrix.shard == 1 }}

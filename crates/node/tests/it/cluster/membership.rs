@@ -155,7 +155,9 @@ async fn a_replica_move_sent_to_a_node_without_the_app_writes_nothing() {
 /// from the other nodes' `--peers`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_node_is_removed_once_no_app_keeps_a_replica_on_it() {
-    let mut c = Cluster::start(3).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it moves replicas between nodes it names by
+    // index.
+    let mut c = Cluster::start_dense(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let _ = alice
@@ -282,7 +284,9 @@ async fn a_node_is_removed_once_no_app_keeps_a_replica_on_it() {
 /// two replica sets into the directory.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn replica_moves_are_idempotent_and_one_at_a_time() {
-    let mut c = Cluster::start(3).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it moves replicas between nodes it names by
+    // index.
+    let mut c = Cluster::start_dense(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let new = c.join().await;
@@ -355,7 +359,9 @@ async fn replica_moves_are_idempotent_and_one_at_a_time() {
 /// sent again completes with every key on every node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_replica_move_onto_lower_id_nodes_never_forms_a_second_group() {
-    let mut c = Cluster::start_with(3, |cfg| cfg.replicas = 1).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it moves replicas between nodes it names by
+    // index.
+    let mut c = Cluster::start_dense_with(3, |cfg| cfg.replicas = 1).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     // Placement takes the least loaded node: the third app lands on node 3.
     let mut app = None;
@@ -506,7 +512,10 @@ async fn a_replica_move_onto_lower_id_nodes_never_forms_a_second_group() {
 async fn the_cluster_key_goes_only_to_the_address_of_a_node_the_cluster_knows() {
     use calimero_node::cluster_key::Request;
 
-    let mut c = Cluster::start(3).await;
+    // Dense, never sparse (`CALIMERO_TEST_SPARSE`): it removes the node it joined at once, which
+    // holds nothing only when no group is placed on it; in a sparse cluster the joined node is
+    // the least loaded one placement may pick, and a removal waits for its drain.
+    let mut c = Cluster::start_dense(3).await;
     let ask = |cluster: &str, node: u64| {
         serde_json::to_value(Request {
             cluster: cluster.to_owned(),
