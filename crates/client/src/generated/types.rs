@@ -1218,6 +1218,40 @@ pub struct OperatorSecretView {
     pub signers: Vec<String>,
     pub hosts: Vec<String>,
     pub grants: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<SecretLimits>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The operator's monthly ceiling on one of its secrets, per grantee (each instance and each organization it grants), reset when the UTC month turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a unit's name, or a prefix ending in `*`; at most 16), what the runs that carried it reported with `env::usage`. Unit limits need a request limit beside them: units are the app's word, requests the node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and the secret is not attached.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SecretLimits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<BTreeMap<String, u64>>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OperatorSecretUsageGranteesValue {
+    pub requests: u64,
+    pub units: BTreeMap<String, u64>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, and what each grantee spent with it that month as the system log holds it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OperatorSecretUsage {
+    pub month: u64,
+    pub limits: SecretLimits,
+    pub grantees: BTreeMap<String, OperatorSecretUsageGranteesValue>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -8614,6 +8648,8 @@ pub struct OpsSecretSetRequest {
     pub packages: Vec<String>,
     pub signers: Vec<String>,
     pub hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<SecretLimits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<u64>,
 }

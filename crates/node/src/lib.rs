@@ -52,6 +52,7 @@ pub mod recovery_disk;
 pub mod report;
 pub mod rollback;
 pub mod runtime;
+pub mod secret_use;
 pub mod signing_key;
 pub mod system;
 #[cfg(feature = "testing")]
@@ -346,6 +347,20 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
             }
             let Some(node) = weak.upgrade() else { return };
             node.presence.sweep(crate::types::now_ms());
+        }
+    }));
+
+    // What this node's runs spent with the operator's limited secrets, into the system log.
+    let weak = Arc::downgrade(&node);
+    let stop = shutdown.clone();
+    drop(tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = tokio::time::sleep(secret_use::FLUSH_EVERY) => {}
+            }
+            let Some(node) = weak.upgrade() else { return };
+            node.flush_secret_use().await;
         }
     }));
 

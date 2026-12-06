@@ -1111,6 +1111,8 @@ impl Node {
                     &extras.secrets,
                     Duration::from_millis(calimero_primitives::outbound::TIMEOUT_MS),
                     None,
+                    // A call reports no units: only its requests count.
+                    &crate::secret_use::RunSpend::new(Arc::clone(&self.secret_ceilings)),
                 ))),
                 timeout: CALL_FETCH_TIMEOUT,
                 deadline,
@@ -3363,7 +3365,13 @@ impl Node {
             ahead: None,
         });
         let meter = self.meter(app_id, &prepared.hash);
-        let units = self.usage.units(&meter.app, &meter.billed);
+        // What the action reports counts toward the operator's limited secrets its requests
+        // carry, too ([The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)).
+        let spend = crate::secret_use::RunSpend::new(Arc::clone(&self.secret_ceilings));
+        let units = self
+            .usage
+            .units(&meter.app, &meter.billed)
+            .tapped(spend.tap());
         // An action runs outside the machine's lock: the instance's own secrets as applied here.
         let own_secrets = self
             .hosted(app_id)
@@ -3380,6 +3388,7 @@ impl Node {
                 &own_secrets,
                 budget.wall_clock,
                 texts,
+                &spend,
             ))),
             timeout: budget.wall_clock,
             deadline,

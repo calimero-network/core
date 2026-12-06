@@ -2691,6 +2691,17 @@ impl Ops<'_> {
         route::json(self.client.transport(), req, None, operator, false).await
     }
 
+    /// What each grantee spent with an operator's secret this month.
+    ///
+    /// `GET /ops/secrets/{name}/usage` (`ops_secret_usage`). Who: the ops token.
+    pub async fn secret_usage(self, name: &str) -> Result<OperatorSecretUsage> {
+        let req = Request::new(
+            Method::GET,
+            format!("ops/secrets/{}/usage", route::segment(name)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// The operator's secrets.
     ///
     /// `GET /ops/secrets` (`ops_secrets`). Who: the ops token.

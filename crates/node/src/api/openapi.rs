@@ -1061,9 +1061,21 @@ fn components() -> Vec<Component> {
         component(
             "OperatorSecretView",
             "An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was set (Unix seconds), the packages, signers and hosts it is scoped to, and the instances it is granted to (`app:<id>`, `org:<id>`; none: no instance gets it).",
-            "{ name: string, fingerprint: string, setAt: uint, packages: string[], signers: string[], hosts: string[], grants: string[] }",
+            "{ name: string, fingerprint: string, setAt: uint, packages: string[], signers: string[], hosts: string[], grants: string[], limits?: #SecretLimits }",
         )
         .of::<crate::system::OperatorSecretView>(),
+        component(
+            "SecretLimits",
+            "The operator's monthly ceiling on one of its secrets, per grantee (each instance and each organization it grants), reset when the UTC month turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a unit's name, or a prefix ending in `*`; at most 16), what the runs that carried it reported with `env::usage`. Unit limits need a request limit beside them: units are the app's word, requests the node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and the secret is not attached.",
+            "{ requests?: uint, units?: { [string]: uint } }",
+        )
+        .of::<crate::system::SecretLimits>(),
+        component(
+            "OperatorSecretUsage",
+            "`GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, and what each grantee spent with it that month as the system log holds it.",
+            "{ month: uint, limits: #SecretLimits, grantees: { [string]: { requests: uint, units: { [string]: uint } } } }",
+        )
+        .of::<super::ops::OperatorSecretUsage>(),
         component(
             "OperatorSecretGrants",
             "`GET /ops/secrets/{name}/grants`: the instances and organizations it is granted to (`app:<id>`, `org:<id>`).",
@@ -3480,8 +3492,8 @@ fn operations() -> Vec<Op> {
             .ok("#OperatorSecretView")
             .errors(&[(404, "NOT_FOUND")]),
         put("/ops/secrets/{name}", "ops_secret_set", Ops, "Set an operator's secret")
-            .about("A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }`, never the value; `version` is the operator's secrets' change count plus one, which the `428` names (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400` without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`);")
-            .json::<super::OperatorSecretBody>("{ value: string, packages: string[], signers: string[], hosts: string[], version?: uint, operatorProof?: #OperatorProof }")
+            .about("A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }`, never the value; `version` is the operator's secrets' change count plus one, which the `428` names (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400` without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `limits` sets its monthly ceiling per grantee (#SecretLimits; none: no ceiling, which an operator granting a paid credential should not leave), signed as `limits` beside the rest when given, `400 REJECTED` when malformed, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.")
+            .json::<super::OperatorSecretBody>("{ value: string, packages: string[], signers: string[], hosts: string[], limits?: #SecretLimits, version?: uint, operatorProof?: #OperatorProof }")
             .ok("#OperatorSecretView")
             .operator()
             .errors(&[(400, "BAD_REQUEST"), (400, "BAD_SECRET"), (400, "REJECTED"), (409, "FEATURE_NOT_ACTIVE"), (409, "OPERATOR_SECRET_VERSION"), (429, "QUOTA_EXCEEDED")]),
@@ -3494,6 +3506,10 @@ fn operations() -> Vec<Op> {
         get("/ops/secrets/{name}/grants", "ops_secret_grants", Ops, "Whom an operator's secret is granted to")
             .about("On fresh state; `404` when the operator holds none of that name.")
             .ok("#OperatorSecretGrants")
+            .errors(&[(404, "NOT_FOUND")]),
+        get("/ops/secrets/{name}/usage", "ops_secret_usage", Ops, "What each grantee spent with an operator's secret this month")
+            .about("On fresh state: for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs' use every 10 s); `404` when the operator holds none of that name.")
+            .ok("#OperatorSecretUsage")
             .errors(&[(404, "NOT_FOUND")]),
         put("/ops/secrets/{name}/grants/{grantee}", "ops_secret_grant", Ops, "Grant an operator's secret")
             .about("To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization deleted. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).")

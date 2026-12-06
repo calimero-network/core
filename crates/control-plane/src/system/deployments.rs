@@ -57,6 +57,13 @@ pub struct DeploymentTables {
     /// unused signature goes stale once another lands. Left out when 0.
     #[serde(default, skip_serializing_if = "rows::skip::zero")]
     pub operator_secrets_version: Tracked<u64>,
+    /// What each grantee spent this month with each of the operator's limited secrets, by
+    /// secret name, then grantee (`app:<id>`, `org:<id>`): the sums of the nodes'
+    /// `NoteOperatorSecretUse` ([`SecretUse`]). A grant revoked or dropped, or the secret
+    /// cleared, takes its row with it. Left out when empty, so state from before reads and
+    /// writes as it did.
+    #[serde(default, skip_serializing_if = "rows::skip::empty_map")]
+    pub operator_secret_use: TrackedMap<String, BTreeMap<String, SecretUse>>,
 }
 
 impl DeploymentTables {
@@ -68,6 +75,7 @@ impl DeploymentTables {
         self.deployment_secrets = TrackedMap::load(store, "deployment_secrets");
         self.operator_secrets = TrackedMap::load(store, "operator_secrets");
         self.operator_secrets_version = Tracked::load(store, "operator_secrets_version");
+        self.operator_secret_use = TrackedMap::load(store, "operator_secret_use");
     }
 
     /// Hand what changed to `store` ([`SystemState::flush`]).
@@ -79,6 +87,7 @@ impl DeploymentTables {
         self.operator_secrets.flush("operator_secrets", store);
         self.operator_secrets_version
             .flush("operator_secrets_version", store);
+        self.operator_secret_use.flush("operator_secret_use", store);
     }
 
     /// Every row of these fields, into `out` ([`SystemState::to_rows`]).
@@ -90,6 +99,8 @@ impl DeploymentTables {
         self.operator_secrets.write_all("operator_secrets", out);
         self.operator_secrets_version
             .write("operator_secrets_version", out);
+        self.operator_secret_use
+            .write_all("operator_secret_use", out);
     }
 }
 
@@ -200,6 +211,9 @@ pub struct OperatorSecretView {
     pub signers: BTreeSet<String>,
     pub hosts: BTreeSet<String>,
     pub grants: BTreeSet<String>,
+    /// Its monthly ceiling per grantee; left out when it has none.
+    #[serde(default, skip_serializing_if = "SecretLimits::is_empty")]
+    pub limits: SecretLimits,
 }
 
 impl OperatorSecretView {
@@ -213,8 +227,158 @@ impl OperatorSecretView {
             signers: s.signers.clone(),
             hosts: s.hosts.clone(),
             grants: s.grants.iter().cloned().map(String::from).collect(),
+            limits: s.limits.clone(),
         }
     }
+}
+
+/// The most unit patterns one secret's [`SecretLimits`] names.
+pub const MAX_SECRET_LIMIT_UNITS: usize = 16;
+/// The most a pattern of [`SecretLimits::units`] spans: a reported unit's longest
+/// (`MAX_USAGE_UNIT_BYTES`), and its `*`.
+pub const MAX_SECRET_LIMIT_PATTERN_BYTES: usize = 129;
+/// The most grantees one `NoteOperatorSecretUse` names.
+pub const MAX_SECRET_USE_NOTES: usize = 1024;
+
+/// The operator's monthly ceiling on one of its secrets, per grantee (each instance, or each
+/// organization, it grants): reached, a request that would carry the secret is refused
+/// (`SecretLimitReached`) and the secret is not attached, until the UTC month turns.
+///
+/// `requests` counts the requests a node sent carrying the secret: the node counts them, so
+/// no app can avoid it. `units` caps what the runs that carried it reported with
+/// `env::usage`, by pattern: a unit's name, or a prefix ending in `*` (`tokens_in:*`, or
+/// `*` for every unit). Reported usage is the app's own word, so a secret with unit limits
+/// carries a request limit too ([`Self::check`]).
+///
+/// Spec: [The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SecretLimits {
+    /// Requests carrying the secret, per grantee and month.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<u64>,
+    /// Reported units per grantee and month, by pattern.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub units: BTreeMap<String, u64>,
+}
+
+impl SecretLimits {
+    /// No ceiling at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.requests.is_none() && self.units.is_empty()
+    }
+
+    /// Whether these limits are well formed: at most [`MAX_SECRET_LIMIT_UNITS`] patterns,
+    /// each a unit name or a prefix of one ending in `*`, and a request limit beside any.
+    ///
+    /// # Errors
+    /// `400 REJECTED` naming what does not hold.
+    pub fn check(&self) -> Result<(), Rejection> {
+        if self.units.len() > MAX_SECRET_LIMIT_UNITS
+            || !self.units.keys().all(|p| is_unit_pattern(p))
+        {
+            return Err(Rejection::with(
+                RejectionKind::Rejected,
+                format!(
+                    "a secret's limits name at most {MAX_SECRET_LIMIT_UNITS} units, each a unit \
+                     name of [a-z0-9_:./-], or a prefix of one ending in `*`"
+                ),
+            ));
+        }
+        if !self.units.is_empty() && self.requests.is_none() {
+            return Err(UNITS_WITHOUT_REQUESTS);
+        }
+        Ok(())
+    }
+
+    /// The first limit `used` reached, worded for the app's developer: never the secret.
+    #[must_use]
+    pub fn reached(&self, used: &SecretUse) -> Option<String> {
+        if let Some(limit) = self.requests.filter(|l| used.requests >= *l) {
+            return Some(format!("{limit} requests a month"));
+        }
+        self.units.iter().find_map(|(pattern, limit)| {
+            let spent = used.units.get(pattern).copied().unwrap_or(0);
+            (spent >= *limit).then(|| format!("{limit} of {pattern} a month"))
+        })
+    }
+}
+
+/// Whether `pattern` matches a unit name or a prefix of one ending in `*`.
+fn is_unit_pattern(pattern: &str) -> bool {
+    let name = pattern.strip_suffix('*').unwrap_or(pattern);
+    pattern.len() <= MAX_SECRET_LIMIT_PATTERN_BYTES
+        && (name.len() < pattern.len() || !name.is_empty())
+        && name
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b':' | b'.' | b'/' | b'-'))
+}
+
+/// Whether the [`SecretLimits::units`] pattern `pattern` covers the reported unit `unit`.
+#[must_use]
+pub fn unit_matches(pattern: &str, unit: &str) -> bool {
+    pattern
+        .strip_suffix('*')
+        .map_or(pattern == unit, |prefix| unit.starts_with(prefix))
+}
+
+/// The UTC month of `unix_secs`, as `yyyymm` (202612): what a secret's ceiling resets on.
+#[must_use]
+pub fn utc_month(unix_secs: u64) -> u32 {
+    let at = i64::try_from(unix_secs)
+        .ok()
+        .and_then(|s| time::OffsetDateTime::from_unix_timestamp(s).ok())
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+    u32::try_from(at.year()).unwrap_or(0) * 100 + u32::from(u8::from(at.month()))
+}
+
+/// What one grantee spent with one of the operator's secrets in the UTC month `month`
+/// (`yyyymm`): the requests sent carrying it, and the units of each of the secret's
+/// [`SecretLimits::units`] patterns its runs reported.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretUse {
+    pub month: u32,
+    #[serde(default)]
+    pub requests: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub units: BTreeMap<String, u64>,
+}
+
+impl SecretUse {
+    /// This use as of month `month`: itself in that month, nothing in a later one.
+    #[must_use]
+    pub fn in_month(&self, month: u32) -> Self {
+        if self.month == month {
+            self.clone()
+        } else {
+            Self {
+                month,
+                ..Self::default()
+            }
+        }
+    }
+
+    /// Adds `other`, of the same month.
+    pub fn add(&mut self, other: &Self) {
+        self.requests = self.requests.saturating_add(other.requests);
+        for (pattern, n) in &other.units {
+            let held = self.units.entry(pattern.clone()).or_default();
+            *held = held.saturating_add(*n);
+        }
+    }
+}
+
+/// One line of a `NoteOperatorSecretUse`: what runs that carried the operator's secret
+/// `name` spent for `grantee` in `use_.month`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretUseNote {
+    pub name: String,
+    pub grantee: Grantee,
+    #[serde(rename = "use")]
+    pub use_: SecretUse,
 }
 
 /// What `ClearOperatorSecret` answers.
@@ -235,13 +399,19 @@ pub fn operator_secret_statement(cmd: &SystemCmd) -> Option<(&'static str, Value
             packages,
             signers,
             hosts,
+            limits,
             version,
             ..
-        } => (
-            "__set_operator_secret",
-            json!({ "name": name, "fingerprint": value.fingerprint(), "digest": value.digest(),
-                "packages": packages, "signers": signers, "hosts": hosts, "version": version }),
-        ),
+        } => {
+            let mut args = json!({ "name": name, "fingerprint": value.fingerprint(),
+                "digest": value.digest(), "packages": packages, "signers": signers,
+                "hosts": hosts, "version": version });
+            // Only a secret with a ceiling states it: one without signs what it signed before.
+            if let (false, Some(obj)) = (limits.is_empty(), args.as_object_mut()) {
+                let _prev = obj.insert("limits".to_owned(), json!(limits));
+            }
+            ("__set_operator_secret", args)
+        }
         SystemCmd::ClearOperatorSecret { name, version, .. } => (
             "__clear_operator_secret",
             json!({ "name": name, "version": version }),
@@ -396,6 +566,13 @@ const BAD_SECRET_NAME: Rejection = Rejection::new(
 pub const BAD_GRANTEE: Rejection = Rejection::new(
     RejectionKind::Rejected,
     "a grantee is `app:<id>` or `org:<id>`, an id as the cluster mints them",
+);
+/// Unit limits with no request limit: units are what the app reports, so the node's own
+/// count of requests backs them.
+const UNITS_WITHOUT_REQUESTS: Rejection = Rejection::new(
+    RejectionKind::Rejected,
+    "a secret's unit limits need a request limit beside them: units are what the app \
+     reports, requests are what the node counts",
 );
 /// An operator secret whose packages, signers or hosts are none, too many or malformed.
 fn bad_operator_scope() -> Rejection {
@@ -767,18 +944,21 @@ pub(super) fn apply(m: &mut super::Apply<'_>, cmd: SystemCmd) -> Result<Value, R
             packages,
             signers,
             hosts,
+            limits,
             at,
             ..
-        } => set_operator_secret(state, (name, value), (packages, signers, hosts), at),
+        } => set_operator_secret(state, (name, value), (packages, signers, hosts), limits, at),
         SystemCmd::ClearOperatorSecret { name, .. } => {
             let _gone = state
                 .deployments
                 .operator_secrets
                 .remove(&name)
                 .ok_or(NO_OPERATOR_SECRET)?;
+            let _spent = state.deployments.operator_secret_use.remove(&name);
             *state.deployments.operator_secrets_version += 1;
             Ok(json!(OperatorSecretCleared { name }))
         }
+        SystemCmd::NoteOperatorSecretUse { uses } => Ok(note_secret_use(state, uses)),
         SystemCmd::GrantOperatorSecret { name, grantee, .. } => {
             change_operator_grant(state, &name, grantee, true)
         }
@@ -1284,9 +1464,11 @@ fn set_operator_secret(
     state: &mut SystemState,
     (name, value): (String, crate::secrets::SecretValue),
     (packages, signers, hosts): (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>),
+    limits: SecretLimits,
     at: u64,
 ) -> Result<Value, Rejection> {
     check_operator_secret(&name, &value, &packages, &signers, &hosts)?;
+    limits.check()?;
     state.operator_secret_room(&name)?;
     let grants = state
         .deployments
@@ -1302,6 +1484,7 @@ fn set_operator_secret(
         signers,
         hosts,
         grants,
+        limits,
     };
     let out = json!(OperatorSecretView::of(&name, &secret));
     let _prev = state.deployments.operator_secrets.insert(name, secret);
@@ -1327,18 +1510,105 @@ fn change_operator_grant(
         .get_mut(name)
         .ok_or(NO_OPERATOR_SECRET)?;
     let changed = if grant {
-        secret.grants.insert(grantee)
+        secret.grants.insert(grantee.clone())
     } else {
         secret.grants.remove(&grantee)
     };
     let out = json!(OperatorSecretView::of(name, secret));
     if changed {
+        if !grant {
+            state.forget_secret_use(name, &grantee);
+        }
         *state.deployments.operator_secrets_version += 1;
     }
     Ok(out)
 }
 
+/// Add each note to its grantee's use of the month it names: a later month starts it over,
+/// an earlier one (a node's note from before the month turned) is past and dropped. Only a
+/// secret with limits, and a grant it still holds, keep use, and only of the unit patterns
+/// its limits name now. Answers how many notes counted.
+fn note_secret_use(state: &mut SystemState, uses: Vec<SecretUseNote>) -> Value {
+    let mut counted = 0_u64;
+    for note in uses.into_iter().take(MAX_SECRET_USE_NOTES) {
+        let Some(secret) = state.deployments.operator_secrets.get(&note.name) else {
+            continue;
+        };
+        if secret.limits.is_empty() || !secret.grants.contains(&note.grantee) {
+            continue;
+        }
+        let patterns: BTreeSet<String> = secret.limits.units.keys().cloned().collect();
+        let mut add = note.use_;
+        add.units.retain(|pattern, _| patterns.contains(pattern));
+        let mut rows = state
+            .deployments
+            .operator_secret_use
+            .get(&note.name)
+            .cloned()
+            .unwrap_or_default();
+        let key = String::from(note.grantee);
+        let held = rows.get(&key).cloned().unwrap_or_default();
+        let mut now = match held.month.cmp(&add.month) {
+            std::cmp::Ordering::Greater => continue,
+            std::cmp::Ordering::Less => SecretUse {
+                month: add.month,
+                ..SecretUse::default()
+            },
+            std::cmp::Ordering::Equal => held,
+        };
+        now.add(&add);
+        now.units.retain(|pattern, _| patterns.contains(pattern));
+        let _prev = rows.insert(key, now);
+        let _prev = state
+            .deployments
+            .operator_secret_use
+            .insert(note.name, rows);
+        counted += 1;
+    }
+    json!({ "counted": counted })
+}
+
 impl SystemState {
+    /// What `grantee` spent with the operator's secret `name` in UTC month `month`
+    /// (`yyyymm`): nothing in a month no node noted yet.
+    #[must_use]
+    pub fn secret_use(&self, name: &str, grantee: &Grantee, month: u32) -> SecretUse {
+        self.deployments
+            .operator_secret_use
+            .get(name)
+            .and_then(|rows| rows.get(&String::from(grantee.clone())))
+            .map_or_else(
+                || SecretUse {
+                    month,
+                    ..SecretUse::default()
+                },
+                |u| u.in_month(month),
+            )
+    }
+
+    /// Drop what `grantee` spent with the operator's secret `name`: its grant is gone.
+    pub(crate) fn forget_secret_use(&mut self, name: &str, grantee: &Grantee) {
+        let key = String::from(grantee.clone());
+        let Some(mut rows) = self
+            .deployments
+            .operator_secret_use
+            .get(name)
+            .filter(|rows| rows.contains_key(&key))
+            .cloned()
+        else {
+            return;
+        };
+        let _gone = rows.remove(&key);
+        if rows.is_empty() {
+            let _gone = self.deployments.operator_secret_use.remove(name);
+        } else {
+            let _prev = self
+                .deployments
+                .operator_secret_use
+                .insert(name.to_owned(), rows);
+        }
+    }
+
     /// Whether the operator may grant (`grant`) or revoke `grantee`'s grant of its secret
     /// `name`: one it holds, a new grant within [`MAX_OPERATOR_SECRET_GRANTS`].
     ///

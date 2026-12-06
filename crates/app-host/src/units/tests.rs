@@ -35,3 +35,18 @@ fn a_meter_sums_per_unit_and_refuses_a_33rd_unit_but_not_a_known_one() {
     assert!(!totals.contains_key("one-more"));
     assert_eq!(m.add("BAD", 1), Err(USAGE_BAD_UNIT));
 }
+
+#[test]
+fn a_tapped_meter_shares_the_counters_and_tells_its_tap_only_what_counted() {
+    let m = UnitMeter::default();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&told);
+    let run = m.tapped(Arc::new(move |unit: &str, n| {
+        seen.lock().unwrap().push((unit.to_owned(), n));
+    }));
+    run.add("tokens_in:m", 5).unwrap();
+    m.add("tokens_in:m", 1).unwrap();
+    assert_eq!(run.add("BAD", 1), Err(USAGE_BAD_UNIT));
+    assert_eq!(m.totals()["tokens_in:m"], 6);
+    assert_eq!(*told.lock().unwrap(), vec![("tokens_in:m".to_owned(), 5)]);
+}

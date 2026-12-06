@@ -24,6 +24,7 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.OperatorProof
+import com.calimero.mero.api.models.SecretLimits
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -36,6 +37,7 @@ import kotlinx.serialization.Contextual
  * @param packages 
  * @param signers 
  * @param hosts 
+ * @param limits 
  * @param version 
  * @param operatorProof 
  */
@@ -54,6 +56,9 @@ data class OpsSecretSetRequest (
 
     @SerialName(value = "hosts")
     val hosts: kotlin.collections.List<kotlin.String>,
+
+    @SerialName(value = "limits")
+    val limits: SecretLimits? = null,
 
     @SerialName(value = "version")
     val version: kotlin.Long? = null,

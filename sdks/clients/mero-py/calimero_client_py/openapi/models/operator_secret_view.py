@@ -6,7 +6,13 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..types import UNSET, Unset
 from typing import cast
+from typing import Union
+
+if TYPE_CHECKING:
+    from ..models.secret_limits import SecretLimits
+
 
 T = TypeVar("T", bound="OperatorSecretView")
 
@@ -25,6 +31,12 @@ class OperatorSecretView:
             signers (list[str]):
             hosts (list[str]):
             grants (list[str]):
+            limits (Union[Unset, SecretLimits]): The operator's monthly ceiling on one of its secrets, per grantee (each
+                instance and each organization it grants), reset when the UTC month turns: `requests`, the requests the node
+                sent carrying it; `units`, by pattern (a unit's name, or a prefix ending in `*`; at most 16), what the runs that
+                carried it reported with `env::usage`. Unit limits need a request limit beside them: units are the app's word,
+                requests the node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and
+                the secret is not attached.
     """
 
     name: str
@@ -34,9 +46,12 @@ class OperatorSecretView:
     signers: list[str]
     hosts: list[str]
     grants: list[str]
+    limits: Union[Unset, "SecretLimits"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.secret_limits import SecretLimits
+
         name = self.name
 
         fingerprint = self.fingerprint
@@ -51,6 +66,10 @@ class OperatorSecretView:
 
         grants = self.grants
 
+        limits: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.limits, Unset):
+            limits = self.limits.to_dict()
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -64,11 +83,15 @@ class OperatorSecretView:
                 "grants": grants,
             }
         )
+        if limits is not UNSET:
+            field_dict["limits"] = limits
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.secret_limits import SecretLimits
+
         d = dict(src_dict)
         name = d.pop("name")
 
@@ -84,6 +107,13 @@ class OperatorSecretView:
 
         grants = cast(list[str], d.pop("grants"))
 
+        _limits = d.pop("limits", UNSET)
+        limits: Union[Unset, SecretLimits]
+        if isinstance(_limits, Unset):
+            limits = UNSET
+        else:
+            limits = SecretLimits.from_dict(_limits)
+
         operator_secret_view = cls(
             name=name,
             fingerprint=fingerprint,
@@ -92,6 +122,7 @@ class OperatorSecretView:
             signers=signers,
             hosts=hosts,
             grants=grants,
+            limits=limits,
         )
 
         operator_secret_view.additional_properties = d

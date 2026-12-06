@@ -245,6 +245,39 @@ class OperatorSecrets(DeepCase):
         self.check(w, s)
 
 
+CEILING = {"requests": 1000, "units": {"tokens_in:*": 5000}}
+
+
+@case
+class OperatorSecretCeiling(DeepCase):
+    name = "ops-operator-secret-ceiling"
+    area = "Ops"
+    since = "1.0.0-rc.43"
+    seeds = ("the cluster operator's secret `CAPPED_KEY` with a monthly ceiling per grantee (a request limit and "
+             "a unit limit), granted to an organization")
+    verifies = ("`GET /ops/secrets/CAPPED_KEY` answers its limits, and `GET /ops/secrets/CAPPED_KEY/usage` the "
+                "month, the limits and the grantee's use; set again without limits it has none")
+
+    def populate(self, w):
+        signed_ops(w, "PUT", "ops/secrets/CAPPED_KEY",
+                   {"value": "capped-key-1", **OPERATOR_SCOPE, "limits": CEILING})
+        signed_ops(w, "PUT", f"ops/secrets/CAPPED_KEY/grants/{OPERATOR_GRANTEE}")
+        return {"limits": CEILING}
+
+    def check(self, w, s):
+        one = ops(w, "GET", "ops/secrets/CAPPED_KEY")
+        eq(one.get("limits"), s["limits"], "the operator's secret's ceiling")
+        usage = ops(w, "GET", "ops/secrets/CAPPED_KEY/usage")
+        eq(usage.get("limits", {}), s["limits"] or {}, "the ceiling beside its use")
+        eq(sorted(usage["grantees"]), [OPERATOR_GRANTEE], "its grantee's use")
+        check("capped-key" not in json.dumps([one, usage]), f"an operator secret's value in its answer: {one}")
+
+    def exercise(self, w, s):
+        signed_ops(w, "PUT", "ops/secrets/CAPPED_KEY", {"value": "capped-key-2", **OPERATOR_SCOPE})
+        s["limits"] = None
+        self.check(w, s)
+
+
 @case
 class BackupKeys(DeepCase):
     name = "backup-keys"

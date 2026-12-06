@@ -834,6 +834,9 @@ pub struct Node {
     /// instance's owner and managers (`GET /apps/{app}/outbound-log`): in memory
     /// only, never logged or a metric ([`calimero_outbound::OutboundAudit`]).
     pub outbound_audit: Arc<calimero_outbound::OutboundAudit>,
+    /// What this node's runs spent with the cluster operator's limited secrets, until the
+    /// system log holds it ([`crate::secret_use`]).
+    pub secret_ceilings: Arc<crate::secret_use::Ceilings>,
 }
 
 /// How many groups of one system family a node votes in, holds as a learner and leads, and
@@ -1323,6 +1326,9 @@ impl Node {
         let sign_up_limit = crate::api::SignUpLimit::new(config.sign_ups_per_minute);
         let app_read_lease = config.app_read_lease;
         info!(lease = ?app_read_lease, own_clock_tsc = trusted_clock(&config.public_url), "app groups' read lease (None: auto)");
+        let secret_ceilings = Arc::new(crate::secret_use::Ceilings::new(Arc::new(
+            crate::secret_use::SystemLedger(Arc::clone(&system)),
+        )));
         let node = Arc::new(Self {
             cluster_secret: cluster_secret(&cluster_key, &config.cluster),
             cluster_key,
@@ -1410,6 +1416,7 @@ impl Node {
             segments_missing: std::sync::atomic::AtomicU64::new(0),
             usage: Usage::default(),
             outbound_audit: Arc::default(),
+            secret_ceilings,
             starting: tokio::sync::Mutex::new(()),
             component_search: crate::component::search::ComponentSearch::new(search_root),
             this: Mutex::new(Weak::new()),
@@ -5244,7 +5251,12 @@ impl Node {
     /// still gets a client, whose refusal (`AWAITING_APPROVAL`, `NOT_APPROVED`)
     /// the app can show. Every client asks the egress switch before each request
     /// (`SystemState::egress_off`) and refuses with `EGRESS_OFF` while it is off.
-    /// Each request waits at most `timeout`.
+    /// Each request waits at most `timeout`. The cluster operator's limited secrets meet
+    /// their ceilings through `spend`, the run's.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each is the run's own: its app, bundle, counters, secrets, wait, text sink and spend"
+    )]
     fn outbound_for(
         &self,
         app_id: &str,
@@ -5253,6 +5265,7 @@ impl Node {
         own: &crate::component::InstanceSecrets,
         timeout: Duration,
         texts: Option<Arc<dyn calimero_outbound::TextSink>>,
+        spend: &Arc<crate::secret_use::RunSpend>,
     ) -> Result<Arc<dyn calimero_outbound::OutboundHost>, NoOutbound> {
         let service = self
             .config
@@ -5314,9 +5327,19 @@ impl Node {
                                 &release.version.secrets,
                             )
                             .map(|(name, o)| {
+                                // Its ceiling, for the grantees it reaches this run through:
+                                // asked before it is attached, told once a request carried it
+                                // ([The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)).
+                                let meter = (!o.limits.is_empty()).then(|| {
+                                    let grantees = s.operator_grantees(name, app_id);
+                                    calimero_outbound::SecretMeterRef(Arc::new(
+                                        spend.meter(name, grantees),
+                                    ))
+                                });
                                 let secret = calimero_outbound::Secret {
                                     value: zeroize::Zeroizing::new(o.value.0.clone()),
                                     hosts: o.hosts.iter().cloned().collect(),
+                                    meter,
                                 };
                                 (name.clone(), secret)
                             })
@@ -5371,6 +5394,24 @@ impl Node {
             Arc::clone(&self.outbound_audit),
             app_id.to_owned(),
         ))
+    }
+
+    /// Logs what this node's runs spent with the operator's limited secrets
+    /// (`NoteOperatorSecretUse`); what is not logged stays pending for the next time.
+    ///
+    /// Spec: [The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)
+    pub async fn flush_secret_use(&self) {
+        let uses = self.secret_ceilings.take();
+        if uses.is_empty() {
+            return;
+        }
+        let logged = self
+            .sys_write(&SystemCmd::NoteOperatorSecretUse { uses })
+            .await;
+        if let Err(e) = &logged {
+            warn!(status = e.status, code = %e.code, "operator secret use not logged yet");
+        }
+        self.secret_ceilings.settle(logged.is_ok());
     }
 
     /// `app`'s outbound audit: the entries of every replica that answers and of
