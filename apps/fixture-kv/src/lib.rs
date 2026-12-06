@@ -802,6 +802,32 @@ impl Kv {
         Ok(())
     }
 
+    /// An action: `enrich`, then reports `amount` of `unit` as what that request used, as a
+    /// connector that meters what it calls does.
+    #[app::action]
+    pub fn enrich_metered(
+        ctx: &mut ActionCtx,
+        key: String,
+        unit: String,
+        amount: u64,
+    ) -> app::Result<()> {
+        let value: Option<String> = ctx.view("enrichSource", &KeyArg { key: &key })?;
+        let request = Request::get(format!(
+            "https://echo.outbound.test/v1/enrich?v={}",
+            value.unwrap_or_default()
+        ));
+        let response = ctx.fetch(&request)?;
+        let summary = format!("{} {}", response.status, response.text());
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &key,
+                value: &summary,
+            },
+        )?;
+        env::usage(&unit, amount)
+    }
+
     /// `enrich` with a 120 s budget, which its request to the echo host gets too.
     #[app::action(wall_secs = 120)]
     pub fn long_enrich(ctx: &mut ActionCtx, key: String) -> app::Result<()> {

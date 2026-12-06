@@ -2423,7 +2423,7 @@ export interface paths {
         put?: never;
         /**
          * Snapshot the apps this node leads
-         * @description Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote.
+         * @description Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the backup.
          *
          *     **Who:** the ops token.
          */
@@ -3104,7 +3104,7 @@ export interface paths {
         get: operations["ops_secret"];
         /**
          * Set an operator's secret
-         * @description A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }`, never the value; `version` is the operator's secrets' change count plus one, which the `428` names (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400` without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`);
+         * @description A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }`, never the value; `version` is the operator's secrets' change count plus one, which the `428` names (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400` without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `limits` sets its monthly ceiling per grantee (#SecretLimits; none: no ceiling, which an operator granting a paid credential should not leave), signed as `limits` beside the rest when given, `400 REJECTED` when malformed, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
          *
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -3167,6 +3167,28 @@ export interface paths {
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
         delete: operations["ops_secret_revoke"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ops/secrets/{name}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What each grantee spent with an operator's secret this month
+         * @description On fresh state: in all (`total`) and for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs' use every 10 s); `404` when the operator holds none of that name.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_secret_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -4856,10 +4878,21 @@ export interface components {
             apps: components["schemas"]["ReportApp"][];
             next: string | null;
         };
-        /** @description What `POST /ops/backup` answers: how many backups were written. */
+        /** @description What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups the node stopped holding while the backup ran and so skipped (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. */
         BackupWritten: {
             /** Format: int64 */
             written: number;
+            backedUp?: string[];
+            skipped?: string[];
+            behind?: components["schemas"]["BackupBehind"][];
+        };
+        /** @description A group `POST /ops/backup` backed up behind what the node applied: the fresh snapshot it asked for did not come in time, so it took the one before (`index`; `null`: the group had none) of what the node had applied (`applied`). */
+        BackupBehind: {
+            subject: string;
+            /** Format: int64 */
+            index: number | null;
+            /** Format: int64 */
+            applied: number;
         };
         /** @description `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here). */
         CapabilityCard: {
@@ -5065,6 +5098,44 @@ export interface components {
             signers: string[];
             hosts: string[];
             grants: string[];
+            limits?: components["schemas"]["SecretLimits"];
+        };
+        /** @description The operator's monthly ceiling on one of its secrets, per grantee (each instance and each organization it grants) and in `total` over every grantee and instance it reached, whatever grant reached it, reset when the UTC month turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a unit's name, or a prefix ending in `*`; at most 16), what the runs that carried it reported with `env::usage`. Unit limits need a request limit beside them, per grantee and in `total`: units are the app's word, requests the node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and the secret is not attached. */
+        SecretLimits: {
+            /** Format: int64 */
+            requests?: number;
+            units?: {
+                [key: string]: number;
+            };
+            total?: {
+                /** Format: int64 */
+                requests?: number;
+                units?: {
+                    [key: string]: number;
+                };
+            };
+        };
+        /** @description `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and what each grantee spent, as the system log holds them. */
+        OperatorSecretUsage: {
+            /** Format: int64 */
+            month: number;
+            limits: components["schemas"]["SecretLimits"];
+            total: {
+                /** Format: int64 */
+                requests: number;
+                units: {
+                    [key: string]: number;
+                };
+            };
+            grantees: {
+                [key: string]: {
+                    /** Format: int64 */
+                    requests: number;
+                    units: {
+                        [key: string]: number;
+                    };
+                };
+            };
         };
         /** @description `GET /ops/secrets/{name}/grants`: the instances and organizations it is granted to (`app:<id>`, `org:<id>`). */
         OperatorSecretGrants: {
@@ -20877,6 +20948,7 @@ export interface operations {
                     packages: string[];
                     signers: string[];
                     hosts: string[];
+                    limits?: components["schemas"]["SecretLimits"];
                     /** Format: int64 */
                     version?: number;
                     operatorProof?: components["schemas"]["OperatorProof"];
@@ -21297,6 +21369,64 @@ export interface operations {
             };
             /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_secret_usage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorSecretUsage"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

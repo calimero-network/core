@@ -42,13 +42,21 @@ pub enum Feature {
     /// one is placed. An apply rule, judged at the entry's position
     /// (`SystemState::cluster_brings`); no command is refused for it.
     FoundingUntilVoters,
+    /// The operator's monthly ceiling on a secret it grants: `SetOperatorSecret` with
+    /// `limits`, and the nodes' `NoteOperatorSecretUse`
+    /// ([The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)).
+    OperatorSecretLimits,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
 }
 
 /// Every feature, oldest first.
-pub const FEATURES: &[Feature] = &[Feature::ClusterVersion, Feature::FoundingUntilVoters];
+pub const FEATURES: &[Feature] = &[
+    Feature::ClusterVersion,
+    Feature::FoundingUntilVoters,
+    Feature::OperatorSecretLimits,
+];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
 /// every node of a 1.0 cluster supports it, so a proposal is judged on a
@@ -63,6 +71,7 @@ impl Feature {
         match self {
             Self::ClusterVersion => "clusterVersion",
             Self::FoundingUntilVoters => "foundingUntilVoters",
+            Self::OperatorSecretLimits => "operatorSecretLimits",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -73,7 +82,9 @@ impl Feature {
     #[must_use]
     pub const fn since(self) -> &'static str {
         match self {
-            Self::ClusterVersion | Self::FoundingUntilVoters => "1.0.0",
+            Self::ClusterVersion | Self::FoundingUntilVoters | Self::OperatorSecretLimits => {
+                "1.0.0"
+            }
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -294,6 +305,10 @@ impl SystemCmd {
     pub fn features(&self) -> Vec<Feature> {
         match self {
             Self::SetClusterVersion { .. } => vec![Feature::ClusterVersion],
+            Self::SetOperatorSecret { limits, .. } if !limits.is_empty() => {
+                vec![Feature::OperatorSecretLimits]
+            }
+            Self::NoteOperatorSecretUse { .. } => vec![Feature::OperatorSecretLimits],
             _ => Vec::new(),
         }
     }

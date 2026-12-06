@@ -98,14 +98,27 @@ async fn a_node_added_to_a_running_cluster_hosts_replicas() {
     assert!(c.nodes[new].as_ref().unwrap().node.hosted(&app).is_some());
 }
 
-/// A replica move sent to a node that holds no replica of the app is redirected
-/// before anything is written (it used to record the new replica set, then
-/// answer 503, and the node started an empty group).
+/// A replica move sent to a node that holds neither a replica of the app nor a copy of its
+/// organization is relayed to a replica, which makes it on the group's leader: the node it
+/// reached writes nothing itself (a non-replica once recorded the new replica set, answered
+/// `503` and started an empty group), and the new replica serves what the app held before
+/// ([An organization a node holds no copy of](https://calimero-network.github.io/core/protocol/reads/#an-organization-a-node-holds-no-copy-of)).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_replica_move_sent_to_a_node_without_the_app_writes_nothing() {
+async fn a_replica_move_sent_to_a_node_without_the_app_is_made_by_a_replica() {
     let mut c = Cluster::start(3).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let (app, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
+    let _ = alice
+        .apps()
+        .call(
+            &app,
+            "set",
+            Some(json!({ "key": "a", "value": "1" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
     let new = c.join().await;
     let new_id = new as u64 + 1;
     let ops = c.client(0);
@@ -129,24 +142,61 @@ async fn a_replica_move_sent_to_a_node_without_the_app_writes_nothing() {
         || joined.sys(|s| s.apps.records.contains_key(&app)),
     )
     .await;
-    let before = alice.apps().get(&app).await.map(wire).unwrap()["replicas"].clone();
+    let replicas: Vec<u64> = alice.apps().get(&app).await.map(wire).unwrap()["replicas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    let target: Vec<u64> = replicas[1..].iter().copied().chain([new_id]).collect();
+    let relayed = joined.relayed_requests();
     let outside = c.client(new);
     outside.use_api_key("ops-secret").await;
-    let e = outside
+    let _ = outside
         .ops()
-        .set_replicas(
-            &app,
-            typed(json!([2, 3, new_id])),
-            Some(&harness::operator_sign),
-        )
+        .set_replicas(&app, typed(json!(target)), Some(&harness::operator_sign))
         .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("NOT_LEADER"), "{e}");
-    assert!(e.details().unwrap()["leaderUrl"].is_string(), "{e}");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let after = alice.apps().get(&app).await.map(wire).unwrap()["replicas"].clone();
-    assert_eq!(before, after, "nothing was written");
-    assert!(joined.hosted(&app).is_none(), "no empty group was started");
+        .unwrap();
+    assert!(
+        joined.relayed_requests() > relayed,
+        "the move went to a replica through the relay"
+    );
+    let mut after: Vec<u64> = alice.apps().get(&app).await.map(wire).unwrap()["replicas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    after.sort_unstable();
+    let mut want = target.clone();
+    want.sort_unstable();
+    assert_eq!(after, want, "the replicas are the target");
+    let session = alice.session().await.unwrap();
+    let cl = c.client(new);
+    cl.use_session(session).await;
+    harness::poll::eventually(
+        harness::poll::EVENTUALLY,
+        "the new replica serves what the app held, not an empty group",
+        || async {
+            let v = cl
+                .apps()
+                .view(
+                    &app,
+                    "get",
+                    Some(json!({ "key": "a" })),
+                    Some(ViewsRequestConsistency::Stale),
+                    Some(0),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            if v.result == json!("1") {
+                Ok(())
+            } else {
+                Err(v.result.to_string())
+            }
+        },
+    )
+    .await;
 }
 
 /// `DELETE /ops/nodes/{id}`: refused while an app keeps a replica on the node;

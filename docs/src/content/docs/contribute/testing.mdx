@@ -583,7 +583,12 @@ nothing fails (requests stopped reaching nodes without a copy), and so does any 
 this tree's nodes that judged an organization on root's mirror instead of
 relaying it (the release rolled from is published, so what its nodes did is
 reported, not failed). A request a node refuses because it could not catch up
-with the cluster (`503`, before it acts) is sent again, as `calimero-client` does. The
+with the cluster (`503`, before it acts) is sent again, as `calimero-client` does. Three
+defects of 1.0.0-rc.42 that this tree fixed are ridden out on that release's nodes only, and
+fail the case on this tree's: a call that ends `503 TIMEOUT` is sent again under the same
+idempotency key, as the node asks (`upgrade_deep.OLD_RUN_TRIES`); a backup that answers
+`500 raft stopped` for a tenant group dropped while it ran is taken again; and a request naming
+two organizations that a node still could not catch up with goes on to the next node. The
 results (`target/upgrade-path.json`'s `relays`, and the job summary) say how many
 requests each phase relayed and which case groups sent requests to a node without
 a copy. The `org-held-elsewhere` case checks the placement itself: every node

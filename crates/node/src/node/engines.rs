@@ -154,6 +154,12 @@ impl Engines {
         self.app.sweep_cache(|component| live.contains(component))
     }
 
+    /// Whether `bundle`'s component is prepared and kept here. Tests only.
+    #[cfg(feature = "testing")]
+    pub(super) fn is_prepared(&self, bundle: &str) -> bool {
+        self.cached(bundle).is_some()
+    }
+
     /// How many times this node ran the engine's `prepare`. Tests only.
     #[cfg(feature = "testing")]
     pub(super) fn prepares(&self) -> u64 {

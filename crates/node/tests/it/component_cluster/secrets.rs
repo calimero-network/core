@@ -1477,3 +1477,357 @@ async fn an_operator_secret_change_signed_for_an_outdated_version_is_refused_as_
         .unwrap();
     assert_eq!(set["name"], json!("FIRST_KEY"), "{set}");
 }
+
+/// Runs action `method` of `app` (`enrich`, or `enrichMetered` reporting `amount` of
+/// `tokens_in:m`) on a fresh key: `Ok(the echo's secretBytes)` once its enrichment is written,
+/// `Err(reason)` once its failure is.
+async fn enrich_spending(
+    cl: &Client,
+    app: &str,
+    method: &str,
+    amount: u64,
+    round: &mut u32,
+) -> Result<Value, String> {
+    *round += 1;
+    let key = format!("spend{round}");
+    let _set = cl
+        .apps()
+        .call(
+            app,
+            "set",
+            Some(json!({ "key": key, "value": "acme.com" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let failures = |v: &Value| v[method].clone();
+    let before = failures(&eventually(cl, app, "actionFailures", json!({}), |_| true).await);
+    let args = if method == "enrich" {
+        json!({ "key": key })
+    } else {
+        json!({ "key": key, "unit": "tokens_in:m", "amount": amount.to_string() })
+    };
+    let _started = cl
+        .apps()
+        .call(app, method, Some(args), None, None)
+        .await
+        .unwrap();
+    let (got, failed) = crate::harness::poll::eventually(
+        crate::harness::poll::EVENTUALLY,
+        "the action ends",
+        || async {
+            let got = eventually(cl, app, "enrichment", json!({ "key": key }), |_| true).await;
+            let failed =
+                failures(&eventually(cl, app, "actionFailures", json!({}), |_| true).await);
+            if got.is_string() || failed != before {
+                Ok((got, failed))
+            } else {
+                Err((got, failed))
+            }
+        },
+    )
+    .await;
+    match got {
+        Value::String(got) => {
+            let echo: Value = serde_json::from_str(&got[4..]).unwrap();
+            Ok(echo["secretBytes"].clone())
+        }
+        _ => Err(failed.as_str().unwrap().to_owned()),
+    }
+}
+
+/// The operator's ceiling on a granted secret: an organization whose instance's action
+/// reported past a unit limit gets its next request refused `SecretLimitReached`, naming the
+/// limit and never the value, and nothing goes out; another organization is unaffected, and
+/// its instance, whose app reports no usage at all, is stopped by the node's own count of the
+/// requests it sent. The ops route answers what each grantee spent this month once the nodes
+/// logged it, and no answer carries the value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_operator_secret_stops_at_its_ceiling_for_the_grantee_that_reached_it() {
+    const PREFIX: &str = "https://echo.outbound.test/v1/";
+    const HOST: &str = "echo.outbound.test";
+    const PACKAGE: &str = "com.calimero.ceiling-echo";
+    const OPERATORS: &str = "the-operators-metered-value";
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[28; 32]);
+    let signer = calimero_bundle::derive_signer_id_did_key(publisher.verifying_key().as_bytes());
+    let settings = calimero_outbound::OutboundSettings {
+        enabled: true,
+        hosts: vec![HOST.to_owned()],
+        testing: Some(calimero_outbound::OutboundTestSettings {
+            echo: true,
+            turnstile: false,
+            secrets: std::collections::BTreeMap::new(),
+        }),
+        ..calimero_outbound::OutboundSettings::default()
+    };
+    let service = calimero_outbound::OutboundService::from_settings(&settings).unwrap();
+    let c = Cluster::start_with(3, |cfg| cfg.outbound.clone_from(&service)).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let home = home_org(&alice).await;
+    let other = alice
+        .orgs()
+        .create("other org", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mpk = mpk_with_secrets(
+        PACKAGE,
+        "0.1.0",
+        &kv_wasm(),
+        &publisher,
+        &[PREFIX],
+        Some(&[("ECHO_KEY", HOST)]),
+    );
+    let _ = alice.packages().upload(mpk, Some(&home)).await.unwrap();
+    let mut apps = Vec::new();
+    for org in [&home, &other] {
+        let _ = alice
+            .orgs()
+            .outbound_approval(
+                org,
+                PACKAGE,
+                Some(typed(json!("manifest"))),
+                Some(false),
+                Some(&mut pk),
+            )
+            .await
+            .map(wire)
+            .unwrap();
+        let request = AppCreateRequest {
+            name: Some("ceiling".to_owned()),
+            package: Some(PACKAGE.to_owned()),
+            org: Some(org.clone()),
+            ..AppCreateRequest::default()
+        };
+        apps.push(alice.apps().create(request).await.unwrap().app_id);
+    }
+    let [metered, quiet] = &apps[..] else {
+        unreachable!()
+    };
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let mut answers: Vec<Value> = Vec::new();
+    let mut put = async |path: &str, body: Value| {
+        let answer = ops
+            .transport()
+            .approved(
+                Request::new(Method::PUT, path).json(body),
+                None,
+                Some(&common::operator_sign),
+            )
+            .await
+            .unwrap();
+        answers.push(answer.clone());
+        answer
+    };
+    let limits = json!({ "requests": 2, "units": { "tokens_in:*": 100 } });
+    let set = put(
+        "ops/secrets/ECHO_KEY",
+        json!({ "value": OPERATORS, "packages": [PACKAGE], "signers": [signer],
+            "hosts": [HOST], "limits": limits }),
+    )
+    .await;
+    assert_eq!(set["limits"], limits, "{set}");
+    for org in [&home, &other] {
+        let _ = put(&format!("ops/secrets/ECHO_KEY/grants/org:{org}"), json!({})).await;
+    }
+    let mut round = 0;
+
+    // Under the ceiling the operator's value goes out; the action reports 150 units after it.
+    let sent = enrich_spending(&alice, metered, "enrichMetered", 150, &mut round).await;
+    assert_eq!(sent, Ok(json!([OPERATORS.len()])));
+    // Past the unit limit: refused before anything is attached or sent.
+    let refused = enrich_spending(&alice, metered, "enrichMetered", 0, &mut round)
+        .await
+        .unwrap_err();
+    assert!(refused.contains("SecretLimitReached"), "{refused}");
+    assert!(
+        refused.contains("100 of tokens_in:* a month for its organization"),
+        "{refused}"
+    );
+    assert!(!refused.contains(OPERATORS), "{refused}");
+
+    // Another organization is unaffected; its app reports nothing, and the node's count of the
+    // requests it sent stops it at two.
+    for _ in 0..2 {
+        let sent = enrich_spending(&alice, quiet, "enrich", 0, &mut round).await;
+        assert_eq!(sent, Ok(json!([OPERATORS.len()])));
+    }
+    let refused = enrich_spending(&alice, quiet, "enrich", 0, &mut round)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.contains("SecretLimitReached") && refused.contains("2 requests a month"),
+        "{refused}"
+    );
+    assert!(!refused.contains(OPERATORS), "{refused}");
+
+    // Logged within a flush, the operator reads each grantee's month.
+    let usage = crate::harness::poll::eventually(
+        crate::harness::poll::EVENTUALLY,
+        "the nodes logged what was spent",
+        || async {
+            let usage = ops
+                .transport()
+                .json(Request::new(Method::GET, "ops/secrets/ECHO_KEY/usage"))
+                .await
+                .unwrap();
+            let theirs = &usage["grantees"][format!("org:{other}")];
+            if theirs["requests"] == json!(2) {
+                Ok(usage)
+            } else {
+                Err(usage)
+            }
+        },
+    )
+    .await;
+    let ours = &usage["grantees"][format!("org:{home}")];
+    assert_eq!(ours["requests"], json!(1), "{usage}");
+    assert_eq!(ours["units"]["tokens_in:*"], json!(150), "{usage}");
+    assert_eq!(usage["limits"], limits, "{usage}");
+    answers.push(usage);
+    for answer in &answers {
+        assert!(!answer.to_string().contains(OPERATORS), "{answer}");
+    }
+}
+
+/// A secret's total over everything it reached: three organizations each well under their own
+/// limit reach it together, and from then on every one of them is refused
+/// `SecretLimitReached` "for this secret", the one that never spent too; the ops route
+/// answers the total beside each grantee's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_operator_secrets_total_stops_every_grantee_once_they_reach_it_together() {
+    const PREFIX: &str = "https://echo.outbound.test/v1/";
+    const HOST: &str = "echo.outbound.test";
+    const PACKAGE: &str = "com.calimero.total-echo";
+    const OPERATORS: &str = "the-operators-totalled-value";
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[29; 32]);
+    let signer = calimero_bundle::derive_signer_id_did_key(publisher.verifying_key().as_bytes());
+    let settings = calimero_outbound::OutboundSettings {
+        enabled: true,
+        hosts: vec![HOST.to_owned()],
+        testing: Some(calimero_outbound::OutboundTestSettings {
+            echo: true,
+            turnstile: false,
+            secrets: std::collections::BTreeMap::new(),
+        }),
+        ..calimero_outbound::OutboundSettings::default()
+    };
+    let service = calimero_outbound::OutboundService::from_settings(&settings).unwrap();
+    let c = Cluster::start_with(3, |cfg| cfg.outbound.clone_from(&service)).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let mut orgs = vec![home_org(&alice).await];
+    for name in ["second org", "third org"] {
+        let org = alice
+            .orgs()
+            .create(name, None, None)
+            .await
+            .map(wire)
+            .unwrap()["orgId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        orgs.push(org);
+    }
+    let mpk = mpk_with_secrets(
+        PACKAGE,
+        "0.1.0",
+        &kv_wasm(),
+        &publisher,
+        &[PREFIX],
+        Some(&[("ECHO_KEY", HOST)]),
+    );
+    let _ = alice.packages().upload(mpk, Some(&orgs[0])).await.unwrap();
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let put = async |path: &str, body: Value| {
+        ops.transport()
+            .approved(
+                Request::new(Method::PUT, path).json(body),
+                None,
+                Some(&common::operator_sign),
+            )
+            .await
+            .unwrap()
+    };
+    let limits = json!({ "requests": 10, "total": { "requests": 3 } });
+    let _ = put(
+        "ops/secrets/ECHO_KEY",
+        json!({ "value": OPERATORS, "packages": [PACKAGE], "signers": [signer],
+            "hosts": [HOST], "limits": limits }),
+    )
+    .await;
+    let mut apps = Vec::new();
+    for org in &orgs {
+        let _ = alice
+            .orgs()
+            .outbound_approval(
+                org,
+                PACKAGE,
+                Some(typed(json!("manifest"))),
+                Some(false),
+                Some(&mut pk),
+            )
+            .await
+            .map(wire)
+            .unwrap();
+        let request = AppCreateRequest {
+            name: Some("total".to_owned()),
+            package: Some(PACKAGE.to_owned()),
+            org: Some(org.clone()),
+            ..AppCreateRequest::default()
+        };
+        apps.push(alice.apps().create(request).await.unwrap().app_id);
+        let _ = put(&format!("ops/secrets/ECHO_KEY/grants/org:{org}"), json!({})).await;
+    }
+    let mut round = 0;
+
+    // Two requests from the first organization and one from the second: each far under its
+    // own ten, together the total of three.
+    for app in [&apps[0], &apps[0], &apps[1]] {
+        let sent = enrich_spending(&alice, app, "enrich", 0, &mut round).await;
+        assert_eq!(sent, Ok(json!([OPERATORS.len()])));
+    }
+    // The instances may run on different nodes: once every node logged what it sent, each
+    // reads the same total.
+    let usage = crate::harness::poll::eventually(
+        crate::harness::poll::EVENTUALLY,
+        "the nodes logged the total",
+        || async {
+            let usage = ops
+                .transport()
+                .json(Request::new(Method::GET, "ops/secrets/ECHO_KEY/usage"))
+                .await
+                .unwrap();
+            if usage["total"]["requests"] == json!(3) {
+                Ok(usage)
+            } else {
+                Err(usage)
+            }
+        },
+    )
+    .await;
+    for app in &apps {
+        let refused = enrich_spending(&alice, app, "enrich", 0, &mut round)
+            .await
+            .unwrap_err();
+        assert!(
+            refused.contains("SecretLimitReached")
+                && refused.contains("3 requests a month for this secret"),
+            "{refused}"
+        );
+        assert!(!refused.contains(OPERATORS), "{refused}");
+    }
+
+    assert_eq!(
+        usage["grantees"][format!("org:{}", orgs[0])]["requests"],
+        json!(2),
+        "{usage}"
+    );
+    assert_eq!(usage["limits"], limits, "{usage}");
+    assert!(!usage.to_string().contains(OPERATORS), "{usage}");
+}

@@ -280,6 +280,9 @@ impl OutboundHost for EgressGated {
 pub struct Secret {
     pub value: Zeroizing<String>,
     pub hosts: Vec<String>,
+    /// What the node asks before attaching it and tells once a request carrying it is sent:
+    /// the cluster operator's ceiling on it, for this run's grantees. `None`: no ceiling.
+    pub meter: Option<SecretMeterRef>,
 }
 
 impl fmt::Debug for Secret {
@@ -287,7 +290,50 @@ impl fmt::Debug for Secret {
         f.debug_struct("Secret")
             .field("value", &"…")
             .field("hosts", &self.hosts)
+            .field("metered", &self.meter.is_some())
             .finish()
+    }
+}
+
+/// The start of every refusal of a request that would carry a cluster operator's secret whose
+/// monthly ceiling the instance, or its organization, reached: the secret is not attached and
+/// the request is not sent. Stable: an app matches on it to tell its user to wait for the month
+/// to turn.
+pub const SECRET_LIMIT_REACHED: &str =
+    calimero_primitives::outbound::OutboundRefusal::SecretLimitReached.word();
+
+/// The cluster operator's ceiling on one of its secrets, as one run meets it: asked before the
+/// secret is attached to a request, and told once a request carrying it went to the transport.
+/// The node counts what it is told, so an app cannot keep a request from counting.
+///
+/// Spec: [The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)
+pub trait SecretMeter: Send + Sync {
+    /// Whether a request carrying the secret may go now.
+    ///
+    /// # Errors
+    /// The limit reached (`100 requests a month for the instance`), worded for the app's
+    /// developer: never the secret.
+    fn admit(&self) -> Result<(), String>;
+
+    /// A request carrying the secret was handed to the transport.
+    fn sent(&self);
+}
+
+/// A shared [`SecretMeter`]: two are equal when they are the same one.
+#[derive(Clone)]
+pub struct SecretMeterRef(pub Arc<dyn SecretMeter>);
+
+impl PartialEq for SecretMeterRef {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SecretMeterRef {}
+
+impl fmt::Debug for SecretMeterRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretMeter")
     }
 }
 
@@ -374,6 +420,7 @@ impl SecretProvider for EnvSecrets {
             .map(|s| Secret {
                 value: s.value.clone(),
                 hosts: s.hosts.clone(),
+                meter: None,
             }))
     }
 }
@@ -467,6 +514,7 @@ impl SecretProvider for SidecarSecrets {
                 Ok(Some(Secret {
                     value: Zeroizing::new(answer.value),
                     hosts: normalize_hosts(&answer.hosts)?,
+                    meter: None,
                 }))
             }
             404 => Ok(None),
@@ -495,6 +543,8 @@ pub struct Prepared {
     stream: bool,
     /// The JSON Pointer to a streamed event's text, which the attached bindings declare.
     text: Option<String>,
+    /// The ceilings of the attached secrets that have one, told once it is sent.
+    meters: Vec<SecretMeterRef>,
 }
 
 /// Header names and sizes only: the values and the body carry secrets.
@@ -893,8 +943,9 @@ impl OutboundService {
         let mut body = Zeroizing::new(request.body);
         let mut used = Vec::new();
         let mut attached = Vec::new();
+        let mut meters = Vec::new();
         for (name, secret) in bound {
-            let Some(value) = self
+            let Some((value, meter)) = self
                 .value_of(app, name, &host)
                 .map_err(|e| binding_refused(name, e))?
             else {
@@ -955,6 +1006,7 @@ impl OutboundService {
             }
             used.push(value);
             attached.push(name.clone());
+            meters.extend(meter);
         }
         let text = if stream {
             stream_text(&app.secrets, &attached)?
@@ -974,20 +1026,23 @@ impl OutboundService {
             redactor,
             stream,
             text,
+            meters,
         })
     }
 
-    /// The value of secret `name` for `app`, to attach to a request to `host`: the
-    /// instance's own (or its deployment's), else the cluster operator's, else this node's
-    /// operator's, either only when its hosts name `host` too; `None` when none has one.
+    /// The value of secret `name` for `app`, to attach to a request to `host`, and its
+    /// ceiling: the instance's own (or its deployment's), else the cluster operator's, else
+    /// this node's operator's, either only when its hosts name `host` too; `None` when none
+    /// has one. A ceiling reached refuses it ([`SECRET_LIMIT_REACHED`]): it is not attached,
+    /// and no other value takes its place.
     fn value_of(
         &self,
         app: &AppIdentity,
         name: &str,
         host: &str,
-    ) -> EyreResult<Option<Zeroizing<String>>> {
+    ) -> EyreResult<Option<(Zeroizing<String>, Option<SecretMeterRef>)>> {
         if let Some(value) = app.own.0.get(name) {
-            return Ok(Some(value.clone()));
+            return Ok(Some((value.clone(), None)));
         }
         let secret = match (app.operator.get(name), &self.secrets) {
             (Some(cluster), _) => Some(cluster.clone()),
@@ -1000,7 +1055,17 @@ impl OutboundService {
         if !secret.hosts.iter().any(|h| h == host) {
             bail!("the operator binds secret {name} to other hosts than {host}");
         }
-        Ok(Some(secret.value))
+        if let Some(meter) = &secret.meter {
+            meter.0.admit().map_err(|limit| {
+                eyre!(
+                    "{SECRET_LIMIT_REACHED}: the cluster operator's limit of {limit} on a \
+                     credential this request needs is reached, so the node does not attach it \
+                     and the request is not sent until the month turns (UTC) or the operator \
+                     raises the limit"
+                )
+            })?;
+        }
+        Ok(Some((secret.value, secret.meter)))
     }
 }
 
@@ -1222,6 +1287,9 @@ impl OutboundService {
             ..
         } = run;
         let _before = sent.fetch_add(1, Ordering::Relaxed);
+        for meter in &prepared.meters {
+            meter.0.sent();
+        }
         // The answer, the body bytes the host sent and the status it answered: an event
         // stream's run gets only the text its events carry, but every byte the host sent
         // was received, a body that failed part-way (the timeout, its size, a reset)

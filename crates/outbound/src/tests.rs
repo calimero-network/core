@@ -51,6 +51,7 @@ impl SecretProvider for OneSecret {
                 Secret {
                     value: Zeroizing::new(SECRET.to_owned()),
                     hosts: vec![HOST.to_owned()],
+                    meter: None,
                 }
             }),
         )
@@ -1273,6 +1274,7 @@ fn the_cluster_operators_value_sits_between_the_instances_and_the_nodes() {
             Secret {
                 value: Zeroizing::new("clusters".to_owned()),
                 hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
+                meter: None,
             },
         )])
     };
@@ -1475,6 +1477,7 @@ impl SecretProvider for Awkward {
         Ok((name == "TURNSTILE_SECRET").then(|| Secret {
             value: Zeroizing::new(AWKWARD.to_owned()),
             hosts: vec![HOST.to_owned()],
+            meter: None,
         }))
     }
 }
@@ -2049,4 +2052,98 @@ fn a_runs_sink_gets_nothing_from_an_answer_that_is_not_a_stream() {
             "{status} {event_stream}"
         );
     }
+}
+
+/// A ceiling of `limit` requests, counting what it is told was sent.
+#[derive(Default)]
+struct Ceiling {
+    limit: u64,
+    sent: std::sync::atomic::AtomicU64,
+}
+
+impl SecretMeter for Ceiling {
+    fn admit(&self) -> Result<(), String> {
+        if self.sent.load(Ordering::Relaxed) >= self.limit {
+            return Err(format!("{} requests a month for the instance", self.limit));
+        }
+        Ok(())
+    }
+
+    fn sent(&self) {
+        let _before = self.sent.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The cluster operator's secret with a ceiling goes out until the ceiling is reached, each
+/// request it went out with counted once sent; then the next is refused
+/// `SecretLimitReached`, naming the limit and never the value, nothing reaches the
+/// transport, and no other value (this node's) takes its place. An instance's own value is
+/// not the operator's, and its ceiling does not hold it back.
+#[test]
+fn a_cluster_operators_secret_past_its_ceiling_is_not_attached_and_nothing_is_sent() {
+    let fake = Arc::new(Fake::default());
+    let ceiling = Arc::new(Ceiling {
+        limit: 2,
+        ..Ceiling::default()
+    });
+    let metered = AppIdentity {
+        operator: BTreeMap::from([(
+            "TURNSTILE_SECRET".to_owned(),
+            Secret {
+                value: Zeroizing::new("clusters".to_owned()),
+                hosts: vec![HOST.to_owned()],
+                meter: Some(SecretMeterRef(ceiling.clone())),
+            },
+        )]),
+        ..forms()
+    };
+    let run = |app: AppIdentity| {
+        service(&fake)
+            .for_run(
+                app,
+                vec![VERIFY.to_owned()],
+                Some(approving(&declared())),
+                "ctx".to_owned(),
+            )
+            .unwrap()
+    };
+    let send = |run: &Arc<dyn OutboundHost>| run.send(&borsh::to_vec(&post(VERIFY, "")).unwrap());
+    let limited = run(metered.clone());
+    for _ in 0..2 {
+        let _ok = send(&limited).unwrap();
+    }
+    assert_eq!(ceiling.sent.load(Ordering::Relaxed), 2);
+    let refused = send(&limited).unwrap_err();
+    assert!(refused.starts_with(SECRET_LIMIT_REACHED), "{refused}");
+    assert!(refused.contains("2 requests a month"), "{refused}");
+    assert!(!refused.contains("clusters"), "{refused}");
+    assert_eq!(
+        calimero_primitives::outbound::OutboundRefusal::of(&refused),
+        Some(calimero_primitives::outbound::OutboundRefusal::SecretLimitReached)
+    );
+    {
+        let sent = fake.0.lock().unwrap();
+        assert_eq!(
+            sent.len(),
+            2,
+            "the refused request never reached the transport"
+        );
+        assert!(sent.iter().all(|s| s.1 == b"secret=clusters"));
+    }
+    assert_eq!(
+        ceiling.sent.load(Ordering::Relaxed),
+        2,
+        "a refusal counts nothing"
+    );
+
+    let own = AppIdentity {
+        own: OwnSecrets(BTreeMap::from([(
+            "TURNSTILE_SECRET".to_owned(),
+            Zeroizing::new("owners-own".to_owned()),
+        )])),
+        ..metered
+    };
+    let _ok = send(&run(own)).unwrap();
+    assert_eq!(fake.0.lock().unwrap()[2].1, b"secret=owners-own");
+    assert_eq!(ceiling.sent.load(Ordering::Relaxed), 2);
 }
