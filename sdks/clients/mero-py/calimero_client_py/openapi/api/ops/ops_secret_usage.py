@@ -78,9 +78,9 @@ def sync_detailed(
 ) -> Response[Union[Error, OperatorSecretUsage]]:
     """What each grantee spent with an operator's secret this month
 
-     On fresh state: for each grantee, the requests sent carrying the secret and the units its runs
-    reported, under each pattern of its limits, this UTC month, as the system log holds them (each node
-    logs its runs' use every 10 s); `404` when the operator holds none of that name.
+     On fresh state: in all (`total`) and for each grantee, the requests sent carrying the secret and the
+    units its runs reported, under each pattern of its limits, this UTC month, as the system log holds
+    them (each node logs its runs' use every 10 s); `404` when the operator holds none of that name.
 
     **Who:** the ops token.
 
@@ -113,9 +113,9 @@ def sync(
 ) -> Optional[Union[Error, OperatorSecretUsage]]:
     """What each grantee spent with an operator's secret this month
 
-     On fresh state: for each grantee, the requests sent carrying the secret and the units its runs
-    reported, under each pattern of its limits, this UTC month, as the system log holds them (each node
-    logs its runs' use every 10 s); `404` when the operator holds none of that name.
+     On fresh state: in all (`total`) and for each grantee, the requests sent carrying the secret and the
+    units its runs reported, under each pattern of its limits, this UTC month, as the system log holds
+    them (each node logs its runs' use every 10 s); `404` when the operator holds none of that name.
 
     **Who:** the ops token.
 
@@ -143,9 +143,9 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, OperatorSecretUsage]]:
     """What each grantee spent with an operator's secret this month
 
-     On fresh state: for each grantee, the requests sent carrying the secret and the units its runs
-    reported, under each pattern of its limits, this UTC month, as the system log holds them (each node
-    logs its runs' use every 10 s); `404` when the operator holds none of that name.
+     On fresh state: in all (`total`) and for each grantee, the requests sent carrying the secret and the
+    units its runs reported, under each pattern of its limits, this UTC month, as the system log holds
+    them (each node logs its runs' use every 10 s); `404` when the operator holds none of that name.
 
     **Who:** the ops token.
 
@@ -176,9 +176,9 @@ async def asyncio(
 ) -> Optional[Union[Error, OperatorSecretUsage]]:
     """What each grantee spent with an operator's secret this month
 
-     On fresh state: for each grantee, the requests sent carrying the secret and the units its runs
-    reported, under each pattern of its limits, this UTC month, as the system log holds them (each node
-    logs its runs' use every 10 s); `404` when the operator holds none of that name.
+     On fresh state: in all (`total`) and for each grantee, the requests sent carrying the secret and the
+    units its runs reported, under each pattern of its limits, this UTC month, as the system log holds
+    them (each node logs its runs' use every 10 s); `404` when the operator holds none of that name.
 
     **Who:** the ops token.
 

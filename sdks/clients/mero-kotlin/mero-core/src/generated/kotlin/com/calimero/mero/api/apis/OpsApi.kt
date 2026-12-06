@@ -3270,7 +3270,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * GET /ops/secrets/{name}/usage
      * What each grantee spent with an operator&#39;s secret this month
-     * On fresh state: for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs&#39; use every 10 s); &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token.
+     * On fresh state: in all (&#x60;total&#x60;) and for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs&#39; use every 10 s); &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token.
      * @param name 
      * @return OperatorSecretUsage
      * @throws IllegalStateException If the request is not correctly configured
@@ -3302,7 +3302,7 @@ open class OpsApi(basePath: kotlin.String = defaultBasePath, client: Call.Factor
     /**
      * GET /ops/secrets/{name}/usage
      * What each grantee spent with an operator&#39;s secret this month
-     * On fresh state: for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs&#39; use every 10 s); &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token.
+     * On fresh state: in all (&#x60;total&#x60;) and for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs&#39; use every 10 s); &#x60;404&#x60; when the operator holds none of that name.  **Who:** the ops token.
      * @param name 
      * @return ApiResponse<OperatorSecretUsage?>
      * @throws IllegalStateException If the request is not correctly configured

@@ -5330,6 +5330,9 @@ impl Node {
                                 // Its ceiling, for the grantees it reaches this run through:
                                 // asked before it is attached, told once a request carried it
                                 // ([The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)).
+                                // Made whenever the secret has limits, even when no grantee it
+                                // names reached the run (a kind of grant the meter does not
+                                // know): the secret's total still counts it.
                                 let meter = (!o.limits.is_empty()).then(|| {
                                     let grantees = s.operator_grantees(name, app_id);
                                     calimero_outbound::SecretMeterRef(Arc::new(

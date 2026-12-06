@@ -32,11 +32,12 @@ class OperatorSecretView:
             hosts (list[str]):
             grants (list[str]):
             limits (Union[Unset, SecretLimits]): The operator's monthly ceiling on one of its secrets, per grantee (each
-                instance and each organization it grants), reset when the UTC month turns: `requests`, the requests the node
-                sent carrying it; `units`, by pattern (a unit's name, or a prefix ending in `*`; at most 16), what the runs that
-                carried it reported with `env::usage`. Unit limits need a request limit beside them: units are the app's word,
-                requests the node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and
-                the secret is not attached.
+                instance and each organization it grants) and in `total` over every grantee and instance it reached, whatever
+                grant reached it, reset when the UTC month turns: `requests`, the requests the node sent carrying it; `units`,
+                by pattern (a unit's name, or a prefix ending in `*`; at most 16), what the runs that carried it reported with
+                `env::usage`. Unit limits need a request limit beside them, per grantee and in `total`: units are the app's
+                word, requests the node's count. Reached, a request that would carry the secret is refused `SecretLimitReached`
+                and the secret is not attached.
     """
 
     name: str

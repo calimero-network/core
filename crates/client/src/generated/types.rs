@@ -1225,13 +1225,35 @@ pub struct OperatorSecretView {
     pub extra: Map<String, Value>,
 }
 
-/// The operator's monthly ceiling on one of its secrets, per grantee (each instance and each organization it grants), reset when the UTC month turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a unit's name, or a prefix ending in `*`; at most 16), what the runs that carried it reported with `env::usage`. Unit limits need a request limit beside them: units are the app's word, requests the node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and the secret is not attached.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SecretLimitsTotal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<BTreeMap<String, u64>>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The operator's monthly ceiling on one of its secrets, per grantee (each instance and each organization it grants) and in `total` over every grantee and instance it reached, whatever grant reached it, reset when the UTC month turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a unit's name, or a prefix ending in `*`; at most 16), what the runs that carried it reported with `env::usage`. Unit limits need a request limit beside them, per grantee and in `total`: units are the app's word, requests the node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and the secret is not attached.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SecretLimits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requests: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub units: Option<BTreeMap<String, u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<SecretLimitsTotal>,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OperatorSecretUsageTotal {
+    pub requests: u64,
+    pub units: BTreeMap<String, u64>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1246,11 +1268,12 @@ pub struct OperatorSecretUsageGranteesValue {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, and what each grantee spent with it that month as the system log holds it.
+/// `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and what each grantee spent, as the system log holds them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OperatorSecretUsage {
     pub month: u64,
     pub limits: SecretLimits,
+    pub total: OperatorSecretUsageTotal,
     pub grantees: BTreeMap<String, OperatorSecretUsageGranteesValue>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]

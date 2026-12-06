@@ -3181,7 +3181,7 @@ export interface paths {
         };
         /**
          * What each grantee spent with an operator's secret this month
-         * @description On fresh state: for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs' use every 10 s); `404` when the operator holds none of that name.
+         * @description On fresh state: in all (`total`) and for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs' use every 10 s); `404` when the operator holds none of that name.
          *
          *     **Who:** the ops token.
          */
@@ -5089,19 +5089,33 @@ export interface components {
             grants: string[];
             limits?: components["schemas"]["SecretLimits"];
         };
-        /** @description The operator's monthly ceiling on one of its secrets, per grantee (each instance and each organization it grants), reset when the UTC month turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a unit's name, or a prefix ending in `*`; at most 16), what the runs that carried it reported with `env::usage`. Unit limits need a request limit beside them: units are the app's word, requests the node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and the secret is not attached. */
+        /** @description The operator's monthly ceiling on one of its secrets, per grantee (each instance and each organization it grants) and in `total` over every grantee and instance it reached, whatever grant reached it, reset when the UTC month turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a unit's name, or a prefix ending in `*`; at most 16), what the runs that carried it reported with `env::usage`. Unit limits need a request limit beside them, per grantee and in `total`: units are the app's word, requests the node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and the secret is not attached. */
         SecretLimits: {
             /** Format: int64 */
             requests?: number;
             units?: {
                 [key: string]: number;
             };
+            total?: {
+                /** Format: int64 */
+                requests?: number;
+                units?: {
+                    [key: string]: number;
+                };
+            };
         };
-        /** @description `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, and what each grantee spent with it that month as the system log holds it. */
+        /** @description `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and what each grantee spent, as the system log holds them. */
         OperatorSecretUsage: {
             /** Format: int64 */
             month: number;
             limits: components["schemas"]["SecretLimits"];
+            total: {
+                /** Format: int64 */
+                requests: number;
+                units: {
+                    [key: string]: number;
+                };
+            };
             grantees: {
                 [key: string]: {
                     /** Format: int64 */

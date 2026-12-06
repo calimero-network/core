@@ -34,40 +34,34 @@ pub const FLUSH_EVERY: Duration = Duration::from_secs(10);
 /// What the system state holds of a limited secret: its limits, and what each grantee spent
 /// with it in a month. The node's is its replica of the system group ([`SystemLedger`]).
 pub trait Ledger: Send + Sync {
-    /// The limits of the operator's secret `name` (`None`: no such secret), and what each of
-    /// `grantees` spent with it in `month`, in their order.
-    fn read(
-        &self,
-        name: &str,
-        grantees: &[Grantee],
-        month: u32,
-    ) -> Option<(SecretLimits, Vec<SecretUse>)>;
+    /// The limits of the operator's secret `name` (`None`: no such secret), what each of
+    /// `grantees` spent with it in `month`, in their order, and what every run that carried
+    /// it spent (its total).
+    fn read(&self, name: &str, grantees: &[Grantee], month: u32) -> Option<Read>;
 }
+
+/// What [`Ledger::read`] answers: the limits, each grantee's use, and the total.
+pub type Read = (SecretLimits, Vec<SecretUse>, SecretUse);
 
 /// The node's [`Ledger`]: its applied replica of the system group.
 pub struct SystemLedger(pub Arc<calimero_log::Group<SystemMachine>>);
 
 impl Ledger for SystemLedger {
-    fn read(
-        &self,
-        name: &str,
-        grantees: &[Grantee],
-        month: u32,
-    ) -> Option<(SecretLimits, Vec<SecretUse>)> {
+    fn read(&self, name: &str, grantees: &[Grantee], month: u32) -> Option<Read> {
         self.0.read_local(|m, _| {
             let s = &m.state;
             let secret = s.deployments.operator_secrets.get(name)?;
             let used = grantees
                 .iter()
-                .map(|g| s.secret_use(name, g, month))
+                .map(|g| s.secret_use(name, Some(g), month))
                 .collect();
-            Some((secret.limits.clone(), used))
+            Some((secret.limits.clone(), used, s.secret_use(name, None, month)))
         })
     }
 }
 
-/// One secret and grantee's key in [`Spent`].
-type Key = (String, Grantee);
+/// One secret and grantee's key in [`Spent`]; no grantee: the secret's total.
+type Key = (String, Option<Grantee>);
 
 /// What this node spent and the system log does not hold yet.
 #[derive(Default)]
@@ -127,16 +121,17 @@ impl Ceilings {
         used
     }
 
-    /// The first limit of `name` that one of `grantees` reached this month, naming whom.
+    /// The first limit of `name` reached this month, naming whom: one of `grantees`, or the
+    /// secret's total over everything it reached.
     fn reached(&self, name: &str, grantees: &[Grantee]) -> Option<String> {
         let month = self.month();
-        let (limits, logged) = self.ledger.read(name, grantees, month)?;
+        let (limits, logged, mut total) = self.ledger.read(name, grantees, month)?;
         if limits.is_empty() {
             return None;
         }
         let spent = self.spent();
-        grantees.iter().zip(logged).find_map(|(g, mut used)| {
-            used.add(&self.local(&spent, &(name.to_owned(), g.clone()), month));
+        let mine = grantees.iter().zip(logged).find_map(|(g, mut used)| {
+            used.add(&self.local(&spent, &(name.to_owned(), Some(g.clone())), month));
             let who = match g {
                 Grantee::App(_) => "the instance",
                 Grantee::Org(_) => "its organization",
@@ -144,39 +139,52 @@ impl Ceilings {
             limits
                 .reached(&used)
                 .map(|limit| format!("{limit} for {who}"))
+        });
+        mine.or_else(|| {
+            total.add(&self.local(&spent, &(name.to_owned(), None), month));
+            limits
+                .total
+                .reached(&total)
+                .map(|limit| format!("{limit} for this secret"))
         })
     }
 
     /// Add `requests` and the reported `units` to what `grantees` spent with `name` this
-    /// month: each unit to every pattern of the secret's limits that covers it.
+    /// month, and to the secret's total: each unit to every pattern of the limits that covers
+    /// it. The total counts whatever grant the run reached the secret through, `grantees`
+    /// naming none of it included (a kind of grant the per-grantee limits do not know), so no
+    /// grant opens a path past it.
     fn add(&self, name: &str, grantees: &[Grantee], requests: u64, units: &BTreeMap<String, u64>) {
         let month = self.month();
-        let mut add = SecretUse {
-            month,
-            requests,
-            ..SecretUse::default()
-        };
         // Only a secret with a ceiling keeps use, as apply does.
-        let Some((limits, _)) = self.ledger.read(name, &[], month) else {
+        let Some((limits, _, _)) = self.ledger.read(name, &[], month) else {
             return;
         };
-        if limits.is_empty() {
-            return;
-        }
-        for (unit, n) in units {
-            for pattern in limits.units.keys().filter(|p| unit_matches(p, unit)) {
-                let held = add.units.entry(pattern.clone()).or_default();
-                *held = held.saturating_add(*n);
-            }
-        }
-        if add.requests == 0 && add.units.is_empty() {
-            return;
-        }
+        let lines = grantees
+            .iter()
+            .map(|g| Some(g.clone()))
+            .chain([None])
+            .filter(|g| limits.keeps(g.as_ref()));
         let mut spent = self.spent();
-        for g in grantees {
+        for g in lines {
+            let mut add = SecretUse {
+                month,
+                requests,
+                ..SecretUse::default()
+            };
+            for (unit, n) in units {
+                let patterns = limits.patterns(g.as_ref());
+                for pattern in patterns.keys().filter(|p| unit_matches(p, unit)) {
+                    let held = add.units.entry(pattern.clone()).or_default();
+                    *held = held.saturating_add(*n);
+                }
+            }
+            if add.requests == 0 && add.units.is_empty() {
+                continue;
+            }
             let held = spent
                 .pending
-                .entry((name.to_owned(), g.clone()))
+                .entry((name.to_owned(), g))
                 .or_insert_with(|| SecretUse {
                     month,
                     ..SecretUse::default()

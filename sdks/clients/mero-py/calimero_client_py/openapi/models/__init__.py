@@ -399,6 +399,8 @@ from .operator_secret_usage_grantees_additional_property import (
 from .operator_secret_usage_grantees_additional_property_units import (
     OperatorSecretUsageGranteesAdditionalPropertyUnits,
 )
+from .operator_secret_usage_total import OperatorSecretUsageTotal
+from .operator_secret_usage_total_units import OperatorSecretUsageTotalUnits
 from .operator_secret_view import OperatorSecretView
 from .operator_signature_required import OperatorSignatureRequired
 from .ops_apps import OpsApps
@@ -702,6 +704,8 @@ from .sealed_refusal_error import SealedRefusalError
 from .secret_cleared import SecretCleared
 from .secret_declarer import SecretDeclarer
 from .secret_limits import SecretLimits
+from .secret_limits_total import SecretLimitsTotal
+from .secret_limits_total_units import SecretLimitsTotalUnits
 from .secret_limits_units import SecretLimitsUnits
 from .secret_set import SecretSet
 from .served_origins import ServedOrigins
@@ -1189,6 +1193,8 @@ __all__ = (
     "OperatorSecretUsageGrantees",
     "OperatorSecretUsageGranteesAdditionalProperty",
     "OperatorSecretUsageGranteesAdditionalPropertyUnits",
+    "OperatorSecretUsageTotal",
+    "OperatorSecretUsageTotalUnits",
     "OperatorSecretView",
     "OperatorSignatureRequired",
     "OpsApps",
@@ -1468,6 +1474,8 @@ __all__ = (
     "SecretCleared",
     "SecretDeclarer",
     "SecretLimits",
+    "SecretLimitsTotal",
+    "SecretLimitsTotalUnits",
     "SecretLimitsUnits",
     "SecretSet",
     "ServedOrigins",

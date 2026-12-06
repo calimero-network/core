@@ -24,6 +24,7 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.OperatorSecretUsageGranteesValue
+import com.calimero.mero.api.models.OperatorSecretUsageTotal
 import com.calimero.mero.api.models.SecretLimits
 
 import kotlinx.serialization.Serializable
@@ -31,10 +32,11 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, and what each grantee spent with it that month as the system log holds it.
+ * `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and what each grantee spent, as the system log holds them.
  *
  * @param month 
  * @param limits 
+ * @param total 
  * @param grantees 
  */
 @Serializable
@@ -46,6 +48,9 @@ data class OperatorSecretUsage (
 
     @SerialName(value = "limits")
     val limits: SecretLimits,
+
+    @SerialName(value = "total")
+    val total: OperatorSecretUsageTotal,
 
     @Contextual @SerialName(value = "grantees")
     val grantees: kotlin.collections.Map<kotlin.String, OperatorSecretUsageGranteesValue>

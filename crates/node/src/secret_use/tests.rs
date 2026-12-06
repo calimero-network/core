@@ -13,15 +13,11 @@ const JAN: u64 = 1_798_848_000;
 struct Held {
     limits: Mutex<SecretLimits>,
     logged: Mutex<BTreeMap<Grantee, SecretUse>>,
+    total: Mutex<Option<SecretUse>>,
 }
 
 impl Ledger for Held {
-    fn read(
-        &self,
-        name: &str,
-        grantees: &[Grantee],
-        month: u32,
-    ) -> Option<(SecretLimits, Vec<SecretUse>)> {
+    fn read(&self, name: &str, grantees: &[Grantee], month: u32) -> Option<Read> {
         (name == "KEY").then(|| {
             let logged = self.logged.lock().unwrap();
             let used = grantees
@@ -36,7 +32,14 @@ impl Ledger for Held {
                     )
                 })
                 .collect();
-            (self.limits.lock().unwrap().clone(), used)
+            let total = self.total.lock().unwrap().as_ref().map_or_else(
+                || SecretUse {
+                    month,
+                    ..SecretUse::default()
+                },
+                |u| u.in_month(month),
+            );
+            (self.limits.lock().unwrap().clone(), used, total)
         })
     }
 }
@@ -62,6 +65,7 @@ fn limits(requests: u64, units: &[(&str, u64)]) -> SecretLimits {
     SecretLimits {
         requests: Some(requests),
         units: units.iter().map(|(p, n)| ((*p).to_owned(), *n)).collect(),
+        total: crate::system::SecretCap::default(),
     }
 }
 
@@ -112,7 +116,7 @@ fn a_runs_reported_units_count_toward_the_secret_it_carried() {
         "50 of tokens_in:* a month for the instance"
     );
     let notes = c.take();
-    assert_eq!(notes.len(), 1);
+    assert_eq!(notes.len(), 1, "no total: only the grantee's line");
     assert_eq!(notes[0].use_.requests, 1);
     assert_eq!(
         notes[0].use_.units,
@@ -182,4 +186,78 @@ fn no_ceiling_refuses_nothing() {
         "nothing kept for a secret with no ceiling"
     );
     RunSpend::new(c).meter("GONE", vec![app()]).admit().unwrap();
+}
+
+/// Per-grantee limits `requests`, and a total of `total` requests and `units` of `*`.
+fn with_total(requests: u64, total: u64, units: u64) -> SecretLimits {
+    SecretLimits {
+        total: crate::system::SecretCap {
+            requests: Some(total),
+            units: [("*".to_owned(), units)].into(),
+        },
+        ..limits(requests, &[])
+    }
+}
+
+/// Two organizations each under their own limit reach the secret's total together: both are
+/// refused, and so is a third grantee that spent nothing, "for this secret"; the month turning
+/// lets them through again.
+#[test]
+fn a_secrets_total_stops_every_grantee_once_they_reach_it_together() {
+    let held = Arc::new(Held::default());
+    *held.limits.lock().unwrap() = with_total(10, 3, 1_000);
+    let clock = Arc::new(AtomicU64::new(DEC));
+    let c = ceilings(&held, &clock);
+    let org_a = RunSpend::new(c.clone()).meter("KEY", vec![Grantee::Org("A".into())]);
+    let org_b = RunSpend::new(c.clone()).meter("KEY", vec![Grantee::Org("B".into())]);
+    for meter in [&org_a, &org_b, &org_a] {
+        meter.admit().unwrap();
+        meter.sent();
+    }
+    for meter in [&org_a, &org_b] {
+        assert_eq!(
+            meter.admit().unwrap_err(),
+            "3 requests a month for this secret"
+        );
+    }
+    let third = RunSpend::new(c.clone()).meter("KEY", vec![Grantee::Org("C".into())]);
+    assert_eq!(
+        third.admit().unwrap_err(),
+        "3 requests a month for this secret"
+    );
+    let notes = c.take();
+    let total: Vec<_> = notes.iter().filter(|n| n.grantee.is_none()).collect();
+    assert_eq!(total.len(), 1);
+    assert_eq!(total[0].use_.requests, 3);
+    clock.store(JAN, Ordering::Relaxed);
+    third.admit().unwrap();
+}
+
+/// A run that reached the secret through a grant the per-grantee meter names none of (a kind
+/// of grant it does not know) still counts toward the total, requests and units alike, and
+/// meets it.
+#[test]
+fn a_grant_the_meter_does_not_name_still_counts_toward_the_total() {
+    let held = Arc::new(Held::default());
+    *held.limits.lock().unwrap() = with_total(10, 100, 50);
+    let c = ceilings(&held, &Arc::new(AtomicU64::new(DEC)));
+    let run = RunSpend::new(c.clone());
+    let unnamed = run.meter("KEY", Vec::new());
+    unnamed.admit().unwrap();
+    unnamed.sent();
+    run.reported("tokens_in:m", 50);
+    assert_eq!(
+        unnamed.admit().unwrap_err(),
+        "50 of * a month for this secret"
+    );
+    let notes = c.take();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].grantee, None);
+    assert_eq!(
+        (
+            notes[0].use_.requests,
+            notes[0].use_.units.get("*").copied()
+        ),
+        (1, Some(50))
+    );
 }

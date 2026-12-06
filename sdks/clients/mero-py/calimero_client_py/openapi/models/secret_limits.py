@@ -12,6 +12,7 @@ from typing import Union
 
 if TYPE_CHECKING:
     from ..models.secret_limits_units import SecretLimitsUnits
+    from ..models.secret_limits_total import SecretLimitsTotal
 
 
 T = TypeVar("T", bound="SecretLimits")
@@ -19,29 +20,37 @@ T = TypeVar("T", bound="SecretLimits")
 
 @_attrs_define
 class SecretLimits:
-    """The operator's monthly ceiling on one of its secrets, per grantee (each instance and each organization it grants),
-    reset when the UTC month turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a unit's
-    name, or a prefix ending in `*`; at most 16), what the runs that carried it reported with `env::usage`. Unit limits
-    need a request limit beside them: units are the app's word, requests the node's count. Reached, a request that would
+    """The operator's monthly ceiling on one of its secrets, per grantee (each instance and each organization it grants)
+    and in `total` over every grantee and instance it reached, whatever grant reached it, reset when the UTC month
+    turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a unit's name, or a prefix ending in
+    `*`; at most 16), what the runs that carried it reported with `env::usage`. Unit limits need a request limit beside
+    them, per grantee and in `total`: units are the app's word, requests the node's count. Reached, a request that would
     carry the secret is refused `SecretLimitReached` and the secret is not attached.
 
         Attributes:
             requests (Union[Unset, int]):
             units (Union[Unset, SecretLimitsUnits]):
+            total (Union[Unset, SecretLimitsTotal]):
     """
 
     requests: Union[Unset, int] = UNSET
     units: Union[Unset, "SecretLimitsUnits"] = UNSET
+    total: Union[Unset, "SecretLimitsTotal"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.secret_limits_units import SecretLimitsUnits
+        from ..models.secret_limits_total import SecretLimitsTotal
 
         requests = self.requests
 
         units: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.units, Unset):
             units = self.units.to_dict()
+
+        total: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.total, Unset):
+            total = self.total.to_dict()
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -50,12 +59,15 @@ class SecretLimits:
             field_dict["requests"] = requests
         if units is not UNSET:
             field_dict["units"] = units
+        if total is not UNSET:
+            field_dict["total"] = total
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         from ..models.secret_limits_units import SecretLimitsUnits
+        from ..models.secret_limits_total import SecretLimitsTotal
 
         d = dict(src_dict)
         requests = d.pop("requests", UNSET)
@@ -67,9 +79,17 @@ class SecretLimits:
         else:
             units = SecretLimitsUnits.from_dict(_units)
 
+        _total = d.pop("total", UNSET)
+        total: Union[Unset, SecretLimitsTotal]
+        if isinstance(_total, Unset):
+            total = UNSET
+        else:
+            total = SecretLimitsTotal.from_dict(_total)
+
         secret_limits = cls(
             requests=requests,
             units=units,
+            total=total,
         )
 
         secret_limits.additional_properties = d

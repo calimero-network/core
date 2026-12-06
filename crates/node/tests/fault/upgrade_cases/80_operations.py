@@ -245,7 +245,7 @@ class OperatorSecrets(DeepCase):
         self.check(w, s)
 
 
-CEILING = {"requests": 1000, "units": {"tokens_in:*": 5000}}
+CEILING = {"requests": 1000, "units": {"tokens_in:*": 5000}, "total": {"requests": 100000}}
 
 
 @case
@@ -254,7 +254,7 @@ class OperatorSecretCeiling(DeepCase):
     area = "Ops"
     since = "1.0.0-rc.43"
     seeds = ("the cluster operator's secret `CAPPED_KEY` with a monthly ceiling per grantee (a request limit and "
-             "a unit limit), granted to an organization")
+             "a unit limit) and a secret-wide total, granted to an organization")
     verifies = ("`GET /ops/secrets/CAPPED_KEY` answers its limits, and `GET /ops/secrets/CAPPED_KEY/usage` the "
                 "month, the limits and the grantee's use; set again without limits it has none")
 
@@ -270,6 +270,7 @@ class OperatorSecretCeiling(DeepCase):
         usage = ops(w, "GET", "ops/secrets/CAPPED_KEY/usage")
         eq(usage.get("limits", {}), s["limits"] or {}, "the ceiling beside its use")
         eq(sorted(usage["grantees"]), [OPERATOR_GRANTEE], "its grantee's use")
+        eq(sorted(usage["total"]), ["requests", "units"], "its total's use")
         check("capped-key" not in json.dumps([one, usage]), f"an operator secret's value in its answer: {one}")
 
     def exercise(self, w, s):

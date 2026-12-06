@@ -1145,7 +1145,8 @@ async fn ops_secret_grants(
     .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))
 }
 
-/// What each grantee of the operator's secret `name` spent with it this UTC month, as the
+/// What each grantee of the operator's secret `name`, and every run that carried it in all
+/// (`total`), spent with it this UTC month, as the
 /// system log holds it (each node logs its runs' every `secret_use::FLUSH_EVERY`), beside the
 /// secret's limits.
 ///
@@ -1165,11 +1166,18 @@ async fn ops_secret_usage(
             .map(|o| OperatorSecretUsage {
                 month,
                 limits: o.limits.clone(),
+                total: {
+                    let used = s.secret_use(&name, None, month);
+                    GranteeUsage {
+                        requests: used.requests,
+                        units: used.units,
+                    }
+                },
                 grantees: o
                     .grants
                     .iter()
                     .map(|g| {
-                        let used = s.secret_use(&name, g, month);
+                        let used = s.secret_use(&name, Some(g), month);
                         (
                             String::from(g.clone()),
                             GranteeUsage {
@@ -1525,6 +1533,8 @@ pub(super) struct OperatorSecretUsage {
     /// The UTC month, `yyyymm`.
     month: u32,
     limits: crate::system::SecretLimits,
+    /// What every run that carried the secret spent, whatever grant reached it.
+    total: GranteeUsage,
     grantees: BTreeMap<String, GranteeUsage>,
 }
 
