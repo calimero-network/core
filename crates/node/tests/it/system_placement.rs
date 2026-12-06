@@ -1036,7 +1036,7 @@ async fn an_app_moves_through_its_replica_to_an_organization_the_replica_holds_n
 /// root still names the drained node and the learner left over, and the leader took that
 /// learner for a move under way, so it never recorded the voters again: the drained node's
 /// removal answered `503 ... still vote on it` for good, as the five-node upgrade path did
-/// (<https://github.com/calimero-network/core/issues/5963>). Here root is left naming the
+/// (<https://github.com/calimero-network/core/issues/5970>). Here root is left naming the
 /// group's voters and such a learner, and the leader records its voters alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn roots_record_drops_a_learner_left_over_from_a_move_once_the_voters_are_settled() {
