@@ -2690,14 +2690,13 @@ async fn delegate_request(
 /// member is part of the app: it is often the only piece that calls out, and
 /// its outbound hosts are approved for the organization the app runs in, so
 /// the app's own frontend is the one that asks for them.
-async fn creates_member(
-    node: &Node,
-    bound: &str,
-    package: &str,
-    account: &str,
-) -> Result<bool, ApiError> {
+///
+/// A unit that cannot be read (a member not installed here, one `account` may not use)
+/// creates nothing it can vouch for: `false`, and the caller's plain refusal, never the
+/// unit's own error, which would tell the frontend about releases it did not ask about.
+async fn creates_member(node: &Node, bound: &str, package: &str, account: &str) -> bool {
     let Some(release) = crate::api::outbound_release_fresh(node, bound, account) else {
-        return Ok(false);
+        return false;
     };
     let at = crate::system::PackageRef {
         package: bound.to_owned(),
@@ -2705,8 +2704,9 @@ async fn creates_member(
         service: None,
         compute: false,
     };
-    let unit = crate::api::apps::unit_members(node, &at, account, None).await?;
-    Ok(unit.members.values().any(|(p, _)| p == package))
+    crate::api::apps::unit_members(node, &at, account, None)
+        .await
+        .is_ok_and(|unit| unit.members.values().any(|(p, _)| p == package))
 }
 
 async fn outbound_request(
@@ -2718,7 +2718,7 @@ async fn outbound_request(
 ) -> Result<(Action, Value), ApiError> {
     owner_holds(node, |g| g.outbound, "outbound approvals")?;
     let package = match (subject.package, bound) {
-        (Some(p), Some(b)) if p != b && !creates_member(node, b, &p, account).await? => {
+        (Some(p), Some(b)) if p != b && !creates_member(node, b, &p, account).await => {
             return Err(ApiError::forbidden(
                 "an app's frontend may ask only about its own package, or one its release creates with `uses`",
             ))
