@@ -222,6 +222,8 @@ impl EgressWatch {
             }));
         }
         if self.confirmed.elapsed() >= tuned!(node, EGRESS_GRACE, EGRESS_GRACE) {
+            #[cfg(feature = "testing")]
+            crate::testing::note_egress_unconfirmed_cut(&node.config.data_dir);
             return Err("bytes egress could not be confirmed");
         }
         Ok(())

@@ -76,7 +76,10 @@ async fn one_failed_re_check_does_not_cut_a_non_members_stream() {
 }
 
 /// A check that stays unanswered is not a turn-off either, but it does not keep a stream going
-/// for ever: past the grace the stream is cut.
+/// for ever: past the grace the stream is cut. The tuned grace (1 s), not the 5 s default, bounds
+/// when the node cut it; the client sees the cut only after reading the megabytes the socket
+/// buffers already hold, at a pace the test's own sleep and the machine's load set, so the bound
+/// is on the node's cut, not on the client's read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_re_check_unanswered_past_the_grace_cuts_a_non_members_stream() {
     let mut w = open_with(true, |cfg| {
@@ -95,7 +98,7 @@ async fn a_re_check_unanswered_past_the_grace_cuts_a_non_members_stream() {
     let _noise = w.alice.orgs().create("Noise", None, None).await.unwrap();
     let began = std::time::Instant::now();
     let mut cut = false;
-    while began.elapsed() < std::time::Duration::from_secs(3) {
+    while began.elapsed() < std::time::Duration::from_secs(20) {
         match outsider.chunk().await {
             Ok(Some(_)) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
             Ok(None) => break,
@@ -111,7 +114,13 @@ async fn a_re_check_unanswered_past_the_grace_cuts_a_non_members_stream() {
         "not cut after {:?} without a confirmation",
         began.elapsed()
     );
-    assert!(began.elapsed() < std::time::Duration::from_millis(2500));
+    let cut_at = calimero_node::testing::egress_unconfirmed_cut_at(&dir)
+        .expect("the stream was cut for another reason than an unconfirmed egress");
+    let after = cut_at.saturating_duration_since(began);
+    assert!(
+        after < std::time::Duration::from_millis(2500),
+        "the node cut the stream {after:?} after its checks could no longer be answered"
+    );
 }
 
 /// Reads what is left of `outsider`, after a change that ends egress, and asserts it ended

@@ -276,6 +276,21 @@ pub fn egress_grace(data_dir: &std::path::Path, grace: Duration) {
     EGRESS_GRACE.set(data_dir, grace);
 }
 
+/// When each node last cut a stream for want of a confirmation of bytes egress.
+static EGRESS_UNCONFIRMED_CUTS: PerNode<std::time::Instant> = PerNode::new();
+
+/// Notes that the node whose data directory is `data_dir` just cut a stream past its grace.
+pub(crate) fn note_egress_unconfirmed_cut(data_dir: &std::path::Path) {
+    EGRESS_UNCONFIRMED_CUTS.set(data_dir, std::time::Instant::now());
+}
+
+/// When the node whose data directory is `data_dir` last cut a stream because bytes egress
+/// could not be confirmed within its grace, as the node decided it: the client sees the cut
+/// only once it has read the bytes already sent ahead of it.
+pub fn egress_unconfirmed_cut_at(data_dir: &std::path::Path) -> Option<std::time::Instant> {
+    EGRESS_UNCONFIRMED_CUTS.get(data_dir)
+}
+
 /// The egress starts a caller may make on one app per minute.
 pub(crate) static EGRESS_STARTS: PerNode<u32> = PerNode::new();
 
