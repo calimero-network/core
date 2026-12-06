@@ -800,6 +800,9 @@ pub struct Node {
     sign_ups_settling: Mutex<HashMap<String, tokio::time::Instant>>,
     /// Apps whose replicas this node is moving now ([`Node::begin_move`]).
     moving: Mutex<HashSet<String>>,
+    /// The restores under way here, so one that stopped is taken up again
+    /// ([`Node::resume_restore`]).
+    seeding: restore::Seeding,
     /// Per account, the turn to make an API key on this node ([`Node::api_key_turn`]).
     api_key_turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// A promotion of learners to system voters is under way.
@@ -1414,6 +1417,7 @@ impl Node {
             joining: Mutex::default(),
             sign_ups_settling: Mutex::default(),
             moving: Mutex::default(),
+            seeding: restore::Seeding::default(),
             api_key_turns: Mutex::default(),
             promoting: std::sync::atomic::AtomicBool::new(false),
             cluster_version: Mutex::default(),
@@ -4016,6 +4020,12 @@ impl Node {
                 .cloned()
                 .collect()
         });
+        let restoring: BTreeSet<String> = mine
+            .iter()
+            .filter(|a| a.restore.is_some())
+            .map(|a| a.app_id.clone())
+            .collect();
+        self.seeding.keep_only(&restoring);
         for app in mine {
             let g = match self.ensure_app_group(&app).await {
                 Ok(g) => g,
@@ -4024,6 +4034,10 @@ impl Node {
                     continue;
                 }
             };
+            // A restore that stopped half way is taken up again by the new group's leader.
+            if restoring.contains(&app.app_id) {
+                self.resume_restore(&app, &g);
+            }
             // An SDK 0.12 app runs nothing here, its init included. A component app
             // may be given a bundle by an upgrade before its init applied (its init
             // timed out), and still needs its init then, on that bundle.

@@ -307,6 +307,15 @@ pub(crate) fn segment_read_delay(public_url: &str) -> Option<Duration> {
         .map(|(_, d)| *d)
 }
 
+/// How long a stopped restore waits before its group's leader takes it up again, by node.
+pub(crate) static RESTORE_RESUME: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` take a stopped restore up again after
+/// `after` instead of `node::restore::RESUME_AFTER`, so a test sees it without waiting that out.
+pub fn restore_resume_after(data_dir: &std::path::Path, after: Duration) {
+    RESTORE_RESUME.set(data_dir, after);
+}
+
 /// The time nodes give a whole-app export to find its files' segments.
 pub(crate) static EXPORT_PROBE: PerNode<Duration> = PerNode::new();
 
