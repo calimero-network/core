@@ -433,6 +433,9 @@ class Guests(DeepCase):
 @case
 class StateCaps(DeepCase):
     name = "state-caps"
+    # The bounds it holds while it seeds are the cluster's: a case seeding beside it (`teams` makes three teams)
+    # would be refused `429 QUOTA_EXCEEDED` past `maxTeamsPerOrg: 2`.
+    exclusive = True
     area = "Organizations"
     since = "1.0.0-rc.42"
     seeds = ("an organization with two teams and its own metadata, made while the operator held `maxTeamsPerOrg` at 2 "
