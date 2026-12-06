@@ -538,7 +538,7 @@ fn audio_is_posted_as_a_form_with_a_stable_boundary_and_no_api_key() {
         );
     }
     assert!(body
-        .contains("name=\"file\"; filename=\"audio.ogg\"\r\ncontent-type: audio/ogg\r\n\r\nOggS"));
+        .contains("name=\"file\"; filename=\"file.ogg\"\r\ncontent-type: audio/ogg\r\n\r\nOggS"));
     assert!(body.ends_with(&format!("\r\n--{boundary}--\r\n")));
     // A retry sends the same bytes; another app or audio, other ones.
     let again = transcription_request(&audio, "run-7").expect("a request");
@@ -550,12 +550,12 @@ fn audio_is_posted_as_a_form_with_a_stable_boundary_and_no_api_key() {
 #[test]
 fn audio_that_is_empty_too_large_or_of_another_type_is_not_sent() {
     let empty = transcription_request(&speech(b"", "audio/ogg"), "s").expect_err("refused");
-    assert_eq!(empty, unusable("the audio is empty"));
+    assert_eq!(empty, unusable("the file is empty"));
     let big = vec![0_u8; MAX_AUDIO_BYTES + 1];
     let e = transcription_request(&speech(&big, "audio/webm"), "s").expect_err("refused");
     assert!(matches!(e, Error::Unusable { ref reason } if reason.contains("more than")));
     let e = transcription_request(&speech(b"x", "video/mp4"), "s").expect_err("refused");
-    assert_eq!(e, unusable("audio of type video/mp4 is not taken"));
+    assert_eq!(e, unusable("a file of type video/mp4 is not taken"));
 }
 
 #[test]
@@ -621,4 +621,137 @@ fn the_key_is_bound_to_the_transcriptions_endpoint_too() {
         .filter_map(toml::Value::as_str)
         .collect();
     assert_eq!(paths, ["/v1/chat/completions", "/v1/audio/transcriptions"]);
+}
+
+#[test]
+fn a_model_or_language_that_could_change_the_form_is_not_sent() {
+    let mut audio = speech(b"OggS", "audio/ogg");
+    audio.model = "openai/whisper\r\n--x\r\ncontent-disposition: form-data; name=\"model\"".into();
+    let e = transcription_request(&audio, "s").expect_err("refused");
+    assert_eq!(e, unusable("the model is not a model id"));
+    audio.model = "x".repeat(MAX_MODEL_BYTES + 1);
+    assert!(transcription_request(&audio, "s").is_err());
+    let mut audio = speech(b"OggS", "audio/ogg");
+    for bad in ["EN", "e", "engl", "en\r\n", "e\"n"] {
+        audio.language = Some(bad.into());
+        let e = transcription_request(&audio, "s").expect_err("refused");
+        assert_eq!(
+            e,
+            unusable("the language is not a 2 or 3 letter code"),
+            "{bad:?}"
+        );
+    }
+    audio.language = Some(String::new());
+    let request = transcription_request(&audio, "s").expect("no language: the model detects it");
+    assert!(!String::from_utf8_lossy(&request.body).contains("name=\"language\""));
+}
+
+#[test]
+fn the_largest_piece_fits_the_nodes_outbound_body() {
+    let audio = Audio {
+        model: "m".repeat(MAX_MODEL_BYTES),
+        mime: "audio/webm".into(),
+        bytes: vec![0; MAX_AUDIO_BYTES],
+        language: Some("eng".into()),
+    };
+    let request = transcription_request(&audio, "a scope").expect("a request");
+    assert!(
+        request.body.len() <= calimero_primitives::outbound::MAX_REQUEST_BODY,
+        "{} bytes",
+        request.body.len()
+    );
+}
+
+#[test]
+fn times_that_are_not_numbers_or_out_of_range_are_dropped_or_bounded() {
+    // serde_json reads no NaN, so a huge or negative number stands in for a broken reply.
+    let body = json!({
+        "text": "a b",
+        "duration": 1e300,
+        "segments": [
+            { "start": -5.0, "end": 2.0, "text": "a" },
+            { "start": 3.0, "end": 1.0, "text": "b" }
+        ]
+    });
+    let t = transcript(200, body.to_string().as_bytes()).expect("a transcript");
+    assert_eq!(t.duration, MAX_PIECE_SECS);
+    assert_eq!(
+        t.segments,
+        vec![
+            Segment {
+                start: 0.0,
+                end: 2.0,
+                text: "a".into()
+            },
+            Segment {
+                start: 3.0,
+                end: 3.0,
+                text: "b".into()
+            },
+        ]
+    );
+}
+
+#[test]
+fn any_file_goes_out_with_its_fields_first_and_a_boundary_it_lacks() {
+    const DOCS: FileEndpoint = FileEndpoint {
+        url: "https://docs.example/v1/read",
+        types: &[("application/pdf", "pdf")],
+        max_bytes: 1024,
+    };
+    // A file that carries what a form field looks like, for the boundary it would get first.
+    let mut bytes = b"%PDF-1.7 ".to_vec();
+    let first = file_request(
+        &DOCS,
+        &[],
+        &File {
+            mime: "application/pdf",
+            bytes: b"x",
+        },
+        "s",
+    )
+    .expect("a request");
+    let first = first.headers[0]
+        .1
+        .trim_start_matches("multipart/form-data; boundary=")
+        .to_owned();
+    bytes.extend_from_slice(
+        format!("\r\n--{first}\r\ncontent-disposition: form-data; name=\"model\"\r\n\r\nx\r\n")
+            .as_bytes(),
+    );
+    let file = File {
+        mime: "application/pdf",
+        bytes: &bytes,
+    };
+    let request = file_request(&DOCS, &[("purpose", "read")], &file, "s").expect("a request");
+    assert_eq!(request.url, "https://docs.example/v1/read");
+    let boundary = request.headers[0]
+        .1
+        .trim_start_matches("multipart/form-data; boundary=");
+    let marker = format!("--{boundary}");
+    assert!(!bytes.windows(marker.len()).any(|w| w == marker.as_bytes()));
+    let body = String::from_utf8_lossy(&request.body);
+    let field = body.find("name=\"purpose\"").expect("the field");
+    let pdf = body.find("%PDF").expect("the file");
+    assert!(field < pdf, "fields come before the file");
+    assert!(body.contains("filename=\"file.pdf\"\r\ncontent-type: application/pdf"));
+    // Field names and values that could end a field are refused; so is a type it does not take.
+    for fields in [
+        [("purpose\r\n", "read")],
+        [("purpose", "a\"b")],
+        [("purpose", "a\r\nb")],
+    ] {
+        assert!(
+            file_request(&DOCS, &fields, &file, "s").is_err(),
+            "{fields:?}"
+        );
+    }
+    let png = File {
+        mime: "image/png",
+        bytes: b"x",
+    };
+    assert_eq!(
+        file_request(&DOCS, &[], &png, "s").expect_err("refused"),
+        unusable("a file of type image/png is not taken")
+    );
 }
