@@ -989,7 +989,8 @@ async fn ops_backup(
     } else {
         node.backup().await
     }
-    .map_err(|e| ApiError::internal(&e.to_string()))?;
+    // The whole chain: the group it failed on and why.
+    .map_err(|e| ApiError::internal(&format!("{e:#}")))?;
     Ok(Json(json!(BackupWritten {
         written: report.written as u64,
         backed_up: report.backed_up,
