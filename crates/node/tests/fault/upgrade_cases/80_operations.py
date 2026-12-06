@@ -266,25 +266,27 @@ class ManagedPackages(DeepCase):
         d = moe.raw("post", "deployments", {"name": "moe-labs", "owner": {"account": moe.id}})["id"]
         signed_ops(w, "PUT", "ops/secrets/DEPLOYED_KEY", {"value": "deployed-key-1", **OPERATOR_SCOPE})
         signed_ops(w, "PUT", f"ops/secrets/DEPLOYED_KEY/grants/deployment:{d}")
-        return {"package": package, "signer": signer, "org": org, "deployment": d, "managed": managed}
+        eq(managed, {"managedPackages": {package: signer}}, "the package as managed")
+        return {"package": package, "signer": signer, "org": org, "deployment": d, "managed": managed,
+                "grants": [f"deployment:{d}"]}
 
     def check(self, w, s):
         moe = person(w, "moe")
-        eq(s["managed"], {"managedPackages": {s["package"]: s["signer"]}}, "the package as managed")
         for n in w.members():
             eq(ops(w, "GET", "ops/managed-packages", node=n), s["managed"], f"the managed packages on node {n}")
-        refused("OPERATOR_MANAGED", lambda: moe.raw("post", f"orgs/{s['org']}/outbound", {
-            "package": s["package"], "prefixes": "manifest"}), "an organization's approval of a managed package")
-        eq(ops(w, "GET", "ops/secrets/DEPLOYED_KEY/grants"), {"grants": [f"deployment:{s['deployment']}"]},
-           "the deployment's grant")
+        if s["managed"]["managedPackages"]:
+            refused("OPERATOR_MANAGED", lambda: moe.raw("post", f"orgs/{s['org']}/outbound", {
+                "package": s["package"], "prefixes": "manifest"}), "an organization's approval of a managed package")
+        eq(ops(w, "GET", "ops/secrets/DEPLOYED_KEY/grants"), {"grants": s["grants"]}, "the deployment's grant")
 
     def exercise(self, w, s):
         moe = person(w, "moe")
-        stopped = signed_ops(w, "POST", "ops/managed-packages",
-                             {"package": s["package"], "signer": s["signer"], "managed": False})
-        eq(stopped, {"managedPackages": {}}, "no package managed")
+        s["managed"] = signed_ops(w, "POST", "ops/managed-packages",
+                                  {"package": s["package"], "signer": s["signer"], "managed": False})
+        eq(s["managed"], {"managedPackages": {}}, "no package managed")
         moe.raw("delete", f"deployments/{s['deployment']}")
-        eq(ops(w, "GET", "ops/secrets/DEPLOYED_KEY/grants"), {"grants": []}, "the grant dropped with its deployment")
+        s["grants"] = []
+        self.check(w, s)
 
 
 @case
