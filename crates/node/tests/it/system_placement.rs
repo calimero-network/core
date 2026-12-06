@@ -1027,3 +1027,95 @@ async fn an_app_moves_through_its_replica_to_an_organization_the_replica_holds_n
         "no fresh read without a copy"
     );
 }
+
+/// Root's record of a tenant group's voters follows its voters once they are settled, even when
+/// it still names a learner that never became a voter. A move of a voter off a draining node
+/// names the old and new voters on root first and adds the new one as a learner; when the
+/// voter change does not land, the next reconcile may pick another node, one that is a learner
+/// already (an app's replica), and names nothing. The group then votes on its new voters while
+/// root still names the drained node and the learner left over, and the leader took that
+/// learner for a move under way, so it never recorded the voters again: the drained node's
+/// removal answered `503 ... still vote on it` for good, as the five-node upgrade path did
+/// (<https://github.com/calimero-network/core/issues/5970>). Here root is left naming the
+/// group's voters and such a learner, and the leader records its voters alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn roots_record_drops_a_learner_left_over_from_a_move_once_the_voters_are_settled() {
+    use calimero_node::system::SystemCmd;
+
+    let c = Cluster::start(5).await;
+    let (alice, _alice_pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(harness::kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    // An organization's app moved onto two of its group's voters and a node that is not one,
+    // which the group's leader then adds as a learner (its apps are placed on its voters, so
+    // the operator moves it).
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .unwrap()
+        .org_id;
+    let app = alice
+        .apps()
+        .create(harness::typed(
+            json!({ "name": "kv", "bundle": &bundle, "org": &org }),
+        ))
+        .await
+        .unwrap()
+        .app_id;
+    let mut voters = voters_of(&c, &org, 3).await;
+    let learner = (1..=5u64).find(|n| !voters.contains(n)).unwrap();
+    harness::poll::until(FOUNDED, "the app has a leader", || {
+        c.app_leader(&app).is_some()
+    })
+    .await;
+    let ops = c.client(c.app_leader(&app).unwrap());
+    ops.use_api_key("ops-secret").await;
+    let _moved = ops
+        .ops()
+        .set_replicas(
+            &app,
+            vec![voters[0], voters[1], learner],
+            Some(&harness::operator_sign),
+        )
+        .await
+        .unwrap();
+    voters.sort_unstable();
+    recorded_on_root(&c, &org, &voters, 0).await;
+    let leader_learners = || {
+        c.nodes
+            .iter()
+            .flatten()
+            .find_map(|r| r.node.tenant_status(&org).filter(|s| s.is_leader))
+            .map(|s| s.learners)
+    };
+    harness::poll::until(
+        FOUNDED,
+        "the app's replica is a learner of the group",
+        || leader_learners().is_some_and(|l| l.contains(&learner)),
+    )
+    .await;
+
+    // Root names the voters and the learner, as a move that chose another node leaves it.
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let group = node
+        .sys(|s| s.tenant_groups.get(&org).copied())
+        .expect("the organization's group");
+    let mut named = voters.clone();
+    named.push(learner);
+    named.sort_unstable();
+    let _ok = node
+        .sys_write(&SystemCmd::NoteGroupVoters {
+            group,
+            voters: named,
+        })
+        .await
+        .unwrap();
+
+    // The group's voters are settled: its leader records them alone.
+    recorded_on_root(&c, &org, &voters, 0).await;
+}

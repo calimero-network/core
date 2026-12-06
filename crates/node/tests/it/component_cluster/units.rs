@@ -994,3 +994,136 @@ async fn an_instance_reads_its_member_through_a_node_that_never_ran_the_member()
         n + 1
     );
 }
+
+/// An instance reads its member synchronously (`xcall.view`) through a node that holds the
+/// instance but not the member, right after the member's replicas moved to nodes that never ran
+/// it, as a rollout on more than three nodes leaves a unit whose apps it placed apart. The xcall
+/// is forwarded to one of the member's new replicas, and both nodes prepare the member on its
+/// way: the caller to check its ABI, the replica to run it. Each is made slow here (longer than
+/// a run's wall clock, `CALL_WALL_CLOCK`, 2 s): the caller prepares the member before the run
+/// starts though it does not hold it, and each new replica prepares it as it takes it, so the
+/// view answers rather than ending `503 TIMEOUT`
+/// ([Synchronous calls](https://calimero-network.github.io/core/protocol/xcall/#synchronous-calls-and-views)).
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_instance_reads_its_member_through_a_node_without_it_after_the_member_moved() {
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[31; 32]);
+    let c = Cluster::start(7).await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let uses = json!({
+        "captcha": { "package": "com.calimero.unit-captcha", "range": "^0.1", "version": "0.1.0" },
+    });
+    for (package, wasm, uses) in [
+        (
+            "com.calimero.unit-captcha",
+            wasm("fixture-captcha"),
+            Value::Null,
+        ),
+        ("com.calimero.unit-forms", kv_wasm(), uses),
+    ] {
+        let _ = alice
+            .packages()
+            .upload(
+                mpk_using(package, "0.1.0", &wasm, &publisher, &[], uses),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let made = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "forms", "package": "com.calimero.unit-forms" }),
+        ))
+        .await
+        .map(wire)
+        .unwrap();
+    let forms = made["appId"].as_str().unwrap().to_owned();
+    let captcha = made["links"]["captcha"].as_str().unwrap().to_owned();
+    let record = |app: &str| {
+        c.nodes[0]
+            .as_ref()
+            .unwrap()
+            .node
+            .sys(|s| s.apps.records.get(app).cloned())
+            .unwrap()
+    };
+    let holders: std::collections::BTreeSet<u64> = record(&forms)
+        .replicas
+        .into_iter()
+        .chain(record(&captcha).replicas)
+        .collect();
+    // Three nodes that never prepared the member (none installed the packages or holds either
+    // app), each slow to prepare it, take the member's replicas.
+    let target: Vec<u64> = (2..=7u64)
+        .filter(|n| !holders.contains(n))
+        .take(3)
+        .collect();
+    assert_eq!(target.len(), 3, "three nodes hold neither app: {holders:?}");
+    let node_of = |id: u64| &c.nodes[(id - 1) as usize].as_ref().unwrap().node;
+    for id in &target {
+        calimero_node::testing::slow_prepares(
+            &node_of(*id).config.public_url,
+            Duration::from_secs(3),
+        );
+    }
+    let leader = crate::harness::poll::found(
+        crate::harness::poll::EVENTUALLY,
+        "the member's leader",
+        || c.app_leader(&captcha),
+    )
+    .await;
+    let ops = c.client(leader);
+    ops.use_api_key("ops-secret").await;
+    let _moved = ops
+        .ops()
+        .set_replicas(&captcha, target.clone(), Some(&common::operator_sign))
+        .await
+        .unwrap();
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the member's new replicas host it",
+        || {
+            record(&captcha).replicas == target
+                && target
+                    .iter()
+                    .all(|id| node_of(*id).hosted(&captcha).is_some())
+        },
+    )
+    .await;
+    // Long enough for each new replica to prepare the member in the background, past its slow
+    // start; a replica that does not leaves it to the view's first request.
+    let warm = tokio::time::Instant::now() + Duration::from_secs(15);
+    while tokio::time::Instant::now() < warm
+        && !target
+            .iter()
+            .all(|id| node_of(*id).has_prepared(&record(&captcha)))
+    {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    // A replica of the instance, which no longer holds the member, slow to prepare it too.
+    let via = record(&forms).replicas[0];
+    assert!(!target.contains(&via));
+    calimero_node::testing::slow_prepares(&node_of(via).config.public_url, Duration::from_secs(3));
+    let cl = c.client((via - 1) as usize);
+    cl.use_session(alice.session().await.unwrap()).await;
+    // Sent once: the client's own retries would hide a first try that timed out.
+    let seen = cl
+        .transport()
+        .json(
+            Request::new(Method::POST, format!("apps/{forms}/views")).json(json!({
+                "method": "captchaStatus",
+                "args": { "captcha": captcha, "challenge": "none" },
+                "consistency": "strong",
+            })),
+        )
+        .await
+        .map(|v| v["result"].clone())
+        .map_err(|e| e.to_string());
+    assert_eq!(
+        seen,
+        Ok(json!("unknown")),
+        "the member read through node {via}, the member on {target:?}"
+    );
+}

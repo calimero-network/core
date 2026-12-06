@@ -2332,6 +2332,7 @@ fn set_operator(name: &str, value: &str, version: u64, proof: Value) -> SystemCm
         packages: names(&["p"]),
         signers: names(&[SIGNER]),
         hosts: names(&["api.example.com"]),
+        limits: crate::system::SecretLimits::default(),
         at: 20,
         version,
         proof,
@@ -2681,6 +2682,7 @@ fn operator_secrets_are_bounded_and_keep_their_grants() {
             packages: names(packages),
             signers: names(signers),
             hosts: names(hosts),
+            limits: crate::system::SecretLimits::default(),
             at: 20,
             version: 3,
             proof: Value::Null,
@@ -2983,4 +2985,278 @@ fn an_operator_secret_reaches_only_the_instances_it_grants() {
     assert!(!covers("API_KEY", "q", SIGNER), "another package");
     assert!(!covers("API_KEY", "p", &other), "another signer");
     assert!(!covers("OTHER_KEY", "p", SIGNER), "another name");
+}
+
+/// `set_operator` with `limits` on it.
+fn set_limited(version: u64, limits: Value) -> SystemCmd {
+    let mut cmd = set_operator("API_KEY", "v", version, Value::Null);
+    if let SystemCmd::SetOperatorSecret { limits: l, .. } = &mut cmd {
+        *l = serde_json::from_value(limits).unwrap();
+    }
+    cmd
+}
+
+/// A note that runs carrying `API_KEY` spent `requests` and `units` for `grantee` in `month`.
+fn spent(
+    grantee: &crate::system::Grantee,
+    month: u32,
+    requests: u64,
+    units: &[(&str, u64)],
+) -> crate::system::SecretUseNote {
+    crate::system::SecretUseNote {
+        name: "API_KEY".into(),
+        grantee: Some(grantee.clone()),
+        use_: crate::system::SecretUse {
+            month,
+            requests,
+            units: units.iter().map(|(u, n)| ((*u).to_owned(), *n)).collect(),
+        },
+    }
+}
+
+/// The operator's ceiling on a secret is bounded and well formed, and unit limits come with a
+/// request limit: units are the app's word, requests the node's count. The operator signs it
+/// with the rest of the secret; one without a ceiling signs what it signed before, and its
+/// entry needs no feature. Set again, the secret keeps the ceiling it is given.
+#[test]
+fn an_operator_secrets_ceiling_is_bounded_and_signed() {
+    use crate::system::cluster_version::Feature;
+    use crate::system::MAX_SECRET_LIMIT_UNITS;
+    let mut m = deploying(super::Deployments::Open);
+    let too_many: serde_json::Map<String, Value> = (0..=MAX_SECRET_LIMIT_UNITS)
+        .map(|i| (format!("u{i}"), json!(1)))
+        .collect();
+    for (why, limits) in [
+        ("units alone", json!({ "units": { "tokens_in:*": 10 } })),
+        (
+            "an empty pattern",
+            json!({ "requests": 1, "units": { "": 10 } }),
+        ),
+        (
+            "a capital",
+            json!({ "requests": 1, "units": { "Tokens": 10 } }),
+        ),
+        (
+            "a star inside",
+            json!({ "requests": 1, "units": { "a*b": 10 } }),
+        ),
+        ("too many", json!({ "requests": 1, "units": too_many })),
+    ] {
+        let e = m.run_unproven(set_limited(1, limits)).unwrap_err();
+        assert_eq!(
+            e.kind(),
+            crate::system::RejectionKind::Rejected,
+            "{why}: {e}"
+        );
+    }
+    assert!(serde_json::from_value::<crate::system::SecretLimits>(json!({ "tokens": 1 })).is_err());
+
+    let plain = set_operator("API_KEY", "v", 1, Value::Null);
+    let (_, args) = crate::system::operator_secret_statement(&plain).unwrap();
+    assert!(args.get("limits").is_none(), "{args}");
+    assert!(plain.features().is_empty());
+    let limits = json!({ "requests": 100, "units": { "tokens_in:*": 5000, "*": 9000 } });
+    let limited = set_limited(1, limits.clone());
+    let (_, args) = crate::system::operator_secret_statement(&limited).unwrap();
+    assert_eq!(args["limits"], limits);
+    assert_eq!(limited.features(), vec![Feature::OperatorSecretLimits]);
+
+    let out = m.run_unproven(limited).unwrap();
+    assert_eq!(out["limits"], limits);
+    assert_eq!(
+        m.state.deployments.operator_secrets["API_KEY"]
+            .limits
+            .requests,
+        Some(100)
+    );
+    let out = m
+        .run_unproven(set_operator("API_KEY", "v", 2, Value::Null))
+        .unwrap();
+    assert!(out.get("limits").is_none(), "set again without one: {out}");
+}
+
+/// What a grantee spent with a limited secret adds up within a UTC month and starts over when
+/// a note of the next month lands; a note of a month already past is dropped. Only a secret
+/// with limits, a grant it holds and a unit pattern its limits name keep use. A revoked grant
+/// takes its row with it, and a cleared secret all of them.
+#[test]
+fn a_grantees_use_adds_up_per_month_and_starts_over_when_it_turns() {
+    use crate::system::{utc_month, Grantee, SecretLimits, SecretUse};
+    let mut m = deploying(super::Deployments::Open);
+    let (app, org) = (Grantee::App(APP.into()), Grantee::Org(ORG.into()));
+    let note = |uses| SystemCmd::NoteOperatorSecretUse { uses };
+    let dec = utc_month(1_796_083_200); // 2026-12-01T00:00:00Z
+    let jan = utc_month(1_798_761_600); // 2027-01-01T00:00:00Z
+    assert_eq!(
+        (dec, jan, utc_month(1_798_761_599)),
+        (202_612, 202_701, 202_612)
+    );
+
+    // No ceiling yet: nothing is kept.
+    let _ok = m
+        .run_unproven(set_operator("API_KEY", "v", 1, Value::Null))
+        .unwrap();
+    let _ok = m
+        .run_unproven(grant_cmd("API_KEY", app.clone(), 2, Value::Null))
+        .unwrap();
+    let _ok = m
+        .run_unproven(grant_cmd("API_KEY", org.clone(), 3, Value::Null))
+        .unwrap();
+    let _ok = m
+        .run_unproven(note(vec![spent(&app, dec, 1, &[])]))
+        .unwrap();
+    assert!(m.state.deployments.operator_secret_use.is_empty());
+
+    let limits = json!({ "requests": 10, "units": { "tokens_in:*": 100 } });
+    let _ok = m.run_unproven(set_limited(4, limits)).unwrap();
+    let version = *m.state.deployments.operator_secrets_version;
+    let stranger = Grantee::App("CCCCCCCCCCCCCCCCCCCCCC".into());
+    let out = m
+        .run_unproven(note(vec![
+            spent(&app, dec, 2, &[("tokens_in:*", 40), ("tokens_out:*", 7)]),
+            spent(&app, dec, 1, &[("tokens_in:*", 20)]),
+            spent(&org, dec, 5, &[]),
+            spent(&stranger, dec, 9, &[]),
+        ]))
+        .unwrap();
+    assert_eq!(out["counted"], 3, "the ungranted stranger counts nothing");
+    assert_eq!(
+        *m.state.deployments.operator_secrets_version, version,
+        "a note signs nothing, so it moves no version"
+    );
+    let used = m.state.secret_use("API_KEY", Some(&app), dec);
+    assert_eq!(
+        used,
+        SecretUse {
+            month: dec,
+            requests: 3,
+            units: [("tokens_in:*".to_owned(), 60)].into(),
+        }
+    );
+    assert_eq!(m.state.secret_use("API_KEY", Some(&org), dec).requests, 5);
+    assert_eq!(
+        m.state.secret_use("API_KEY", Some(&stranger), dec).requests,
+        0
+    );
+    let held = &m.state.deployments.operator_secrets["API_KEY"].limits;
+    assert_eq!(held.reached(&used), None);
+    let full = SecretUse {
+        requests: 10,
+        ..used.clone()
+    };
+    assert_eq!(held.reached(&full).as_deref(), Some("10 requests a month"));
+
+    // The month turns: December's use is no one's in January, and a late December note is
+    // dropped once January's landed.
+    assert_eq!(m.state.secret_use("API_KEY", Some(&app), jan).requests, 0);
+    let _ok = m
+        .run_unproven(note(vec![spent(&app, jan, 1, &[])]))
+        .unwrap();
+    let _ok = m
+        .run_unproven(note(vec![spent(&app, dec, 4, &[])]))
+        .unwrap();
+    assert_eq!(
+        m.state.secret_use("API_KEY", Some(&app), jan),
+        SecretUse {
+            month: jan,
+            requests: 1,
+            units: Default::default(),
+        }
+    );
+    assert_eq!(m.state.secret_use("API_KEY", Some(&app), dec).requests, 0);
+
+    // Revoked: the grantee's row goes; cleared: every row goes.
+    let _ok = m
+        .run_unproven(revoke_cmd("API_KEY", app.clone(), version + 1, Value::Null))
+        .unwrap();
+    assert!(!m.state.deployments.operator_secret_use["API_KEY"].contains_key(&format!("app:{APP}")));
+    assert_eq!(m.state.secret_use("API_KEY", Some(&org), dec).requests, 5);
+    let _ok = m
+        .run_unproven(SystemCmd::ClearOperatorSecret {
+            name: "API_KEY".into(),
+            version: version + 2,
+            proof: Value::Null,
+        })
+        .unwrap();
+    assert!(m.state.deployments.operator_secret_use.is_empty());
+    assert_eq!(SecretLimits::default().reached(&used), None);
+}
+
+/// A secret's total adds up what every run that carried it spent, whoever it reached it
+/// through: its note names no grantee, so no grant's revocation drops it and a grant the
+/// per-grantee limits never name still counts. It starts over when the month turns, and its
+/// unit limits need a request limit beside them as a grantee's do.
+#[test]
+fn a_secrets_total_adds_up_over_every_grantee_and_starts_over_when_the_month_turns() {
+    use crate::system::{utc_month, Grantee, SecretUseNote};
+    let mut m = deploying(super::Deployments::Open);
+    let e = m
+        .run_unproven(set_limited(1, json!({ "total": { "units": { "*": 10 } } })))
+        .unwrap_err();
+    assert_eq!(e.kind(), crate::system::RejectionKind::Rejected, "{e}");
+    let total_only = set_limited(
+        1,
+        json!({ "total": { "requests": 3, "units": { "*": 900 } } }),
+    );
+    let (_, args) = crate::system::operator_secret_statement(&total_only).unwrap();
+    assert_eq!(
+        args["limits"],
+        json!({ "total": { "requests": 3, "units": { "*": 900 } } })
+    );
+    let _ok = m.run_unproven(total_only).unwrap();
+    let app = Grantee::App(APP.into());
+    let _ok = m
+        .run_unproven(grant_cmd("API_KEY", app.clone(), 2, Value::Null))
+        .unwrap();
+    let (dec, jan) = (utc_month(1_796_083_200), utc_month(1_798_761_600));
+    let total = |month, requests, units: &[(&str, u64)]| SecretUseNote {
+        name: "API_KEY".into(),
+        grantee: None,
+        use_: crate::system::SecretUse {
+            month,
+            requests,
+            units: units.iter().map(|(u, n)| ((*u).to_owned(), *n)).collect(),
+        },
+    };
+    let note = |uses| SystemCmd::NoteOperatorSecretUse { uses };
+    let out = m
+        .run_unproven(note(vec![
+            total(dec, 2, &[("*", 40), ("tokens_in:*", 5)]),
+            total(dec, 1, &[]),
+            spent(&app, dec, 1, &[]),
+        ]))
+        .unwrap();
+    assert_eq!(
+        out["counted"], 2,
+        "no per-grantee limits: the grantee's line is not kept"
+    );
+    let held = m.state.secret_use("API_KEY", None, dec);
+    assert_eq!((held.requests, held.units.get("*").copied()), (3, Some(40)));
+    assert!(
+        !held.units.contains_key("tokens_in:*"),
+        "a pattern the total does not name"
+    );
+    assert_eq!(
+        m.state.deployments.operator_secrets["API_KEY"]
+            .limits
+            .total
+            .reached(&held)
+            .as_deref(),
+        Some("3 requests a month")
+    );
+    let _ok = m
+        .run_unproven(revoke_cmd("API_KEY", app, 3, Value::Null))
+        .unwrap();
+    assert_eq!(
+        m.state.secret_use("API_KEY", None, dec).requests,
+        3,
+        "kept past a revocation"
+    );
+    assert_eq!(
+        m.state.secret_use("API_KEY", None, jan).requests,
+        0,
+        "a new month"
+    );
+    let _ok = m.run_unproven(note(vec![total(jan, 1, &[])])).unwrap();
+    assert_eq!(m.state.secret_use("API_KEY", None, jan).requests, 1);
 }

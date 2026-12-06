@@ -1377,6 +1377,13 @@ export function createRoutes(api: RouteClient) {
       secretSet: (args: operations['ops_secret_set']['parameters']['path'] & operations['ops_secret_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['ops_secret_set']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"PUT","path":"/ops/secrets/{name}","pathParams":["name"],"query":[],"body":"fields","optionalBody":false,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_secret_set']['responses'][200]['content']['application/json']>,
       /**
+       * What each grantee spent with an operator's secret this month.
+       *
+       * `GET /ops/secrets/{name}/usage` (`ops_secret_usage`). **Who:** the ops token.
+       */
+      secretUsage: (args: operations['ops_secret_usage']['parameters']['path'], options?: MethodOptions): Promise<operations['ops_secret_usage']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/secrets/{name}/usage","pathParams":["name"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_secret_usage']['responses'][200]['content']['application/json']>,
+      /**
        * Custom domains to serve.
        *
        * `GET /ops/served-origins` (`ops_served`). **Who:** the ops token.

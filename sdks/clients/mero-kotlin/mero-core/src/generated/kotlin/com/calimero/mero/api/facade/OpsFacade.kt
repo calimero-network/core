@@ -37,7 +37,7 @@ class OpsFacade internal constructor(
     /**
      * Snapshot the apps this node leads
      *
-     * Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote.
+     * Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the backup.
      *
      * **Who:** the ops token.
      *
@@ -746,7 +746,7 @@ class OpsFacade internal constructor(
     /**
      * Set an operator's secret
      *
-     * A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }`, never the value; `version` is the operator's secrets' change count plus one, which the `428` names (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400` without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`);
+     * A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }`, never the value; `version` is the operator's secrets' change count plus one, which the `428` names (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400` without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `limits` sets its monthly ceiling per grantee (#SecretLimits; none: no ceiling, which an operator granting a paid credential should not leave), signed as `limits` beside the rest when given, `400 REJECTED` when malformed, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *
@@ -762,10 +762,27 @@ class OpsFacade internal constructor(
         packages: kotlin.collections.List<kotlin.String>,
         signers: kotlin.collections.List<kotlin.String>,
         hosts: kotlin.collections.List<kotlin.String>,
+        limits: SecretLimits? = null,
         version: kotlin.Long? = null,
         operator: DeviceSigner? = null,
     ): OperatorSecretView =
-        api(null, operator, emptySet()).ops.opsSecretSet(name = name, opsSecretSetRequest = OpsSecretSetRequest(value = value, packages = packages, signers = signers, hosts = hosts, version = version))
+        api(null, operator, emptySet()).ops.opsSecretSet(name = name, opsSecretSetRequest = OpsSecretSetRequest(value = value, packages = packages, signers = signers, hosts = hosts, limits = limits, version = version))
+
+    /**
+     * What each grantee spent with an operator's secret this month
+     *
+     * On fresh state: in all (`total`) and for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs' use every 10 s); `404` when the operator holds none of that name.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/secrets/{name}/usage` (`ops_secret_usage`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun secretUsage(
+        name: kotlin.String,
+    ): OperatorSecretUsage =
+        api(null, null, emptySet()).ops.opsSecretUsage(name = name)
 
     /**
      * The operator's secrets

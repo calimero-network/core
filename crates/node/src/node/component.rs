@@ -994,15 +994,19 @@ impl Node {
         Ok(prepared)
     }
 
-    /// Prepares the components of the apps `app_id` reaches by name that this node holds (its
-    /// unit's members, `links`, and the apps attached to it, `attached`), before a run of
-    /// `app_id` starts. A synchronous xcall waits for its target inside the caller's wall
-    /// clock ([`CALL_WALL_CLOCK`](calimero_app_host::CALL_WALL_CLOCK) for a call or a view),
-    /// and a node that never ran the target (one that just took its replica in a rollout)
-    /// would spend that clock fetching, verifying and compiling it, ending the run
-    /// `503 TIMEOUT` however often it is retried while that takes longer
+    /// Prepares the components of the apps `app_id` reaches by name (its unit's members,
+    /// `links`, and the apps attached to it, `attached`), before a run of `app_id` starts. A
+    /// synchronous xcall waits for its target inside the caller's wall clock
+    /// ([`CALL_WALL_CLOCK`](calimero_app_host::CALL_WALL_CLOCK) for a call or a view), and on
+    /// its way this node prepares the target to check its ABI (`Node::abi_gate_view`), whether
+    /// it holds the target or forwards the xcall to a replica that does. A node that never ran
+    /// the target (one that just took a replica in a rollout) would spend that clock fetching,
+    /// verifying and compiling it, ending the run `503 TIMEOUT` however often it is retried
+    /// while that takes longer
     /// ([Synchronous calls](https://calimero-network.github.io/core/protocol/xcall/#synchronous-calls-and-views)).
-    /// A target that does not prepare is left for its xcall to refuse.
+    /// The replica a forwarded xcall reaches prepared the target as it took it
+    /// ([`Self::warm_named_target`]). A target that does not prepare is left for its xcall to
+    /// refuse.
     async fn prepare_linked(&self, app_id: &str) {
         let targets: Vec<AppRecord> = self.sys(|s| {
             s.apps.records.get(app_id).map_or_else(Vec::new, |a| {
@@ -1016,10 +1020,43 @@ impl Node {
             })
         });
         for target in targets {
-            if self.app_group(target.group).is_some() {
-                let _prepared = self.prepared_for(&self.running_bundle(&target)).await;
-            }
+            let _prepared = self.prepared_for(&self.running_bundle(&target)).await;
         }
+    }
+
+    /// Prepare `app`'s component in the background as this node starts hosting it, when another
+    /// app reaches it by name (`links`, `attached`): a synchronous xcall forwarded here from a
+    /// node that does not hold it runs inside the caller's wall clock, which preparing it on
+    /// that first request would spend
+    /// ([Synchronous calls](https://calimero-network.github.io/core/protocol/xcall/#synchronous-calls-and-views)).
+    /// Only such targets: preparing every hosted replica would hold compiled components no
+    /// request may ever run. A prepare that fails is left for the first request to try again.
+    pub(crate) fn warm_named_target(&self, app: &AppRecord) {
+        if app.executor != Executor::Component {
+            return;
+        }
+        let named = self.sys(|s| {
+            s.apps.records.values().any(|a| {
+                a.app_id != app.app_id
+                    && a.links
+                        .values()
+                        .chain(a.attached.values())
+                        .any(|t| *t == app.app_id)
+            })
+        });
+        if !named {
+            return;
+        }
+        let Some(me) = self.this.lock().ok().and_then(|w| w.upgrade()) else {
+            return;
+        };
+        let app = app.clone();
+        drop(tokio::spawn(async move {
+            let bundle = me.running_bundle(&app);
+            if let Err(e) = me.prepared_for(&bundle).await {
+                debug!(app = %app.app_id, error = %e.message, "named target not prepared ahead");
+            }
+        }));
     }
 
     /// Run the engine's `prepare` on `component` (validation, ABI, compilation),
@@ -1058,6 +1095,13 @@ impl Node {
     /// workers.
     pub fn sweep_component_cache(&self) -> calimero_app_engine_wasmtime::CacheSweep {
         self.engines.sweep(self.live_bundles())
+    }
+
+    /// Whether `app`'s running component is prepared and kept on this node. Tests only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn has_prepared(&self, app: &AppRecord) -> bool {
+        self.engines.is_prepared(&self.running_bundle(app))
     }
 
     /// How many times this node ran the engine's `prepare`. Tests only.
@@ -1111,6 +1155,8 @@ impl Node {
                     &extras.secrets,
                     Duration::from_millis(calimero_primitives::outbound::TIMEOUT_MS),
                     None,
+                    // A call reports no units: only its requests count.
+                    &crate::secret_use::RunSpend::new(Arc::clone(&self.secret_ceilings)),
                 ))),
                 timeout: CALL_FETCH_TIMEOUT,
                 deadline,
@@ -3363,7 +3409,13 @@ impl Node {
             ahead: None,
         });
         let meter = self.meter(app_id, &prepared.hash);
-        let units = self.usage.units(&meter.app, &meter.billed);
+        // What the action reports counts toward the operator's limited secrets its requests
+        // carry, too ([The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)).
+        let spend = crate::secret_use::RunSpend::new(Arc::clone(&self.secret_ceilings));
+        let units = self
+            .usage
+            .units(&meter.app, &meter.billed)
+            .tapped(spend.tap());
         // An action runs outside the machine's lock: the instance's own secrets as applied here.
         let own_secrets = self
             .hosted(app_id)
@@ -3380,6 +3432,7 @@ impl Node {
                 &own_secrets,
                 budget.wall_clock,
                 texts,
+                &spend,
             ))),
             timeout: budget.wall_clock,
             deadline,

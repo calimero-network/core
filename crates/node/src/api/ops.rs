@@ -984,13 +984,18 @@ async fn ops_backup(
     Query(q): Query<BackupQuery>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let n = if q.all {
+    let report = if q.all {
         node.backup_everything().await
     } else {
         node.backup().await
     }
     .map_err(|e| ApiError::internal(&e.to_string()))?;
-    Ok(Json(json!(BackupWritten { written: n as u64 })))
+    Ok(Json(json!(BackupWritten {
+        written: report.written as u64,
+        backed_up: report.backed_up,
+        skipped: report.skipped,
+        behind: report.behind,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1000,6 +1005,9 @@ pub(super) struct OperatorSecretBody {
     packages: BTreeSet<String>,
     signers: BTreeSet<String>,
     hosts: BTreeSet<String>,
+    /// The monthly ceiling per grantee; none: no ceiling, as before.
+    #[serde(default)]
+    limits: crate::system::SecretLimits,
     #[serde(default)]
     operator_proof: Option<OperatorProofBody>,
     #[serde(default)]
@@ -1073,6 +1081,7 @@ async fn ops_secret_set(
     check_secret(&name, &value)?;
     crate::system::check_operator_secret(&name, &value, &body.packages, &body.signers, &body.hosts)
         .map_err(crate::node::rejected)?;
+    body.limits.check().map_err(crate::node::rejected)?;
     crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| s.operator_secret_room(&name))
         .map_err(crate::node::rejected)?;
@@ -1088,6 +1097,7 @@ async fn ops_secret_set(
             packages: body.packages.clone(),
             signers: body.signers.clone(),
             hosts: body.hosts.clone(),
+            limits: body.limits.clone(),
             at,
             version,
             proof,
@@ -1134,6 +1144,54 @@ async fn ops_secret_grants(
             .get(&name)
             .map(|o| OperatorSecretGrants {
                 grants: o.grants.iter().cloned().map(String::from).collect(),
+            })
+    })
+    .map(Json)
+    .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))
+}
+
+/// What each grantee of the operator's secret `name`, and every run that carried it in all
+/// (`total`), spent with it this UTC month, as the
+/// system log holds it (each node logs its runs' every `secret_use::FLUSH_EVERY`), beside the
+/// secret's limits.
+///
+/// Spec: [The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)
+async fn ops_secret_usage(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> ApiResult<Json<OperatorSecretUsage>> {
+    operator(&node, &headers)?;
+    let _caught_up = node.sys_fresh().await;
+    let month = crate::system::utc_month(now_secs());
+    node.sys(|s| {
+        s.deployments
+            .operator_secrets
+            .get(&name)
+            .map(|o| OperatorSecretUsage {
+                month,
+                limits: o.limits.clone(),
+                total: {
+                    let used = s.secret_use(&name, None, month);
+                    GranteeUsage {
+                        requests: used.requests,
+                        units: used.units,
+                    }
+                },
+                grantees: o
+                    .grants
+                    .iter()
+                    .map(|g| {
+                        let used = s.secret_use(&name, Some(g), month);
+                        (
+                            String::from(g.clone()),
+                            GranteeUsage {
+                                requests: used.requests,
+                                units: used.units,
+                            },
+                        )
+                    })
+                    .collect(),
             })
     })
     .map(Json)
@@ -1257,6 +1315,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             get(ops_secret).put(ops_secret_set).delete(ops_secret_clear),
         )
         .route("/ops/secrets/{name}/grants", get(ops_secret_grants))
+        .route("/ops/secrets/{name}/usage", get(ops_secret_usage))
         .route(
             "/ops/secrets/{name}/grants/{grantee}",
             put(ops_secret_grant).delete(ops_secret_revoke),
@@ -1472,6 +1531,26 @@ pub(super) struct OperatorSecretGrants {
     grants: BTreeSet<String>,
 }
 
+/// `GET /ops/secrets/{name}/usage`: what each grantee spent this month, and the limits.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OperatorSecretUsage {
+    /// The UTC month, `yyyymm`.
+    month: u32,
+    limits: crate::system::SecretLimits,
+    /// What every run that carried the secret spent, whatever grant reached it.
+    total: GranteeUsage,
+    grantees: BTreeMap<String, GranteeUsage>,
+}
+
+/// What one grantee spent with an operator's secret in a month.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GranteeUsage {
+    requests: u64,
+    units: BTreeMap<String, u64>,
+}
+
 /// `GET /ops/pools`: the pools, and the runs each takes at once.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct OpsPools {
@@ -1479,8 +1558,18 @@ pub(super) struct OpsPools {
     capacity: BTreeMap<String, u64>,
 }
 
-/// What `POST /ops/backup` answers: how many backups were written.
+/// What `POST /ops/backup` answers: how many backups were written, and which groups it
+/// backed up, skipped (the node stopped holding them meanwhile) and backed up behind what
+/// the node applied ([`crate::backup::BackupReport`]).
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct BackupWritten {
     written: u64,
+    /// The three below are left out when empty, as a node before 1.0.0-rc.43 leaves them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    backed_up: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skipped: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    behind: Vec<crate::backup::BehindGroup>,
 }

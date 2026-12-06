@@ -23,6 +23,7 @@
 
 package com.calimero.mero.api.models
 
+import com.calimero.mero.api.models.SecretLimits
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -38,6 +39,7 @@ import kotlinx.serialization.Contextual
  * @param signers 
  * @param hosts 
  * @param grants 
+ * @param limits 
  */
 @Serializable
 
@@ -62,7 +64,10 @@ data class OperatorSecretView (
     val hosts: kotlin.collections.List<kotlin.String>,
 
     @SerialName(value = "grants")
-    val grants: kotlin.collections.List<kotlin.String>
+    val grants: kotlin.collections.List<kotlin.String>,
+
+    @SerialName(value = "limits")
+    val limits: SecretLimits? = null
 
 ) {
 

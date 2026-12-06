@@ -112,6 +112,7 @@ from .assertion import Assertion
 from .attestation_doc import AttestationDoc
 from .attestation_form import AttestationForm
 from .attestation_purpose import AttestationPurpose
+from .backup_behind import BackupBehind
 from .backup_key_answer import BackupKeyAnswer
 from .backup_key_answer_holder_type_0 import BackupKeyAnswerHolderType0
 from .backup_key_answer_holder_type_0_kind import BackupKeyAnswerHolderType0Kind
@@ -391,6 +392,16 @@ from .operator_secret_cleared import OperatorSecretCleared
 from .operator_secret_grants import OperatorSecretGrants
 from .operator_secret_list import OperatorSecretList
 from .operator_secret_list_secrets import OperatorSecretListSecrets
+from .operator_secret_usage import OperatorSecretUsage
+from .operator_secret_usage_grantees import OperatorSecretUsageGrantees
+from .operator_secret_usage_grantees_additional_property import (
+    OperatorSecretUsageGranteesAdditionalProperty,
+)
+from .operator_secret_usage_grantees_additional_property_units import (
+    OperatorSecretUsageGranteesAdditionalPropertyUnits,
+)
+from .operator_secret_usage_total import OperatorSecretUsageTotal
+from .operator_secret_usage_total_units import OperatorSecretUsageTotalUnits
 from .operator_secret_view import OperatorSecretView
 from .operator_signature_required import OperatorSignatureRequired
 from .ops_apps import OpsApps
@@ -693,6 +704,10 @@ from .sealed_refusal import SealedRefusal
 from .sealed_refusal_error import SealedRefusalError
 from .secret_cleared import SecretCleared
 from .secret_declarer import SecretDeclarer
+from .secret_limits import SecretLimits
+from .secret_limits_total import SecretLimitsTotal
+from .secret_limits_total_units import SecretLimitsTotalUnits
+from .secret_limits_units import SecretLimitsUnits
 from .secret_set import SecretSet
 from .served_origins import ServedOrigins
 from .served_origins_origins_item import ServedOriginsOriginsItem
@@ -922,6 +937,7 @@ __all__ = (
     "AttestationDoc",
     "AttestationForm",
     "AttestationPurpose",
+    "BackupBehind",
     "BackupKeyAnswer",
     "BackupKeyAnswerHolderType0",
     "BackupKeyAnswerHolderType0Kind",
@@ -1175,6 +1191,12 @@ __all__ = (
     "OperatorSecretGrants",
     "OperatorSecretList",
     "OperatorSecretListSecrets",
+    "OperatorSecretUsage",
+    "OperatorSecretUsageGrantees",
+    "OperatorSecretUsageGranteesAdditionalProperty",
+    "OperatorSecretUsageGranteesAdditionalPropertyUnits",
+    "OperatorSecretUsageTotal",
+    "OperatorSecretUsageTotalUnits",
     "OperatorSecretView",
     "OperatorSignatureRequired",
     "OpsApps",
@@ -1453,6 +1475,10 @@ __all__ = (
     "SealedRefusalError",
     "SecretCleared",
     "SecretDeclarer",
+    "SecretLimits",
+    "SecretLimitsTotal",
+    "SecretLimitsTotalUnits",
+    "SecretLimitsUnits",
     "SecretSet",
     "ServedOrigins",
     "ServedOriginsOriginsItem",
