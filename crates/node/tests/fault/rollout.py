@@ -57,10 +57,13 @@ MOVE_TIMEOUT_S = 180  # one app's move: its data streams to three new replicas
 MOVE_JOBS = int(os.environ.get("ROLLOUT_MOVE_JOBS", "8"))  # apps moved at once after the first
 STEP_TIMEOUT_S = 120
 # A node that could not catch up with the cluster refuses before it acts (`require_caught_up`) and
-# asks to be tried again, as calimero-client does for a 503: meroctl's `raw` does not, so `cli` does.
+# asks to be tried again, as calimero-client does for a 503: meroctl's `raw` does not, so `cli` does,
+# on calimero-client's schedule (`CALL_RETRIES`: 200 ms doubling to 2 s, 6 retries, about 9 s in all).
 NOT_CAUGHT_UP = "could not catch up with the cluster"
-CAUGHT_UP_TRIES = 3
+CAUGHT_UP_TRIES = 7  # the first send and calimero-client's 6 retries
+CAUGHT_UP_FIRST_S, CAUGHT_UP_MAX_S = 0.2, 2.0
 DRAINING = re.compile(r"is draining: (\d+) tenant or session groups still vote")
+STILL_VOTING = re.compile(r"still vote on it \(groups ([\d, ]+)")
 
 
 class RolloutError(AssertionError):
@@ -147,7 +150,7 @@ class Fleet(Cluster):
                 return json.loads(out.stdout) if out.stdout.strip() else None
             if NOT_CAUGHT_UP not in out.stderr or attempt == CAUGHT_UP_TRIES:
                 raise rv2.CliError(args, out.stderr)
-            time.sleep(attempt)
+            time.sleep(min(CAUGHT_UP_FIRST_S * 2 ** (attempt - 1), CAUGHT_UP_MAX_S))
         return None
 
     def operate(self, *args, node=None):
@@ -408,6 +411,36 @@ def _try_remove(fleet, i):
         return e.stderr
 
 
+def _stuck_groups(fleet, said: str) -> str:
+    """Each group a stalled drain names, as every running node hosting it reports it
+    (`GET /ops/groups`: its role, leader, voters and learners there), so the failure shows whether
+    the group's voters still name the node (its move off is stuck) or only root's record does."""
+    m = STILL_VOTING.search(said)
+    if not m:
+        return ""
+    stuck = {int(g) for g in m.group(1).replace(" ", "").split(",") if g}
+    seen: dict[int, list[str]] = {g: [] for g in sorted(stuck)}
+    for n in getattr(fleet, "members", []):
+        try:
+            groups, after = [], None
+            while True:
+                page = fleet.ops_get("ops/groups?limit=100" + (f"&after={after}" if after is not None else ""), n)
+                groups += page.get("groups") or []
+                after = page.get("next")
+                if after is None:
+                    break
+        except Exception as e:  # noqa: BLE001 -- a report on a failure: name the node that did not answer
+            for views in seen.values():
+                views.append(f"{n}: {type(e).__name__}")
+            continue
+        for g in groups:
+            if g.get("group") in seen:
+                seen[g["group"]].append(f"{n}: {g.get('role')} leader {g.get('leader')} term {g.get('term')} "
+                                        f"voters {g.get('voters')} learners {g.get('learners')}")
+    return "".join(f"\n      group {g}: " + ("; ".join(v) if v else "hosted by no running node")
+                   for g, v in seen.items())
+
+
 def _remove_draining(fleet, i, every=2.0):
     """Remove node `i`, retrying its refusals. A node being drained is refused while tenant or
     session groups still vote on it (`node N is draining: K ... groups still vote on it`); how long
@@ -426,5 +459,5 @@ def _remove_draining(fleet, i, every=2.0):
         if time.time() > deadline:
             said = next((ln for ln in (got or "").splitlines() if "Error" in ln), (got or "").strip()[:300])
             raise RolloutError(f"node {i} removed: not within {STEP_TIMEOUT_S}s of its drain's last progress "
-                               f"(last: {said[:300]!r})")
+                               f"(last: {said[:300]!r}){_stuck_groups(fleet, said)}")
         time.sleep(every)

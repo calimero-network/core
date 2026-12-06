@@ -469,6 +469,29 @@ class DrainingRemoval(unittest.TestCase):
         with self.assertRaises(rollout.RolloutError):
             self.run_drain([3] * 1000, timeout=0.05)
 
+    def test_a_stalled_drain_names_how_each_node_sees_the_groups_left(self):
+        class Hosting(self.Fleet):
+            members = (5, 6)
+
+            def remove(self, i):
+                raise rv2.CliError(("ops", "remove-node", str(i)), f"Error: 503 UNAVAILABLE: node {i} is draining: "
+                                   "2 tenant or session groups still vote on it (groups 4294967297, 4294967300); "
+                                   "they are moving off it: retry in a moment")
+
+            def ops_get(self, path, node=None):
+                if node == 5:
+                    raise rv2.HttpError(503, "down")
+                return {"groups": [{"group": 4294967297, "role": "leader", "leader": 6, "term": 3,
+                                    "voters": [6, 7, 8], "learners": [5]},
+                                   {"group": 1, "role": "voter"}]}
+
+        with mock.patch.object(rollout, "STEP_TIMEOUT_S", 0.02), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaises(rollout.RolloutError) as e:
+            rollout._remove_draining(Hosting([]), 5, every=0.01)
+        said = str(e.exception)
+        self.assertIn("group 4294967297: 5: HttpError; 6: leader leader 6 term 3 voters [6, 7, 8] learners [5]", said)
+        self.assertIn("group 4294967300: 5: HttpError", said)
+
 
 if __name__ == "__main__":
     unittest.main()
