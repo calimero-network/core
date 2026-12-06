@@ -25,14 +25,22 @@
 //!   and on node 1, root's rows and what its own snapshot build of them takes;
 //! - every system group's state, collection by collection (encoded whole, CBOR).
 //! - each node's share of the system family (here only): the tenant and session groups it
-//!   holds once placement settles, and the entries it applies per second across them, so a
-//!   run at `--cluster-version 1.0.0-rc.40` (every node holds every organization) and one at
-//!   the newest (each organization on its voters and its apps' replicas) can be compared.
+//!   holds once placement settles, and the entries it applies per second on root, its tenant
+//!   groups and its session groups, so a run at `--cluster-version 1.0.0-rc.40` (every node
+//!   holds every organization) and one at the newest (each organization on its voters and its
+//!   apps' replicas) can be compared; and this process's CPU (every node together) in each
+//!   phase.
+//!
+//! A refresh exchanges its token in a session group's log only once the token is older than
+//! `--refresh-rotate-after-secs` (production's `api::REFRESH_ROTATE_AFTER`, an hour, by
+//! default, so a run this short writes nothing); `--refresh-rotate-after-secs 0` makes every
+//! refresh exchange its token, which sizes what each session write costs every node.
 //!
 //! ```text
 //! cargo bench -p calimero-node --bench scale_load -- [--orgs 100] [--users 1000] [--nodes 3] \
 //!     [--secs 30] [--think-ms 2000] [--refresh-every 20] [--sign-up-concurrency 32] [--sign-up-retries 0] \
-//!     [--sys-read-lease-ms 0] [--project-users 100000] [--out FILE.json] [--cluster-version 1.0.0-rc.40]
+//!     [--sys-read-lease-ms 0] [--project-users 100000] [--out FILE.json] [--cluster-version 1.0.0-rc.40] \
+//!     [--refresh-rotate-after-secs 3600]
 //! ```
 //!
 //! Every node shares this machine's cores and disk, so the figures are a floor
@@ -79,6 +87,7 @@ use serde_json::{json, Value};
 )]
 mod harness;
 
+use calimero_node::node::FamilyHeld;
 use calimero_node::system::SystemState;
 use harness::{kv_wasm, typed, wire, Cluster, ORIGIN};
 
@@ -111,6 +120,9 @@ struct Opts {
     /// Hold the cluster at this cluster version (node 1 advertises it as its newest), e.g.
     /// `1.0.0-rc.40` to measure below `TenantsOnReplicas`; none: the newest.
     cluster_version: Option<String>,
+    /// How old a refresh token is before a refresh exchanges it in the log (here only;
+    /// zero: every refresh does).
+    refresh_rotate_after: Duration,
 }
 
 impl Opts {
@@ -159,6 +171,10 @@ impl Opts {
                 format!("scale{now}")
             }),
             cluster_version: arg("--cluster-version"),
+            refresh_rotate_after: Duration::from_secs(num(
+                "--refresh-rotate-after-secs",
+                calimero_node::api::REFRESH_ROTATE_AFTER.as_secs(),
+            )),
         }
     }
 }
@@ -196,9 +212,8 @@ impl Target {
         })
     }
 
-    /// What each node here holds of the system family: tenant groups, session groups and
-    /// the entries applied across root and those groups (`Node::family_held`).
-    fn family(&self) -> Vec<(usize, usize, u64)> {
+    /// What each node here holds of the system family (`Node::family_held`).
+    fn family(&self) -> Vec<FamilyHeld> {
         self.local.as_ref().map_or_else(Vec::new, |c| {
             c.nodes
                 .iter()
@@ -220,45 +235,81 @@ impl Target {
 }
 
 /// Each node's share of the system family: the tenant and session groups it holds at the end,
-/// and the entries it applied per second across root and those groups, during the load phase
-/// and during the organization writes. Empty against a real cluster.
+/// and the entries it applied per second on root, its tenant groups and its session groups,
+/// during the load phase and during the organization writes. Empty against a real cluster.
 fn per_node(
-    load_first: &[(usize, usize, u64)],
-    load_end: &[(usize, usize, u64)],
-    load_secs: f64,
-    writes_first: &[(usize, usize, u64)],
-    writes_end: &[(usize, usize, u64)],
-    writes_secs: f64,
+    load: (&[FamilyHeld], &[FamilyHeld], f64),
+    writes: (&[FamilyHeld], &[FamilyHeld], f64),
 ) -> Value {
-    let per_sec = |a: u64, b: u64, secs: f64| {
-        if secs > 0.0 {
-            b.saturating_sub(a) as f64 / secs
-        } else {
-            0.0
-        }
+    let rates = |first: &FamilyHeld, last: &FamilyHeld, secs: f64| {
+        let per_sec = |a: u64, b: u64| {
+            if secs > 0.0 {
+                b.saturating_sub(a) as f64 / secs
+            } else {
+                0.0
+            }
+        };
+        let root = per_sec(first.root_applied, last.root_applied);
+        let tenants = per_sec(first.tenant_applied, last.tenant_applied);
+        let sessions = per_sec(first.session_applied, last.session_applied);
+        json!({
+            "total": root + tenants + sessions,
+            "root": root,
+            "tenants": tenants,
+            "sessions": sessions,
+        })
     };
-    let nodes: Vec<Value> = writes_end
+    let nodes: Vec<Value> = writes
+        .1
         .iter()
         .enumerate()
-        .map(|(i, &(tenants, sessions, _))| {
+        .map(|(i, end)| {
             json!({
                 "node": i + 1,
-                "tenantGroups": tenants,
-                "sessionGroups": sessions,
-                "appliedPerSecondLoad": per_sec(load_first[i].2, load_end[i].2, load_secs),
-                "appliedPerSecondOrgWrites": per_sec(writes_first[i].2, writes_end[i].2, writes_secs),
+                "tenantGroups": end.tenant_groups,
+                "sessionGroups": end.session_groups,
+                "appliedPerSecondLoad": rates(&load.0[i], &load.1[i], load.2),
+                "appliedPerSecondOrgWrites": rates(&writes.0[i], &writes.1[i], writes.2),
             })
         })
         .collect();
-    let mean = |key: &str| {
-        nodes.iter().filter_map(|n| n[key].as_f64()).sum::<f64>() / nodes.len().max(1) as f64
+    let mean = |phase: &str, key: &str| {
+        nodes
+            .iter()
+            .filter_map(|n| n[phase][key].as_f64())
+            .sum::<f64>()
+            / nodes.len().max(1) as f64
+    };
+    let means = |phase: &str| {
+        json!({
+            "total": mean(phase, "total"),
+            "root": mean(phase, "root"),
+            "tenants": mean(phase, "tenants"),
+            "sessions": mean(phase, "sessions"),
+        })
     };
     json!({
+        "meanTenantGroups": nodes.iter().filter_map(|n| n["tenantGroups"].as_f64()).sum::<f64>()
+            / nodes.len().max(1) as f64,
+        "meanAppliedPerSecondLoad": means("appliedPerSecondLoad"),
+        "meanAppliedPerSecondOrgWrites": means("appliedPerSecondOrgWrites"),
         "nodes": nodes,
-        "meanTenantGroups": mean("tenantGroups"),
-        "meanAppliedPerSecondLoad": mean("appliedPerSecondLoad"),
-        "meanAppliedPerSecondOrgWrites": mean("appliedPerSecondOrgWrites"),
     })
+}
+
+/// This process's CPU time so far (user and system, every thread), in seconds (0 where
+/// `/proc` is not there).
+fn cpu_secs() -> f64 {
+    // Fields 14 and 15 of `/proc/self/stat`, after the command name in parentheses, in
+    // clock ticks (100 a second on Linux).
+    std::fs::read_to_string("/proc/self/stat")
+        .ok()
+        .and_then(|s| {
+            let rest = &s[s.rfind(')')? + 2..];
+            let f: Vec<&str> = rest.split_whitespace().collect();
+            Some((f.get(11)?.parse::<f64>().ok()? + f.get(12)?.parse::<f64>().ok()?) / 100.0)
+        })
+        .unwrap_or(0.0)
 }
 
 /// This process's relay counters (every node here together): requests relayed to a holder,
@@ -735,12 +786,13 @@ async fn main() {
     }
     let sys_lease = o.sys_lease;
     let held_at = o.cluster_version.clone();
+    let refresh_rotate_after = o.refresh_rotate_after;
     let local = if o.urls.is_empty() {
         Some(
             Cluster::start_with(o.nodes, |cfg| {
                 // merod's Raft timing, not the tests' faster one.
                 cfg.raft = calimero_log::Config::default();
-                cfg.refresh_rotate_after = calimero_node::api::REFRESH_ROTATE_AFTER;
+                cfg.refresh_rotate_after = refresh_rotate_after;
                 cfg.sys_read_lease = sys_lease;
                 cfg.tenant_drop_grace = calimero_node::node::TENANT_DROP_GRACE;
                 if cfg.node_id == 1 {
@@ -901,11 +953,13 @@ async fn main() {
     tokio::time::sleep(o.think).await;
     let family_first = c.family();
     let sys_first = c.system_log();
+    let cpu_first = cpu_secs();
     measuring.store(true, Ordering::Relaxed);
     let started = Instant::now();
     tokio::time::sleep(o.secs).await;
     stop.store(true, Ordering::Relaxed);
     let secs = started.elapsed().as_secs_f64();
+    let cpu_load = (cpu_secs() - cpu_first) / secs;
     let sys_rate = rate(sys_first, c.system_log(), secs);
     let family_load = c.family();
     let (mut writes, mut reads, mut refreshes) =
@@ -925,6 +979,7 @@ async fn main() {
     } else {
         let stop = Arc::new(AtomicBool::new(false));
         let sys_first = c.system_log();
+        let cpu_first = cpu_secs();
         let started = Instant::now();
         let writers: Vec<_> = orgs
             .iter()
@@ -953,6 +1008,7 @@ async fn main() {
         tokio::time::sleep(o.org_write_secs).await;
         stop.store(true, Ordering::Relaxed);
         let secs = started.elapsed().as_secs_f64();
+        let cpu = (cpu_secs() - cpu_first) / secs;
         let sys_rate = rate(sys_first, c.system_log(), secs);
         let mut all = Kind::default();
         for w in writers {
@@ -960,17 +1016,18 @@ async fn main() {
         }
         let mut summary = all.summary(secs);
         summary["systemEntriesPerSecond"] = json!(sys_rate);
+        summary["cpuCores"] = json!(cpu);
         println!("organization writes: {summary}");
         summary
     };
     let family_end = c.family();
     let per_node = per_node(
-        &family_first,
-        &family_load,
-        secs,
-        &family_before_org_writes,
-        &family_end,
-        o.org_write_secs.as_secs_f64(),
+        (&family_first, &family_load, secs),
+        (
+            &family_before_org_writes,
+            &family_end,
+            o.org_write_secs.as_secs_f64(),
+        ),
     );
     println!("per node: {per_node}");
     let rss_end = rss_mib();
@@ -1040,6 +1097,7 @@ async fn main() {
             "reads": reads.summary(secs),
             "refreshes": refreshes.summary(secs),
             "systemEntriesPerSecond": sys_rate,
+            "cpuCores": cpu_load,
         },
         "rssMib": c.local.as_ref().map(|_| json!({ "signedUp": rss_signed_up, "end": rss_end })),
         "rootSnapshot": { "measured": measured_snapshot, "projected": projected_snapshot },
@@ -1047,6 +1105,7 @@ async fn main() {
         "systemFamily": family,
         "orgWrites": org_writes,
         "clusterVersion": o.cluster_version,
+        "refreshRotateAfterSecs": o.refresh_rotate_after.as_secs(),
         "perNode": per_node,
         "relay": relay_counts(),
     });
