@@ -2710,6 +2710,7 @@ async fn outbound_request(
     };
     let latest = crate::api::outbound_release_fresh(node, &package, account)
         .ok_or_else(|| ApiError::not_found("no such package"))?;
+    crate::api::refuse_operator_managed(node, &package)?;
     let (scope, scope_json) = scope_of(node, account, scope)?;
     if let ReleaseScope::Org { org } = &scope {
         crate::api::refuse_egress_off(node, org)?;

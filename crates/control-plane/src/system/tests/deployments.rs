@@ -3260,3 +3260,106 @@ fn a_secrets_total_adds_up_over_every_grantee_and_starts_over_when_the_month_tur
     let _ok = m.run_unproven(note(vec![total(jan, 1, &[])])).unwrap();
     assert_eq!(m.state.secret_use("API_KEY", None, jan).requests, 1);
 }
+
+/// A secret granted to a deployment reaches every instance whose record names that deployment
+/// (a unit's member records its instance's), no instance of another deployment or of none,
+/// and only while the deployment stands: deleting it drops the grant and moves the version.
+/// A grant to a deployment that does not exist, or to an id not shaped as a deployment's, is
+/// refused.
+#[test]
+fn a_deployment_grant_reaches_the_instances_made_from_it_until_it_is_deleted() {
+    use crate::system::{Grantee, BAD_GRANTEE, NO_SUCH_DEPLOYMENT};
+    const D: &str = "0123456789abcdef0123456789abcdef";
+    const E: &str = "fedcba9876543210fedcba9876543210";
+    let mut m = machine_with_apps(
+        1_000,
+        &[
+            ("top", None),
+            ("member", None),
+            ("loose", None),
+            ("other", None),
+        ],
+    );
+    for (app, d) in [("top", D), ("member", D), ("other", E)] {
+        m.state.apps.records.get_mut(app).unwrap().deployment = Some(d.into());
+    }
+    for d in [D, E] {
+        let _prev = m.state.deployments.records.insert(
+            d.into(),
+            serde_json::from_value(json!({ "id": d, "name": d, "owner": { "account": "alice" },
+                "apps": {}, "createdBy": "alice", "createdAt": 1 }))
+            .unwrap(),
+        );
+    }
+    grant_operator(&mut m, &[]);
+    let declared = BTreeMap::from([(
+        "API_KEY".to_owned(),
+        calimero_bundle::BundleSecret::header("api.example.com", &["/"], "x-api-key", None),
+    )]);
+    let reaches = |m: &SystemMachine, app: &str| {
+        m.state
+            .operator_secrets_for(app, ("p", SIGNER), &declared)
+            .count()
+            == 1
+    };
+    let grant = |grantee: Grantee| grant_cmd("API_KEY", grantee, 0, Value::Null);
+
+    assert_eq!(
+        m.run_unproven(grant(Grantee::Deployment("D".into())))
+            .unwrap_err(),
+        BAD_GRANTEE
+    );
+    assert_eq!(
+        m.run_unproven(grant(Grantee::Deployment("a".repeat(32))))
+            .unwrap_err(),
+        NO_SUCH_DEPLOYMENT
+    );
+    let granted = m
+        .run_unproven(grant(Grantee::Deployment(D.into())))
+        .unwrap();
+    assert_eq!(granted["grants"], json!([format!("deployment:{D}")]));
+    for (app, reached) in [
+        ("top", true),
+        ("member", true),
+        ("loose", false),
+        ("other", false),
+    ] {
+        assert_eq!(reaches(&m, app), reached, "{app}");
+    }
+
+    // An instance naming a deployment that no longer stands gets nothing of its grant.
+    let _ok = m
+        .run_unproven(grant(Grantee::Deployment(E.into())))
+        .unwrap();
+    assert!(reaches(&m, "other"));
+    let held = m.state.deployments.records.remove(E).unwrap();
+    assert!(!reaches(&m, "other"));
+    let _prev = m.state.deployments.records.insert(E.into(), held);
+
+    // Deleted (once no instance comes from it): its grant goes, and the version moves.
+    for app in ["top", "member"] {
+        let _gone = m.state.apps.records.remove(app);
+    }
+    let before = *m.state.deployments.operator_secrets_version;
+    let _ok = m
+        .run_unproven(SystemCmd::DeleteDeployment {
+            deployment: D.into(),
+            actor: "alice".into(),
+            consent: Value::Null,
+            standings: Vec::new(),
+        })
+        .unwrap();
+    assert_eq!(
+        m.state.deployments.operator_secrets["API_KEY"].grants,
+        [Grantee::Deployment(E.into())].into_iter().collect()
+    );
+    assert_eq!(*m.state.deployments.operator_secrets_version, before + 1);
+    assert_eq!(
+        serde_json::to_value(Grantee::Deployment(D.into())).unwrap(),
+        json!(format!("deployment:{D}"))
+    );
+    assert_eq!(
+        serde_json::from_value::<Grantee>(json!(format!("deployment:{D}"))).unwrap(),
+        Grantee::Deployment(D.into())
+    );
+}

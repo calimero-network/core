@@ -39,7 +39,8 @@ The signed bytes are, with `0` a zero byte and every field UTF-8:
 quotas, pools, prices, deployers, sign-up, a holder's recovery), the app id (an
 app's upgrade, replica move or restore), `org:<id>` (an organization's run) or
 `operator` (its own backup key); `method` names the decision, among them
-`__approve_release`, `__withdraw_release`, `__approve_outbound`, `__upgrade`,
+`__approve_release`, `__withdraw_release`, `__approve_outbound`,
+`__manage_package` (`{ package, signer, managed }`), `__upgrade`,
 `__upgrade_org`, `__upgrade_org_retry`, `__release_deadline`,
 `__register_node` (`{ id, addr, zone }`), `__remove_node` (`{ id }`),
 `__set_quotas` (`{ quotas }`, every limit after the change),
@@ -97,7 +98,7 @@ the operator that decision:
 | `POST /ops/releases { version, approved }` | Release approvals, for every app |
 | `POST /ops/apps/{app}/upgrade`, `POST /ops/orgs/{org}/upgrade` | App upgrades, to a release it installed or one the app's owner may see |
 | `POST /ops/packages`, `/ops/packages/install`, `GET /ops/packages`, `DELETE /ops/packages/{p}[/{v}]` | Installing the releases it upgrades to (it lists and removes only what it installed) |
-| `POST /ops/outbound { package, prefixes, replace }` | Outbound approvals, for every app |
+| `POST /ops/outbound { package, prefixes, replace }` | Outbound approvals, for every app (in any governance for a package the operator manages: [Packages the operator manages](/protocol/governance/#packages-the-operator-manages)) |
 
 Elsewhere, the operator configures the node: the outbound policy (which hosts
 any app may reach, and the secrets requests may carry), the registry releases

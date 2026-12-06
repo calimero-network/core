@@ -368,6 +368,43 @@ later release adds reads as *awaiting approval* rather than approved. The
 operator additionally bounds which hosts any app may reach and holds the
 secrets requests may carry ([App execution](/protocol/execution/#outbound-https)).
 
+### Packages the operator manages
+
+A capability the operator pays for or answers for, such as a service reached
+with its own credentials, should be switched on by the operator alone, and
+only where the operator set it up. Whatever `--outbound-approvals` says, the
+operator can manage a package: `POST /ops/managed-packages { package, signer,
+managed }` over the Ops API, signed with the operator key over `cluster /
+__manage_package / { package, signer, managed }`, which every node checks
+again where it applies. The package must be installed and `signer` must be its
+pinned signer; at most 64 packages are managed at once, and `managed: false`
+stops managing one. `GET /ops/managed-packages` lists them.
+
+While the operator manages a package, and its pinned signer is still the one
+it named:
+
+- only the operator approves its outbound prefixes, at the cluster's scope
+  (`POST /ops/outbound`), and that one approval covers every instance of the
+  package in every organization;
+- the outbound gate reads that approval alone for the package's instances,
+  never their organization's, so an approval an organization made before the
+  package was managed no longer lets anything out;
+- an organization's approval of the package is refused `403
+  OPERATOR_MANAGED` on every path: `POST /orgs/{org}/outbound`, an `outbound`
+  request on the consent page, and a sign-in's `approveOutbound` follow-up.
+  The log refuses it again where it applies.
+
+The egress switch is untouched: an organization or an instance whose egress
+is off sends nothing, whatever the operator approved, since its owners and
+admins can always turn data flows off, never on. The operator's approval is
+kept by publisher key, as an organization's is; under `owner` governance it
+covers only the packages the operator manages, and stopping managing a
+package hands its instances back to their organizations' approvals.
+Paired with an operator secret granted to a deployment ([The cluster
+operator's secrets](/protocol/secrets/#the-cluster-operators-secrets)), this
+lets the operator enable a paid capability for exactly the instances an app's
+official deployment creates, and nowhere else.
+
 ## Deployers
 
 Who may **install** apps (signed packages from the registry or an upload, and
@@ -779,6 +816,7 @@ Code: `system::Governance`, `Authority`, shared with clients in `calimero_client
 - `Node::attest_issuer` requires that bound form.
   It takes a peer's unbound `receipt-key.v2` quote only while the logged cluster version is below `RECEIPT_KEY_BOUND_SINCE` (`takes_unbound_receipt_key`).
 - Operator routes: `POST /ops/releases` (`operator_releases`, answered by `approved_releases`), `POST /ops/apps/{app}/upgrade` (`UpgradeApp { by_operator }`), `POST /ops/outbound` (`operator_outbound`, `ReleaseScope::Cluster`).
+- Managed packages: `Approvals::managed_packages`, set by `SystemCmd::SetManagedPackage` (`system/approvals.rs`, gated by `Feature::ManagedPackages`) and mirrored to tenant groups in `ClusterRecords`; `SystemState::operator_manages` decides what `SystemState::outbound_approval` reads, and `refuse_operator_managed` (`api/approvals.rs`) refuses the owner's paths before any passkey.
 - The operator's installs (`/ops/packages`, `/ops/packages/install`) are recorded as `system::OPERATOR`, which no account can be and no account quota counts; it deletes only what it installed.
 - `Governance::deployments` and `deployers` are left out of the governance JSON when default, so a default cluster attests the bytes it did before.
 - The one change after genesis is `SetDeploymentsGranted` (open to granted, operator-signed, never back).

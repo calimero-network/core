@@ -1292,15 +1292,22 @@ fn egress(
         |a| format!("the app {}", a.name),
     );
     // What on lets out: the hosts the organization approved (or the operator, where it
-    // holds outbound approvals), each reached again by the apps' own code.
+    // holds outbound approvals), and those the operator approved for the packages it
+    // manages, each reached again by the apps' own code.
     let approved: Vec<String> = {
-        let approvals = if s.governance().outbound == crate::system::Authority::Operator {
-            &s.approvals.operator_outbound
-        } else {
-            &o.outbound_approvals
-        };
+        let approvals: Vec<&crate::types::OutboundApproval> =
+            if s.governance().outbound == crate::system::Authority::Operator {
+                s.approvals.operator_outbound.values().collect()
+            } else {
+                let managed = s
+                    .approvals
+                    .managed_packages
+                    .values()
+                    .filter_map(|signer| s.approvals.operator_outbound.get(signer));
+                o.outbound_approvals.values().chain(managed).collect()
+            };
         let mut hosts: Vec<String> = approvals
-            .values()
+            .into_iter()
             .flat_map(|a| a.prefixes.iter().map(|p| super::host_of(p)))
             .collect();
         hosts.sort();
