@@ -32,7 +32,6 @@ pub const MAX_FAIL_REASON_BYTES: usize = 128; // the runner's own fail reason
 pub const MAX_JOB_RUNS: u32 = 20_000; // ticks and steps one job starts, bounding empty ticks
 pub const MAX_JOB_DELIVERIES: usize = 4_096; // files one job delivers in all
 pub const MAX_TICK_STEP_OUTPUTS: usize = 512; // step outputs one tick's args name, all told
-pub const JOB_RUNS_KEPT: usize = 2 * MAX_TICK_STARTS; // ended job runs an app keeps, so a full tick's charges settle
 pub const JOB_RUN_MARK: char = ':'; // only a job's run ids hold it, so no other run takes one
 
 /// Why a job failed, besides the runner's own reason.
@@ -240,6 +239,15 @@ pub fn is_tick(job: &str, run: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('t'))
 }
 
+/// The tick `run` is or belongs to when it is one of `job`'s runs, `<job>:t<tick>` or a step.
+fn tick_of(job: &str, run: &str) -> Option<u32> {
+    let rest = run.strip_prefix(job)?.strip_prefix(JOB_RUN_MARK)?;
+    match rest.strip_prefix('t') {
+        Some(tick) => tick.parse().ok(),
+        None => step_of(job, run).map(|(tick, _)| tick),
+    }
+}
+
 /// The tick and index of `run` when it is one of `job`'s steps, `<job>:s<tick>.<index>`.
 pub(super) fn step_of(job: &str, run: &str) -> Option<(u32, u32)> {
     let rest = run.strip_prefix(job)?.strip_prefix(JOB_RUN_MARK)?;
@@ -342,6 +350,7 @@ impl AppMachine {
         if !self.start_run(tx, ts_ms, &principal, &start, pin) {
             return self.end_job(job, JobState::Failed, Some(TICK_NOT_STARTED));
         }
+        self.drop_settled_runs(&job.id, n);
         job.budget.hold(grant);
         job.reserve = Units::default();
         job.ticks += 1;
@@ -535,6 +544,18 @@ impl AppMachine {
             );
         }
         (steps, files)
+    }
+
+    /// Deletes `job`'s run records of ticks before `tick - 1`: each ended before the last tick
+    /// ran, and the leader settles every ended run before it drives the next tick.
+    fn drop_settled_runs(&mut self, job: &str, tick: u32) {
+        let mut rows = self.state.component.tables.job_runs();
+        let runs = rows.find("job", &[KeyPart::Str(job.to_owned())], None, None);
+        for (run, _) in runs {
+            if tick_of(job, &run).is_some_and(|t| t.saturating_add(2) <= tick) {
+                let _gone = rows.remove(&run);
+            }
+        }
     }
 
     /// Ends `job` in `state`, with `code` as its reason when given; it no longer counts as open.

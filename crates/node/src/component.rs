@@ -1187,9 +1187,6 @@ pub struct ComponentHead {
     /// The app's last finished runs, oldest first; their records are kept until they leave it.
     #[serde(default)]
     pub finished_runs: VecDeque<String>,
-    /// The jobs' last ended runs, oldest first, at most `JOB_RUNS_KEPT`; older records are gone.
-    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
-    pub ended_job_runs: VecDeque<String>,
     /// The ids of the jobs that are open (at most `MAX_OPEN_JOBS`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub open_jobs: BTreeSet<String>,

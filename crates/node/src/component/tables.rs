@@ -97,7 +97,8 @@ table!(
     JobAttestations, "jobAttestations", (String, String), AttestationDoc
 );
 
-/// The runs jobs started, ticks and steps, by run id, its `active` index listing those not ended:
+/// The runs jobs started, ticks and steps, by run id, its `active` index listing those not ended
+/// and its `job` index each job's:
 /// never in `runs`, so no run set, index or export of the app's names one.
 pub struct JobRuns;
 
@@ -105,11 +106,12 @@ impl Collection for JobRuns {
     const NAME: &'static str = "jobRuns";
     type Key = String;
     type Value = RunRecord;
-    const INDEXES: &'static [FieldSet] = &[("active", &["active"])];
+    const INDEXES: &'static [FieldSet] = &[("active", &["active"]), ("job", &["job"])];
 
     fn field(value: &RunRecord, field: &str) -> KeyPart {
         match field {
             "active" => KeyPart::Bool(value.state.is_active()),
+            "job" => KeyPart::Str(value.job.clone().unwrap_or_default()),
             _ => KeyPart::None,
         }
     }

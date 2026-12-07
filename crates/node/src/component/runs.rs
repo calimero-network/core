@@ -809,8 +809,6 @@ impl AppMachine {
         // A job's run ends with its job's rows, never among the app's finished runs.
         if record.job.is_none() {
             self.finish_run(tx, &entry.run, entry.ts_ms);
-        } else {
-            self.end_job_run_record(&entry.run);
         }
         self.pin_inputs(tx, &record.inputs, -1, entry.ts_ms);
         // Registered before the result method's diff, so a `BlobRef` it stores is counted.
@@ -889,20 +887,6 @@ impl AppMachine {
             *deltas.entry(id).or_insert(0) += delta;
         }
         self.state.component.blobs.count(tx, &deltas, ts_ms);
-    }
-
-    /// Keeps the ended job run `run`'s record among the last [`JOB_RUNS_KEPT`], long enough for
-    /// the leader to settle its charge; the oldest record past them is deleted.
-    ///
-    /// [`JOB_RUNS_KEPT`]: super::job_ticks::JOB_RUNS_KEPT
-    fn end_job_run_record(&mut self, run: &str) {
-        let ended = &mut self.state.component.head.ended_job_runs;
-        ended.push_back(run.to_owned());
-        let over = ended.len().saturating_sub(super::job_ticks::JOB_RUNS_KEPT);
-        let dropped: Vec<String> = ended.drain(..over).collect();
-        for old in dropped {
-            let _gone = self.state.component.tables.job_runs().remove(&old);
-        }
     }
 
     /// Takes `run` out of the active set and keeps its record among the last finished ones.
