@@ -1610,3 +1610,24 @@ fn a_jobs_steps_never_advance_the_ids_app_code_draws() {
         "app code's next unique_id seq counts the job's step finals"
     );
 }
+
+#[test]
+fn a_long_jobs_ended_runs_are_kept_only_while_their_charges_settle() {
+    let mut w = submitted(None);
+    edit_job(&mut w, |j| j.budget.max.fuel = u64::MAX / 2);
+    let ticks = JOB_RUNS_KEPT + 10;
+    let list = json!({ "v": 1, "commands": [] });
+    for n in 0..ticks {
+        end_tick(&mut w, &format!("j1:t{n}"), &list, Vec::new());
+    }
+    assert_eq!(job(&w).state, JobState::Running);
+    let kept = |n: usize| w.r.machine.run_record(&format!("j1:t{n}")).is_some();
+    assert!(!kept(0), "the oldest ended run is gone");
+    assert!(
+        kept(ticks - JOB_RUNS_KEPT),
+        "the last {JOB_RUNS_KEPT} ended runs stay"
+    );
+    assert!(kept(ticks), "the running tick stays");
+    let rows = w.r.machine.state.component.tables.job_runs().under(&[]);
+    assert_eq!(rows.len(), JOB_RUNS_KEPT + 1);
+}

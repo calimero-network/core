@@ -32,6 +32,7 @@ pub const MAX_FAIL_REASON_BYTES: usize = 128; // the runner's own fail reason
 pub const MAX_JOB_RUNS: u32 = 20_000; // ticks and steps one job starts, bounding empty ticks
 pub const MAX_JOB_DELIVERIES: usize = 4_096; // files one job delivers in all
 pub const MAX_TICK_STEP_OUTPUTS: usize = 512; // step outputs one tick's args name, all told
+pub const JOB_RUNS_KEPT: usize = 2 * MAX_TICK_STARTS; // ended job runs an app keeps, so a full tick's charges settle
 pub const JOB_RUN_MARK: char = ':'; // only a job's run ids hold it, so no other run takes one
 
 /// Why a job failed, besides the runner's own reason.
