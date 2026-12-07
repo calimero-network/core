@@ -3,7 +3,8 @@
 //!
 //! - `POST /apps/{app}/egress/bytes`: the instance's owner or an admin of its organization
 //!   turns it on (`{ on: true }`) or off, with a passkey either way. A new install starts off.
-//! - `GET /apps/{app}/egress/bytes`: they read the switch and whether the release declares it.
+//! - `GET /apps/{app}/egress/bytes`: they read the switch and whether the release declares it;
+//!   a member of the organization reads only whether it is on.
 //! - `GET /apps/{app}/egress/bytes/log`: they read the log of every stream to a caller outside
 //!   the owner and the organization's members, and of every stream on the app's own page.
 //!
@@ -24,7 +25,7 @@ use serde_json::json;
 use tokio::task::JoinHandle;
 
 use super::files::Logged;
-use super::{consent, holder, manages_app, may_handle_files, ApiResult};
+use super::{consent, holder, manages_app, may_handle_files, reaches, ApiResult};
 use crate::app::Status;
 use crate::component::blobs::{
     EgressRow, EgressState, EgressSwitch, EgressTotals, MAX_EGRESS_ROW_REFS,
@@ -66,7 +67,10 @@ pub struct EgressBody {
 pub struct BytesEgress {
     /// Whether the app's release declares `bytes.egress`.
     declared: bool,
-    /// The switch as last set; none while it never was (off).
+    /// Whether callers outside the organization may receive the app's bytes: declared and on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on: Option<bool>,
+    /// The switch as last set; none while it never was (off), and none for a member.
     switch: Option<EgressSwitch>,
 }
 
@@ -88,12 +92,23 @@ pub(super) async fn manager(
     app_id: &str,
     what: &str,
 ) -> Result<(super::Principal, AppRecord), ApiError> {
+    permitted(node, headers, app_id, what, manages_app).await
+}
+
+/// [`manager`] with the rule `may` in place of "manages the app".
+async fn permitted(
+    node: &Node,
+    headers: &HeaderMap,
+    app_id: &str,
+    what: &str,
+    may: fn(&Node, &AppRecord, Option<&str>) -> bool,
+) -> Result<(super::Principal, AppRecord), ApiError> {
     let app = node.app(&node.canonical_app_id(app_id)).await?;
     crate::types::require_files_app(&app)?;
     let p = holder(node, headers).await?;
     require_caught_up(node.org_fresh(&app.org).await)?;
     p.within(node, &app)?;
-    if !manages_app(node, &app, p.caller.account()) {
+    if !may(node, &app, p.caller.account()) {
         let refused = ApiError::forbidden(&format!(
             "only the app's owner or an admin of its organization {what}"
         ));
@@ -149,20 +164,36 @@ pub(super) async fn bytes_egress_set(
     Ok(Json(Logged { index: a.index }))
 }
 
-/// The switch and whether the release declares egress, for the app's owner and admins.
+/// Whether `account` manages `app`, or is a member of its organization that its grants reach.
+fn reads_switch(node: &Node, app: &AppRecord, account: Option<&str>) -> bool {
+    manages_app(node, app, account)
+        || (may_handle_files(node, app, account) && reaches(node, app, account))
+}
+
+/// Whether callers outside the organization may receive the app's bytes (`on`), for the owner,
+/// admins and members, who stream regardless; the switch itself only for the owner and admins.
 pub(super) async fn bytes_egress_read(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult<Json<BytesEgress>> {
-    let (_p, app) = manager(&node, &headers, &app_id, "reads its bytes egress").await?;
+    let (p, app) = permitted(
+        &node,
+        &headers,
+        &app_id,
+        "or a member it admits reads its bytes egress",
+        reads_switch,
+    )
+    .await?;
     let state = node.bytes_egress_strong(&app, false).await?;
+    let on = node.egress_open(&app.app_id, &app.bundle, state.on_under());
+    let switch = state.switch.map(|s| EgressSwitch { on, ..s });
     Ok(Json(BytesEgress {
         declared: node.declares_bytes_egress(&app.app_id, &app.bundle),
-        switch: state.switch.map(|s| EgressSwitch {
-            on: s.on && s.epoch == app.egress_epoch,
-            ..s
-        }),
+        on: Some(on),
+        switch: manages_app(&node, &app, p.caller.account())
+            .then_some(switch)
+            .flatten(),
     }))
 }
 

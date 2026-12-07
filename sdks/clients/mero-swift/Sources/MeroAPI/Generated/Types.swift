@@ -134,7 +134,7 @@ public protocol APIProtocol: Sendable {
     func appSetEgress(_ input: Operations.AppSetEgress.Input) async throws -> Operations.AppSetEgress.Output
     /// An app's bytes egress switch
     ///
-    /// Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it never was: off); the app's owner or an admin of its organization.
+    /// Whether the app's release declares `bytes.egress`, whether callers outside the organization may receive the app's bytes (declared and switched on; members and the owner stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -1966,7 +1966,7 @@ extension APIProtocol {
     }
     /// An app's bytes egress switch
     ///
-    /// Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it never was: off); the app's owner or an admin of its organization.
+    /// Whether the app's release declares `bytes.egress`, whether callers outside the organization may receive the app's bytes (declared and switched on; members and the owner stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -9697,12 +9697,14 @@ public enum Components {
                 case deadLetters
             }
         }
-        /// `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, and the owner's switch as last set (absent while it never was: off).
+        /// `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, whether callers outside the organization may receive the app's bytes (declared and switched on), and the switch as last set (absent while it never was: off, and for a member).
         ///
         /// - Remark: Generated from `#/components/schemas/BytesEgress`.
         public struct BytesEgress: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/BytesEgress/declared`.
             public var declared: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/BytesEgress/on`.
+            public var on: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/BytesEgress/switch`.
             public struct SwitchPayload: Codable, Hashable, Sendable {
                 /// - Remark: Generated from `#/components/schemas/BytesEgress/switch/on`.
@@ -9744,16 +9746,20 @@ public enum Components {
             ///
             /// - Parameters:
             ///   - declared:
+            ///   - on:
             ///   - _switch:
             public init(
                 declared: Swift.Bool,
+                on: Swift.Bool? = nil,
                 _switch: Components.Schemas.BytesEgress.SwitchPayload? = nil
             ) {
                 self.declared = declared
+                self.on = on
                 self._switch = _switch
             }
             public enum CodingKeys: String, CodingKey {
                 case declared
+                case on
                 case _switch = "switch"
             }
         }
@@ -23382,7 +23388,7 @@ public enum Operations {
     }
     /// An app's bytes egress switch
     ///
-    /// Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it never was: off); the app's owner or an admin of its organization.
+    /// Whether the app's release declares `bytes.egress`, whether callers outside the organization may receive the app's bytes (declared and switched on; members and the owner stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///

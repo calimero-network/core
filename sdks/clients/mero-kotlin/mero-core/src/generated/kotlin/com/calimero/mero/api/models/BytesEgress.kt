@@ -30,10 +30,11 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, and the owner's switch as last set (absent while it never was: off).
+ * `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, whether callers outside the organization may receive the app's bytes (declared and switched on), and the switch as last set (absent while it never was: off, and for a member).
  *
  * @param declared 
  * @param switch 
+ * @param on 
  */
 @Serializable
 
@@ -43,7 +44,10 @@ data class BytesEgress (
     val declared: kotlin.Boolean,
 
     @SerialName(value = "switch")
-    val switch: BytesEgressSwitch?
+    val switch: BytesEgressSwitch?,
+
+    @SerialName(value = "on")
+    val on: kotlin.Boolean? = null
 
 ) {
 

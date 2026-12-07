@@ -6,8 +6,10 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..types import UNSET, Unset
 from typing import cast
 from typing import cast, Union
+from typing import Union
 
 if TYPE_CHECKING:
     from ..models.bytes_egress_switch_type_0 import BytesEgressSwitchType0
@@ -18,16 +20,19 @@ T = TypeVar("T", bound="BytesEgress")
 
 @_attrs_define
 class BytesEgress:
-    """`GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, and the owner's switch as last
-    set (absent while it never was: off).
+    """`GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, whether callers outside the
+    organization may receive the app's bytes (declared and switched on), and the switch as last set (absent while it
+    never was: off, and for a member).
 
         Attributes:
             declared (bool):
             switch (Union['BytesEgressSwitchType0', None]):
+            on (Union[Unset, bool]):
     """
 
     declared: bool
     switch: Union["BytesEgressSwitchType0", None]
+    on: Union[Unset, bool] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -41,6 +46,8 @@ class BytesEgress:
         else:
             switch = self.switch
 
+        on = self.on
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -49,6 +56,8 @@ class BytesEgress:
                 "switch": switch,
             }
         )
+        if on is not UNSET:
+            field_dict["on"] = on
 
         return field_dict
 
@@ -74,9 +83,12 @@ class BytesEgress:
 
         switch = _parse_switch(d.pop("switch"))
 
+        on = d.pop("on", UNSET)
+
         bytes_egress = cls(
             declared=declared,
             switch=switch,
+            on=on,
         )
 
         bytes_egress.additional_properties = d

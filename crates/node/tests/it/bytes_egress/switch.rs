@@ -3,7 +3,7 @@
 use super::*;
 
 /// Only the owner or an admin of the organization flips the switch or reads the log, and the
-/// switch needs a passkey both ways.
+/// switch needs a passkey both ways; a member reads the switch, a non-member or a key does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn only_the_owner_or_an_admin_with_a_passkey_flips_the_switch_and_reads_the_log() {
     let mut w = open(true).await;
@@ -20,18 +20,24 @@ async fn only_the_owner_or_an_admin_with_a_passkey_flips_the_switch_and_reads_th
         .unwrap();
     let agent = w.c.client(0);
     agent.use_api_key(&key).await;
-    for (who, client) in [
-        ("a member", &w.bob),
-        ("a non-member", &w.carol[0]),
-        ("a key", &agent),
+    for (who, client, set, log, get) in [
+        ("a member", &w.bob, 403, 403, None),
+        ("a non-member", &w.carol[0], 403, 403, Some(403)),
+        ("a key", &agent, 403, 403, Some(403)),
     ] {
         let apps = client.apps();
-        for e in [
-            apps.bytes_egress_set(&w.app, true, None).await.unwrap_err(),
-            apps.bytes_egress_read(&w.app).await.unwrap_err(),
-            apps.bytes_egress_log(&w.app).await.unwrap_err(),
-        ] {
-            assert!(matches!(code(&e).0, 401 | 403 | 404), "{who}: {e}");
+        let mut got = vec![
+            (
+                set,
+                apps.bytes_egress_set(&w.app, true, None).await.unwrap_err(),
+            ),
+            (log, apps.bytes_egress_log(&w.app).await.unwrap_err()),
+        ];
+        if let Some(get) = get {
+            got.push((get, apps.bytes_egress_read(&w.app).await.unwrap_err()));
+        }
+        for (status, e) in got {
+            assert_eq!(code(&e).0, status, "{who}: {e}");
         }
     }
     let state = w.alice.apps().bytes_egress_read(&w.app).await.unwrap();
@@ -79,6 +85,240 @@ async fn only_the_owner_or_an_admin_with_a_passkey_flips_the_switch_and_reads_th
         file_bytes(),
         "still on"
     );
+}
+
+/// A member reads whether egress is on, and nothing of who set it; a non-member is refused as
+/// for an app they cannot see, and a member still cannot set it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_reads_whether_egress_is_on_and_not_who_set_it() {
+    let mut w = open(true).await;
+    let off = read(&w, &w.bob).await;
+    assert_eq!(
+        off,
+        json!({ "declared": true, "on": false, "switch": null }),
+        "never set"
+    );
+
+    let logged = w
+        .alice
+        .apps()
+        .bytes_egress_set(&w.app, true, Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    applied_everywhere(&w.c, &w.app, logged.index).await;
+    assert_eq!(
+        read(&w, &w.bob).await,
+        json!({ "declared": true, "on": true, "switch": null }),
+        "a member sees no switch fields"
+    );
+    let owner = read(&w, &w.alice).await;
+    assert_eq!(owner["on"], true);
+    assert!(owner["switch"]["by"].is_string(), "the owner sees who");
+
+    let e = w.carol[0]
+        .apps()
+        .bytes_egress_read(&w.app)
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e).0, 403, "a non-member: {e}");
+    let e = w
+        .bob
+        .apps()
+        .bytes_egress_set(&w.app, false, None)
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e).0, 403, "a member cannot set it");
+
+    let logged = w
+        .alice
+        .apps()
+        .bytes_egress_set(&w.app, false, Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    applied_everywhere(&w.c, &w.app, logged.index).await;
+    assert_eq!(
+        read(&w, &w.bob).await,
+        json!({ "declared": true, "on": false, "switch": null })
+    );
+}
+
+/// An admin who does not own the app reads the whole switch, as the owner does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_admin_who_is_not_the_owner_reads_the_whole_switch() {
+    let mut w = open(true).await;
+    let (dave, mut dave_pk) = signed_up(&w.c, 0, "dave").await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "admin", &dave).await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    let logged = dave
+        .apps()
+        .bytes_egress_set(&w.app, true, Some(&mut dave_pk))
+        .await
+        .unwrap();
+    applied_everywhere(&w.c, &w.app, logged.index).await;
+
+    let got = read(&w, &dave).await;
+    assert_eq!(got["declared"], true, "{got}");
+    assert_eq!(got["on"], true, "{got}");
+    assert_eq!(got["on"], got["switch"]["on"], "{got}");
+    assert!(got["switch"]["by"].is_string(), "{got}");
+    assert!(got["switch"]["atMs"].is_u64(), "{got}");
+    assert_eq!(got, read(&w, &w.alice).await, "the owner sees the same");
+}
+
+/// A key that does not own the app is refused the read outright.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_key_that_does_not_own_the_app_cannot_read_the_switch() {
+    let mut w = open(true).await;
+    let key = w
+        .alice
+        .auth()
+        .apikey_create(typed(json!({ "label": "ci" })), Some(&mut w.alice_pk))
+        .await
+        .map(|k| k.key)
+        .unwrap();
+    let agent = w.c.client(0);
+    agent.use_api_key(&key).await;
+    let e = agent.apps().bytes_egress_read(&w.app).await.unwrap_err();
+    assert_eq!(code(&e).0, 403, "an unscoped key: {e}");
+}
+
+/// `GET /apps/{app}/egress/bytes` as `who` sees it, as the node sent it.
+async fn read(w: &World, who: &Client) -> Value {
+    let path = format!("apps/{}/egress/bytes", w.app);
+    let r = who.transport().json(Request::new(Method::GET, path)).await;
+    r.unwrap()
+}
+
+/// A guest and a removed member still reach the app (it is open to anyone) but are no members:
+/// neither reads the switch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_guest_and_a_removed_member_do_not_read_the_switch() {
+    let mut w = open(true).await;
+    let (gus, mut gus_pk) = signed_up(&w.c, 0, "gus").await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "guest", &gus).await;
+    let _s = gus.sign_in(&mut gus_pk).await;
+    let e = gus.apps().bytes_egress_read(&w.app).await.unwrap_err();
+    assert_eq!(code(&e).0, 403, "a guest: {e}");
+
+    assert_eq!(read(&w, &w.bob).await["declared"], true);
+    let _gone = w
+        .alice
+        .orgs()
+        .remove_member(&w.org, &w.bob_id, Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    let mut refused = None;
+    for _ in 0..100 {
+        match w.bob.apps().bytes_egress_read(&w.app).await {
+            Err(e) if e.code() != Some("UNAVAILABLE") => {
+                refused = Some(e);
+                break;
+            }
+            _ => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+        }
+    }
+    let e = refused.expect("the removal applied");
+    assert_eq!(code(&e).0, 403, "a removed member: {e}");
+}
+
+/// A member reads the switch only of an app they reach: one with no grant, or granted to a team
+/// they are not in, is not found; an owner or admin is not held to the grants.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_reads_the_switch_only_of_an_app_their_grants_reach() {
+    let mut w = open(true).await;
+    let team = s(&w
+        .alice
+        .orgs()
+        .team_create(&w.org, "crew", TeamJoin::Invite, None)
+        .await
+        .map(wire)
+        .unwrap()["teamId"]);
+    let none = create(&w, "none", json!([])).await;
+    let teamed = create(&w, "teamed", json!([{ "kind": "team", "team": team }])).await;
+    for app in [&none, &teamed] {
+        let e = w.bob.apps().bytes_egress_read(app).await.unwrap_err();
+        assert_eq!(code(&e).0, 404, "a member outside the grants: {e}");
+        let e = w.carol[0].apps().bytes_egress_read(app).await.unwrap_err();
+        assert_eq!(code(&e).0, 404, "a non-member: {e}");
+        w.alice.apps().bytes_egress_read(app).await.unwrap();
+    }
+    let _ok = w
+        .alice
+        .orgs()
+        .team_set_member(
+            &w.org,
+            &team,
+            typed(json!({ "account": w.bob_id })),
+            Some(&mut w.alice_pk),
+        )
+        .await
+        .unwrap();
+    let mut read = None;
+    for _ in 0..100 {
+        match w.bob.apps().bytes_egress_read(&teamed).await {
+            Ok(v) => {
+                read = Some(v);
+                break;
+            }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+        }
+    }
+    assert!(read.is_some(), "a member of the team reads it");
+}
+
+/// Creates an app of the world's package in its organization, open to `grants`.
+async fn create(w: &World, name: &str, grants: Value) -> String {
+    let body = json!({
+        "name": name, "org": w.org, "package": PACKAGE, "version": "1.0.0", "grants": grants
+    });
+    s(&w.alice.apps().create(typed(body)).await.map(wire).unwrap()["appId"])
+}
+
+/// A session bound to an app's own page is not an account holder's console session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_session_on_the_apps_own_page_does_not_read_the_switch() {
+    let w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let page = on_own_page(&w.c, 0, &w.alice_pk).await;
+    let e = page.apps().bytes_egress_read(&w.app).await.unwrap_err();
+    assert_eq!(code(&e).0, 403, "the owner on the page: {e}");
+}
+
+/// A release that no longer declares `bytes.egress` reads as off, whatever the switch was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_release_that_drops_the_declaration_reads_as_off() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    assert_eq!(read(&w, &w.bob).await["on"], true);
+    let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
+    let wasm = common::component("fixture-files");
+    let plain = common::mpk_parts(PACKAGE, "1.1.0", Some(&wasm), None, "0.1.0", &key);
+    let _ok = w
+        .alice
+        .packages()
+        .upload(plain, Some(&w.org))
+        .await
+        .unwrap();
+    let up = w
+        .alice
+        .apps()
+        .upgrade(
+            &w.app,
+            typed(json!({ "version": "1.1.0" })),
+            Some(&mut w.alice_pk),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(up["status"], "ok", "{up}");
+    for who in [&w.bob, &w.alice] {
+        let got = read(&w, who).await;
+        assert_eq!(
+            (got["declared"].clone(), got["on"].clone()),
+            (json!(false), json!(false)),
+            "{got}"
+        );
+    }
+    not_found(stream(&w, &w.carol[0]).await, "a non-member, undeclared");
 }
 
 /// No route and no method of the app writes or drops a row: the node's own commands are reserved.

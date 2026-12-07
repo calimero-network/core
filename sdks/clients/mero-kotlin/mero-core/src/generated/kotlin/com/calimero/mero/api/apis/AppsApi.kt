@@ -3728,7 +3728,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/egress/bytes
      * An app&#39;s bytes egress switch
-     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and the owner&#39;s switch as last set (none while it never was: off); the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60;, whether callers outside the organization may receive the app&#39;s bytes (declared and switched on; members and the owner stream regardless), and the switch as last set (none while it never was: off); the app&#39;s owner or any member of its organization, a member getting no &#x60;switch&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param app 
      * @return BytesEgress
      * @throws IllegalStateException If the request is not correctly configured
@@ -3760,7 +3760,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/egress/bytes
      * An app&#39;s bytes egress switch
-     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and the owner&#39;s switch as last set (none while it never was: off); the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60;, whether callers outside the organization may receive the app&#39;s bytes (declared and switched on; members and the owner stream regardless), and the switch as last set (none while it never was: off); the app&#39;s owner or any member of its organization, a member getting no &#x60;switch&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param app 
      * @return ApiResponse<BytesEgress?>
      * @throws IllegalStateException If the request is not correctly configured
