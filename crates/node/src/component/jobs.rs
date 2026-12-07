@@ -325,6 +325,8 @@ pub struct Acting<'a> {
     pub max_usage: Option<Units>,
     /// The run is a compute run's result method.
     pub result_method: bool,
+    /// Where the run's entry drew its ids (`id_term`, `id_seq`); none for the platform's runs.
+    pub drawn: Option<(u64, u64)>,
 }
 
 impl Acting<'static> {
@@ -334,6 +336,7 @@ impl Acting<'static> {
         via: None,
         max_usage: None,
         result_method: false,
+        drawn: None,
     };
 
     /// A compute run's result method.
@@ -342,6 +345,7 @@ impl Acting<'static> {
         via: None,
         max_usage: None,
         result_method: true,
+        drawn: None,
     };
 }
 
@@ -514,6 +518,7 @@ fn submit_budget(
         && max.wall_ms > 0
         && !acting.result_method
         && job_id_fits(job)
+        && acting.drawn.is_some_and(|at| drawn_at(job, at))
         && open.len() < host::MAX_OPEN_JOBS
         && submitted_by(tables, open, account)? < host::MAX_OPEN_JOBS_PER_ACCOUNT
         && !tables.jobs().contains_key(job);
@@ -601,6 +606,13 @@ fn job_id_fits(id: &str) -> bool {
     id.starts_with('j')
         && id.len() <= host::MAX_JOB_ID_BYTES
         && !id.contains(['.', '/', super::job_ticks::JOB_RUN_MARK])
+}
+
+/// Whether `job` is `j<term>-<seq>-<n>` at the entry's own (`term`, `seq`): no two entries draw at
+/// one, so an id a deleted job had is never submitted again.
+fn drawn_at(job: &str, (term, seq): (u64, u64)) -> bool {
+    (job.strip_prefix(&format!("j{term}-{seq}-")))
+        .is_some_and(|n| n.parse::<u32>().is_ok_and(|v| v.to_string() == n))
 }
 
 /// How many of the `open` jobs `account` submitted; none when a record is missing, which the host
