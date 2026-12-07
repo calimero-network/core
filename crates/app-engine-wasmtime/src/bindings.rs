@@ -529,6 +529,10 @@ impl jobs::Host for StoreData {
             delivered: s.delivered,
         }))
     }
+
+    fn cancel(&mut self, id: String) -> Result<std::result::Result<(), String>> {
+        self.host.job_cancel(&id).map_err(denied)
+    }
 }
 
 impl xcall::Host for StoreData {
@@ -750,6 +754,7 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
             d, s
         ));
         charged!(i, "status", |d, id: String| jobs::Host::status(d, id));
+        charged!(i, "cancel", |d, id: String| jobs::Host::cancel(d, id));
     }
     {
         let mut i = calimero(linker, "xcall")?;

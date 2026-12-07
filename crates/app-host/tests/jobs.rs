@@ -11,12 +11,12 @@ use std::sync::Arc;
 use calimero_app_host::{
     Abi, ActiveRun, Caller, ComputeCaps, Directory, HostCore, Invocation, InvocationKind,
     JobChange, JobModule, JobState, JobStatus, MemoryFiles, OpenJobs, OrgRole, Runs, Status,
-    Submission, TimerCtx, Units, Usage, BAD_MAX_USAGE, BAD_RUNNER, FUEL_STATE_ACCESS,
+    Submission, TimerCtx, Units, Usage, BAD_MAX_USAGE, BAD_RUNNER, FUEL_STATE_ACCESS, JOB_ENDED,
     JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE, JOB_SUBMITTER_UNKNOWN, MAX_JOB_ID_BYTES,
     MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_MODULE_REF_BYTES, MAX_OPEN_JOBS,
     MAX_OPEN_JOBS_PER_ACCOUNT, MAX_USAGE_REQUIRED, MODULE_NOT_ALLOWED, MODULE_UNAVAILABLE,
-    NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NO_COMPUTE_COMPONENT, NO_SUCH_JOB,
-    ONE_JOB_PER_CALL, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
+    NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER, NO_COMPUTE_COMPONENT,
+    NO_SUCH_JOB, ONE_JOB_PER_CALL, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
 };
 use serde_json::json;
 
@@ -43,17 +43,21 @@ impl Directory for NoDirectory {
     }
 }
 
-/// An app with these open jobs (or records that cannot be read) and one job, `j1`.
+/// An app with these open jobs (or records that cannot be read), `ada`'s running job `j1` and
+/// her finished job `j9`.
 struct Jobs(Result<OpenJobs, String>);
 
-const J1: JobStatus = JobStatus {
-    state: JobState::Running,
-    used: Units {
-        fuel: 7,
-        wall_ms: 9,
-    },
-    delivered: 2,
-};
+fn j1() -> JobStatus {
+    JobStatus {
+        state: JobState::Running,
+        used: Units {
+            fuel: 7,
+            wall_ms: 9,
+        },
+        delivered: 2,
+        submitter: Some("ada".to_owned()),
+    }
+}
 
 impl Runs for Jobs {
     fn active(&self) -> Result<Vec<ActiveRun>, String> {
@@ -66,7 +70,15 @@ impl Runs for Jobs {
 
     fn job(&self, id: &str) -> Result<Option<JobStatus>, String> {
         let _open = self.0.clone()?;
-        Ok((id == "j1").then_some(J1))
+        let ended = JobStatus {
+            state: JobState::Finished,
+            ..j1()
+        };
+        Ok(match id {
+            "j1" => Some(j1()),
+            "j9" => Some(ended),
+            _ => None,
+        })
     }
 }
 
@@ -491,7 +503,7 @@ fn any_run_reads_a_jobs_status_and_the_read_is_charged() {
         InvocationKind::Action,
     ] {
         let mut h = host(kind, person(), Ok(0));
-        assert_eq!(h.job_status("j1").unwrap(), Ok(J1));
+        assert_eq!(h.job_status("j1").unwrap(), Ok(j1()));
         assert_eq!(
             h.job_status("j2").unwrap().unwrap_err(),
             NO_SUCH_JOB,
@@ -624,4 +636,51 @@ fn a_package_runner_is_pinned_at_submit_by_exact_version() {
         panic!("one submit")
     };
     assert_eq!(modules, &[pkg_module()]);
+}
+
+#[test]
+fn the_submitter_cancels_its_running_job_once_from_a_logged_write() {
+    for mut h in callers() {
+        assert_eq!(h.job_cancel("j1").unwrap(), Ok(()));
+        assert_eq!(
+            h.job_cancel("j1").unwrap(),
+            Ok(()),
+            "a repeat records nothing more"
+        );
+        let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+        assert_eq!(out.job_changes, [JobChange::Cancel { job: "j1".into() }]);
+    }
+}
+
+#[test]
+fn only_the_submitter_cancels_and_only_a_running_job() {
+    let other = Caller::Account("bob".to_owned());
+    let mut h = host(InvocationKind::Call, other, Ok(0));
+    assert_eq!(h.job_cancel("j1").unwrap().unwrap_err(), NOT_THE_SUBMITTER);
+    let mut h = host(InvocationKind::Call, person(), Ok(0));
+    assert_eq!(h.job_cancel("j9").unwrap().unwrap_err(), JOB_ENDED);
+    assert_eq!(h.job_cancel("jx").unwrap().unwrap_err(), NO_SUCH_JOB);
+    for mut h in callers_without_an_account() {
+        assert_eq!(h.job_cancel("j1").unwrap().unwrap_err(), NOT_THE_SUBMITTER);
+    }
+    let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+    assert!(out.job_changes.is_empty());
+    for kind in [
+        InvocationKind::View,
+        InvocationKind::Action,
+        InvocationKind::Migrate,
+    ] {
+        let mut h = host(kind, person(), Ok(0));
+        h.job_cancel("j1").unwrap_err();
+    }
+    let mut broken = host(InvocationKind::Call, person(), Err("bad row".to_owned()));
+    broken.job_cancel("j1").unwrap_err();
+}
+
+#[test]
+fn a_cancel_leaves_room_for_the_calls_one_submit() {
+    let mut h = host(InvocationKind::Call, person(), Ok(0));
+    assert_eq!(h.job_cancel("j1").unwrap(), Ok(()));
+    submit(&mut h, Some(BUDGET)).unwrap();
+    assert_eq!(submit(&mut h, Some(BUDGET)).unwrap_err(), ONE_JOB_PER_CALL);
 }

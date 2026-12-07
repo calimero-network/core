@@ -302,6 +302,8 @@ A job's id is `j` and the call's unique id with `-` for `.`: at most 64 bytes, w
 Apply judges a submit again from the entry and drops one that breaks a rule, so a job exists on every replica or on none.
 `jobs.status(id)`, from any run of the app, answers the job's state (`running`, `finished`, `failed` or `cancelled`), the units its runs used and the files it delivered, or `NO_SUCH_JOB`; the read is charged.
 Its `used` updates as each of the job's runs ends, so it tells app code how many steps ran and when each ended: an app should show it only to the job's submitter.
+`jobs.cancel(id)`, in a logged write, cancels a running job its caller's account submitted (`NOT_THE_SUBMITTER`, `JOB_ENDED`, `NO_SUCH_JOB`); apply judges it again, the job ends `cancelled`, and its pending deliveries still go out.
+However a job ends, each of its runs still active is told to stop, as a cancelled run is.
 
 **Ticks.** The runner drives the job in ticks, each a compute run `<job>:t<n>` of the runner on a job node, started by the node: tick 0 when the submit applies, each next one when the last ended with nothing to wait on or when the last of its steps ended.
 A tick is granted the runner's caps cut to what the job's budget has left, held while it runs and settled when it ends; a retry holds one more grant only while the budget has it, else the tick ends `timeout`.

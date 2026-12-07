@@ -1010,7 +1010,10 @@ fn submit_pinned(w: &mut World, runner: &str, modules: Vec<JobPin>) {
         methods,
         owner,
         ..
-    } = submit_of("j0-1-0", s);
+    } = submit_of("j0-1-0", s)
+    else {
+        unreachable!()
+    };
     let change = JobChange::Submit {
         job,
         submission,
@@ -1733,4 +1736,66 @@ fn an_export_names_no_job_run_whatever_its_tick_fans_out() {
     for id in ["j0-1-0:s", "j0-1-0:t"] {
         assert!(!holds(&export, id), "the export names a job run: {id}");
     }
+}
+
+fn cancel(w: &mut World, caller: Caller) {
+    let change = JobChange::Cancel {
+        job: "j0-1-0".into(),
+    };
+    call_with(w, caller, None, vec![change]);
+}
+
+#[test]
+fn the_submitters_cancel_ends_the_job_and_tells_each_of_its_active_runs_to_stop() {
+    let mut w = steps_granted(355, &["a", "b"]);
+    let runs = ["j0-1-0:s0.0", "j0-1-0:s0.1"];
+    cancel(&mut w, person());
+    let j = job(&w);
+    assert_eq!(j.state, JobState::Cancelled);
+    assert!(!(w.r.machine.state.component.head.open_jobs).contains("j0-1-0"));
+    for run in runs {
+        assert!(w.record(run).cancel_requested, "{run} goes on running");
+    }
+}
+
+#[test]
+fn a_cancel_by_anyone_but_the_submitter_or_of_an_ended_job_changes_nothing() {
+    let mut w = steps_granted(355, &["a"]);
+    let other = Caller::Account {
+        account: "bob".into(),
+    };
+    cancel(&mut w, other);
+    cancel(&mut w, Caller::System);
+    assert_eq!(job(&w).state, JobState::Running);
+    assert!(!w.record("j0-1-0:s0.0").cancel_requested);
+    let key = Caller::ApiKey {
+        key: "k".into(),
+        account: "ada".into(),
+    };
+    cancel(&mut w, key);
+    assert_eq!(
+        job(&w).state,
+        JobState::Cancelled,
+        "the submitter's own key"
+    );
+    edit_job(&mut w, |j| j.state = JobState::Failed);
+    cancel(&mut w, person());
+    assert_eq!(
+        job(&w).state,
+        JobState::Failed,
+        "an ended job stays as it ended"
+    );
+}
+
+#[test]
+fn a_cancelled_jobs_pending_deliveries_still_go_out() {
+    let mut w = submitted(None);
+    let list = json!({ "v": 1, "commands": [
+        { "deliver": { "file": file_mark(4).id, "name": "out.csv" } },
+        { "start": { "step": "a", "method": "step" } },
+    ] });
+    end_tick(&mut w, T0, &list, vec![file_mark(4)]);
+    cancel(&mut w, person());
+    assert_eq!(job(&w).state, JobState::Cancelled);
+    assert_eq!(w.r.machine.job_deliveries("j0-1-0").len(), 1);
 }
