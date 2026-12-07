@@ -743,6 +743,19 @@ extension CalimeroClient {
             }
         }
 
+        /// Add a pipeline input: `POST /apps/{app}/pipelines/{name}/inputs` (`pipelines_add_input`).
+        ///
+        /// Who may start a run of the pipeline (a pipeline key only one it names). The body, up to 16 MiB, becomes a file of the app with the request's content type, charged to the app's payer, on a majority of its replicas; `id` is what a start names in `inputs`. It is held an hour unless a run takes it in, and counts toward the unused-body caps of `POST /apps/{app}/methods/{method}` until then.
+        ///
+        /// **Who:** signed in (a session or an API key).
+        @discardableResult
+        public func pipelinesAddInput(app: Swift.String, name: Swift.String, body: Data) async throws -> Components.Schemas.PipelineInput {
+            let input = Operations.PipelinesAddInput.Input(path: .init(app: app, name: name), body: .binary(HTTPBody(body)))
+            return try await client.perform { api in
+                try await api.pipelinesAddInput(input).ok.body.json
+            }
+        }
+
         /// Cancel a pipeline run: `POST /apps/{app}/pipeline-runs/{run}/cancel` (`pipelines_cancel`).
         ///
         /// The owner and the organization's members. Its pending steps end cancelled and its running steps' runs stop.

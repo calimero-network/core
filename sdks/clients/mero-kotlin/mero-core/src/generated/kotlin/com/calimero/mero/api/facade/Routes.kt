@@ -41,6 +41,7 @@ internal object Routes {
      */
     val binaryBody: Map<Route, String> =
         mapOf(
+            Route("POST", Regex("^apps/[^/]+/pipelines/[^/]+/inputs$")) to "application/octet-stream",
             Route("POST", Regex("^bundles$")) to "application/wasm",
             Route("POST", Regex("^ops/packages$")) to "application/octet-stream",
             Route("POST", Regex("^packages$")) to "application/octet-stream",

@@ -19,6 +19,7 @@ use calimero_pipeline::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::call_body::{body_content_type, store_body};
 use super::files::key_files;
 use super::{
     may_handle_files, pipeline_gate, read_only_in, signed_in, typed_id, ApiResult, Principal,
@@ -500,6 +501,52 @@ pub(super) async fn start(
     .await
 }
 
+/// Stores the body as a file of the app, held an hour unless a run takes it in: an input of a
+/// later start of `name`, for those who may start one.
+pub(super) async fn add_input(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path((app_id, name)): Path<(String, String)>,
+    bytes: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Result<Json<PipelineInput>, ApiError> {
+    let bytes = bytes.map_err(|r| match r.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => crate::node::part_too_large(),
+        _ => ApiError::bad_request("BAD_BODY", &r.body_text()),
+    })?;
+    let app_id = node.canonical_app_id(&app_id);
+    let (app, p) = runner(&node, &headers, &app_id, "start").await?;
+    named(&p, &name)?;
+    let registered = node
+        .release_of_app(&app)
+        .is_some_and(|r| r.version.pipelines.contains_key(&name));
+    if !registered {
+        return Err(no_such_pipeline());
+    }
+    let (body, _hold) = store_body(&node, &app, &p, bytes, body_content_type(&headers)).await?;
+    let mark = body.mark.clone();
+    let a = node
+        .add_pipeline_input(&app, body, p.caller.clone(), p.sys_index)
+        .await?;
+    if a.status != Status::Ok {
+        return Err(ApiError::unavailable(
+            "the input was not stored; send it again",
+        ));
+    }
+    Ok(Json(PipelineInput {
+        id: mark.id,
+        size: mark.size,
+        sha256: hex::encode(&mark.sha256.0),
+    }))
+}
+
+fn no_such_pipeline() -> ApiError {
+    ApiError::new(
+        404,
+        NO_SUCH_PIPELINE,
+        "the app's release has no such pipeline",
+    )
+}
+
 /// A start of the pipeline `name` of the release `app` runs, checked against its declarations.
 async fn launch_of(
     node: &Node,
@@ -507,13 +554,7 @@ async fn launch_of(
     name: String,
     body: StartBody,
 ) -> Result<Launch, ApiError> {
-    let no_pipeline = || {
-        ApiError::new(
-            404,
-            NO_SUCH_PIPELINE,
-            "the app's release has no such pipeline",
-        )
-    };
+    let no_pipeline = no_such_pipeline;
     let release = node.release_of_app(app).ok_or_else(no_pipeline)?;
     let registered = release
         .version
@@ -1137,6 +1178,15 @@ pub(super) struct StepEstimate {
     fuel: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cost: Option<String>,
+}
+
+/// What `POST /apps/{app}/pipelines/{name}/inputs` answers: the file's id, size and SHA-256 (hex).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PipelineInput {
+    id: String,
+    size: u64,
+    sha256: String,
 }
 
 /// What a pipeline run's start (and retry) answers: its id, its worst-case cost under a cap,

@@ -755,6 +755,12 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/pipelines/validate", post(pipelines::validate))
         .route("/apps/{app}/pipelines/{name}/runs", post(pipelines::start))
         .route(
+            "/apps/{app}/pipelines/{name}/inputs",
+            post(pipelines::add_input).layer(axum::extract::DefaultBodyLimit::max(
+                crate::files::PART_BYTES,
+            )),
+        )
+        .route(
             "/apps/{app}/pipelines/{name}/estimate",
             post(pipelines::estimate_run),
         )

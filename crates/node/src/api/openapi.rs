@@ -1155,6 +1155,12 @@ fn components() -> Vec<Component> {
         )
         .of::<super::pipelines::PipelineRunView>(),
         component(
+            "PipelineInput",
+            "What adding a pipeline input answers: the file's id (hex), size and SHA-256 (hex).",
+            "{ id: string, size: uint, sha256: string }",
+        )
+        .of::<super::pipelines::PipelineInput>(),
+        component(
             "PipelineStarted",
             "What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it retries.",
             "{ run: string, worstCase?: #PipelineUsage, retryOf?: string }",
@@ -2989,6 +2995,11 @@ fn operations() -> Vec<Op> {
             .json::<super::pipelines::EstimateBody>("{ inputs?: { [string]: string[] }, counts?: { [string]: uint }, params?: { [string]: any } }")
             .ok("#RunEstimate")
             .errors(&[(400, "BAD_INPUTS"), (400, "BAD_PARAMS"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_PIPELINE")]),
+        post("/apps/{app}/pipelines/{name}/inputs", "pipelines::add_input", SignedIn, "Add a pipeline input")
+            .about("Who may start a run of the pipeline (a pipeline key only one it names). The body, up to 16 MiB, becomes a file of the app with the request's content type, charged to the app's payer, on a majority of its replicas; `id` is what a start names in `inputs`. It is held an hour unless a run takes it in, and counts toward the unused-body caps of `POST /apps/{app}/methods/{method}` until then.")
+            .raw("application/octet-stream", "the file's bytes")
+            .ok("#PipelineInput")
+            .errors(&[(400, "BAD_BODY"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_PIPELINE"), (413, "TOO_LARGE"), (429, "QUOTA_EXCEEDED"), (429, "TOO_MANY_BODIES"), (429, "TOO_MANY_UNUSED_BODIES"), (503, "BYTES_UNAVAILABLE"), (503, "UNAVAILABLE")]),
         post("/apps/{app}/pipelines/{name}/runs", "pipelines::start", SignedIn, "Start a pipeline run")
             .about("The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).")
             .json::<super::pipelines::StartBody>("{ inputs?: { [string]: string[] }, params?: { [string]: any }, maxUsage?: { fuel: string, wallMs: string }, idempotencyKey?: string }")

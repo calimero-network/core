@@ -287,6 +287,14 @@ export function createRoutes(api: RouteClient) {
       pipelineReceiptReceipt: (args: operations['pipeline_receipt_receipt']['parameters']['path'] & NonNullable<operations['pipeline_receipt_receipt']['parameters']['query']>, options?: MethodOptions): Promise<operations['pipeline_receipt_receipt']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/apps/{app}/pipeline-runs/{run}/receipt","pathParams":["app","run"],"query":["version"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipeline_receipt_receipt']['responses'][200]['content']['application/json']>,
       /**
+       * Add a pipeline input.
+       *
+       * `POST /apps/{app}/pipelines/{name}/inputs` (`pipelines_add_input`). **Who:** signed in (a session or an API key).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      pipelinesAddInput: (args: operations['pipelines_add_input']['parameters']['path'] & RawBody, options?: MethodOptions): Promise<operations['pipelines_add_input']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"POST","path":"/apps/{app}/pipelines/{name}/inputs","pathParams":["app","name"],"query":[],"body":"raw","optionalBody":false,"media":"application/octet-stream","reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipelines_add_input']['responses'][200]['content']['application/json']>,
+      /**
        * Cancel a pipeline run.
        *
        * `POST /apps/{app}/pipeline-runs/{run}/cancel` (`pipelines_cancel`). **Who:** signed in (a session or an API key).

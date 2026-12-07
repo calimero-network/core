@@ -79,6 +79,7 @@ import com.calimero.mero.api.models.OriginRemoved
 import com.calimero.mero.api.models.OutboundLog
 import com.calimero.mero.api.models.PackageOrigin
 import com.calimero.mero.api.models.PipelineCancelled
+import com.calimero.mero.api.models.PipelineInput
 import com.calimero.mero.api.models.PipelineRunList
 import com.calimero.mero.api.models.PipelineRunView
 import com.calimero.mero.api.models.PipelineSettings
@@ -4429,6 +4430,86 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
         return RequestConfig(
             method = RequestMethod.GET,
             path = "/apps/{app}/pipeline-runs/{run}/receipt".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"run"+"}", encodeURIComponent(run.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /apps/{app}/pipelines/{name}/inputs
+     * Add a pipeline input
+     * Who may start a run of the pipeline (a pipeline key only one it names). The body, up to 16 MiB, becomes a file of the app with the request&#39;s content type, charged to the app&#39;s payer, on a majority of its replicas; &#x60;id&#x60; is what a start names in &#x60;inputs&#x60;. It is held an hour unless a run takes it in, and counts toward the unused-body caps of &#x60;POST /apps/{app}/methods/{method}&#x60; until then.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @param name 
+     * @param body the file&#39;s bytes
+     * @return PipelineInput
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun pipelinesAddInput(app: kotlin.String, name: kotlin.String, body: kotlin.ByteArray) : PipelineInput = withContext(Dispatchers.IO) {
+        val localVarResponse = pipelinesAddInputWithHttpInfo(app = app, name = name, body = body)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as PipelineInput
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /apps/{app}/pipelines/{name}/inputs
+     * Add a pipeline input
+     * Who may start a run of the pipeline (a pipeline key only one it names). The body, up to 16 MiB, becomes a file of the app with the request&#39;s content type, charged to the app&#39;s payer, on a majority of its replicas; &#x60;id&#x60; is what a start names in &#x60;inputs&#x60;. It is held an hour unless a run takes it in, and counts toward the unused-body caps of &#x60;POST /apps/{app}/methods/{method}&#x60; until then.  **Who:** signed in (a session or an API key).
+     * @param app 
+     * @param name 
+     * @param body the file&#39;s bytes
+     * @return ApiResponse<PipelineInput?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun pipelinesAddInputWithHttpInfo(app: kotlin.String, name: kotlin.String, body: kotlin.ByteArray) : ApiResponse<PipelineInput?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = pipelinesAddInputRequestConfig(app = app, name = name, body = body)
+
+        return@withContext request<kotlin.ByteArray, PipelineInput>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation pipelinesAddInput
+     *
+     * @param app 
+     * @param name 
+     * @param body the file&#39;s bytes
+     * @return RequestConfig
+     */
+    fun pipelinesAddInputRequestConfig(app: kotlin.String, name: kotlin.String, body: kotlin.ByteArray) : RequestConfig<kotlin.ByteArray> {
+        val localVariableBody = body
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Content-Type"] = "application/octet-stream"
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/apps/{app}/pipelines/{name}/inputs".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"name"+"}", encodeURIComponent(name.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

@@ -1698,6 +1698,17 @@ pub struct PipelineRunView {
     pub extra: Map<String, Value>,
 }
 
+/// What adding a pipeline input answers: the file's id (hex), size and SHA-256 (hex).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PipelineInput {
+    pub id: String,
+    pub size: u64,
+    pub sha256: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it retries.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineStarted {
