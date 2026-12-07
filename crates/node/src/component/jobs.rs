@@ -14,7 +14,7 @@ use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
 use super::budget::{Budget, Units};
-use super::job_ticks::BAD_COMMANDS;
+use super::job_ticks::{BAD_COMMANDS, MAX_JOB_LIFE_MS};
 use super::runs::{RunCaps, RunInputRef};
 use super::tables::AppTables;
 use crate::app::AppMachine;
@@ -42,6 +42,9 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
     pub created_ts_ms: u64,
+    /// When a sweep ends it `EXPIRED` if it is still running: [`MAX_JOB_LIFE_MS`] after submit.
+    #[serde(default)]
+    pub expires_ms: u64,
     pub state: JobState,
     /// The budget its caller stated, lowered by the submission.
     pub budget: Budget,
@@ -463,6 +466,7 @@ impl AppMachine {
             principal: acting.caller.clone(),
             via: acting.via.map(str::to_owned),
             created_ts_ms: ts_ms,
+            expires_ms: ts_ms.saturating_add(MAX_JOB_LIFE_MS),
             state: JobState::Running,
             budget: Budget::new(max),
             compute_bundle: self.state.component.head.compute_bundle.clone(),
