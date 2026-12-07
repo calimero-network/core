@@ -518,6 +518,42 @@ fn the_anonymous_caller_reaches_a_public_view_only_through_the_public_route() {
     );
 }
 
+#[test]
+fn a_delivery_whose_method_an_upgrade_moved_is_retried_not_dead_lettered() {
+    // The release after the upgrade marks `onFiles`; the leader's request still names
+    // `onDelivered`, read from the release before it. The conflicted entry runs again
+    // inside `call_component` with the same request, judged against the new release.
+    let abi = calimero_app_host::Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "onDelivered": { "kind": "call", "allowSystem": true },
+            "onFiles": { "kind": "call", "jobDelivery": true },
+        }
+    }))
+    .unwrap();
+    let after = Prepared {
+        hash: String::new(),
+        abi,
+        inner: std::sync::Arc::new(()),
+    };
+    let ran = abi_check(
+        &after,
+        "onDelivered",
+        &Caller::System,
+        false,
+        false,
+        false,
+        false,
+        true,
+    )
+    .map(|()| false);
+    assert_eq!(
+        settle(&ran, 0, 1),
+        Settled::Retry,
+        "a moved method is retried with the running release, not ended: {ran:?}"
+    );
+}
+
 /// An `internal/call` answer that names the origin apps of the opened files but not `rowLogged`
 /// reads as not logged, so a non-member's answer through it is withheld.
 #[test]

@@ -999,6 +999,29 @@ impl Node {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = limits;
     }
 
+    /// Holds this node's job deliveries while `on`: a delivery round that started waits before
+    /// each delivery until it is lifted. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn hold_deliveries(&self, on: bool) {
+        self.probes.deliveries_held.store(on, Ordering::SeqCst);
+        if !on {
+            self.probes.deliveries_go.notify_waiters();
+        }
+    }
+
+    /// Waits while [`Node::hold_deliveries`] holds this node's deliveries.
+    #[cfg(feature = "testing")]
+    async fn deliveries_held(&self) {
+        loop {
+            // Made before the flag is read, so a lift between the two still wakes it.
+            let go = self.probes.deliveries_go.notified();
+            if !self.probes.deliveries_held.load(Ordering::SeqCst) {
+                return;
+            }
+            go.await;
+        }
+    }
+
     /// Makes a replica count as running an older release than this node. Tests only.
     #[cfg(feature = "testing")]
     pub fn set_replica_behind(&self, behind: bool) {
@@ -3808,6 +3831,8 @@ impl Node {
     /// the ones after it; past [`XCALL_WINDOW_MS`] from its queueing it ends `TIMEOUT`.
     async fn deliver_job_files(&self, g: &Group<AppMachine>, app_id: &str, prepared: &Prepared) {
         for _ in 0..DELIVER_BATCH {
+            #[cfg(feature = "testing")]
+            self.deliveries_held().await;
             let Some((from, queued_ms, call)) = g.read_local(|m, _| {
                 let (from, delivery) = m.next_delivery()?;
                 let call = m.delivery_call(&from);
