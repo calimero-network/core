@@ -1612,22 +1612,82 @@ fn a_jobs_steps_never_advance_the_ids_app_code_draws() {
 }
 
 #[test]
-fn a_long_jobs_ended_runs_are_kept_only_while_their_charges_settle() {
+fn a_long_job_keeps_the_runs_of_its_last_ended_tick_only() {
     let mut w = submitted(None);
     edit_job(&mut w, |j| j.budget.max.fuel = u64::MAX / 2);
-    let ticks = JOB_RUNS_KEPT + 10;
+    let ticks = 40;
     let list = json!({ "v": 1, "commands": [] });
     for n in 0..ticks {
         end_tick(&mut w, &format!("j1:t{n}"), &list, Vec::new());
     }
     assert_eq!(job(&w).state, JobState::Running);
     let kept = |n: usize| w.r.machine.run_record(&format!("j1:t{n}")).is_some();
-    assert!(!kept(0), "the oldest ended run is gone");
+    assert!(!kept(ticks - 2), "a run two ticks back is gone");
     assert!(
-        kept(ticks - JOB_RUNS_KEPT),
-        "the last {JOB_RUNS_KEPT} ended runs stay"
+        kept(ticks - 1),
+        "the last ended tick stays while its charge settles"
     );
     assert!(kept(ticks), "the running tick stays");
     let rows = w.r.machine.state.component.tables.job_runs().under(&[]);
-    assert_eq!(rows.len(), JOB_RUNS_KEPT + 1);
+    assert_eq!(rows.len(), 2);
+}
+
+#[test]
+fn another_jobs_endings_never_evict_a_jobs_ended_runs() {
+    let mut w = submitted(None);
+    edit_job(&mut w, |j| j.budget.max.fuel = u64::MAX / 2);
+    let start = json!({ "v": 1, "commands": [{ "start": { "step": "a", "method": "step" } }] });
+    end_tick(&mut w, T0, &start, Vec::new());
+    end_done(&mut w, "j1:s0.0", b"", Vec::new());
+    call_with(&mut w, person(), None, vec![submit_of("j2", submission())]);
+    let mut j2 = w.r.machine.job("j2").unwrap();
+    j2.budget.max.fuel = u64::MAX / 4;
+    let _old = (w.r.machine.state.component.tables.jobs()).insert("j2".into(), j2);
+    let list = json!({ "v": 1, "commands": [] });
+    for n in 0..2 * MAX_TICK_STARTS + 10 {
+        end_tick(&mut w, &format!("j2:t{n}"), &list, Vec::new());
+    }
+    for run in ["j1:t0", "j1:s0.0"] {
+        assert!(
+            w.r.machine.run_record(run).is_some(),
+            "{run} went before its charge settled"
+        );
+    }
+}
+
+#[test]
+fn an_export_names_no_job_run_whatever_its_tick_fans_out() {
+    let mut w = submitted(None);
+    edit_job(&mut w, |j| {
+        j.budget.max = Units {
+            fuel: u64::MAX / 2,
+            wall_ms: u64::MAX / 2,
+        }
+    });
+    let starts: Vec<Value> = (0..MAX_TICK_STARTS)
+        .map(|i| json!({ "start": { "step": format!("n{i}"), "method": "step" } }))
+        .collect();
+    end_tick(
+        &mut w,
+        T0,
+        &json!({ "v": 1, "commands": starts }),
+        Vec::new(),
+    );
+    for i in 0..MAX_TICK_STARTS {
+        end_done(&mut w, &format!("j1:s0.{i}"), b"", Vec::new());
+    }
+    end_tick(
+        &mut w,
+        "j1:t1",
+        &json!({ "v": 1, "commands": [] }),
+        Vec::new(),
+    );
+    assert!(
+        holds(&exported(&w, true), "j1:s0.255"),
+        "the state keeps the runs"
+    );
+    let export = exported(&w, false);
+    for id in ["j1:s", "j1:t"] {
+        assert!(!holds(&export, id), "the export names a job run: {id}");
+    }
 }
