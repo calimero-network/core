@@ -495,10 +495,20 @@ impl AppMachine {
             return;
         };
         let submitter = record.principal.account();
-        if record.state == JobState::Running && submitter.is_some() && submitter == caller.account()
-        {
-            self.end_job(record, JobState::Cancelled, None);
+        if submitter.is_some() && submitter == caller.account() {
+            let _ended = self.cancel_running(job);
         }
+    }
+
+    /// Ends running `job` cancelled; the cancel route's owner check is the API's. Refused with
+    /// the code a caller is told.
+    pub(super) fn cancel_running(&mut self, job: &str) -> Result<(), &'static str> {
+        let record = (self.state.component.tables.jobs().get(job)).ok_or(host::NO_SUCH_JOB)?;
+        if record.state != JobState::Running {
+            return Err(host::JOB_ENDED);
+        }
+        self.end_job(record, JobState::Cancelled, None);
+        Ok(())
     }
 
     /// The refs of a submit's yaml and inputs: each a file the app holds, not a log, that may

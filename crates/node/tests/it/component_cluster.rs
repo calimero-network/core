@@ -626,7 +626,7 @@ async fn developer_usage(cl: &Client, app: &str) -> Value {
 }
 
 /// An organization named `name` that `owner` creates; answers its id.
-async fn new_org(owner: &Client, name: &str) -> String {
+pub(crate) async fn new_org(owner: &Client, name: &str) -> String {
     owner
         .orgs()
         .create(name, None, None)
@@ -639,7 +639,7 @@ async fn new_org(owner: &Client, name: &str) -> String {
 }
 
 /// `who` joins `org` as `role` through an invite `admin` mints with its passkey.
-async fn join_org(
+pub(crate) async fn join_org(
     admin: &Client,
     admin_pk: &mut SoftAuthenticator,
     who: &Client,

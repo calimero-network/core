@@ -1411,6 +1411,15 @@ pub struct OpsStatus {
     pub extra: Map<String, Value>,
 }
 
+/// What `POST /apps/{app}/jobs/{job}/cancel` answers: the job cancelled.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JobCancelled {
+    pub job: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// What `POST /apps/{app}/pipeline-runs/{run}/cancel` answers: the run cancelled.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineCancelled {
