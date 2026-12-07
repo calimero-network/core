@@ -717,6 +717,19 @@ extension CalimeroClient {
             }
         }
 
+        /// Cancel a job: `POST /apps/{app}/jobs/{job}/cancel` (`jobs_cancel`).
+        ///
+        /// The app's owner only; an API key is refused. The job ends `cancelled` and its active runs stop; its pending deliveries still go out. The submitter cancels from the app with `jobs.cancel`.
+        ///
+        /// **Who:** a passkey session (an API key is refused).
+        @discardableResult
+        public func jobsCancel(app: Swift.String, job: Swift.String) async throws -> Components.Schemas.JobCancelled {
+            let input = Operations.JobsCancel.Input(path: .init(app: app, job: job))
+            return try await client.perform { api in
+                try await api.jobsCancel(input).ok.body.json
+            }
+        }
+
         /// A pipeline run as server-sent events: `GET /apps/{app}/pipeline-runs/{run}/events` (`pipeline_events_events`).
         ///
         /// Whoever may read the run. Metadata only; at most 64 streams per app per node, and one lasts an hour.

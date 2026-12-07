@@ -1767,6 +1767,73 @@ public struct Client: APIProtocol {
             }
         )
     }
+    /// Cancel a job
+    ///
+    /// The app's owner only; an API key is refused. The job ends `cancelled` and its active runs stop; its pending deliveries still go out. The submitter cancels from the app with `jobs.cancel`.
+    ///
+    /// **Who:** a passkey session (an API key is refused).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/jobs/{job}/cancel`.
+    /// - Remark: Generated from `#/paths//apps/{app}/jobs/{job}/cancel/post(jobs_cancel)`.
+    public func jobsCancel(_ input: Operations.JobsCancel.Input) async throws -> Operations.JobsCancel.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.JobsCancel.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/apps/{}/jobs/{}/cancel",
+                    parameters: [
+                        input.path.app,
+                        input.path.job
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.JobsCancel.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.JobCancelled.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    return .undocumented(
+                        statusCode: response.status.code,
+                        .init(
+                            headerFields: response.headerFields,
+                            body: responseBody
+                        )
+                    )
+                }
+            }
+        )
+    }
     /// List an app's links to the apps its release uses
     ///
     /// One row per reference (`uses`) of the release the app runs, with the app linked under it: a member made with the instance (`mode: create`) or an app its owner attached (`mode: attach`), `null` when none. `version` is the release that app runs and `inRange` whether it is inside the reference's range (`null` with nothing linked). A link the release no longer names is listed with `package`, `range` and `mode` `null`.

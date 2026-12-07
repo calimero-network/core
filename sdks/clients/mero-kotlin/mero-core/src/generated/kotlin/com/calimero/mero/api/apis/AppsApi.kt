@@ -71,6 +71,7 @@ import com.calimero.mero.api.models.Error
 import com.calimero.mero.api.models.ExportAppRequest
 import com.calimero.mero.api.models.IntentResult
 import com.calimero.mero.api.models.IntentsRequest
+import com.calimero.mero.api.models.JobCancelled
 import com.calimero.mero.api.models.LinkRow
 import com.calimero.mero.api.models.Logged
 import com.calimero.mero.api.models.MetadataBody
@@ -4269,6 +4270,82 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/apps/{app}/intents".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * POST /apps/{app}/jobs/{job}/cancel
+     * Cancel a job
+     * The app&#39;s owner only; an API key is refused. The job ends &#x60;cancelled&#x60; and its active runs stop; its pending deliveries still go out. The submitter cancels from the app with &#x60;jobs.cancel&#x60;.  **Who:** a passkey session (an API key is refused).
+     * @param app 
+     * @param job 
+     * @return JobCancelled
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jobsCancel(app: kotlin.String, job: kotlin.String) : JobCancelled = withContext(Dispatchers.IO) {
+        val localVarResponse = jobsCancelWithHttpInfo(app = app, job = job)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as JobCancelled
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * POST /apps/{app}/jobs/{job}/cancel
+     * Cancel a job
+     * The app&#39;s owner only; an API key is refused. The job ends &#x60;cancelled&#x60; and its active runs stop; its pending deliveries still go out. The submitter cancels from the app with &#x60;jobs.cancel&#x60;.  **Who:** a passkey session (an API key is refused).
+     * @param app 
+     * @param job 
+     * @return ApiResponse<JobCancelled?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jobsCancelWithHttpInfo(app: kotlin.String, job: kotlin.String) : ApiResponse<JobCancelled?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jobsCancelRequestConfig(app = app, job = job)
+
+        return@withContext request<Unit, JobCancelled>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jobsCancel
+     *
+     * @param app 
+     * @param job 
+     * @return RequestConfig
+     */
+    fun jobsCancelRequestConfig(app: kotlin.String, job: kotlin.String) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf()
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.POST,
+            path = "/apps/{app}/jobs/{job}/cancel".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"job"+"}", encodeURIComponent(job.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

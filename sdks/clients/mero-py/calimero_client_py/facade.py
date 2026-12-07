@@ -97,6 +97,7 @@ from .openapi.api.apps import export_app as _export_app
 from .openapi.api.apps import export_log as _export_log
 from .openapi.api.apps import export_ref as _export_ref
 from .openapi.api.apps import intents as _intents
+from .openapi.api.apps import jobs_cancel as _jobs_cancel
 from .openapi.api.apps import pipeline_receipt_receipt as _pipeline_receipt_receipt
 from .openapi.api.apps import pipelines_cancel as _pipelines_cancel
 from .openapi.api.apps import pipelines_estimate_run as _pipelines_estimate_run
@@ -534,6 +535,12 @@ _APP_INVITE_REVOKE = Operation(
     body=ConfirmOnly,
     answer="json",
     confirm=True,
+)
+_JOBS_CANCEL = Operation(
+    _jobs_cancel,
+    "jobs_cancel",
+    body="none",
+    answer="json",
 )
 _APP_LINK = Operation(
     _app_link, "app_link", body=AppLinkBody, answer="json", confirm=True
@@ -1222,6 +1229,29 @@ class Apps(Group):
             {},
             {},
             confirm=confirm,
+        )
+
+    def jobs_cancel(self, *, app, job):
+        """Cancel a job (`POST /apps/{app}/jobs/{job}/cancel`, `jobs_cancel`).
+
+        The app's owner only; an API key is refused. The job ends `cancelled` and its active runs stop; its pending deliveries still go out. The submitter cancels from the app with `jobs.cancel`.
+
+        **Who:** a passkey session (an API key is refused).
+
+        Args:
+            app: path
+            job: path
+
+        Returns: JobCancelled
+        """
+        return self._run(
+            _JOBS_CANCEL,
+            (
+                app,
+                job,
+            ),
+            {},
+            None,
         )
 
     def link(self, *, app, name, body_app, confirm=None):

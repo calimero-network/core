@@ -1101,6 +1101,12 @@ fn components() -> Vec<Component> {
         )
         .of::<super::ops::OpsStatus>(),
         component(
+            "JobCancelled",
+            "What `POST /apps/{app}/jobs/{job}/cancel` answers: the job cancelled.",
+            "{ job: string }",
+        )
+        .of::<super::jobs::JobCancelled>(),
+        component(
             "PipelineCancelled",
             "What `POST /apps/{app}/pipeline-runs/{run}/cancel` answers: the run cancelled.",
             "{ run: string }",
@@ -3017,6 +3023,10 @@ fn operations() -> Vec<Op> {
             .about("The owner and the organization's members. Its pending steps end cancelled and its running steps' runs stop.")
             .ok("#PipelineCancelled")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
+        post("/apps/{app}/jobs/{job}/cancel", "jobs::cancel", Session, "Cancel a job")
+            .about("The app's owner only; an API key is refused. The job ends `cancelled` and its active runs stop; its pending deliveries still go out. The submitter cancels from the app with `jobs.cancel`.")
+            .ok("#JobCancelled")
+            .errors(&[(403, "FORBIDDEN"), (404, "NO_SUCH_JOB"), (409, "JOB_ENDED")]),
         post("/apps/{app}/pipeline-runs/{run}/retry", "pipelines::retry", SignedIn, "Retry a pipeline run")
             .about("The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.")
             .json::<super::pipelines::RetryBody>("{ limits?: { [string]: { fuel?: uint, memoryMib?: uint, wallSecs?: uint } }, maxUsage?: { fuel: string, wallMs: string }, idempotencyKey?: string }")
@@ -4117,6 +4127,7 @@ mod tests {
         ("crate::consent_page::", include_str!("../consent_page.rs")),
         ("restore::", include_str!("restore.rs")),
         ("pipelines::", include_str!("pipelines.rs")),
+        ("jobs::", include_str!("jobs.rs")),
         ("pipeline_events::", include_str!("pipeline_events.rs")),
         ("pipeline_receipt::", include_str!("pipeline_receipt.rs")),
     ];
