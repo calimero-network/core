@@ -1951,6 +1951,7 @@ impl AppMachine {
                                     .max_usage
                                     .filter(|_| call.xcall.is_none() && call.via.is_none()),
                                 result_method: false,
+                                drawn: Some((call.id_term, call.id_seq)),
                             },
                             call.body.as_ref(),
                             &call.received,
