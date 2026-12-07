@@ -8,7 +8,6 @@ from ..types import UNSET, Unset
 
 from ..models.consent_result_kind import ConsentResultKind
 from ..models.consent_result_status import ConsentResultStatus
-from ..types import UNSET, Unset
 from typing import cast
 from typing import cast, Union
 from typing import Union

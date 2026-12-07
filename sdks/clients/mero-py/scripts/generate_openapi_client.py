@@ -107,6 +107,8 @@ def generate(tree: Path) -> None:
         f"`calimero_client_py.facade`).\n"
         f'"""\n\n' + init.read_text().split('"""', 2)[2].lstrip()
     )
+    for module in out.rglob("*.py"):
+        drop_repeated_imports(module)
     subprocess.run(
         [
             sys.executable,
@@ -133,6 +135,20 @@ def generate(tree: Path) -> None:
         ],
         check=True,
     )
+
+
+def drop_repeated_imports(module: Path) -> None:
+    """Keep the first of each identical module-level import: the generator's model template
+    writes `from ..types import UNSET, Unset` again among a property's imports."""
+    seen = set()
+    kept = []
+    for line in module.read_text().splitlines(keepends=True):
+        if line.startswith(("from ", "import ")):
+            if line in seen:
+                continue
+            seen.add(line)
+        kept.append(line)
+    module.write_text("".join(kept))
 
 
 def same_tree(a: Path, b: Path) -> bool:
