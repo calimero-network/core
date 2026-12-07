@@ -7,8 +7,8 @@ use super::job_ticks::{end_tick, file_mark, job, submitted, T0};
 use super::runs::World;
 use super::*;
 use crate::component::job_deliveries::{
-    settle, DeliveryFrom, Settled, APP_REFUSED, FILE_GONE, NO_DELIVERY_METHOD, QUOTA_EXCEEDED,
-    TIMEOUT,
+    settle, Backoff, DeliveryFrom, Settled, APP_REFUSED, FILE_GONE, NO_DELIVERY_METHOD,
+    QUOTA_EXCEEDED, TIMEOUT,
 };
 use crate::component::jobs::job_file_id;
 use crate::component::xcall::{DeadLetter, XcallFrom, XCALL_WINDOW_MS};
@@ -580,4 +580,30 @@ fn no_delivery_method_ends_a_delivery_only_while_the_head_has_none() {
     let a = w.push(&done);
     assert!(a.status == Status::Ok, "{a:?}");
     assert!(w.r.machine.job_deliveries("j1").is_empty());
+}
+
+#[test]
+fn a_backoff_holds_only_for_the_delivery_it_was_made_for() {
+    let from = |index| DeliveryFrom {
+        job: "j1".into(),
+        index,
+    };
+    let held = Backoff {
+        from: from(0),
+        attempts: 3,
+        next_at: 900,
+    };
+    assert_eq!(Backoff::of(Some(&held), &from(0)), Some((3, 900)));
+    // Delivery 0 ended elsewhere (apply, another leader): the queue's head is now 1.
+    assert_eq!(
+        Backoff::of(Some(&held), &from(1)),
+        None,
+        "a stale backoff holds nothing"
+    );
+    let other_job = DeliveryFrom {
+        job: "j2".into(),
+        index: 0,
+    };
+    assert_eq!(Backoff::of(Some(&held), &other_job), None);
+    assert_eq!(Backoff::of(None, &from(0)), None);
 }
