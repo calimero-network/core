@@ -33,6 +33,7 @@ pub const MAX_JOB_RUNS: u32 = 20_000; // ticks and steps one job starts, boundin
 pub const MAX_JOB_DELIVERIES: usize = 4_096; // files one job delivers in all
 pub const MAX_TICK_STEP_OUTPUTS: usize = 512; // step outputs one tick's args name, all told
 pub const JOB_RUN_MARK: char = ':'; // only a job's run ids hold it, so no other run takes one
+pub const MAX_JOB_LIFE_MS: u64 = 24 * 60 * 60 * 1000; // a job still running past it ends EXPIRED
 
 /// Why a job failed, besides the runner's own reason.
 pub const BAD_COMMANDS: &str = "BAD_COMMANDS";
@@ -40,6 +41,7 @@ pub const RUNNER_FAILED: &str = "RUNNER_FAILED";
 pub const TOO_MANY_RUNS: &str = "TOO_MANY_RUNS";
 pub const TICK_NOT_STARTED: &str = "TICK_NOT_STARTED";
 pub const STEP_NOT_STARTED: &str = "STEP_NOT_STARTED";
+pub const EXPIRED: &str = "EXPIRED";
 
 /// Why a step ended without running, besides its run's own failure reasons.
 pub const STEP_BUDGET: &str = "budget";
