@@ -1832,3 +1832,146 @@ fn a_job_past_its_life_ends_expired_at_the_sweep_and_its_runs_are_told_to_stop()
         "the step goes on running"
     );
 }
+
+/// The ids of job `j1`'s own files that `jobFiles` lists.
+fn job_files(w: &World) -> Vec<String> {
+    let rows = w.r.machine.state.component.tables.job_files();
+    let listed = rows.find("job", &[KeyPart::Str("j0-1-0".into())], None, None);
+    listed.into_iter().map(|(id, _)| id).collect()
+}
+
+fn job_runs_left(w: &World) -> usize {
+    let rows = w.r.machine.state.component.tables.job_runs();
+    rows.find("job", &[KeyPart::Str("j0-1-0".into())], None, None)
+        .len()
+}
+
+fn refs(w: &World, id: &str) -> u64 {
+    let blobs = &w.r.machine.state.component.blobs.records;
+    blobs[&parse_hex32(id).unwrap()].refs
+}
+
+fn finished_with(w: &mut World, list: &Value) {
+    end_tick(w, T0, list, vec![file_mark(4)]);
+    assert_ne!(job(w).state, JobState::Running);
+}
+
+#[test]
+fn an_ended_jobs_runs_and_files_go_at_a_sweep_and_its_slimmed_row_after_result_days() {
+    let mut w = submitted(None);
+    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+    let files = job_files(&w);
+    assert_eq!(files.len(), 3, "the yaml, its input and tick 0's output");
+    assert!(files.iter().all(|id| refs(&w, id) == 1));
+    let head = &w.r.machine.state.component.head;
+    assert!(head.releasing.contains("j0-1-0"));
+    let at = head.last_ts_ms + SWEEP_EVERY_MS;
+    assert!(
+        w.r.machine.sweep_due(at),
+        "a job to release makes a sweep due"
+    );
+
+    sweep_at(&mut w, at);
+    assert!(job_files(&w).is_empty());
+    assert!(
+        files.iter().all(|id| refs(&w, id) == 0),
+        "each file goes idle"
+    );
+    assert_eq!(job_runs_left(&w), 0);
+    assert!(w.r.machine.state.component.head.releasing.is_empty());
+    let slim = job(&w);
+    assert_eq!(slim.state, JobState::Finished);
+    assert!(slim.methods.is_empty() && slim.inputs.is_empty());
+
+    let gone = at + u64::from(w.r.machine.result_days()) * DAY_MS;
+    assert!(status(&w).is_some(), "the slimmed row still answers");
+    sweep_at(&mut w, gone - 1);
+    assert!(w.r.machine.job("j0-1-0").is_some());
+    sweep_at(&mut w, gone);
+    assert!(w.r.machine.job("j0-1-0").is_none());
+    assert!(status(&w).is_none(), "jobs.status answers NO_SUCH_JOB");
+}
+
+fn status(w: &World) -> Option<calimero_app_host::JobStatus> {
+    w.r.machine.runs_provider(None).job("j0-1-0").unwrap()
+}
+
+#[test]
+fn a_sweep_releases_at_most_its_step_of_rows_and_stays_due_until_the_job_is_released() {
+    let mut w = submitted(None);
+    let extra = 300;
+    for i in 0..extra {
+        let row = (format!("{i:064x}"), "j0-1-0".to_owned());
+        let _new = (w.r.machine.state.component.tables.job_files()).insert(row.0, row.1);
+    }
+    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+    let rows = job_files(&w).len() + job_runs_left(&w);
+    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    sweep_at(&mut w, at);
+    assert_eq!(
+        job_files(&w).len() + job_runs_left(&w),
+        rows - JOB_RELEASE_STEP
+    );
+    assert!(
+        w.r.machine.sweep_due(at + SWEEP_EVERY_MS),
+        "still releasing"
+    );
+    sweep_at(&mut w, at + SWEEP_EVERY_MS);
+    assert!(job_files(&w).is_empty());
+    assert!(w.r.machine.state.component.head.releasing.is_empty());
+}
+
+#[test]
+fn an_ended_job_with_a_delivery_pending_is_released_only_once_the_delivery_ends() {
+    let mut w = submitted(None);
+    let list = json!({ "v": 1, "commands": [
+        { "deliver": { "file": file_mark(4).id, "name": "out.csv" } },
+        { "finish": {} },
+    ] });
+    finished_with(&mut w, &list);
+    assert!(!w
+        .r
+        .machine
+        .state
+        .component
+        .head
+        .releasing
+        .contains("j0-1-0"));
+    let ts = w.r.machine.state.component.head.last_ts_ms + 1;
+    let done = json!({ "op": "componentJobDeliveryDone",
+        "args": { "job": "j0-1-0", "index": 0, "code": "TIMEOUT", "ts_ms": ts } });
+    w.last += 1;
+    let a = w.r.apply(w.last, &raw_entry(&done));
+    assert!(a.status == Status::Ok, "{a:?}");
+    assert!(w
+        .r
+        .machine
+        .state
+        .component
+        .head
+        .releasing
+        .contains("j0-1-0"));
+}
+
+#[test]
+fn a_running_jobs_rows_are_never_released_even_once_its_deliveries_end() {
+    let mut w = submitted(None);
+    let list = json!({ "v": 1, "commands": [
+        { "deliver": { "file": file_mark(4).id, "name": "out.csv" } },
+    ] });
+    end_tick(&mut w, T0, &list, vec![file_mark(4)]);
+    assert_eq!(job(&w).state, JobState::Running);
+    let ts = w.r.machine.state.component.head.last_ts_ms + 1;
+    let done = json!({ "op": "componentJobDeliveryDone",
+        "args": { "job": "j0-1-0", "index": 0, "code": "TIMEOUT", "ts_ms": ts } });
+    w.last += 1;
+    let a = w.r.apply(w.last, &raw_entry(&done));
+    assert!(a.status == Status::Ok, "{a:?}");
+    let files = job_files(&w);
+    assert!(!files.is_empty());
+    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    sweep_at(&mut w, at);
+    assert_eq!(job(&w).state, JobState::Running);
+    assert!(w.r.machine.state.component.head.releasing.is_empty());
+    assert_eq!(job_files(&w), files);
+}

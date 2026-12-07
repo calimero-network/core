@@ -1214,6 +1214,12 @@ pub struct ComponentHead {
     /// The ids of the jobs that are open (at most `MAX_OPEN_JOBS`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub open_jobs: BTreeSet<String>,
+    /// Ended jobs whose runs and files sweeps are releasing, `JOB_RELEASE_STEP` rows at a time.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub releasing: BTreeSet<String>,
+    /// Released jobs' slimmed rows, by when a sweep drops them (`result_days` after release).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub slim_jobs: BTreeSet<(u64, String)>,
     /// The ids of the pipeline runs that are running (at most `MAX_ACTIVE_PIPELINE_RUNS`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub active_pipelines: BTreeSet<String>,
@@ -2255,6 +2261,7 @@ impl AppMachine {
                 head.last_sweep_ms = head.last_sweep_ms.max(ts_ms);
                 self.sweep_pipelines(tx, ts_ms);
                 self.expire_jobs(ts_ms);
+                self.release_jobs(tx, ts_ms);
                 host_answer(index, true, "")
             }
             Ok(ComponentCmd::ResultDays { days }) => {
