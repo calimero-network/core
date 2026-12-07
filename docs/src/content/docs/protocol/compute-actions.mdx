@@ -311,7 +311,7 @@ A step's result reaches no one.
 No result method runs for a job's run, its outputs are the job's own files (keyed like its copies), never the app's, and neither its log nor its failure message is kept; an export leaves out the job's records and runs.
 The run view names no input, output, message or progress of a job's run to anyone, and app code neither lists nor cancels one.
 A job's runs are records of `jobRuns` alone: they are never among the app's active or finished runs and take none of its room for runs or pipeline runs.
-An ended one's record stays among the app's last 512 ended job runs, long enough for the leader to settle its charge, and is then deleted.
+A job keeps the records of its runs back to its last ended tick, long enough for the leader to settle their charges; older ones are deleted as each tick starts.
 
 A tick's result is its command list, which apply judges from the result, the job's record and its files alone:
 

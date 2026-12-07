@@ -282,14 +282,13 @@ async fn a_jobs_second_step_reads_what_its_first_made_on_a_job_node() {
         (JobState::Finished, None)
     );
     assert_eq!((record.ticks, record.runs), (3, 5));
-    let a = run_of(node, &app, &format!("{job}:s0.0"));
-    let made = &a.final_.unwrap().outputs[0];
     let b = run_of(node, &app, &format!("{job}:s1.0"));
-    assert_eq!(
-        b.inputs[0].id,
-        job_file_id(&job, &made.id),
-        "step b reads step a's file"
-    );
+    assert_eq!(b.inputs.len(), 1, "step b reads one file, step a's");
+    let gone = node
+        .hosted(&app)
+        .unwrap()
+        .read_local(|m, _| m.run_record(&format!("{job}:s0.0")));
+    assert!(gone.is_none(), "tick 0's runs go once tick 2 starts");
     let delivered = node
         .hosted(&app)
         .unwrap()
