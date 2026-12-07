@@ -70,9 +70,7 @@ pub use component::{
     app_refusal, args_bytes, args_too_large, due_slot, timeout_error, Clock, BAD_BUNDLE, JOB_POLL,
     MAX_ARGS_BYTES, NOT_REACHED, TIMER_POLL, USAGE_REFRESH,
 };
-pub(crate) use component::{
-    key_body_mismatch, key_uploader, may_replay, valid_uploader, Opened, UploadOp,
-};
+pub(crate) use component::{key_uploader, may_replay, valid_uploader, Opened, UploadOp};
 pub(crate) use component::{secret_params_key, shown_params, PIPELINE_VIEW, RUN_VIEW};
 /// The run view's types, which the API's OpenAPI registry names (`api::openapi`).
 #[cfg(test)]
