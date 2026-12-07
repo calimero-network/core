@@ -749,6 +749,8 @@ pub struct Node {
     /// Outbox messages this node failed to deliver as a source's leader: per
     /// (source app, seq), the attempts and the app time of the next one.
     xcall_retry: Mutex<HashMap<(String, u64), (u32, u64)>>,
+    /// Per app this node delivers job files for, the backoff of the delivery heading its queue.
+    delivery_retry: Mutex<HashMap<String, crate::component::job_deliveries::Backoff>>,
     /// Actions this node is running as their app's leader, and each owner's long-action time.
     actions_running: Mutex<crate::component::action::Runner>,
     /// When an action that timed out may run again, app time.
@@ -1408,6 +1410,7 @@ impl Node {
             swept: Mutex::new(HashMap::new()),
             peer_usage: Mutex::default(),
             xcall_retry: Mutex::new(HashMap::new()),
+            delivery_retry: Mutex::new(HashMap::new()),
             actions_running: Mutex::new(crate::component::action::Runner::default()),
             action_retry: Mutex::new(HashMap::new()),
             action_slots: Arc::new(tokio::sync::Semaphore::new(
