@@ -14,7 +14,7 @@ use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
 use super::budget::{Budget, Units};
-use super::job_ticks::{BAD_COMMANDS, MAX_JOB_LIFE_MS};
+use super::job_ticks::{BAD_COMMANDS, EXPIRED, MAX_JOB_LIFE_MS};
 use super::runs::{RunCaps, RunInputRef};
 use super::tables::AppTables;
 use crate::app::AppMachine;
@@ -42,7 +42,7 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
     pub created_ts_ms: u64,
-    /// When a sweep ends it `EXPIRED` if it is still running: [`MAX_JOB_LIFE_MS`] after submit.
+    /// When a sweep ends it `EXPIRED` if it is still running: `MAX_JOB_LIFE_MS` after submit.
     #[serde(default)]
     pub expires_ms: u64,
     pub state: JobState,
@@ -501,6 +501,26 @@ impl AppMachine {
         let submitter = record.principal.account();
         if submitter.is_some() && submitter == caller.account() {
             let _ended = self.cancel_running(job);
+        }
+    }
+
+    /// Whether an open job's life ended by `now_ms`, which makes a sweep due.
+    #[must_use]
+    pub fn job_expiry_due(&self, now_ms: u64) -> bool {
+        let jobs = self.state.component.tables.jobs();
+        (self.state.component.head.open_jobs.iter())
+            .any(|id| jobs.get(id).is_some_and(|j| j.expires_ms <= now_ms))
+    }
+
+    /// Ends `EXPIRED` each open job whose life ended by `now_ms`; its runs are told to stop.
+    pub(super) fn expire_jobs(&mut self, now_ms: u64) {
+        let jobs = self.state.component.tables.jobs();
+        let due: Vec<Job> = (self.state.component.head.open_jobs.iter())
+            .filter_map(|id| jobs.get(id))
+            .filter(|j| j.expires_ms <= now_ms)
+            .collect();
+        for job in due {
+            self.end_job(job, JobState::Failed, Some(EXPIRED));
         }
     }
 

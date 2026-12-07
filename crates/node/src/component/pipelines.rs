@@ -1719,8 +1719,9 @@ impl AppMachine {
         Some(files)
     }
 
-    /// Whether a sweep at `now_ms` would release something: an idle blob, a cache entry or a
-    /// finished run's hold whose time came, and the last sweep was [`SWEEP_EVERY_MS`] ago.
+    /// Whether a sweep at `now_ms` would release something: an idle blob, a cache entry, a
+    /// finished run's hold or an open job's life whose time came, and the last sweep was
+    /// [`SWEEP_EVERY_MS`] ago.
     #[must_use]
     pub fn sweep_due(&self, now_ms: u64) -> bool {
         let c = &self.state.component;
@@ -1733,6 +1734,7 @@ impl AppMachine {
         });
         cache_due
             || c.blobs.idle_due(now_ms)
+            || self.job_expiry_due(now_ms)
             || c.head.finished_pipelines.iter().any(|id| {
                 let Some(run) = self.pipeline_head(id) else {
                     return false;
