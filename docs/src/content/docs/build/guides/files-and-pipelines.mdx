@@ -34,6 +34,7 @@ A run's input files go in one at a time, before the start:
 
 - `POST /apps/{app}/pipelines/{name}/inputs` takes a file's bytes as the body (up to 16 MiB) and answers `{ id, size, sha256 }`.
   The start names that `id` in `inputs`.
+  From the command line: `meroctl cloud compute pipeline input <app> <pipeline> <file>`.
   Whoever may start a run of the pipeline may add one, a package that is only pipelines and compute methods included.
   A file no run takes in is held an hour, then forgotten; a start that names it after that answers `410 INPUT_EXPIRED`.
 - `POST /apps/{app}/export/{ref}` takes out one of the final outputs once the run ended, for the app's owner and its organization's members.
