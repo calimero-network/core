@@ -117,6 +117,7 @@ async fn a_replica_move_sent_to_a_node_without_the_app_is_made_by_a_replica() {
             Some(json!({ "key": "a", "value": "1" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
