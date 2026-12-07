@@ -16,6 +16,6 @@ fn a_newer_patch_another_minor_or_another_world_does_not() {
     assert!(!names_compute_world("calimero:app/compute@0.7.99"));
     assert!(!names_compute_world("calimero:app/compute@1.0"));
     assert!(!names_compute_world("calimero:app/compute"));
-    assert!(!names_compute_world("calimero:app/app@1.0.2"));
+    assert!(!names_compute_world("calimero:app/app@1.0.3"));
     assert!(!names_compute_world(WORLD));
 }
