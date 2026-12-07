@@ -894,6 +894,29 @@ impl Node {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = limits;
     }
 
+    /// Holds this node's job deliveries while `on`: a delivery round that started waits before
+    /// each delivery until it is lifted. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn hold_deliveries(&self, on: bool) {
+        self.probes.deliveries_held.store(on, Ordering::SeqCst);
+        if !on {
+            self.probes.deliveries_go.notify_waiters();
+        }
+    }
+
+    /// Waits while [`Node::hold_deliveries`] holds this node's deliveries.
+    #[cfg(feature = "testing")]
+    async fn deliveries_held(&self) {
+        loop {
+            // Made before the flag is read, so a lift between the two still wakes it.
+            let go = self.probes.deliveries_go.notified();
+            if !self.probes.deliveries_held.load(Ordering::SeqCst) {
+                return;
+            }
+            go.await;
+        }
+    }
+
     /// Makes a replica count as running an older release than this node. Tests only.
     #[cfg(feature = "testing")]
     pub fn set_replica_behind(&self, behind: bool) {
@@ -3665,6 +3688,8 @@ impl Node {
     /// the ones after it; past [`XCALL_WINDOW_MS`] from its queueing it ends `TIMEOUT`.
     async fn deliver_job_files(&self, g: &Group<AppMachine>, app_id: &str, prepared: &Prepared) {
         for _ in 0..DELIVER_BATCH {
+            #[cfg(feature = "testing")]
+            self.deliveries_held().await;
             let Some((from, queued_ms, call)) = g.read_local(|m, _| {
                 let (from, delivery) = m.next_delivery()?;
                 let call = m.delivery_call(&from);
@@ -5193,6 +5218,42 @@ mod tests {
         assert!(
             check("shown", &account, true, false).is_ok(),
             "a signed-in caller as before"
+        );
+    }
+
+    #[test]
+    fn a_delivery_whose_method_an_upgrade_moved_is_retried_not_dead_lettered() {
+        // The release after the upgrade marks `onFiles`; the leader's request still names
+        // `onDelivered`, read from the release before it. The conflicted entry runs again
+        // inside `call_component` with the same request, judged against the new release.
+        let abi = calimero_app_host::Abi::from_json(&json!({
+            "abiVersion": 1,
+            "methods": {
+                "onDelivered": { "kind": "call", "allowSystem": true },
+                "onFiles": { "kind": "call", "jobDelivery": true },
+            }
+        }))
+        .unwrap();
+        let after = Prepared {
+            hash: String::new(),
+            abi,
+            inner: std::sync::Arc::new(()),
+        };
+        let ran = abi_check(
+            &after,
+            "onDelivered",
+            &Caller::System,
+            false,
+            false,
+            false,
+            false,
+            true,
+        )
+        .map(|()| false);
+        assert_eq!(
+            settle(&ran, 0, 1),
+            Settled::Retry,
+            "a moved method is retried with the running release, not ended: {ran:?}"
         );
     }
 }

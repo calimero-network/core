@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Request};
+use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::component::jobs::{job_file_id, Job, JobState};
 use calimero_node::node::ComputeLimits;
 use calimero_node::Node;
@@ -23,9 +24,15 @@ use common::{
 };
 
 async fn cluster_with_app() -> (Cluster, Client, String) {
+    let (c, owner, _pk, app) = cluster_with_owned_app().await;
+    (c, owner, app)
+}
+
+/// [`cluster_with_app`], and the owner's passkey.
+async fn cluster_with_owned_app() -> (Cluster, Client, SoftAuthenticator, String) {
     let both = common::components("fixture-compute");
     let c = Cluster::start_with(3, |cfg| cfg.allow_unsigned_bundles = false).await;
-    let (owner, _pk) = signed_up(&c, 0, "owner").await;
+    let (owner, pk) = signed_up(&c, 0, "owner").await;
     let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
     let compute = both.compute.expect("a compute component");
     let _installed = owner
@@ -45,7 +52,7 @@ async fn cluster_with_app() -> (Cluster, Client, String) {
         .map(wire)
         .unwrap();
     let app = created["appId"].as_str().unwrap().to_owned();
-    (c, owner, app)
+    (c, owner, pk, app)
 }
 
 const WAIT: Duration = Duration::from_secs(180);
@@ -482,4 +489,73 @@ async fn a_jobs_finals_draw_no_id_app_code_could_count() {
         "the first job's two tick finals drew ids app code sees"
     );
     drop(job_node);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deliveries_pending_across_an_upgrade_that_renames_the_method_reach_the_new_one() {
+    let (c, owner, mut pk, app) = cluster_with_owned_app().await;
+    let _job_node = with_job_node(&c).await;
+    let nodes = || c.nodes.iter().flatten().map(|n| &n.node);
+    // The leader's round reads the release, then waits here with each delivery pending.
+    for n in nodes() {
+        n.hold_deliveries(true);
+    }
+    let (first, _) = ended_job(&c, &owner, &app, "chain", b"one").await;
+    let (second, node) = ended_job(&c, &owner, &app, "chain", b"two").await;
+    for job in [&first, &second] {
+        let pending = node
+            .hosted(&app)
+            .unwrap()
+            .read_local(|m, _| m.job_deliveries(job));
+        assert_eq!(pending.len(), 1, "{job}'s delivery waits");
+    }
+    let v2 = common::components("fixture-compute-v2");
+    let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
+    let _installed = owner
+        .packages()
+        .upload(
+            mpk_with("com.test.compute", "2.0.0", &v2.app, None, &key),
+            Some(&home_org(&owner).await),
+        )
+        .await
+        .unwrap();
+    let up = owner
+        .apps()
+        .upgrade(&app, typed(json!({ "version": "2.0.0" })), Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(up["status"], "ok", "{up}");
+    for n in nodes() {
+        n.hold_deliveries(false);
+    }
+    for job in [&first, &second] {
+        let node: &Node = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
+        let ended = || {
+            let pending = node
+                .hosted(&app)
+                .unwrap()
+                .read_local(|m, _| m.job_deliveries(job));
+            pending.is_empty()
+        };
+        crate::harness::poll::until(WAIT, "the delivery ended", ended).await;
+        assert_eq!(
+            job_of(node, &app, job).delivered,
+            1,
+            "{job} was dead-lettered"
+        );
+        let said = owner
+            .apps()
+            .view(
+                &app,
+                "delivery",
+                Some(json!({ "job": job, "index": 0 })),
+                Some(ViewsRequestConsistency::Strong),
+                None,
+            )
+            .await
+            .unwrap();
+        let said: Value = serde_json::from_str(said.result.as_str().unwrap()).unwrap();
+        assert_eq!(said["method"], "onFiles", "{said}");
+    }
 }
