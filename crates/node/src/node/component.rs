@@ -1861,7 +1861,7 @@ impl Node {
             return;
         };
         self.deliver_xcalls(g, &app_id, &prepared).await;
-        self.deliver_job_files(g, &app_id, &prepared).await;
+        self.deliver_job_files(g, &app_id).await;
         self.run_actions(g, &app_id, &prepared);
         let now = self.clock.now_ms();
         for (timer, method) in &prepared.abi.methods {
@@ -3864,14 +3864,16 @@ impl Node {
     /// Deliver the app's pending job files to its job delivery method, oldest first, at most
     /// [`DELIVER_BATCH`] a round. One that cannot be delivered yet waits its backoff and blocks
     /// the ones after it; past [`XCALL_WINDOW_MS`] from its queueing it ends `TIMEOUT`.
-    async fn deliver_job_files(&self, g: &Group<AppMachine>, app_id: &str, prepared: &Prepared) {
+    /// Each names the method the head marks as it is built, never one an upgrade replaced.
+    async fn deliver_job_files(&self, g: &Group<AppMachine>, app_id: &str) {
         for _ in 0..DELIVER_BATCH {
             #[cfg(feature = "testing")]
             self.deliveries_held().await;
-            let Some((from, queued_ms, call)) = g.read_local(|m, _| {
+            let Some((from, queued_ms, method, call)) = g.read_local(|m, _| {
                 let (from, delivery) = m.next_delivery()?;
                 let call = m.delivery_call(&from);
-                Some((from, delivery.queued_ms, call))
+                let method = m.state.component.head.job_delivery.clone();
+                Some((from, delivery.queued_ms, method, call))
             }) else {
                 return;
             };
@@ -3881,7 +3883,7 @@ impl Node {
             if waiting.is_some_and(|(_, next_at)| now < next_at) {
                 return;
             }
-            let settled = match (prepared.abi.job_delivery_method(), call) {
+            let settled = match (method, call) {
                 (None, _) => Settled::Dead(NO_DELIVERY_METHOD),
                 (_, None) => Settled::Dead(FILE_GONE),
                 (Some(method), Some((args, copy))) => {
@@ -3894,12 +3896,7 @@ impl Node {
                         )),
                         delivery: Some(from.clone()),
                         refs: vec![copy],
-                        ..CallRequest::new(
-                            app_id.to_owned(),
-                            method.to_owned(),
-                            args,
-                            Caller::System,
-                        )
+                        ..CallRequest::new(app_id.to_owned(), method, args, Caller::System)
                     };
                     let ran = self.call_component(&req).await.map(|a| a.timeout);
                     settle(&ran, queued_ms, now)
@@ -3915,6 +3912,9 @@ impl Node {
             if let Settled::Dead(code) = settled {
                 let done = g
                     .propose_led(|m, _, _| {
+                        if !m.may_end_delivery(&from, code) {
+                            return Proposal::Reply(Vec::new());
+                        }
                         Proposal::Append(crate::component::encode_entry(
                             &ComponentCmd::JobDeliveryDone {
                                 job: from.job.clone(),
@@ -3925,7 +3925,14 @@ impl Node {
                         ))
                     })
                     .await;
-                if done.is_err() {
+                // An ending apply did not take means the head moved since the read: the next
+                // round reads it again.
+                let ended = done.is_ok_and(|p| {
+                    p.appended
+                        && serde_json::from_slice::<Applied>(&p.output)
+                            .is_ok_and(|a| a.status == Status::Ok)
+                });
+                if !ended {
                     return;
                 }
             }

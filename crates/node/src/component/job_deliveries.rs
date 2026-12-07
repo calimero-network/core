@@ -36,10 +36,9 @@ pub fn settle(ran: &Result<bool, ApiError>, queued_ms: u64, now_ms: u64) -> Sett
     let late = now_ms >= queued_ms.saturating_add(XCALL_WINDOW_MS);
     match ran {
         Ok(false) => Settled::Logged,
-        Ok(true) => retry_until(late),
-        Err(e) if e.status >= 500 => retry_until(late),
         Err(e) if e.code == QUOTA_EXCEEDED => Settled::Dead(QUOTA_EXCEEDED),
-        Err(_) => Settled::Dead(APP_REFUSED),
+        // A refusal before the log is the node's (a method an upgrade moved), never the app's.
+        Ok(true) | Err(_) => retry_until(late),
     }
 }
 
@@ -51,16 +50,10 @@ fn retry_until(late: bool) -> Settled {
     }
 }
 
-/// Whether `code` is one a delivery the node ended may be dead-lettered with.
+/// Whether `code` is one the leader may end a delivery with: `APP_REFUSED` is only ever the
+/// logged call's own answer.
 fn is_delivery_code(code: &str) -> bool {
-    [
-        APP_REFUSED,
-        NO_DELIVERY_METHOD,
-        QUOTA_EXCEEDED,
-        FILE_GONE,
-        TIMEOUT,
-    ]
-    .contains(&code)
+    [NO_DELIVERY_METHOD, QUOTA_EXCEEDED, FILE_GONE, TIMEOUT].contains(&code)
 }
 
 impl AppMachine {
@@ -161,8 +154,18 @@ impl AppMachine {
     ) -> bool {
         let head = &mut self.state.component.head;
         head.last_ts_ms = head.last_ts_ms.max(ts_ms);
-        // The leader read the release before an upgrade that marks a method may have landed.
-        let unmarked = code != NO_DELIVERY_METHOD || head.job_delivery.is_none();
-        is_delivery_code(code) && unmarked && self.end_delivery(from, Some(code), ts_ms)
+        self.may_end_delivery(from, code) && self.end_delivery(from, Some(code), ts_ms)
+    }
+
+    /// Whether `componentJobDeliveryDone` would end pending delivery `from` with `code`: the
+    /// leader proposes only such an ending.
+    #[must_use]
+    pub fn may_end_delivery(&self, from: &DeliveryFrom, code: &str) -> bool {
+        let c = &self.state.component;
+        let unmarked = code != NO_DELIVERY_METHOD || c.head.job_delivery.is_none();
+        let pending = (c.tables.job_deliveries())
+            .get(&(from.job.clone(), from.index))
+            .is_some();
+        is_delivery_code(code) && unmarked && pending
     }
 }
