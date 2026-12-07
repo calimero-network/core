@@ -1,13 +1,16 @@
 //! A pipeline run fed through `POST /apps/{app}/pipelines/{name}/inputs` and taken out through
 //! `POST /apps/{app}/export/{ref}`: the final steps' outputs leave, every other file the run read
-//! or made stays held. The package is the `compute` fixture's compute component alone.
+//! or made stays held. The steps run the `compute` fixture's component, as the package's own or as
+//! a module another package publishes.
 
 use std::time::Duration;
 
 use calimero_client::{Client, Request};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::node::ComputeLimits;
-use common::{mpk_with_pipelines, signed_up, typed, Cluster, ExportFile as _, JobNode, PUBLISHER};
+use common::{
+    mpk_parts, mpk_with_pipelines, signed_up, typed, Cluster, ExportFile as _, JobNode, PUBLISHER,
+};
 use reqwest::Method;
 use serde_json::{json, Value};
 
@@ -17,6 +20,7 @@ const JOB: u64 = 4; // the job node's id
 const WAIT: Duration = Duration::from_secs(180); // a run of the chain ends well within it
 const OVER_PART: usize = 16 * 1024 * 1024 + 1; // one byte past the 16 MiB a body may carry
 
+const MODULE: &str = "com.test.module@1.0.0"; // the module package a recipe's steps name
 const CHAIN: &str = "apiVersion: compute.calimero.network/v1
 kind: Pipeline
 name: chain
@@ -37,7 +41,8 @@ struct Rig {
 }
 
 impl Rig {
-    async fn start() -> Self {
+    /// `modules`: the pipeline is a package of pipelines alone, its steps in another package's module.
+    async fn start(modules: bool) -> Self {
         let c = Cluster::start_with(3, |cfg| cfg.allow_unsigned_bundles = false).await;
         for n in c.nodes.iter().flatten() {
             n.node.set_compute_limits(ComputeLimits {
@@ -51,12 +56,29 @@ impl Rig {
             .compute
             .expect("a compute component");
         let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
+        let (own, chain) = if modules {
+            let module = mpk_parts(
+                "com.test.module",
+                "1.0.0",
+                None,
+                Some(&compute),
+                "0.1.0",
+                &key,
+            );
+            let _installed = alice.packages().upload(module, None).await.unwrap();
+            (
+                None,
+                CHAIN.replace("method:", &format!("module: {MODULE}, method:")),
+            )
+        } else {
+            (Some(compute.as_slice()), CHAIN.to_owned())
+        };
         let mpk = mpk_with_pipelines(
             "com.test.job",
             "1.0.0",
             None,
-            Some(&compute),
-            &[("pipelines/chain.yaml", CHAIN)],
+            own,
+            &[("pipelines/chain.yaml", &chain)],
             &key,
         );
         let _installed = alice.packages().upload(mpk, None).await.unwrap();
@@ -112,7 +134,16 @@ fn refusal(e: &calimero_client::Error) -> (u16, String) {
 /// output (neither named by `outputs`) do not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_input_sent_as_bytes_runs_and_only_final_outputs_export() {
-    let rig = Rig::start().await;
+    runs_and_only_final_outputs_export(Rig::start(false).await).await;
+}
+
+/// The same run of a pipeline built only from another package's module.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_pipeline_built_from_a_module_runs_and_only_final_outputs_export() {
+    runs_and_only_final_outputs_export(Rig::start(true).await).await;
+}
+
+async fn runs_and_only_final_outputs_export(rig: Rig) {
     let input = rig
         .alice
         .apps()
@@ -155,7 +186,7 @@ async fn an_input_sent_as_bytes_runs_and_only_final_outputs_export() {
 /// key scoped to another pipeline, and a signed-in account outside the app's organization.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_input_is_refused_for_no_pipeline_too_large_another_pipelines_key_or_an_outsider() {
-    let mut rig = Rig::start().await;
+    let mut rig = Rig::start(false).await;
     let req = Request::new(Method::POST, "auth/apikeys")
         .json(json!({ "apps": [rig.app], "pipelines": ["other"] }));
     let made = rig
