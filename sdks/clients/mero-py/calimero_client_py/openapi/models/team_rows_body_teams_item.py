@@ -7,7 +7,6 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from ..models.team_role import TeamRole
-from ..types import UNSET, Unset
 from typing import Union
 
 T = TypeVar("T", bound="TeamRowsBodyTeamsItem")

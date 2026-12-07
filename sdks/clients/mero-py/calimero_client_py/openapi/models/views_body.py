@@ -7,7 +7,6 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from ..models.views_body_consistency import ViewsBodyConsistency
-from ..types import UNSET, Unset
 from typing import Union
 
 T = TypeVar("T", bound="ViewsBody")

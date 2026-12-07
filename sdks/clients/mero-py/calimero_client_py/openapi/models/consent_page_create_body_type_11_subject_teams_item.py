@@ -9,7 +9,6 @@ from ..types import UNSET, Unset
 from ..models.consent_page_create_body_type_11_subject_teams_item_role import (
     ConsentPageCreateBodyType11SubjectTeamsItemRole,
 )
-from ..types import UNSET, Unset
 from typing import Union
 
 T = TypeVar("T", bound="ConsentPageCreateBodyType11SubjectTeamsItem")

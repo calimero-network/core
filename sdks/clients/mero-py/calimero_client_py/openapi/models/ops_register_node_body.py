@@ -7,7 +7,6 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from ..models.ops_register_node_body_role import OpsRegisterNodeBodyRole
-from ..types import UNSET, Unset
 from typing import cast
 from typing import Union
 

@@ -9,7 +9,6 @@ from ..types import UNSET, Unset
 from ..models.upgrade_policy_body_policy_type_0_auto_apply import (
     UpgradePolicyBodyPolicyType0AutoApply,
 )
-from ..types import UNSET, Unset
 from typing import Union
 
 T = TypeVar("T", bound="UpgradePolicyBodyPolicyType0")

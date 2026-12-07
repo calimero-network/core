@@ -7,7 +7,6 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from ..models.outbound_selection_type_0 import OutboundSelectionType0
-from ..types import UNSET, Unset
 from typing import cast
 from typing import cast, Union
 from typing import Union
