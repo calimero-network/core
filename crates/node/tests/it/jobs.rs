@@ -14,6 +14,7 @@ use calimero_client::visitor::Visitor;
 use calimero_client::{Client, Request};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::component::jobs::{job_file_id, Job, JobState};
+use calimero_node::component::RunState;
 use calimero_node::node::ComputeLimits;
 use calimero_node::Node;
 use serde_json::{json, Value};
@@ -721,4 +722,36 @@ async fn a_former_owner_cannot_cancel_a_job_once_the_app_is_handed_on() {
     assert_eq!(job_state(&member, &app, &job).await, "running");
     let cancelled = cancel_route(&member, &app, &job).await.unwrap();
     assert_eq!(cancelled, json!({ "job": job }));
+}
+
+/// The submitter cancels its job with a call while a step runs on a job node: that run ends
+/// cancelled, the job ends `cancelled`, and `jobState` reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_submitters_cancel_stops_its_jobs_step_running_on_a_job_node() {
+    let (c, owner, app) = cluster_with_app().await;
+    let _job_node = with_job_node(&c).await;
+    let yaml = owner.upload_bytes(&app, b"endless".to_vec()).await.unwrap();
+    let args = json!({ "runner": "endless", "yaml": yaml["id"], "inputs": [] });
+    let stated = json!({ "fuel": "1000000000000", "wallMs": "900000" });
+    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
+    let job = intent(&owner, &app, body).await.unwrap()["result"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let node: &Node = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
+    let step = format!("{job}:s0.0");
+    let running = || {
+        node.hosted(&app)
+            .unwrap()
+            .read_local(|m, _| m.run_record(&step))
+            .is_some_and(|r| r.state == RunState::Running && !r.attempts.is_empty())
+    };
+    crate::harness::poll::until(WAIT, "the step runs on the job node", running).await;
+
+    let body = json!({ "method": "cancelJob", "args": { "job": job } });
+    assert_eq!(intent(&owner, &app, body).await.unwrap()["result"], "ok");
+    let stopped = || run_of(node, &app, &step).state == RunState::Cancelled;
+    crate::harness::poll::until(WAIT, "the step's run ended cancelled", stopped).await;
+    assert_eq!(job_of(node, &app, &job).state, JobState::Cancelled);
+    assert_eq!(job_state(&owner, &app, &job).await, "cancelled");
 }
