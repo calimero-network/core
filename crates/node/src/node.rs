@@ -462,6 +462,7 @@ pub const HOST_METHODS: &[&str] = &[
     "__exported",
     "__pipeline_start",
     "__pipeline_cancel",
+    "__pipeline_input",
     "__secret_set",
     "__secret_clear",
     "__pipeline_settings",
@@ -6214,7 +6215,7 @@ impl Node {
             && req.host
             && matches!(
                 req.method.as_str(),
-                "__pipeline_start" | "__pipeline_cancel"
+                "__pipeline_start" | "__pipeline_cancel" | "__pipeline_input"
             )
         {
             return self.component_pipeline_cmd(g, req).await;

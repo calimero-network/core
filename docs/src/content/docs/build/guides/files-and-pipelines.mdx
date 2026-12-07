@@ -28,20 +28,20 @@ The example is a word counter.
 The Rust code builds for both components, and the pipeline passes
 `calimero_pipeline::compile` and `check` against the app's compute methods.
 
-## What does not work now
+## Giving a run its files and taking its outputs
 
-Pipelines are being moved into an app, and the routes that took a file into a pipeline are gone.
-These do not work:
+A run's input files go in one at a time, before the start:
 
-- Starting a run over files.
-  A start that names a file the app does not hold answers `410 INPUT_EXPIRED`.
-  A start that binds no file to an input that needs one answers `400 BAD_INPUTS`.
-- A package that is only pipelines and compute methods.
-  It has no app component to hold files.
-- Downloading or verifying a run's outputs.
-  `meroctl cloud compute pipeline download` is gone, and `receipt --verify` checks the receipt's signature only.
+- `POST /apps/{app}/pipelines/{name}/inputs` takes a file's bytes as the body (up to 16 MiB) and answers `{ id, size, sha256 }`.
+  The start names that `id` in `inputs`.
+  From the command line: `meroctl cloud compute pipeline input <app> <pipeline> <file>`.
+  Whoever may start a run of the pipeline may add one, a package that is only pipelines and compute methods included.
+  A file no run takes in is held an hour, then forgotten; a start that names it after that answers `410 INPUT_EXPIRED`.
+- `POST /apps/{app}/export/{ref}` takes out one of the final outputs once the run ended, for the app's owner and its organization's members.
+  A held file (an input, or an output of a step the pipeline's `outputs` does not name) answers `404`.
 
-Writing, checking and shipping a pipeline in a release works.
+`meroctl cloud compute pipeline download` is gone, and `receipt --verify` checks the receipt's signature only.
+
 The sections below describe what a run does with the files it is given.
 
 A file reaches an app as the byte body of a call, or a compute run writes it.

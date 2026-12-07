@@ -1044,6 +1044,24 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.pipelineReceiptReceipt(app = app, run = run, version = version)
 
     /**
+     * Add a pipeline input
+     *
+     * Who may start a run of the pipeline (a pipeline key only one it names). The body, up to 16 MiB, becomes a file of the app with the request's content type, charged to the app's payer, on a majority of its replicas; `id` is what a start names in `inputs`. It is held an hour unless a run takes it in, and counts toward the unused-body caps of `POST /apps/{app}/methods/{method}` until then.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `POST /apps/{app}/pipelines/{name}/inputs` (`pipelines_add_input`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun pipelinesAddInput(
+        app: kotlin.String,
+        name: kotlin.String,
+        body: kotlin.ByteArray,
+    ): PipelineInput =
+        api(null, null, emptySet()).apps.pipelinesAddInput(app = app, name = name, body = body)
+
+    /**
      * Cancel a pipeline run
      *
      * The owner and the organization's members. Its pending steps end cancelled and its running steps' runs stop.

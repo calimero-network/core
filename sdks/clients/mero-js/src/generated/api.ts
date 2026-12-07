@@ -812,6 +812,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/apps/{app}/pipelines/{name}/inputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add a pipeline input
+         * @description Who may start a run of the pipeline (a pipeline key only one it names). The body, up to 16 MiB, becomes a file of the app with the request's content type, charged to the app's payer, on a majority of its replicas; `id` is what a start names in `inputs`. It is held an hour unless a run takes it in, and counts toward the unused-body caps of `POST /apps/{app}/methods/{method}` until then.
+         *
+         *     **Who:** signed in (a session or an API key).
+         */
+        post: operations["pipelines_add_input"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/apps/{app}/pipelines/{name}/runs": {
         parameters: {
             query?: never;
@@ -5362,6 +5384,13 @@ export interface components {
                 };
             };
             secretParams?: string[];
+        };
+        /** @description What adding a pipeline input answers: the file's id (hex), size and SHA-256 (hex). */
+        PipelineInput: {
+            id: string;
+            /** Format: int64 */
+            size: number;
+            sha256: string;
         };
         /** @description What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it retries. */
         PipelineStarted: {
@@ -11508,6 +11537,106 @@ export interface operations {
             };
             /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
             421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    pipelines_add_input: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        /** @description the file's bytes */
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineInput"];
+                };
+            };
+            /** @description `BAD_BODY`; `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see; `NO_SUCH_PIPELINE` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `QUOTA_EXCEEDED`; `TOO_MANY_BODIES`; `TOO_MANY_UNUSED_BODIES`. `details` of `TOO_MANY_BODIES`: a `RetryAfter`. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BYTES_UNAVAILABLE`; `UNAVAILABLE`: the cluster cannot answer now. `details` of `BYTES_UNAVAILABLE`: a `RetryAfter`. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

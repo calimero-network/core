@@ -49,6 +49,13 @@ pub enum PipelineCmd {
         #[arg(long = "count", value_name = "NAME=N")]
         counts: Vec<String>,
     },
+    /// Send a file as an input of a later run of the pipeline `name`; prints `{ id, size, sha256 }`,
+    /// the id `run --input NAME=ID` names. It is held an hour unless a run takes it in.
+    Input {
+        app: String,
+        name: String,
+        file: PathBuf,
+    },
     /// Start a run of the pipeline `name`; prints `{ run }`, or with `--wait` the ended run.
     Run {
         /// The app instance (alias or id).
@@ -333,6 +340,18 @@ pub async fn run(cmd: PipelineCmd, env: &Env) -> eyre::Result<Value> {
             env.client
                 .estimate_pipeline(&env.app(&app).await?, &name, body)
                 .await?
+        }
+        PipelineCmd::Input { app, name, file } => {
+            let bytes = tokio::fs::read(&file)
+                .await
+                .wrap_err_with(|| file.display().to_string())?;
+            let app = env.app(&app).await?;
+            to_json(
+                &env.client
+                    .apps()
+                    .pipelines_add_input(&app, &name, bytes)
+                    .await?,
+            )?
         }
         PipelineCmd::Run {
             app,

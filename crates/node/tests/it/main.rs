@@ -68,6 +68,7 @@ mod org_recovery;
 mod org_rename;
 mod package_origins;
 mod peer_tls;
+mod pipeline_inputs;
 mod public_links;
 mod public_views;
 mod read_indexes;

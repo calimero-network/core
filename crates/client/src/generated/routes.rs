@@ -573,6 +573,27 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, passkey, None, false).await
     }
 
+    /// Add a pipeline input.
+    ///
+    /// `POST /apps/{app}/pipelines/{name}/inputs` (`pipelines_add_input`). Who: signed in (a session or an API key).
+    pub async fn pipelines_add_input(
+        self,
+        app: &str,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<PipelineInput> {
+        let req = Request::new(
+            Method::POST,
+            format!(
+                "apps/{}/pipelines/{}/inputs",
+                route::segment(app),
+                route::segment(name)
+            ),
+        )
+        .bytes("application/octet-stream", bytes);
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Cancel a pipeline run.
     ///
     /// `POST /apps/{app}/pipeline-runs/{run}/cancel` (`pipelines_cancel`). Who: signed in (a session or an API key).

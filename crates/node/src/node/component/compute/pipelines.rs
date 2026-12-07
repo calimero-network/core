@@ -1279,7 +1279,29 @@ impl Node {
         Ok(a)
     }
 
-    /// The leader's side of `__pipeline_start` and `__pipeline_cancel`: the entry, stamped.
+    /// Logs a byte body stored for the app as a file it holds, idle until a run takes it in.
+    pub(crate) async fn add_pipeline_input(
+        &self,
+        app: &AppRecord,
+        body: crate::component::CallBody,
+        caller: Caller,
+        sys_index: Option<u64>,
+    ) -> Result<crate::app::Applied, ApiError> {
+        let req = crate::node::CallRequest {
+            sys_index,
+            body: Some(body),
+            ..crate::node::CallRequest::host(
+                app.app_id.clone(),
+                "__pipeline_input",
+                Value::Null,
+                caller,
+            )
+        };
+        self.call(&req).await
+    }
+
+    /// The leader's side of `__pipeline_start`, `__pipeline_cancel` and `__pipeline_input`: the
+    /// entry, stamped.
     pub(in crate::node) async fn component_pipeline_cmd(
         &self,
         g: &Group<AppMachine>,
@@ -1290,24 +1312,37 @@ impl Node {
                 let ts_ms = self.stamp(m);
                 let cmd = match req.method.as_str() {
                     "__pipeline_start" => {
-                        serde_json::from_value::<PipelineStartEntry>(req.args.clone()).map(|e| {
-                            let run_scope = (e.retention.is_some() && e.final_steps.is_some())
-                                .then(|| Self::run_scope_grant(m, &e));
-                            ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
+                        serde_json::from_value::<PipelineStartEntry>(req.args.clone())
+                            .map(|e| {
+                                let run_scope = (e.retention.is_some() && e.final_steps.is_some())
+                                    .then(|| Self::run_scope_grant(m, &e));
+                                ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
+                                    ts_ms,
+                                    run_scope,
+                                    own_uploads: true,
+                                    ..e
+                                }))
+                            })
+                            .ok()
+                    }
+                    "__pipeline_input" => req.body.clone().map(|b| ComponentCmd::File {
+                        mark: b.mark,
+                        ts_ms,
+                        key: None,
+                        uploader: Some(b.uploader),
+                    }),
+                    _ => serde_json::from_value::<PipelineCancelEntry>(req.args.clone())
+                        .map(|e| {
+                            ComponentCmd::PipelineCancel(Box::new(PipelineCancelEntry {
                                 ts_ms,
-                                run_scope,
-                                own_uploads: true,
                                 ..e
                             }))
                         })
-                    }
-                    _ => serde_json::from_value::<PipelineCancelEntry>(req.args.clone()).map(|e| {
-                        ComponentCmd::PipelineCancel(Box::new(PipelineCancelEntry { ts_ms, ..e }))
-                    }),
+                        .ok(),
                 };
                 match cmd {
-                    Ok(mut cmd) => Proposal::Append(entry_bytes(&mut cmd).0),
-                    Err(_) => Proposal::Reply(Vec::new()),
+                    Some(mut cmd) => Proposal::Append(entry_bytes(&mut cmd).0),
+                    None => Proposal::Reply(Vec::new()),
                 }
             })
             .await?;

@@ -98,6 +98,7 @@ from .openapi.api.apps import export_log as _export_log
 from .openapi.api.apps import export_ref as _export_ref
 from .openapi.api.apps import intents as _intents
 from .openapi.api.apps import pipeline_receipt_receipt as _pipeline_receipt_receipt
+from .openapi.api.apps import pipelines_add_input as _pipelines_add_input
 from .openapi.api.apps import pipelines_cancel as _pipelines_cancel
 from .openapi.api.apps import pipelines_estimate_run as _pipelines_estimate_run
 from .openapi.api.apps import pipelines_get as _pipelines_get
@@ -617,6 +618,12 @@ _APP_PIPELINE_SETTINGS_SET = Operation(
     body=AppPipelineSettingsSetBody,
     answer="json",
     confirm=True,
+)
+_PIPELINES_ADD_INPUT = Operation(
+    _pipelines_add_input,
+    "pipelines_add_input",
+    body="bytes",
+    answer="json",
 )
 _PIPELINES_CANCEL = Operation(
     _pipelines_cancel,
@@ -1487,6 +1494,30 @@ class Apps(Group):
             {},
             {"resultDays": result_days},
             confirm=confirm,
+        )
+
+    def pipelines_add_input(self, *, app, name, body):
+        """Add a pipeline input (`POST /apps/{app}/pipelines/{name}/inputs`, `pipelines_add_input`).
+
+        Who may start a run of the pipeline (a pipeline key only one it names). The body, up to 16 MiB, becomes a file of the app with the request's content type, charged to the app's payer, on a majority of its replicas; `id` is what a start names in `inputs`. It is held an hour unless a run takes it in, and counts toward the unused-body caps of `POST /apps/{app}/methods/{method}` until then.
+
+        **Who:** signed in (a session or an API key).
+
+        Args:
+            app: path
+            name: path
+            body: the raw bytes
+
+        Returns: PipelineInput
+        """
+        return self._run(
+            _PIPELINES_ADD_INPUT,
+            (
+                app,
+                name,
+            ),
+            {},
+            body,
         )
 
     def pipelines_cancel(self, *, app, run):

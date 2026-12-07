@@ -411,6 +411,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /apps/{app}/pipelines/{name}/estimate`.
     /// - Remark: Generated from `#/paths//apps/{app}/pipelines/{name}/estimate/post(pipelines_estimate_run)`.
     func pipelinesEstimateRun(_ input: Operations.PipelinesEstimateRun.Input) async throws -> Operations.PipelinesEstimateRun.Output
+    /// Add a pipeline input
+    ///
+    /// Who may start a run of the pipeline (a pipeline key only one it names). The body, up to 16 MiB, becomes a file of the app with the request's content type, charged to the app's payer, on a majority of its replicas; `id` is what a start names in `inputs`. It is held an hour unless a run takes it in, and counts toward the unused-body caps of `POST /apps/{app}/methods/{method}` until then.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/pipelines/{name}/inputs`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipelines/{name}/inputs/post(pipelines_add_input)`.
+    func pipelinesAddInput(_ input: Operations.PipelinesAddInput.Input) async throws -> Operations.PipelinesAddInput.Output
     /// Start a pipeline run
     ///
     /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
@@ -2513,6 +2522,25 @@ extension APIProtocol {
         body: Operations.PipelinesEstimateRun.Input.Body
     ) async throws -> Operations.PipelinesEstimateRun.Output {
         try await pipelinesEstimateRun(Operations.PipelinesEstimateRun.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Add a pipeline input
+    ///
+    /// Who may start a run of the pipeline (a pipeline key only one it names). The body, up to 16 MiB, becomes a file of the app with the request's content type, charged to the app's payer, on a majority of its replicas; `id` is what a start names in `inputs`. It is held an hour unless a run takes it in, and counts toward the unused-body caps of `POST /apps/{app}/methods/{method}` until then.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/pipelines/{name}/inputs`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipelines/{name}/inputs/post(pipelines_add_input)`.
+    public func pipelinesAddInput(
+        path: Operations.PipelinesAddInput.Input.Path,
+        headers: Operations.PipelinesAddInput.Input.Headers = .init(),
+        body: Operations.PipelinesAddInput.Input.Body
+    ) async throws -> Operations.PipelinesAddInput.Output {
+        try await pipelinesAddInput(Operations.PipelinesAddInput.Input(
             path: path,
             headers: headers,
             body: body
@@ -8589,6 +8617,37 @@ public enum Components {
                 case retryOf
                 case limits
                 case secretParams
+            }
+        }
+        /// What adding a pipeline input answers: the file's id (hex), size and SHA-256 (hex).
+        ///
+        /// - Remark: Generated from `#/components/schemas/PipelineInput`.
+        public struct PipelineInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PipelineInput/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PipelineInput/size`.
+            public var size: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/PipelineInput/sha256`.
+            public var sha256: Swift.String
+            /// Creates a new `PipelineInput`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - size:
+            ///   - sha256:
+            public init(
+                id: Swift.String,
+                size: Swift.Int64,
+                sha256: Swift.String
+            ) {
+                self.id = id
+                self.size = size
+                self.sha256 = sha256
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case size
+                case sha256
             }
         }
         /// What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it retries.
@@ -28379,6 +28438,154 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.PipelinesEstimateRun.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// Add a pipeline input
+    ///
+    /// Who may start a run of the pipeline (a pipeline key only one it names). The body, up to 16 MiB, becomes a file of the app with the request's content type, charged to the app's payer, on a majority of its replicas; `id` is what a start names in `inputs`. It is held an hour unless a run takes it in, and counts toward the unused-body caps of `POST /apps/{app}/methods/{method}` until then.
+    ///
+    /// **Who:** signed in (a session or an API key).
+    ///
+    /// - Remark: HTTP `POST /apps/{app}/pipelines/{name}/inputs`.
+    /// - Remark: Generated from `#/paths//apps/{app}/pipelines/{name}/inputs/post(pipelines_add_input)`.
+    public enum PipelinesAddInput {
+        public static let id: Swift.String = "pipelines_add_input"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/inputs/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/inputs/POST/path/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/inputs/POST/path/name`.
+                public var name: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - name:
+                public init(
+                    app: Swift.String,
+                    name: Swift.String
+                ) {
+                    self.app = app
+                    self.name = name
+                }
+            }
+            public var path: Operations.PipelinesAddInput.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/inputs/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PipelinesAddInput.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PipelinesAddInput.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PipelinesAddInput.Input.Headers
+            /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/inputs/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/inputs/POST/requestBody/content/application\/octet-stream`.
+                case binary(OpenAPIRuntime.HTTPBody)
+            }
+            public var body: Operations.PipelinesAddInput.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.PipelinesAddInput.Input.Path,
+                headers: Operations.PipelinesAddInput.Input.Headers = .init(),
+                body: Operations.PipelinesAddInput.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/inputs/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/pipelines/{name}/inputs/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PipelineInput)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PipelineInput {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PipelinesAddInput.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PipelinesAddInput.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/pipelines/{name}/inputs/post(pipelines_add_input)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PipelinesAddInput.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PipelinesAddInput.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):

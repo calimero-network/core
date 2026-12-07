@@ -62,6 +62,7 @@ Generated from core's `docs/public/openapi.json`.
 | `pipeline_receipt_receipt(app, run, version=…)` | `GET /apps/{app}/pipeline-runs/{run}/receipt` | A pipeline run's receipt. *Refusals:* `400 BAD_VERSION`, `409 RUN_NOT_ENDED` |
 | `pipeline_settings(app)` | `GET /apps/{app}/pipeline-settings` | An app's pipeline settings |
 | `pipeline_settings_set(app, result_days, confirm=None)` | `PUT /apps/{app}/pipeline-settings` | Set how long an app's pipeline results are kept. **passkey**. *Refusals:* `400 BAD_RESULT_DAYS`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `pipelines_add_input(app, name, body)` | `POST /apps/{app}/pipelines/{name}/inputs` | Add a pipeline input. *Refusals:* `400 BAD_BODY`, `404 NO_SUCH_PIPELINE`, `429 QUOTA_EXCEEDED`, `429 TOO_MANY_BODIES`, `429 TOO_MANY_UNUSED_BODIES`, `503 BYTES_UNAVAILABLE` |
 | `pipelines_cancel(app, run)` | `POST /apps/{app}/pipeline-runs/{run}/cancel` | Cancel a pipeline run |
 | `pipelines_estimate_run(app, name, inputs=…, counts=…, params=…)` | `POST /apps/{app}/pipelines/{name}/estimate` | Estimate a pipeline run. *Refusals:* `400 BAD_INPUTS`, `400 BAD_PARAMS`, `404 NO_SUCH_PIPELINE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `pipelines_get(app, run)` | `GET /apps/{app}/pipeline-runs/{run}` | One pipeline run |
