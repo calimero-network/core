@@ -359,7 +359,7 @@ fn an_xcall_naming_a_job_file_is_dead_lettered_even_by_its_exact_key() {
     let state = rig.engine.group_state(5);
     let mut tx = StateTx::new(&state);
     let mut table = BlobTable::default();
-    let key = crate::component::parse_hex32(&job_file_id("j1", &mark(1).id)).unwrap();
+    let key = crate::component::parse_hex32(&job_file_id("j0-1-0", &mark(1).id)).unwrap();
     let (_, record) = BlobRecord::sealed(&mark(1), 1).unwrap();
     assert!(table.add_job_file(&mut tx, key, record, 1));
     let mut head = XcallHead::default();

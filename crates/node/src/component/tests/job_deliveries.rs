@@ -129,7 +129,7 @@ fn a_delivery_runs_no_other_method() {
     let mut w = delivering();
     let call = CallEntry {
         delivery: Some(DeliveryFrom {
-            job: "j1".into(),
+            job: "j0-1-0".into(),
             index: 0,
         }),
         ..calling(&w, "plain", Caller::System)
@@ -158,7 +158,7 @@ fn queued() -> (World, FileMark) {
 
 fn from(index: u32) -> DeliveryFrom {
     DeliveryFrom {
-        job: "j1".into(),
+        job: "j0-1-0".into(),
         index,
     }
 }
@@ -185,17 +185,17 @@ fn letters(w: &World) -> Vec<DeadLetter> {
 #[test]
 fn a_delivery_names_its_job_and_gives_the_app_its_own_copy() {
     let (mut w, f) = queued();
-    let queued_at = w.r.machine.job_deliveries("j1")[0].queued_ms;
+    let queued_at = w.r.machine.job_deliveries("j0-1-0")[0].queued_ms;
     assert!(queued_at > 0, "a delivery keeps when it was queued");
     let call = delivery(&w, 0);
     assert_eq!(
         call.args,
-        json!({ "job": "j1", "index": 0, "name": "report.csv", "submitter": "ada", "via": null })
+        json!({ "job": "j0-1-0", "index": 0, "name": "report.csv", "submitter": "ada", "via": null })
     );
     let copy = &call.received[0];
     assert_eq!(
         (copy.mark.id.as_str(), copy.uploader.as_str(), copy.known),
-        (f.id.as_str(), "job:j1", false)
+        (f.id.as_str(), "job:j0-1-0", false)
     );
     let a = w.push(&ComponentCmd::Call(Box::new(call)));
     assert!(a.status == Status::Ok, "{a:?}");
@@ -203,12 +203,15 @@ fn a_delivery_names_its_job_and_gives_the_app_its_own_copy() {
     let own = &blobs[&FileMark::fixture_id(4)];
     assert_eq!(
         own.file.uploader.as_deref(),
-        Some("job:j1"),
+        Some("job:j0-1-0"),
         "the app's own copy"
     );
-    let kept = parse_hex32(&job_file_id("j1", &f.id)).unwrap();
+    let kept = parse_hex32(&job_file_id("j0-1-0", &f.id)).unwrap();
     assert!(blobs.contains_key(&kept), "the job keeps its own file");
-    assert!(w.r.machine.job_deliveries("j1").is_empty(), "the row goes");
+    assert!(
+        w.r.machine.job_deliveries("j0-1-0").is_empty(),
+        "the row goes"
+    );
     assert_eq!(job(&w).delivered, 1);
     assert!(letters(&w).is_empty());
 }
@@ -226,11 +229,11 @@ fn a_delivery_its_app_refused_is_dead_lettered_and_its_row_goes() {
     };
     let a = w.push(&ComponentCmd::Call(Box::new(call)));
     assert!(!a.conflict, "{a:?}");
-    assert!(w.r.machine.job_deliveries("j1").is_empty());
+    assert!(w.r.machine.job_deliveries("j0-1-0").is_empty());
     assert_eq!(job(&w).delivered, 0);
     let letter = DeadLetter {
         seq: 0,
-        job: Some("j1".into()),
+        job: Some("j0-1-0".into()),
         app: w.r.machine.app_id.to_string(),
         method: METHOD.into(),
         reason: APP_REFUSED.into(),
@@ -292,7 +295,7 @@ fn a_delivery_call_that_is_not_its_rows_applies_nothing() {
             !w.r.machine.state.component.kv.contains_key(&b"k"[..]),
             "{what} wrote"
         );
-        assert_eq!(w.r.machine.job_deliveries("j1").len(), 1, "{what}");
+        assert_eq!(w.r.machine.job_deliveries("j0-1-0").len(), 1, "{what}");
         assert_eq!(job(&w).delivered, 0, "{what}");
     }
     let _a = w.push(&ComponentCmd::Call(Box::new(delivery(&w, 0))));
@@ -308,17 +311,17 @@ fn a_delivery_call_that_is_not_its_rows_applies_nothing() {
 fn a_delivery_the_node_ended_is_dead_lettered_once_with_its_code() {
     let (mut w, _) = queued();
     let done = |code: &str| ComponentCmd::JobDeliveryDone {
-        job: "j1".into(),
+        job: "j0-1-0".into(),
         index: 0,
         code: code.into(),
         ts_ms: 9,
     };
     let a = w.push(&done("whatever the leader says"));
     assert!(a.status != Status::Ok, "a free-text code: {a:?}");
-    assert_eq!(w.r.machine.job_deliveries("j1").len(), 1);
+    assert_eq!(w.r.machine.job_deliveries("j0-1-0").len(), 1);
     let a = w.push(&done(FILE_GONE));
     assert!(a.status == Status::Ok, "{a:?}");
-    assert!(w.r.machine.job_deliveries("j1").is_empty());
+    assert!(w.r.machine.job_deliveries("j0-1-0").is_empty());
     let a = w.push(&done(FILE_GONE));
     assert!(a.status != Status::Ok, "a repeat: {a:?}");
     let reasons: Vec<String> = letters(&w).into_iter().map(|l| l.reason).collect();
@@ -368,7 +371,7 @@ fn a_failed_delivery_is_retried_within_its_window_then_ends_with_a_fixed_code() 
 fn the_leader_never_ends_a_delivery_as_the_apps_refusal() {
     let (mut w, _) = queued();
     let a = w.push(&ComponentCmd::JobDeliveryDone {
-        job: "j1".into(),
+        job: "j0-1-0".into(),
         index: 0,
         code: APP_REFUSED.into(),
         ts_ms: 9,
@@ -377,14 +380,14 @@ fn the_leader_never_ends_a_delivery_as_the_apps_refusal() {
         a.status != Status::Ok,
         "only the logged call's answer is the app's: {a:?}"
     );
-    assert_eq!(w.r.machine.job_deliveries("j1").len(), 1);
+    assert_eq!(w.r.machine.job_deliveries("j0-1-0").len(), 1);
     assert!(letters(&w).is_empty());
 }
 
 #[test]
 fn the_leader_proposes_only_the_endings_apply_takes() {
     let from = DeliveryFrom {
-        job: "j1".into(),
+        job: "j0-1-0".into(),
         index: 0,
     };
     let codes = [
@@ -403,7 +406,7 @@ fn the_leader_proposes_only_the_endings_apply_takes() {
             }
             let would = w.r.machine.may_end_delivery(&from, code);
             let a = w.push(&ComponentCmd::JobDeliveryDone {
-                job: "j1".into(),
+                job: "j0-1-0".into(),
                 index: 0,
                 code: code.into(),
                 ts_ms: 9,
@@ -423,7 +426,7 @@ fn the_leader_proposes_only_the_endings_apply_takes() {
     );
     assert!(w.r.machine.may_end_delivery(&from, FILE_GONE));
     let gone = DeliveryFrom {
-        job: "j1".into(),
+        job: "j0-1-0".into(),
         index: 7,
     };
     assert!(
@@ -460,10 +463,11 @@ fn queued_two() -> World {
     j.delivery_count = 2;
     let row = crate::component::jobs::Delivery {
         name: "b.csv".into(),
-        ..w.r.machine.job_deliveries("j1")[0].clone()
+        ..w.r.machine.job_deliveries("j0-1-0")[0].clone()
     };
-    let _new = (w.r.machine.state.component.tables.job_deliveries()).insert(("j1".into(), 1), row);
-    let _old = (w.r.machine.state.component.tables.jobs()).insert("j1".into(), j);
+    let _new =
+        (w.r.machine.state.component.tables.job_deliveries()).insert(("j0-1-0".into(), 1), row);
+    let _old = (w.r.machine.state.component.tables.jobs()).insert("j0-1-0".into(), j);
     w
 }
 
@@ -485,7 +489,7 @@ fn a_logged_delivery_the_head_does_not_pair_still_ends_it() {
     upgrade(&mut w, None);
     let call = CallEntry {
         base_index: w.last,
-        idempotency_key: Some("node:job-deliver-j1-0".into()),
+        idempotency_key: Some("node:job-deliver-j0-1-0-0".into()),
         ..delivery(&w, 0)
     };
     let a = w.push(&ComponentCmd::Call(Box::new(call)));
@@ -537,7 +541,11 @@ fn a_delivery_to_a_method_the_head_no_longer_marks_is_retried() {
         a.conflict,
         "the leader retries with the running release: {a:?}"
     );
-    assert_eq!(w.r.machine.job_deliveries("j1").len(), 1, "still pending");
+    assert_eq!(
+        w.r.machine.job_deliveries("j0-1-0").len(),
+        1,
+        "still pending"
+    );
     assert!(letters(&w).is_empty());
 }
 
@@ -545,7 +553,7 @@ fn a_delivery_to_a_method_the_head_no_longer_marks_is_retried() {
 fn a_delivery_dead_letter_names_its_job_and_index_and_no_runner_text() {
     let (mut w, _) = queued();
     let a = w.push(&ComponentCmd::JobDeliveryDone {
-        job: "j1".into(),
+        job: "j0-1-0".into(),
         index: 0,
         code: FILE_GONE.into(),
         ts_ms: 9,
@@ -557,7 +565,7 @@ fn a_delivery_dead_letter_names_its_job_and_index_and_no_runner_text() {
     let shown = serde_json::to_value(letter).unwrap();
     assert_eq!(
         shown,
-        json!({ "seq": 0, "job": "j1", "app": w.r.machine.app_id.to_string(),
+        json!({ "seq": 0, "job": "j0-1-0", "app": w.r.machine.app_id.to_string(),
                 "method": METHOD, "reason": FILE_GONE, "atMs": 9 }),
         "told apart from an xcall's, with nothing the runner wrote"
     );
@@ -567,7 +575,7 @@ fn a_delivery_dead_letter_names_its_job_and_index_and_no_runner_text() {
 fn no_delivery_method_ends_a_delivery_only_while_the_head_has_none() {
     let (mut w, _) = queued();
     let done = ComponentCmd::JobDeliveryDone {
-        job: "j1".into(),
+        job: "j0-1-0".into(),
         index: 0,
         code: NO_DELIVERY_METHOD.into(),
         ts_ms: 9,
@@ -575,17 +583,21 @@ fn no_delivery_method_ends_a_delivery_only_while_the_head_has_none() {
     // The leader decided before an upgrade that marks the method landed.
     let a = w.push(&done);
     assert!(a.status != Status::Ok, "{a:?}");
-    assert_eq!(w.r.machine.job_deliveries("j1").len(), 1, "left to retry");
+    assert_eq!(
+        w.r.machine.job_deliveries("j0-1-0").len(),
+        1,
+        "left to retry"
+    );
     upgrade(&mut w, None);
     let a = w.push(&done);
     assert!(a.status == Status::Ok, "{a:?}");
-    assert!(w.r.machine.job_deliveries("j1").is_empty());
+    assert!(w.r.machine.job_deliveries("j0-1-0").is_empty());
 }
 
 #[test]
 fn a_backoff_holds_only_for_the_delivery_it_was_made_for() {
     let from = |index| DeliveryFrom {
-        job: "j1".into(),
+        job: "j0-1-0".into(),
         index,
     };
     let held = Backoff {
@@ -601,7 +613,7 @@ fn a_backoff_holds_only_for_the_delivery_it_was_made_for() {
         "a stale backoff holds nothing"
     );
     let other_job = DeliveryFrom {
-        job: "j2".into(),
+        job: "j0-2-0".into(),
         index: 0,
     };
     assert_eq!(Backoff::of(Some(&held), &other_job), None);
