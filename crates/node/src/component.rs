@@ -1872,7 +1872,12 @@ impl AppMachine {
             }) => self.note_id(*id_term, *id_seq),
             Ok(ComponentCmd::Call(call)) => self.note_id(call.id_term, call.id_seq),
             Ok(ComponentCmd::Tick(tick)) => self.note_id(tick.id_term, tick.id_seq),
-            Ok(ComponentCmd::ComputeFinal(done)) => self.note_id(done.id_term, done.id_seq),
+            // A job run's final runs no app code, so app code's ids never count it.
+            Ok(ComponentCmd::ComputeFinal(done))
+                if self.run_record(&done.run).is_none_or(|r| r.job.is_none()) =>
+            {
+                self.note_id(done.id_term, done.id_seq);
+            }
             _ => {}
         }
         let applied = match cmd {

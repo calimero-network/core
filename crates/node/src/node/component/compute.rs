@@ -1777,8 +1777,12 @@ impl Drive<'_> {
                     return Staged::Done(Proposal::Reply(Vec::new()));
                 };
                 let ts_ms = node.stamp(m);
-                let (id_term, id_seq) =
-                    node.next_id(self.g.id(), leadership.term, &m.state.component.head);
+                let head = &m.state.component.head;
+                // A job run's final draws no id: app code would see its seq jump.
+                let (id_term, id_seq) = match rec.job {
+                    Some(_) => (leadership.term.saturating_add(head.id_term_base), 0),
+                    None => node.next_id(self.g.id(), leadership.term, head),
+                };
                 // Noted before it is proposed: a final of this term is this node's alone.
                 node.compute
                     .ledger(app_id, &rec.run, |l| l.final_built(id_term));
