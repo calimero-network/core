@@ -182,6 +182,10 @@ pub(crate) struct Probes {
     pub leader_indexes_held: std::sync::atomic::AtomicBool,
     /// Wakes the senders [`Probes::leader_indexes_held`] holds once it is lifted.
     pub leader_indexes_go: tokio::sync::Notify,
+    /// While set, the leader's delivery round waits before each job delivery.
+    pub deliveries_held: std::sync::atomic::AtomicBool,
+    /// Wakes the round [`Probes::deliveries_held`] holds once it is lifted.
+    pub deliveries_go: tokio::sync::Notify,
     /// While set, this node refuses the system group's Raft messages, so it stops applying
     /// system entries while its app groups go on.
     pub system_log_held: std::sync::atomic::AtomicBool,
@@ -263,6 +267,8 @@ impl Default for Probes {
             read_index_route_gone: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_held: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_go: tokio::sync::Notify::new(),
+            deliveries_held: std::sync::atomic::AtomicBool::new(false),
+            deliveries_go: tokio::sync::Notify::new(),
             system_log_held: std::sync::atomic::AtomicBool::new(false),
             pending_low: Arc::new(std::sync::atomic::AtomicUsize::new(MAX_PENDING_FILE_BYTES)),
             push_low: std::sync::atomic::AtomicUsize::new(MAX_PUSH_BYTES),

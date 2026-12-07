@@ -353,11 +353,32 @@ fn a_failed_delivery_is_retried_within_its_window_then_ends_with_a_fixed_code() 
         settle(&Err(quota), queued, queued + 1),
         Settled::Dead(QUOTA_EXCEEDED)
     );
+    // A refusal before the log is the node's, never the app's method answering.
     assert_eq!(
-        settle(&Err(refused), queued, queued + 1),
-        Settled::Dead(APP_REFUSED)
+        settle(&Err(refused.clone()), queued, queued + 1),
+        Settled::Retry
     );
-    let _ = NO_DELIVERY_METHOD;
+    assert_eq!(
+        settle(&Err(refused), queued, queued + XCALL_WINDOW_MS),
+        Settled::Dead(TIMEOUT)
+    );
+}
+
+#[test]
+fn the_leader_never_ends_a_delivery_as_the_apps_refusal() {
+    let (mut w, _) = queued();
+    let a = w.push(&ComponentCmd::JobDeliveryDone {
+        job: "j1".into(),
+        index: 0,
+        code: APP_REFUSED.into(),
+        ts_ms: 9,
+    });
+    assert!(
+        a.status != Status::Ok,
+        "only the logged call's answer is the app's: {a:?}"
+    );
+    assert_eq!(w.r.machine.job_deliveries("j1").len(), 1);
+    assert!(letters(&w).is_empty());
 }
 
 #[test]
