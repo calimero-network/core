@@ -216,6 +216,22 @@ fn a_fail_ends_the_job_with_the_runners_reason() {
 }
 
 #[test]
+fn a_jobs_ticks_never_advance_the_ids_app_code_draws() {
+    let mut w = submitted(None);
+    let before = w.r.machine.state.component.head.last_id;
+    let list = json!({ "v": 1, "commands": [] });
+    let mut entry = tick_final(&mut w, T0, list.to_string().as_bytes(), Vec::new(), None);
+    entry.id_seq = 100;
+    let a = w.finish(entry);
+    assert!(a.status == Status::Ok, "{a:?}");
+    assert_eq!(job(&w).ticks, 2, "tick 1 started");
+    assert_eq!(
+        w.r.machine.state.component.head.last_id, before,
+        "app code's next unique_id seq counts the job's tick finals"
+    );
+}
+
+#[test]
 fn a_tick_with_nothing_to_wait_on_starts_the_next_with_its_state() {
     let mut w = submitted(None);
     let state = file_mark(3);
