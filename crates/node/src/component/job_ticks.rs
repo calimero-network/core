@@ -33,7 +33,8 @@ pub const MAX_JOB_RUNS: u32 = 20_000; // ticks and steps one job starts, boundin
 pub const MAX_JOB_DELIVERIES: usize = 4_096; // files one job delivers in all
 pub const MAX_TICK_STEP_OUTPUTS: usize = 512; // step outputs one tick's args name, all told
 pub const JOB_RUN_MARK: char = ':'; // only a job's run ids hold it, so no other run takes one
-pub const MAX_JOB_LIFE_MS: u64 = 24 * 60 * 60 * 1000; // a job still running past it ends EXPIRED
+pub const MAX_JOB_LIFE_MS: u64 = super::DAY_MS; // a job still running past it ends EXPIRED
+pub const JOB_RELEASE_STEP: usize = 256; // an ended job's rows one sweep releases, all jobs told
 
 /// Why a job failed, besides the runner's own reason.
 pub const BAD_COMMANDS: &str = "BAD_COMMANDS";
@@ -577,6 +578,7 @@ impl AppMachine {
         }
         self.stop_job_runs(&job.id);
         let _was = self.state.component.head.open_jobs.remove(&job.id);
+        self.release_when_done(&job);
         let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
     }
 
@@ -614,6 +616,7 @@ impl AppMachine {
             .add_job_file(tx, key, record, ts_ms)
         {
             self.pin_files(tx, [&id], 1, ts_ms);
+            let _new = (self.state.component.tables.job_files()).insert(id, job.to_owned());
         }
     }
 

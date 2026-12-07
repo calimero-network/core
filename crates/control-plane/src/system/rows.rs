@@ -1733,13 +1733,18 @@ impl<C: Collection> Rows<C> {
     /// and its record.
     #[must_use]
     pub fn first(&self, index: &str, prefix: &[KeyPart]) -> Option<(C::Key, C::Value)> {
+        self.first_n(index, prefix, 1).into_iter().next()
+    }
+
+    /// The first `n` entries of `index` whose fields start with `prefix`, in index order: a
+    /// read of at most `n` index entries and their records.
+    #[must_use]
+    pub fn first_n(&self, index: &str, prefix: &[KeyPart], n: u32) -> Vec<(C::Key, C::Value)> {
         debug_assert!(led_prefix::<C>(index, prefix), "{}", unled::<C>(index));
-        let opts = FindOpts::default().limit(1);
-        let page = self.failed(self.table.find(index, prefix, opts))?;
-        page.items
-            .into_iter()
-            .next()
-            .map(|row| (row.key, row.value))
+        let opts = FindOpts::default().limit(n);
+        let page = self.failed(self.table.find(index, prefix, opts));
+        let rows = page.map(|p| p.items).unwrap_or_default();
+        rows.into_iter().map(|row| (row.key, row.value)).collect()
     }
 
     /// The entries whose keys start with the parts `prefix`, in key order: a read of that key
