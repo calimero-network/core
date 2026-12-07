@@ -142,6 +142,46 @@ async fn a_member_reads_whether_egress_is_on_and_not_who_set_it() {
     );
 }
 
+/// An admin who does not own the app reads the whole switch, as the owner does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_admin_who_is_not_the_owner_reads_the_whole_switch() {
+    let mut w = open(true).await;
+    let (dave, mut dave_pk) = signed_up(&w.c, 0, "dave").await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "admin", &dave).await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    let logged = dave
+        .apps()
+        .bytes_egress_set(&w.app, true, Some(&mut dave_pk))
+        .await
+        .unwrap();
+    applied_everywhere(&w.c, &w.app, logged.index).await;
+
+    let got = read(&w, &dave).await;
+    assert_eq!(got["declared"], true, "{got}");
+    assert_eq!(got["on"], true, "{got}");
+    assert_eq!(got["on"], got["switch"]["on"], "{got}");
+    assert!(got["switch"]["by"].is_string(), "{got}");
+    assert!(got["switch"]["atMs"].is_u64(), "{got}");
+    assert_eq!(got, read(&w, &w.alice).await, "the owner sees the same");
+}
+
+/// A key that does not own the app is refused the read outright.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_key_that_does_not_own_the_app_cannot_read_the_switch() {
+    let mut w = open(true).await;
+    let key = w
+        .alice
+        .auth()
+        .apikey_create(typed(json!({ "label": "ci" })), Some(&mut w.alice_pk))
+        .await
+        .map(|k| k.key)
+        .unwrap();
+    let agent = w.c.client(0);
+    agent.use_api_key(&key).await;
+    let e = agent.apps().bytes_egress_read(&w.app).await.unwrap_err();
+    assert_eq!(code(&e).0, 403, "an unscoped key: {e}");
+}
+
 /// `GET /apps/{app}/egress/bytes` as `who` sees it, as the node sent it.
 async fn read(w: &World, who: &Client) -> Value {
     let path = format!("apps/{}/egress/bytes", w.app);
