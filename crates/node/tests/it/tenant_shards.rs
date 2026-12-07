@@ -172,21 +172,21 @@ async fn each_organizations_apps_live_on_its_tenant_and_move_with_their_data() {
 /// A cluster whose tenant leader has a write in flight that cannot commit (its followers refuse
 /// the group's Raft messages): returns the cluster, a client, its passkey, the org and the leader.
 async fn wedged_tenant_leader() -> (Cluster, Client, SoftAuthenticator, String, usize) {
-    // Root's marks fall behind the tenants' once the held-back node lets the cluster version rise.
-    let c = Cluster::start_with(3, |cfg| {
-        if cfg.node_id == 3 {
-            calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some("1.0.0-rc.37"));
-        }
-    })
-    .await;
-    let (alice, pk) = signed_up(&c, 0, "alice").await;
+    let c = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let account = wire(alice.auth().me().await.unwrap())["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
     let doomed = org(&alice, "Doomed").await;
     let group = node(0).sys(|s| s.tenant_groups[&doomed]);
+    // Seeded and level on every node: nothing of the tenant's own is left to write, so the
+    // write the leader then proposes is the one this test sets up.
     let settled = |i: usize| {
         node(i).tenant_status(&doomed).is_some_and(|s| {
             s.is_leader && s.voters.len() == 3 && s.applied == s.last_log.unwrap_or(0)
-        })
+        }) && node(i).tenant_seed(&doomed, &account) == Some((true, true))
     };
     let leader = poll_eventually(EVENTUALLY, "the tenant has a settled leader", || async {
         (0..3).find(|i| settled(*i)).ok_or(())
@@ -196,10 +196,10 @@ async fn wedged_tenant_leader() -> (Cluster, Client, SoftAuthenticator, String, 
         calimero_node::testing::hold_raft(&c.urls[i], group, true);
     }
     let before = node(leader).tenant_status(&doomed).unwrap().last_log;
-    calimero_node::testing::advertise_cluster_version(&c.urls[2], None);
-    // The cluster version rises over several reconciles, which can take longer than `EVENTUALLY`.
+    // A sign-in changes the member's account at root: the leader copies it into the tenant.
+    let _s = alice.sign_in(&mut pk).await.unwrap();
     poll_eventually(
-        Duration::from_secs(30),
+        EVENTUALLY,
         "the leader's tenant write is proposed and stuck",
         || async {
             let s = node(leader).tenant_status(&doomed).unwrap();

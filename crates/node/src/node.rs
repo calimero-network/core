@@ -4283,7 +4283,9 @@ impl Node {
         let lag = g.read_local(|m, _| {
             self.sys(|root| crate::system::tenant_marks_lag(org, &m.state, root))
         });
-        // A write of ours still in the log (a cut one) is not proposed again.
+        // A write of ours still in the log (a cut one) commits before any later entry of the
+        // group, so none is proposed behind it (checked before each step): it would wait out
+        // its bound for nothing.
         if let Some(cmd) = lag.filter(|_| !write_in_flight(g)) {
             let _cut = self
                 .while_org_lives(org, self.write_tenant(g, org, &cmd))
@@ -4292,18 +4294,24 @@ impl Node {
         // Backstop of the write path: the replica of root's
         // registries and root's mirror of the tenant, each brought
         // level when a write did not (a node that failed between).
-        let _cut = self.while_org_lives(org, self.tend_placed_voters(g)).await;
+        if !write_in_flight(g) {
+            let _cut = self.while_org_lives(org, self.tend_placed_voters(g)).await;
+        }
         let _cut = self.while_org_lives(org, self.record_group_voters(g)).await;
-        let _cut = self
-            .while_org_lives(org, self.tend_tenant_learners(g, org))
-            .await;
-        let soon = tokio::time::Instant::now() + Duration::from_secs(1);
-        let _cut = self
-            .while_org_lives(
-                org,
-                self.sync_tenant(org, soon, &std::collections::BTreeSet::new(), false),
-            )
-            .await;
+        if !write_in_flight(g) {
+            let _cut = self
+                .while_org_lives(org, self.tend_tenant_learners(g, org))
+                .await;
+        }
+        if !write_in_flight(g) {
+            let soon = tokio::time::Instant::now() + Duration::from_secs(1);
+            let _cut = self
+                .while_org_lives(
+                    org,
+                    self.sync_tenant(org, soon, &std::collections::BTreeSet::new(), false),
+                )
+                .await;
+        }
         let _cut = self
             .while_org_lives(org, self.mirror_tenant(org, g.applied()))
             .await;
