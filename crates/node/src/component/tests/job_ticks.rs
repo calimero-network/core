@@ -1594,3 +1594,19 @@ fn replicas_hold_the_same_head_and_tables_after_a_full_tick_and_the_apps_own_run
     assert_eq!(exported(&one, true), exported(&two, true));
     assert!(one.r.machine.run_record("j1:t1").is_some());
 }
+
+#[test]
+fn a_jobs_steps_never_advance_the_ids_app_code_draws() {
+    let mut w = steps_granted(10_000, &["a", "b", "c"]);
+    let before = w.r.machine.state.component.head.last_id;
+    for (i, step) in ["j1:s0.0", "j1:s0.1", "j1:s0.2"].iter().enumerate() {
+        let mut entry = tick_final(&mut w, step, b"", Vec::new(), None);
+        entry.id_seq = 100 + i as u64;
+        let a = w.finish(entry);
+        assert!(a.status == Status::Ok, "{a:?}");
+    }
+    assert_eq!(
+        w.r.machine.state.component.head.last_id, before,
+        "app code's next unique_id seq counts the job's step finals"
+    );
+}
