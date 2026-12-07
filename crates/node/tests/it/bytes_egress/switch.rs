@@ -20,21 +20,24 @@ async fn only_the_owner_or_an_admin_with_a_passkey_flips_the_switch_and_reads_th
         .unwrap();
     let agent = w.c.client(0);
     agent.use_api_key(&key).await;
-    for (who, client) in [
-        ("a member", &w.bob),
-        ("a non-member", &w.carol[0]),
-        ("a key", &agent),
+    for (who, client, set, log, get) in [
+        ("a member", &w.bob, 403, 403, None),
+        ("a non-member", &w.carol[0], 403, 403, Some(403)),
+        ("a key", &agent, 403, 403, Some(403)),
     ] {
         let apps = client.apps();
-        let mut refused = vec![
-            apps.bytes_egress_set(&w.app, true, None).await.unwrap_err(),
-            apps.bytes_egress_log(&w.app).await.unwrap_err(),
+        let mut got = vec![
+            (
+                set,
+                apps.bytes_egress_set(&w.app, true, None).await.unwrap_err(),
+            ),
+            (log, apps.bytes_egress_log(&w.app).await.unwrap_err()),
         ];
-        if who != "a member" {
-            refused.push(apps.bytes_egress_read(&w.app).await.unwrap_err());
+        if let Some(get) = get {
+            got.push((get, apps.bytes_egress_read(&w.app).await.unwrap_err()));
         }
-        for e in refused {
-            assert!(matches!(code(&e).0, 401 | 403 | 404), "{who}: {e}");
+        for (status, e) in got {
+            assert_eq!(code(&e).0, status, "{who}: {e}");
         }
     }
     let state = w.alice.apps().bytes_egress_read(&w.app).await.unwrap();
@@ -117,7 +120,7 @@ async fn a_member_reads_whether_egress_is_on_and_not_who_set_it() {
         .bytes_egress_read(&w.app)
         .await
         .unwrap_err();
-    assert!(matches!(code(&e).0, 403 | 404), "a non-member: {e}");
+    assert_eq!(code(&e).0, 403, "a non-member: {e}");
     let e = w
         .bob
         .apps()
@@ -144,6 +147,108 @@ async fn read(w: &World, who: &Client) -> Value {
     let path = format!("apps/{}/egress/bytes", w.app);
     let r = who.transport().json(Request::new(Method::GET, path)).await;
     r.unwrap()
+}
+
+/// A guest and a removed member still reach the app (it is open to anyone) but are no members:
+/// neither reads the switch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_guest_and_a_removed_member_do_not_read_the_switch() {
+    let mut w = open(true).await;
+    let (gus, mut gus_pk) = signed_up(&w.c, 0, "gus").await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "guest", &gus).await;
+    let _s = gus.sign_in(&mut gus_pk).await;
+    let e = gus.apps().bytes_egress_read(&w.app).await.unwrap_err();
+    assert_eq!(code(&e).0, 403, "a guest: {e}");
+
+    assert_eq!(read(&w, &w.bob).await["declared"], true);
+    let _gone = w
+        .alice
+        .orgs()
+        .remove_member(&w.org, &w.bob_id, Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    let mut refused = None;
+    for _ in 0..100 {
+        match w.bob.apps().bytes_egress_read(&w.app).await {
+            Err(e) if e.code() != Some("UNAVAILABLE") => {
+                refused = Some(e);
+                break;
+            }
+            _ => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+        }
+    }
+    let e = refused.expect("the removal applied");
+    assert_eq!(code(&e).0, 403, "a removed member: {e}");
+}
+
+/// An app nobody outside the organization reaches answers a non-member as if it did not exist,
+/// and still answers its members.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_a_caller_cannot_reach_is_not_found_on_the_switch() {
+    let w = open(true).await;
+    let hidden = s(&w
+        .alice
+        .apps()
+        .create(typed(json!({
+            "name": "hidden", "org": w.org, "package": PACKAGE, "version": "1.0.0", "grants": []
+        })))
+        .await
+        .map(wire)
+        .unwrap()["appId"]);
+    let e = w.carol[0]
+        .apps()
+        .bytes_egress_read(&hidden)
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e).0, 404, "a non-member: {e}");
+    w.bob.apps().bytes_egress_read(&hidden).await.unwrap();
+}
+
+/// A session bound to an app's own page is not an account holder's console session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_session_on_the_apps_own_page_does_not_read_the_switch() {
+    let w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let page = on_own_page(&w.c, 0, &w.alice_pk).await;
+    let e = page.apps().bytes_egress_read(&w.app).await.unwrap_err();
+    assert_eq!(code(&e).0, 403, "the owner on the page: {e}");
+}
+
+/// A release that no longer declares `bytes.egress` reads as off, whatever the switch was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_release_that_drops_the_declaration_reads_as_off() {
+    let mut w = open(true).await;
+    set(&mut w, true).await;
+    assert_eq!(read(&w, &w.bob).await["on"], true);
+    let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
+    let wasm = common::component("fixture-files");
+    let plain = common::mpk_parts(PACKAGE, "1.1.0", Some(&wasm), None, "0.1.0", &key);
+    let _ok = w
+        .alice
+        .packages()
+        .upload(plain, Some(&w.org))
+        .await
+        .unwrap();
+    let up = w
+        .alice
+        .apps()
+        .upgrade(
+            &w.app,
+            typed(json!({ "version": "1.1.0" })),
+            Some(&mut w.alice_pk),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(up["status"], "ok", "{up}");
+    for who in [&w.bob, &w.alice] {
+        let got = read(&w, who).await;
+        assert_eq!(
+            (got["declared"].clone(), got["on"].clone()),
+            (json!(false), json!(false)),
+            "{got}"
+        );
+    }
+    not_found(stream(&w, &w.carol[0]).await, "a non-member, undeclared");
 }
 
 /// No route and no method of the app writes or drops a row: the node's own commands are reserved.

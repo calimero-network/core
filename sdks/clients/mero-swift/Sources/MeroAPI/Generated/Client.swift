@@ -966,7 +966,7 @@ public struct Client: APIProtocol {
     }
     /// An app's bytes egress switch
     ///
-    /// Whether the app's release declares `bytes.egress`, whether the owner's switch is on, and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.
+    /// Whether the app's release declares `bytes.egress`, whether callers outside the organization may receive the app's bytes (declared and switched on; members and the owner stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.
     ///
     /// **Who:** an account holder (a passkey session not bound to an app's frontend).
     ///

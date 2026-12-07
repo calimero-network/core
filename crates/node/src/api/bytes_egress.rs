@@ -67,7 +67,7 @@ pub struct EgressBody {
 pub struct BytesEgress {
     /// Whether the app's release declares `bytes.egress`.
     declared: bool,
-    /// Whether the switch is on under the app's current epoch.
+    /// Whether callers outside the organization may receive the app's bytes: declared and on.
     on: bool,
     /// The switch as last set; none while it never was (off), and none for a member.
     switch: Option<EgressSwitch>,
@@ -163,8 +163,8 @@ pub(super) async fn bytes_egress_set(
     Ok(Json(Logged { index: a.index }))
 }
 
-/// Whether the release declares egress and the switch is on, for the app's owner, admins and
-/// members; the switch itself (who set it, when) only for the owner and admins.
+/// Whether callers outside the organization may receive the app's bytes (`on`), for the owner,
+/// admins and members, who stream regardless; the switch itself only for the owner and admins.
 pub(super) async fn bytes_egress_read(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -179,11 +179,11 @@ pub(super) async fn bytes_egress_read(
     )
     .await?;
     let state = node.bytes_egress_strong(&app, false).await?;
+    let on = node.egress_open(&app.app_id, &app.bundle, state.on_under());
     let switch = state.switch.map(|s| EgressSwitch {
         on: s.on && s.epoch == app.egress_epoch,
         ..s
     });
-    let on = switch.as_ref().is_some_and(|s| s.on);
     Ok(Json(BytesEgress {
         declared: node.declares_bytes_egress(&app.app_id, &app.bundle),
         on,

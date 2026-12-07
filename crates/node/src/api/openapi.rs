@@ -1354,7 +1354,7 @@ fn components() -> Vec<Component> {
         .of::<crate::component::XcallsReport>(),
         component(
             "BytesEgress",
-            "`GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, whether the owner's switch is on, and the switch as last set (absent while it never was: off, and for a member).",
+            "`GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, whether callers outside the organization may receive the app's bytes (declared and switched on), and the switch as last set (absent while it never was: off, and for a member).",
             "{ declared: bool, on: bool, switch: { on: bool, by: string, atMs: uint, epoch: uint } | null }",
         )
         .of::<super::bytes_egress::BytesEgress>(),
@@ -3159,7 +3159,7 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(403, "FORBIDDEN"), (403, "CONSENT_PAGE_REQUIRED"), (404, "NOT_FOUND")]),
         get("/apps/{app}/egress/bytes", "bytes_egress_read", AccountHolder, "An app's bytes egress switch")
-            .about("Whether the app's release declares `bytes.egress`, whether the owner's switch is on, and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.")
+            .about("Whether the app's release declares `bytes.egress`, whether callers outside the organization may receive the app's bytes (declared and switched on; members and the owner stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.")
             .ok("#BytesEgress")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/egress/bytes", "bytes_egress_set", AccountHolder, "Turn an app's bytes egress on or off")

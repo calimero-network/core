@@ -2479,7 +2479,7 @@ pub struct BytesEgressSwitch {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, whether the owner's switch is on, and the switch as last set (absent while it never was: off, and for a member).
+/// `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, whether callers outside the organization may receive the app's bytes (declared and switched on), and the switch as last set (absent while it never was: off, and for a member).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BytesEgress {
     pub declared: bool,
