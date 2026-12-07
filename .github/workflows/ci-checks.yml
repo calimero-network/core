@@ -339,6 +339,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo clippy -p calimero-tee-attestation -p calimero-node --all-targets --features calimero-tee-attestation/mock-attestation,calimero-node/outbound-testing -- -D warnings
 
+      # The workspace turns on calimero-node's `testing`; merod as released builds it without.
+      - name: Cargo clippy (merod as released)
+        if: ${{ !cancelled() }}
+        run: cargo clippy -p merod -- -D warnings
+
       # Apps compile connectors for wasm32-wasip2, which the host clippy never sees.
       - name: Cargo clippy (connectors, wasm32-wasip2)
         if: ${{ !cancelled() }}

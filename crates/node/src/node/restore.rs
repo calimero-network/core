@@ -716,10 +716,11 @@ impl Node {
     /// its restore points.
     pub(crate) fn resume_restore(&self, app: &AppRecord, g: &Arc<Group<AppMachine>>) {
         #[cfg(feature = "testing")]
-        let after = crate::testing::RESTORE_RESUME.get(&self.config.data_dir);
+        let after =
+            (crate::testing::RESTORE_RESUME.get(&self.config.data_dir)).unwrap_or(RESUME_AFTER);
         #[cfg(not(feature = "testing"))]
-        let after = None;
-        if !g.status().is_leader || !self.seeding.due(&app.app_id, after.unwrap_or(RESUME_AFTER)) {
+        let after = RESUME_AFTER;
+        if !g.status().is_leader || !self.seeding.due(&app.app_id, after) {
             return;
         }
         let Some(me) = self.shared() else {
