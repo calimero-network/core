@@ -2328,8 +2328,8 @@ fn components() -> Vec<Component> {
         ),
         component(
             "DeadLetter",
-            "A cross-app call that was never delivered: its sequence number, the target app and method, why, and when (`atMs`, Unix milliseconds).",
-            "{ seq: uint, app: string, method: string, reason: string, atMs: uint }",
+            "A cross-app call, or a job's delivered file, that never reached its method: its sequence number (a delivery's index, with its `job`), the target app and method, why, and when (`atMs`, Unix milliseconds).",
+            "{ seq: uint, job?: string, app: string, method: string, reason: string, atMs: uint }",
         )
         .of::<crate::component::xcall::DeadLetter>(),
         component(

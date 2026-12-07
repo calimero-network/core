@@ -6,13 +6,16 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..types import UNSET, Unset
+from typing import Union
+
 T = TypeVar("T", bound="DeadLetter")
 
 
 @_attrs_define
 class DeadLetter:
-    """A cross-app call that was never delivered: its sequence number, the target app and method, why, and when (`atMs`,
-    Unix milliseconds).
+    """A cross-app call, or a job's delivered file, that never reached its method: its sequence number (a delivery's index,
+    with its `job`), the target app and method, why, and when (`atMs`, Unix milliseconds).
 
         Attributes:
             seq (int):
@@ -20,6 +23,7 @@ class DeadLetter:
             method (str):
             reason (str):
             at_ms (int):
+            job (Union[Unset, str]):
     """
 
     seq: int
@@ -27,6 +31,7 @@ class DeadLetter:
     method: str
     reason: str
     at_ms: int
+    job: Union[Unset, str] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -40,6 +45,8 @@ class DeadLetter:
 
         at_ms = self.at_ms
 
+        job = self.job
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -51,6 +58,8 @@ class DeadLetter:
                 "atMs": at_ms,
             }
         )
+        if job is not UNSET:
+            field_dict["job"] = job
 
         return field_dict
 
@@ -67,12 +76,15 @@ class DeadLetter:
 
         at_ms = d.pop("atMs")
 
+        job = d.pop("job", UNSET)
+
         dead_letter = cls(
             seq=seq,
             app=app,
             method=method,
             reason=reason,
             at_ms=at_ms,
+            job=job,
         )
 
         dead_letter.additional_properties = d

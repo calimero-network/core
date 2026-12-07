@@ -135,7 +135,7 @@ fn a_delivery_runs_no_other_method() {
         ..calling(&w, "plain", Caller::System)
     };
     let a = w.push(&ComponentCmd::Call(Box::new(call)));
-    assert_eq!((a.status, a.error), (Status::AppError, json!("WrongKind")));
+    assert!(a.conflict, "{a:?}");
     assert!(!w.r.machine.state.component.kv.contains_key(&b"k"[..]));
 }
 
@@ -230,6 +230,7 @@ fn a_delivery_its_app_refused_is_dead_lettered_and_its_row_goes() {
     assert_eq!(job(&w).delivered, 0);
     let letter = DeadLetter {
         seq: 0,
+        job: Some("j1".into()),
         app: w.r.machine.app_id.to_string(),
         method: METHOD.into(),
         reason: APP_REFUSED.into(),
