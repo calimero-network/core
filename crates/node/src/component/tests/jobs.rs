@@ -716,7 +716,10 @@ fn a_submit_whose_pinned_methods_lack_its_runner_or_pass_their_limit_is_dropped_
     let mut w = world();
     let JobChange::Submit {
         submission, owner, ..
-    } = submit("j0-1-0", None);
+    } = submit("j0-1-0", None)
+    else {
+        unreachable!()
+    };
     let mut lacking = methods();
     let _runner = lacking.remove("runner");
     let too_many = (0..=calimero_app_host::MAX_JOB_METHODS)

@@ -265,6 +265,8 @@ pub enum JobChange {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         modules: Vec<JobPin>,
     },
+    /// The submitter cancels its running job.
+    Cancel { job: String },
 }
 
 impl From<host::JobChange> for JobChange {
@@ -298,6 +300,7 @@ impl From<host::JobChange> for JobChange {
                     }),
                 },
             },
+            host::JobChange::Cancel { job } => Self::Cancel { job },
         }
     }
 }
@@ -401,17 +404,46 @@ impl AppMachine {
         acting: Acting<'_>,
         changes: &[JobChange],
     ) {
-        // A call submits at most one job; any further submit in the outcome is dropped.
-        let Some(JobChange::Submit {
-            job,
-            submission,
-            methods,
-            owner,
-            modules,
-        }) = changes.first()
-        else {
-            return;
-        };
+        let mut submitted = false;
+        for change in changes {
+            match change {
+                // A call submits at most one job; any further submit in the outcome is dropped.
+                JobChange::Submit { .. } if submitted => {}
+                JobChange::Submit {
+                    job,
+                    submission,
+                    methods,
+                    owner,
+                    modules,
+                } => {
+                    submitted = true;
+                    self.submit_job(
+                        tx,
+                        ts_ms,
+                        acting,
+                        job,
+                        (submission, methods, owner, modules),
+                    );
+                }
+                JobChange::Cancel { job } => self.cancel_job(job, acting.caller),
+            }
+        }
+    }
+
+    /// Applies one submit; one that breaks a rule is dropped.
+    fn submit_job(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        ts_ms: u64,
+        acting: Acting<'_>,
+        job: &str,
+        (submission, methods, owner, modules): (
+            &Submission,
+            &BTreeMap<String, RunCaps>,
+            &String,
+            &Vec<JobPin>,
+        ),
+    ) {
         let pinned =
             methods.len() <= host::MAX_JOB_METHODS && runner_pinned(submission, methods, modules);
         let component = &self.state.component;
@@ -427,7 +459,7 @@ impl AppMachine {
             return;
         };
         let mut record = Job {
-            id: job.clone(),
+            id: job.to_owned(),
             principal: acting.caller.clone(),
             via: acting.via.map(str::to_owned),
             created_ts_ms: ts_ms,
@@ -452,8 +484,21 @@ impl AppMachine {
             reason: None,
         };
         self.add_job_pins(&mut record, modules.clone());
-        let _new = self.state.component.head.open_jobs.insert(job.clone());
+        let _new = self.state.component.head.open_jobs.insert(job.to_owned());
         self.start_tick(tx, ts_ms, record);
+    }
+
+    /// The submitter's cancel of its running `job`: it ends `cancelled`, its runs are told to
+    /// stop, and its pending deliveries still go out. Anyone else's, or an ended job's, is dropped.
+    fn cancel_job(&mut self, job: &str, caller: &Caller) {
+        let Some(record) = self.state.component.tables.jobs().get(job) else {
+            return;
+        };
+        let submitter = record.principal.account();
+        if record.state == JobState::Running && submitter.is_some() && submitter == caller.account()
+        {
+            self.end_job(record, JobState::Cancelled, None);
+        }
     }
 
     /// The refs of a submit's yaml and inputs: each a file the app holds, not a log, that may
