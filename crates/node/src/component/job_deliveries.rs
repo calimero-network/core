@@ -142,24 +142,26 @@ impl AppMachine {
         if c.tables.job_deliveries().remove(&key).is_none() {
             return false;
         }
-        match code {
-            None => {
-                if let Some(mut job) = c.tables.jobs().get(&from.job) {
-                    job.delivered += 1;
-                    let _old = c.tables.jobs().insert(job.id.clone(), job);
-                }
+        if let Some(mut job) = c.tables.jobs().get(&from.job) {
+            if code.is_some() {
+                job.dead_deliveries += 1;
+            } else {
+                job.delivered += 1;
             }
-            Some(code) => {
-                let letter = DeadLetter {
-                    seq: u64::from(from.index),
-                    job: Some(from.job.clone()),
-                    app: self.app_id.to_string(),
-                    method: c.head.job_delivery.clone().unwrap_or_default(),
-                    reason: code.to_owned(),
-                    at_ms: ts_ms,
-                };
-                c.head.xcall.push_dead(&c.tables, letter);
-            }
+            self.release_when_done(&job);
+            let _old = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
+        }
+        if let Some(code) = code {
+            let c = &mut self.state.component;
+            let letter = DeadLetter {
+                seq: u64::from(from.index),
+                job: Some(from.job.clone()),
+                app: self.app_id.to_string(),
+                method: c.head.job_delivery.clone().unwrap_or_default(),
+                reason: code.to_owned(),
+                at_ms: ts_ms,
+            };
+            c.head.xcall.push_dead(&c.tables, letter);
         }
         true
     }

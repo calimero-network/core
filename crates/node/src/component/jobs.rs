@@ -14,7 +14,7 @@ use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
 use super::budget::{Budget, Units};
-use super::job_ticks::{BAD_COMMANDS, EXPIRED, MAX_JOB_LIFE_MS};
+use super::job_ticks::{BAD_COMMANDS, EXPIRED, JOB_RELEASE_STEP, MAX_JOB_LIFE_MS};
 use super::runs::{RunCaps, RunInputRef};
 use super::tables::AppTables;
 use crate::app::AppMachine;
@@ -84,6 +84,9 @@ pub struct Job {
     /// How many files the runner delivered, each in `jobDeliveries`, queued for the submitter.
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub delivery_count: u32,
+    /// Deliveries dead-lettered: with `delivered`, how many of `delivery_count` have ended.
+    #[serde(default, skip_serializing_if = "super::is_zero_u32")]
+    pub dead_deliveries: u32,
     /// Why it failed: a node code, or the runner's own reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -485,6 +488,7 @@ impl AppMachine {
             open_steps: 0,
             reserve: Units::default(),
             delivery_count: 0,
+            dead_deliveries: 0,
             reason: None,
         };
         self.add_job_pins(&mut record, modules.clone());
@@ -522,6 +526,104 @@ impl AppMachine {
         for job in due {
             self.end_job(job, JobState::Failed, Some(EXPIRED));
         }
+    }
+
+    /// Queues ended `job` for release once none of its deliveries is left pending.
+    pub(super) fn release_when_done(&mut self, job: &Job) {
+        let ended = job.delivered + job.dead_deliveries >= job.delivery_count;
+        if job.state != JobState::Running && ended {
+            let _new = self.state.component.head.releasing.insert(job.id.clone());
+        }
+    }
+
+    /// Releases the queued jobs' rows, [`JOB_RELEASE_STEP`] at most: each job's ended runs,
+    /// then (none left) its files, each unpinned, then its row slimmed to keep `result_days`.
+    /// Slimmed rows whose time came go too.
+    pub(super) fn release_jobs(&mut self, tx: &mut StateTx<'_>, now_ms: u64) {
+        let mut left = JOB_RELEASE_STEP;
+        let queued: Vec<String> = self
+            .state
+            .component
+            .head
+            .releasing
+            .iter()
+            .cloned()
+            .collect();
+        for job in queued {
+            if left == 0 {
+                break;
+            }
+            if self.release_some(tx, &job, &mut left, now_ms) {
+                self.slim_job(&job, now_ms);
+            }
+        }
+        while left > 0 {
+            let head = &mut self.state.component.head;
+            let Some(due) = head
+                .slim_jobs
+                .first()
+                .filter(|(at, _)| *at <= now_ms)
+                .cloned()
+            else {
+                break;
+            };
+            let _was = head.slim_jobs.remove(&due);
+            let _gone = self.state.component.tables.jobs().remove(&due.1);
+            left -= 1;
+        }
+    }
+
+    /// Releases up to `left` of `job`'s rows, counting them off: whether none is left.
+    fn release_some(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        job: &str,
+        left: &mut usize,
+        now_ms: u64,
+    ) -> bool {
+        let at = [KeyPart::Str(job.to_owned())];
+        let mut runs = self.state.component.tables.job_runs();
+        let read = runs.first_n("job", &at, step_of(*left));
+        *left -= read.len();
+        let mut active = false;
+        for (run, record) in &read {
+            active |= record.state.is_active();
+            if !record.state.is_active() {
+                let _gone = runs.remove(run);
+            }
+        }
+        if active || *left == 0 {
+            return false;
+        }
+        let mut files = self.state.component.tables.job_files();
+        let read = files.first_n("job", &at, step_of(*left));
+        *left -= read.len();
+        for (id, _) in &read {
+            let _gone = files.remove(id);
+        }
+        self.pin_files(tx, read.iter().map(|(id, _)| id), -1, now_ms);
+        *left > 0
+    }
+
+    /// Drops what released `job`'s row no longer needs and keeps it `result_days`.
+    fn slim_job(&mut self, job: &str, now_ms: u64) {
+        let c = &mut self.state.component;
+        let _was = c.head.releasing.remove(job);
+        let at = [KeyPart::Str(job.to_owned())];
+        for (key, _) in c.tables.job_steps().under(&at) {
+            let _gone = c.tables.job_steps().remove(&key);
+        }
+        for (key, _) in c.tables.job_pins().under(&at) {
+            let _gone = c.tables.job_pins().remove(&key);
+        }
+        if let Some(mut record) = c.tables.jobs().get(job) {
+            record.methods.clear();
+            record.inputs.clear();
+            record.state_file = None;
+            let _new = c.tables.jobs().insert(job.to_owned(), record);
+        }
+        let until = now_ms.saturating_add(u64::from(self.result_days()) * super::DAY_MS);
+        let _new = (self.state.component.head.slim_jobs).insert((until, job.to_owned()));
     }
 
     /// Ends running `job` cancelled; the cancel route's owner check is the API's. Refused with
@@ -576,6 +678,7 @@ impl AppMachine {
         };
         if added {
             self.pin_files(tx, [&id], 1, ts_ms);
+            let _new = (self.state.component.tables.job_files()).insert(id.clone(), job.to_owned());
         }
         RunInputRef { id, ..input }
     }
@@ -714,4 +817,9 @@ impl From<JobState> for host::JobState {
             JobState::Cancelled => Self::Cancelled,
         }
     }
+}
+
+/// `left` rows as a read's limit.
+fn step_of(left: usize) -> u32 {
+    u32::try_from(left).unwrap_or(u32::MAX)
 }

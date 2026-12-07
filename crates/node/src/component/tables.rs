@@ -110,6 +110,24 @@ table!(
     JobAttestations, "jobAttestations", (String, String), AttestationDoc
 );
 
+/// The files jobs hold, by file id, each naming its job; its `job` index each job's, so an
+/// ended job's are released a bounded step at a time.
+pub struct JobFiles;
+
+impl Collection for JobFiles {
+    const NAME: &'static str = "jobFiles";
+    type Key = String;
+    type Value = String;
+    const INDEXES: &'static [FieldSet] = &[("job", &["job"])];
+
+    fn field(value: &String, field: &str) -> KeyPart {
+        match field {
+            "job" => KeyPart::Str(value.clone()),
+            _ => KeyPart::None,
+        }
+    }
+}
+
 /// The runs jobs started, ticks and steps, by run id, its `active` index listing those not ended
 /// and its `job` index each job's:
 /// never in `runs`, so no run set, index or export of the app's names one.
@@ -191,6 +209,7 @@ pub const VERSIONS: &[(&str, u32)] = &[
     (JobSteps::NAME, JobSteps::VERSION),
     (JobDeliveries::NAME, JobDeliveries::VERSION),
     (JobRuns::NAME, JobRuns::VERSION),
+    (JobFiles::NAME, JobFiles::VERSION),
 ];
 
 /// An app group's tables over its store. With no group (a state not yet opened) the store holds
@@ -303,6 +322,10 @@ impl AppTables {
     }
 
     pub fn job_runs(&self) -> Rows<JobRuns> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_files(&self) -> Rows<JobFiles> {
         Rows::over(self.store.clone())
     }
 
