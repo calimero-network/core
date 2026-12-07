@@ -62,7 +62,7 @@ use crate::component::blobs::{
     sources_overflow, Blobs, COLLECT_BATCH, MAX_COMPONENT_BLOBS, MAX_REF_SOURCES,
     MAX_UNREFERENCED_PER_SOURCE,
 };
-use crate::component::job_deliveries::{settle, Settled, FILE_GONE, NO_DELIVERY_METHOD};
+use crate::component::job_deliveries::{settle, Backoff, Settled, FILE_GONE, NO_DELIVERY_METHOD};
 use crate::component::xcall::{
     backoff_ms, delivery_refs, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
 };
@@ -3840,11 +3840,12 @@ impl Node {
                 let method = m.state.component.head.job_delivery.clone();
                 Some((from, delivery.queued_ms, method, call))
             }) else {
+                self.forget_backoff(app_id);
                 return;
             };
-            let key = (format!("job:{}", from.job), u64::from(from.index));
             let now = self.clock.now_ms();
-            let waiting = (self.xcall_retry.lock().ok()).and_then(|r| r.get(&key).copied());
+            let waiting =
+                (self.delivery_retry.lock().ok()).and_then(|r| Backoff::of(r.get(app_id), &from));
             if waiting.is_some_and(|(_, next_at)| now < next_at) {
                 return;
             }
@@ -3869,8 +3870,16 @@ impl Node {
             };
             if settled == Settled::Retry {
                 let attempts = waiting.map_or(0, |(a, _)| a) + 1;
-                if let Ok(mut r) = self.xcall_retry.lock() {
-                    let _prev = r.insert(key, (attempts, now + backoff_ms(attempts)));
+                let next_at = now + backoff_ms(attempts);
+                if let Ok(mut r) = self.delivery_retry.lock() {
+                    let _prev = r.insert(
+                        app_id.to_owned(),
+                        Backoff {
+                            from,
+                            attempts,
+                            next_at,
+                        },
+                    );
                 }
                 return;
             }
@@ -3901,9 +3910,14 @@ impl Node {
                     return;
                 }
             }
-            if let Ok(mut r) = self.xcall_retry.lock() {
-                let _was = r.remove(&key);
-            }
+            self.forget_backoff(app_id);
+        }
+    }
+
+    /// Drops `app`'s delivery backoff: its delivery ended, here or by any other path.
+    fn forget_backoff(&self, app: &str) {
+        if let Ok(mut r) = self.delivery_retry.lock() {
+            let _was = r.remove(app);
         }
     }
 
