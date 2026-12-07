@@ -17,13 +17,15 @@ use calimero_pipeline::{priced_cost, run_cost, Caps, Limits, PriceTable};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use super::budget::Units;
+use super::budget::{charged_usage, grants_held};
 use super::run_scope::RunScopeGrant;
 use super::runs::{
     FailedReason, FinalOutcome, PipelineLink, RunCaps, RunInputRef, RunRecord, RunState,
 };
 use super::step_cache::{CacheEntry, CachedRun, MAX_CACHED_PER_DECISION};
 use super::tables::AppTables;
-use super::{host_answer, parse_hex32, Applied, FileMark};
+use super::{host_answer, Applied, FileMark};
 use crate::app::AppMachine;
 use crate::types::Caller;
 
@@ -361,76 +363,6 @@ pub struct ItemRow {
     result: Option<Bytes>,
 }
 
-/// Fuel and wall time, the units a run's budget is counted in. Wall time is the total of the
-/// jobs' own (a job's cap is whole seconds), not the clock's.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Units {
-    pub fuel: u64,
-    pub wall_ms: u64,
-}
-
-impl Units {
-    /// What a job with `caps` may use at most.
-    #[must_use]
-    pub fn of(caps: RunCaps) -> Self {
-        Self {
-            fuel: caps.fuel,
-            wall_ms: u64::from(caps.wall_secs) * 1000,
-        }
-    }
-
-    #[must_use]
-    pub fn plus(self, o: Self) -> Self {
-        Self {
-            fuel: self.fuel.saturating_add(o.fuel),
-            wall_ms: self.wall_ms.saturating_add(o.wall_ms),
-        }
-    }
-
-    #[must_use]
-    pub fn minus(self, o: Self) -> Self {
-        Self {
-            fuel: self.fuel.saturating_sub(o.fuel),
-            wall_ms: self.wall_ms.saturating_sub(o.wall_ms),
-        }
-    }
-
-    #[must_use]
-    pub fn times(self, n: u32) -> Self {
-        Self {
-            fuel: self.fuel.saturating_mul(u64::from(n)),
-            wall_ms: self.wall_ms.saturating_mul(u64::from(n)),
-        }
-    }
-
-    /// Whether `self` has at least as much of both as `need`.
-    #[must_use]
-    pub fn covers(self, need: Self) -> bool {
-        self.fuel >= need.fuel && self.wall_ms >= need.wall_ms
-    }
-
-    fn is_zero(&self) -> bool {
-        *self == Self::default()
-    }
-
-    /// As the run view shows it: decimal strings.
-    #[must_use]
-    pub fn view(self) -> Value {
-        serde_json::json!({ "fuel": self.fuel.to_string(), "wallMs": self.wall_ms.to_string() })
-    }
-
-    /// What `view` wrote.
-    #[must_use]
-    pub fn from_view(v: &Value) -> Option<Self> {
-        let n = |k: &str| v[k].as_str()?.parse().ok();
-        Some(Self {
-            fuel: n("fuel")?,
-            wall_ms: n("wallMs")?,
-        })
-    }
-}
-
 /// The usage budget of a run: the most its jobs may use in all, and what the pipeline could use
 /// at its caps, saturated; the budget does not refuse a run whose worst case is above it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -763,47 +695,6 @@ fn name_fits(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_NAME_BYTES && !name.contains(['.', '/'])
 }
 
-/// How many grants a job holds: one for its first attempt and one more for each retry.
-fn grants_held(record: &RunRecord) -> u32 {
-    u32::try_from(record.attempts.len())
-        .unwrap_or(u32::MAX)
-        .max(1)
-}
-
-/// What a job that ended charges against its run's budget, attempt by attempt, each cut to its
-/// grant. Only the last attempt, and only when its final carries the job node's signed report
-/// ([`super::runs::Final::carries_report`]: a job's own outcome, or a `timeout` whose job node signed that it
-/// ran to its wall cap), is charged what it used: the fuel it reported, and the wall time the
-/// logged entries put between its start and its end (the first starts at the grant, so it counts
-/// the wait for a job node): `ReportUsage` has no wall figure, and the CPU time it does have is
-/// not what a waiting job holds. Every other attempt is charged its whole grant of fuel and wall
-/// time: one left behind by a retry, or a last one whose final carries no report (lost, the
-/// leader's deadline or cancel, the quota, a final too large, the queue), may have run on its job
-/// node to its caps whatever the record says, so parallel jobs never jointly pass the budget.
-fn charged_usage(record: &RunRecord) -> Units {
-    let granted = Units::of(record.caps);
-    let Some(done) = &record.final_ else {
-        return granted.times(grants_held(record));
-    };
-    let Some((last, earlier)) = record.attempts.split_last() else {
-        // Never assigned: no job node ran it.
-        return Units::default();
-    };
-    let charged = granted.times(u32::try_from(earlier.len()).unwrap_or(u32::MAX));
-    if !done.carries_report() {
-        return charged.plus(granted);
-    }
-    let from = if earlier.is_empty() {
-        record.start_ts_ms.min(last.ts_ms)
-    } else {
-        last.ts_ms
-    };
-    charged.plus(Units {
-        fuel: done.usage.fuel.min(granted.fuel),
-        wall_ms: done.ts_ms.saturating_sub(from).min(granted.wall_ms),
-    })
-}
-
 /// The reason a run that did not finish done gives its step.
 fn failure_of(record: &RunRecord) -> Option<String> {
     let outcome = record.final_.as_ref().map(|f| f.outcome);
@@ -916,40 +807,6 @@ impl AppMachine {
             }
         }
         files
-    }
-
-    /// The marks of `ids` as the app's sealed files hold them; none when one is not held.
-    pub(super) fn file_refs<'a>(
-        &self,
-        ids: impl IntoIterator<Item = &'a String>,
-    ) -> Option<Vec<RunInputRef>> {
-        let blobs = &self.state.component.blobs.records;
-        ids.into_iter()
-            .map(|id| {
-                let record = blobs.get(&parse_hex32(id)?)?;
-                let seal = Some(&record.file).filter(|f| !f.log)?;
-                Some(RunInputRef {
-                    id: id.clone(),
-                    size: record.size,
-                    sha256: hex::encode(&seal.sha256.0),
-                })
-            })
-            .collect()
-    }
-
-    /// Adds `delta` references to each distinct file in `ids`.
-    pub(super) fn pin_files<'a>(
-        &mut self,
-        tx: &mut StateTx<'_>,
-        ids: impl IntoIterator<Item = &'a String>,
-        delta: i64,
-        ts_ms: u64,
-    ) {
-        let mut deltas = BTreeMap::new();
-        for id in ids.into_iter().filter_map(|i| parse_hex32(i)) {
-            *deltas.entry(id).or_insert(0) += delta;
-        }
-        self.state.component.blobs.count(tx, &deltas, ts_ms);
     }
 
     /// `pipelineStart`: a run with every step pending, its inputs pinned. Refused when the id is
@@ -1504,33 +1361,6 @@ impl AppMachine {
             .is_some_and(|f| !f.contains(step))
     }
 
-    /// Holds each of the app's sealed files `ids` names ([`crate::component::blobs::FileSeal::held`]).
-    fn hold_files<'a>(&mut self, tx: &mut StateTx<'_>, ids: impl Iterator<Item = &'a String>) {
-        for id in ids.filter_map(|id| parse_hex32(id)) {
-            self.state.component.blobs.hold(tx, &id);
-        }
-    }
-
-    /// Whether `caller` may name the sealed file `id` as an input of a new run
-    /// ([`crate::component::blobs::FileSeal::named_by`]). A key's uploads carry its name and,
-    /// for a key that acts as the person, the account's; apply cannot tell the two apart, so the
-    /// API (which can) holds a pipeline key to its own.
-    fn may_name_input(&self, id: &str, caller: &Caller, own_outputs: bool) -> bool {
-        let keyed = match caller {
-            Caller::ApiKey { key, account } => Some(crate::node::key_uploader(account, key)),
-            _ => None,
-        };
-        let names: Vec<&str> = keyed
-            .as_deref()
-            .into_iter()
-            .chain(caller.account())
-            .collect();
-        let blobs = &self.state.component.blobs.records;
-        parse_hex32(id)
-            .and_then(|id| blobs.get(&id))
-            .is_some_and(|r| r.file.named_by(&names, own_outputs))
-    }
-
     /// Settles the visibility of the files `step` of `pipeline` made: a final step's are counted
     /// as the run's final outputs, every other step's held.
     fn place_outputs<'a>(
@@ -1552,14 +1382,6 @@ impl AppMachine {
                 *pipeline.final_files.entry(id.clone()).or_default() += 1;
             }
         }
-    }
-
-    /// Adds `delta` to the final-output count of the file `id`; whether the app holds it.
-    fn count_final(&mut self, tx: &mut StateTx<'_>, id: &str, delta: i64) -> bool {
-        let Some(id) = parse_hex32(id) else {
-            return false;
-        };
-        self.state.component.blobs.count_final(tx, &id, delta)
     }
 
     /// A job of a budgeted pipeline run starts another attempt: it holds one more grant, or the
