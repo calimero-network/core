@@ -1502,6 +1502,7 @@ async fn enrich_spending(
             Some(json!({ "key": key, "value": "acme.com" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1514,7 +1515,7 @@ async fn enrich_spending(
     };
     let _started = cl
         .apps()
-        .call(app, method, Some(args), None, None)
+        .call(app, method, Some(args), None, None, None)
         .await
         .unwrap();
     let (got, failed) = crate::harness::poll::eventually(
