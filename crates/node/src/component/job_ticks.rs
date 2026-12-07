@@ -566,14 +566,27 @@ impl AppMachine {
         }
     }
 
-    /// Ends `job` in `state`, with `code` as its reason when given; it no longer counts as open.
-    fn end_job(&mut self, mut job: Job, state: JobState, code: Option<&str>) {
+    /// Ends `job` in `state`, with `code` as its reason when given; it no longer counts as open,
+    /// and each of its active runs is told to stop.
+    pub(super) fn end_job(&mut self, mut job: Job, state: JobState, code: Option<&str>) {
         job.state = state;
         if let Some(code) = code {
             job.reason = Some(code.to_owned());
         }
+        self.stop_job_runs(&job.id);
         let _was = self.state.component.head.open_jobs.remove(&job.id);
         let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
+    }
+
+    /// Flags each of `job`'s active runs for the leader to cancel.
+    fn stop_job_runs(&self, job: &str) {
+        let mut rows = self.state.component.tables.job_runs();
+        for (run, mut record) in rows.find("job", &[KeyPart::Str(job.to_owned())], None, None) {
+            if record.state.is_active() && !record.cancel_requested {
+                record.cancel_requested = true;
+                let _new = rows.insert(run, record);
+            }
+        }
     }
 
     /// Records a job run's output as the job's file of that content, pinned while the job keeps it.

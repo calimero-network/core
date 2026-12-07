@@ -502,6 +502,7 @@ impl host::Runs for NodeRuns {
                 wall_ms: job.budget.used.wall_ms,
             },
             delivered: job.delivered,
+            submitter: job.principal.account().map(str::to_owned),
         }))
     }
 }
@@ -513,8 +514,9 @@ impl Outcome {
             owner.clone_into(&mut start.owner);
         }
         for change in &mut self.job_changes {
-            let super::jobs::JobChange::Submit { owner: named, .. } = change;
-            owner.clone_into(named);
+            if let super::jobs::JobChange::Submit { owner: named, .. } = change {
+                owner.clone_into(named);
+            }
         }
     }
 }

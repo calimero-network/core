@@ -7,11 +7,11 @@ use super::HostCore;
 use crate::abi::{ComputeCaps, MethodKind};
 use crate::fuel::FUEL_STATE_ACCESS;
 use crate::jobs::{
-    module_ref, JobChange, JobModule, JobStatus, ModuleRef, Submission, BAD_MAX_USAGE, BAD_RUNNER,
-    JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE, JOB_RECORDS_UNREADABLE,
-    JOB_SUBMITTER_UNKNOWN, MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_OPEN_JOBS,
-    MAX_OPEN_JOBS_PER_ACCOUNT, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NO_SUCH_JOB,
-    ONE_JOB_PER_CALL, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
+    module_ref, JobChange, JobModule, JobState, JobStatus, ModuleRef, Submission, BAD_MAX_USAGE,
+    BAD_RUNNER, JOB_ENDED, JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE,
+    JOB_RECORDS_UNREADABLE, JOB_SUBMITTER_UNKNOWN, MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_OPEN_JOBS,
+    MAX_OPEN_JOBS_PER_ACCOUNT, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER,
+    NO_SUCH_JOB, ONE_JOB_PER_CALL, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
 };
 use crate::runs::{NOT_A_COMPUTE_METHOD, NO_COMPUTE_COMPONENT};
 use crate::types::{Caller, HostDenied, InvocationKind};
@@ -46,6 +46,30 @@ impl HostCore {
             modules,
         });
         Ok(Ok(job))
+    }
+
+    /// Cancels the caller's running job `id`: its runs are told to stop and its pending deliveries
+    /// still go out. Only its submitter's account, in a logged write; the record read is charged.
+    pub fn job_cancel(&mut self, id: &str) -> Result<Result<(), String>, HostDenied> {
+        self.burn_call(FUEL_STATE_ACCESS, id.len());
+        if !self.is_logged_write() {
+            return Err(self.denied("jobs.cancel"));
+        }
+        let status = (self.runs.job(id)).map_err(|_| HostDenied::new(JOB_RECORDS_UNREADABLE))?;
+        let Some(status) = status else {
+            return Ok(Err(NO_SUCH_JOB.to_owned()));
+        };
+        if status.submitter.is_none() || status.submitter.as_deref() != self.inv.caller.account() {
+            return Ok(Err(NOT_THE_SUBMITTER.to_owned()));
+        }
+        if status.state != JobState::Running {
+            return Ok(Err(JOB_ENDED.to_owned()));
+        }
+        let cancel = JobChange::Cancel { job: id.to_owned() };
+        if !self.job_changes.contains(&cancel) {
+            self.job_changes.push(cancel);
+        }
+        Ok(Ok(()))
     }
 
     /// The pin of the package `runner` names, resolved now so the job keeps it for its life; none
@@ -94,7 +118,7 @@ impl HostCore {
         if self.inv.kind == InvocationKind::Call && self.inv.caller == Caller::System {
             return Ok(Some(NOT_IN_RESULT_METHOD));
         }
-        if !self.job_changes.is_empty() {
+        if (self.job_changes.iter()).any(|c| matches!(c, JobChange::Submit { .. })) {
             return Ok(Some(ONE_JOB_PER_CALL));
         }
         if self.inv.caller.account().is_none() {
