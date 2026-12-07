@@ -17904,12 +17904,14 @@ public enum Components {
                 case transferred
             }
         }
-        /// A cross-app call that was never delivered: its sequence number, the target app and method, why, and when (`atMs`, Unix milliseconds).
+        /// A cross-app call, or a job's delivered file, that never reached its method: its sequence number (a delivery's index, with its `job`), the target app and method, why, and when (`atMs`, Unix milliseconds).
         ///
         /// - Remark: Generated from `#/components/schemas/DeadLetter`.
         public struct DeadLetter: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/DeadLetter/seq`.
             public var seq: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/DeadLetter/job`.
+            public var job: Swift.String?
             /// - Remark: Generated from `#/components/schemas/DeadLetter/app`.
             public var app: Swift.String
             /// - Remark: Generated from `#/components/schemas/DeadLetter/method`.
@@ -17922,18 +17924,21 @@ public enum Components {
             ///
             /// - Parameters:
             ///   - seq:
+            ///   - job:
             ///   - app:
             ///   - method:
             ///   - reason:
             ///   - atMs:
             public init(
                 seq: Swift.Int64,
+                job: Swift.String? = nil,
                 app: Swift.String,
                 method: Swift.String,
                 reason: Swift.String,
                 atMs: Swift.Int64
             ) {
                 self.seq = seq
+                self.job = job
                 self.app = app
                 self.method = method
                 self.reason = reason
@@ -17941,6 +17946,7 @@ public enum Components {
             }
             public enum CodingKeys: String, CodingKey {
                 case seq
+                case job
                 case app
                 case method
                 case reason

@@ -1691,6 +1691,25 @@ impl AppMachine {
         );
     }
 
+    /// A call the head's job delivery method does not pair with its delivery: refused, and a
+    /// delivery to a release marking no method ends; one marking another is retried with it.
+    fn unpaired_call(&mut self, index: u64, call: &CallEntry) -> Applied {
+        match &call.delivery {
+            Some(_) if self.state.component.head.job_delivery.is_some() => {
+                Applied::conflict(index, "conflict: the job delivery method moved")
+            }
+            Some(from) if !self.is_delivery(from, call) => {
+                Applied::conflict(index, "conflict: not the delivery")
+            }
+            Some(from) => {
+                let code = Some(job_deliveries::NO_DELIVERY_METHOD);
+                let _ended = self.end_delivery(from, code, call.ts_ms);
+                host_answer(index, false, "WrongKind")
+            }
+            None => host_answer(index, false, "WrongKind"),
+        }
+    }
+
     fn note_id(&mut self, term: u64, seq: u64) {
         let head = &mut self.state.component.head;
         head.last_id = head.last_id.max((term, seq));
@@ -1978,7 +1997,7 @@ impl AppMachine {
                 let a = if built_elsewhere {
                     Applied::conflict(index, "conflict: retry")
                 } else if delivery_mismatch {
-                    host_answer(index, false, "WrongKind")
+                    self.unpaired_call(index, &call)
                 } else if delivery.is_some_and(|from| !self.is_delivery(from, &call)) {
                     Applied::conflict(index, "conflict: not the delivery")
                 } else {

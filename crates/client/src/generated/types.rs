@@ -7062,10 +7062,12 @@ pub struct DeploymentShown {
     pub extra: Map<String, Value>,
 }
 
-/// A cross-app call that was never delivered: its sequence number, the target app and method, why, and when (`atMs`, Unix milliseconds).
+/// A cross-app call, or a job's delivered file, that never reached its method: its sequence number (a delivery's index, with its `job`), the target app and method, why, and when (`atMs`, Unix milliseconds).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeadLetter {
     pub seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
     pub app: String,
     pub method: String,
     pub reason: String,

@@ -29,13 +29,14 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Contextual
 
 /**
- * A cross-app call that was never delivered: its sequence number, the target app and method, why, and when (`atMs`, Unix milliseconds).
+ * A cross-app call, or a job's delivered file, that never reached its method: its sequence number (a delivery's index, with its `job`), the target app and method, why, and when (`atMs`, Unix milliseconds).
  *
  * @param seq 
  * @param app 
  * @param method 
  * @param reason 
  * @param atMs 
+ * @param job 
  */
 @Serializable
 
@@ -54,7 +55,10 @@ data class DeadLetter (
     val reason: kotlin.String,
 
     @SerialName(value = "atMs")
-    val atMs: kotlin.Long
+    val atMs: kotlin.Long,
+
+    @SerialName(value = "job")
+    val job: kotlin.String? = null
 
 ) {
 
