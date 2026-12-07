@@ -1062,7 +1062,9 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
             Stream<Item = Result<EntryResponder<TypeConfig>, StorageError>> + Unpin + OptionalSend,
     {
         #[cfg(feature = "testing")]
-        self.db.wait_while_apply_held(self.group).await;
+        if self.db.wait_while_apply_held(self.group).await {
+            return Err(io("the node is stopping"));
+        }
         // openraft hands over one batch of committed entries: applied and committed
         // together, as before, and only then answered.
         let mut batch = Vec::new();
