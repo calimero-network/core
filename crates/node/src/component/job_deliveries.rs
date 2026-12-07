@@ -22,6 +22,25 @@ pub struct DeliveryFrom {
     pub index: u32,
 }
 
+/// The leader's backoff for the delivery at the head of an app's queue, which blocks the rest:
+/// which delivery, its attempts and the app time of the next one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Backoff {
+    pub from: DeliveryFrom,
+    pub attempts: u32,
+    pub next_at: u64,
+}
+
+impl Backoff {
+    /// The attempts and next time `held` keeps for `from`: none once the delivery it was made
+    /// for ended, by any path, and another heads the queue.
+    #[must_use]
+    pub fn of(held: Option<&Self>, from: &DeliveryFrom) -> Option<(u32, u64)> {
+        held.filter(|b| b.from == *from)
+            .map(|b| (b.attempts, b.next_at))
+    }
+}
+
 /// What came of one delivery attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Settled {
