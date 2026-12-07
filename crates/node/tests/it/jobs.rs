@@ -216,3 +216,55 @@ async fn a_jobs_ticks_run_on_job_nodes_carrying_the_runners_state_until_it_finis
     );
     drop(job_node);
 }
+
+/// The `(term, seq)` the id of job `job` was drawn at.
+fn drawn_at(job: &str) -> (u64, u64) {
+    let mut parts = job
+        .trim_start_matches('j')
+        .split('-')
+        .map(|n| n.parse().unwrap());
+    (parts.next().unwrap(), parts.next().unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_jobs_finals_draw_no_id_app_code_could_count() {
+    let (c, owner, app) = cluster_with_app().await;
+    for n in c.nodes.iter().flatten() {
+        n.node.set_compute_limits(ComputeLimits {
+            poll: Duration::from_millis(200),
+            ..ComputeLimits::default()
+        });
+    }
+    let job_node = c.start_job_node(4, |_| {}).await;
+    c.register_job_node(4, &job_node.url).await;
+    let yaml = owner
+        .upload_bytes(&app, b"steps: []".to_vec())
+        .await
+        .unwrap();
+    let args = json!({ "runner": "runner", "yaml": yaml["id"], "inputs": [] });
+    let stated = json!({ "fuel": "100000000000", "wallMs": "600000" });
+    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
+    let first = intent(&owner, &app, body.clone()).await.unwrap()["result"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let leader = c.app_leader(&app).unwrap();
+    let node: &Node = &c.nodes[leader].as_ref().unwrap().node;
+    let ended = || {
+        node.hosted(&app)
+            .unwrap()
+            .read_local(|m, _| m.job(&first).unwrap().state != JobState::Running)
+    };
+    crate::harness::poll::until(WAIT, "the job ended", ended).await;
+    let second = intent(&owner, &app, body).await.unwrap()["result"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (term, seq) = drawn_at(&first);
+    assert_eq!(
+        drawn_at(&second),
+        (term, seq + 1),
+        "the first job's two tick finals drew ids app code sees"
+    );
+    drop(job_node);
+}
