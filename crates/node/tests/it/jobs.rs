@@ -578,10 +578,19 @@ async fn job_state(client: &Client, app: &str, job: &str) -> String {
     said.await.unwrap().result.as_str().unwrap().to_owned()
 }
 
-/// Only the app's owner, in a passkey session, cancels a job through the route: a member, a
-/// read-only member, the owner's own API key, a visitor and a caller with no account change nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn only_the_apps_owner_cancels_a_job_through_the_route() {
+/// A compute app in an organization of `owner`'s, granted to a team where `member` is a member
+/// and `reader` is read-only, with one running job the owner submitted.
+struct OrgJob {
+    c: Cluster,
+    owner: Client,
+    pk: SoftAuthenticator,
+    member: Client,
+    reader: Client,
+    app: String,
+    job: String,
+}
+
+async fn org_job() -> OrgJob {
     let c = Cluster::start_with(3, |cfg| cfg.allow_unsigned_bundles = false).await;
     let (owner, mut pk) = signed_up(&c, 0, "owner").await;
     let (member, _m) = signed_up(&c, 1, "member").await;
@@ -627,7 +636,30 @@ async fn only_the_apps_owner_cancels_a_job_through_the_route() {
         .as_str()
         .unwrap()
         .to_owned();
+    OrgJob {
+        c,
+        owner,
+        pk,
+        member,
+        reader,
+        app,
+        job,
+    }
+}
 
+/// Only the app's owner, in a passkey session, cancels a job through the route: a member, a
+/// read-only member, the owner's own API key, a visitor and a caller with no account change nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_the_apps_owner_cancels_a_job_through_the_route() {
+    let OrgJob {
+        c,
+        owner,
+        mut pk,
+        member,
+        reader,
+        app,
+        job,
+    } = org_job().await;
     let made = owner
         .auth()
         .apikey_create(typed(json!({ "label": "all" })), Some(&mut pk))
@@ -664,4 +696,29 @@ async fn only_the_apps_owner_cancels_a_job_through_the_route() {
     assert_eq!(code(&again), (409, "JOB_ENDED".to_owned()), "{again}");
     let unknown = cancel_route(&owner, &app, "j0-1-0").await.unwrap_err();
     assert_eq!(code(&unknown), (404, "NO_SUCH_JOB".to_owned()), "{unknown}");
+}
+
+/// Ownership is read at the cancel: once the owner hands the app to a member, the former owner is
+/// refused and the job runs on, and the new owner cancels it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_former_owner_cannot_cancel_a_job_once_the_app_is_handed_on() {
+    let OrgJob {
+        owner,
+        mut pk,
+        member,
+        app,
+        job,
+        ..
+    } = org_job().await;
+    let to = member.auth().me().await.map(wire).unwrap()["accountId"].clone();
+    owner
+        .apps()
+        .transfer(&app, to.as_str().unwrap(), Some(&mut pk))
+        .await
+        .unwrap();
+    let e = cancel_route(&owner, &app, &job).await.unwrap_err();
+    assert_eq!(code(&e).0, 403, "{e}");
+    assert_eq!(job_state(&member, &app, &job).await, "running");
+    let cancelled = cancel_route(&member, &app, &job).await.unwrap();
+    assert_eq!(cancelled, json!({ "job": job }));
 }
