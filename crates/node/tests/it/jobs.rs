@@ -463,6 +463,14 @@ async fn a_jobs_finals_draw_no_id_app_code_could_count() {
             .read_local(|m, _| m.job(&first).unwrap().state != JobState::Running)
     };
     crate::harness::poll::until(WAIT, "the job ended", ended).await;
+    let pending = || {
+        node.hosted(&app)
+            .unwrap()
+            .read_local(|m, _| m.job_deliveries(&first).is_empty())
+    };
+    crate::harness::poll::until(WAIT, "its deliveries ended", pending).await;
+    // A delivery runs the app's own method, so it draws an id as any call does.
+    let delivered = u64::from(job_of(node, &app, &first).delivered);
     let second = intent(&owner, &app, body).await.unwrap()["result"]
         .as_str()
         .unwrap()
@@ -470,7 +478,7 @@ async fn a_jobs_finals_draw_no_id_app_code_could_count() {
     let (term, seq) = drawn_at(&first);
     assert_eq!(
         drawn_at(&second),
-        (term, seq + 1),
+        (term, seq + 1 + delivered),
         "the first job's two tick finals drew ids app code sees"
     );
     drop(job_node);
