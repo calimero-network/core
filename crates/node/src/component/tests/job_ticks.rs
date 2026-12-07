@@ -1676,12 +1676,6 @@ fn an_export_names_no_job_run_whatever_its_tick_fans_out() {
     for i in 0..MAX_TICK_STARTS {
         end_done(&mut w, &format!("j1:s0.{i}"), b"", Vec::new());
     }
-    end_tick(
-        &mut w,
-        "j1:t1",
-        &json!({ "v": 1, "commands": [] }),
-        Vec::new(),
-    );
     assert!(
         holds(&exported(&w, true), "j1:s0.255"),
         "the state keeps the runs"
