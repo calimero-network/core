@@ -83,8 +83,9 @@ def sync_detailed(
 ) -> Response[Union[BytesEgress, Error]]:
     """An app's bytes egress switch
 
-     Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it
-    never was: off); the app's owner or an admin of its organization.
+     Whether the app's release declares `bytes.egress`, whether the owner's switch is on, and the switch
+    as last set (none while it never was: off); the app's owner or any member of its organization, a
+    member getting no `switch`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -117,8 +118,9 @@ def sync(
 ) -> Optional[Union[BytesEgress, Error]]:
     """An app's bytes egress switch
 
-     Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it
-    never was: off); the app's owner or an admin of its organization.
+     Whether the app's release declares `bytes.egress`, whether the owner's switch is on, and the switch
+    as last set (none while it never was: off); the app's owner or any member of its organization, a
+    member getting no `switch`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -146,8 +148,9 @@ async def asyncio_detailed(
 ) -> Response[Union[BytesEgress, Error]]:
     """An app's bytes egress switch
 
-     Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it
-    never was: off); the app's owner or an admin of its organization.
+     Whether the app's release declares `bytes.egress`, whether the owner's switch is on, and the switch
+    as last set (none while it never was: off); the app's owner or any member of its organization, a
+    member getting no `switch`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -178,8 +181,9 @@ async def asyncio(
 ) -> Optional[Union[BytesEgress, Error]]:
     """An app's bytes egress switch
 
-     Whether the app's release declares `bytes.egress` and the owner's switch as last set (none while it
-    never was: off); the app's owner or an admin of its organization.
+     Whether the app's release declares `bytes.egress`, whether the owner's switch is on, and the switch
+    as last set (none while it never was: off); the app's owner or any member of its organization, a
+    member getting no `switch`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 

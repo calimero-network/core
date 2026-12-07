@@ -135,7 +135,7 @@ Two things have to hold (a member on the app's own page needs only the first, be
 - **Turned on by the owner.** The switch is off on every new install, even when the release declares egress, and an upgrade never turns it on.
   The app's owner or an admin of its organization sets it with `POST /apps/{app}/egress/bytes { "on": bool }`, with a passkey both ways.
   Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
-  `GET /apps/{app}/egress/bytes` reads whether the release declares it and the switch as last set.
+  `GET /apps/{app}/egress/bytes` reads whether the release declares it, whether the switch is on and the switch as last set; any member of the organization may read it, and gets `on` and `declared` without the switch (who set it and when).
   A switch ends when the app moves to another organization (`POST /apps/{app}/move`), when a release that does not declare egress takes over, and on an undo or an operator restore, which bring back state with an older switch, so each needs a fresh turn-on.
 
 With egress off, no file content enters app code outside compute runs.

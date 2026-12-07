@@ -3,7 +3,7 @@
 use super::*;
 
 /// Only the owner or an admin of the organization flips the switch or reads the log, and the
-/// switch needs a passkey both ways.
+/// switch needs a passkey both ways; a member reads the switch, a non-member or a key does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn only_the_owner_or_an_admin_with_a_passkey_flips_the_switch_and_reads_the_log() {
     let mut w = open(true).await;
@@ -26,11 +26,14 @@ async fn only_the_owner_or_an_admin_with_a_passkey_flips_the_switch_and_reads_th
         ("a key", &agent),
     ] {
         let apps = client.apps();
-        for e in [
+        let mut refused = vec![
             apps.bytes_egress_set(&w.app, true, None).await.unwrap_err(),
-            apps.bytes_egress_read(&w.app).await.unwrap_err(),
             apps.bytes_egress_log(&w.app).await.unwrap_err(),
-        ] {
+        ];
+        if who != "a member" {
+            refused.push(apps.bytes_egress_read(&w.app).await.unwrap_err());
+        }
+        for e in refused {
             assert!(matches!(code(&e).0, 401 | 403 | 404), "{who}: {e}");
         }
     }
@@ -79,6 +82,68 @@ async fn only_the_owner_or_an_admin_with_a_passkey_flips_the_switch_and_reads_th
         file_bytes(),
         "still on"
     );
+}
+
+/// A member reads whether egress is on, and nothing of who set it; a non-member is refused as
+/// for an app they cannot see, and a member still cannot set it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_reads_whether_egress_is_on_and_not_who_set_it() {
+    let mut w = open(true).await;
+    let off = read(&w, &w.bob).await;
+    assert_eq!(
+        off,
+        json!({ "declared": true, "on": false, "switch": null }),
+        "never set"
+    );
+
+    let logged = w
+        .alice
+        .apps()
+        .bytes_egress_set(&w.app, true, Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    applied_everywhere(&w.c, &w.app, logged.index).await;
+    assert_eq!(
+        read(&w, &w.bob).await,
+        json!({ "declared": true, "on": true, "switch": null }),
+        "a member sees no switch fields"
+    );
+    let owner = read(&w, &w.alice).await;
+    assert_eq!(owner["on"], true);
+    assert!(owner["switch"]["by"].is_string(), "the owner sees who");
+
+    let e = w.carol[0]
+        .apps()
+        .bytes_egress_read(&w.app)
+        .await
+        .unwrap_err();
+    assert!(matches!(code(&e).0, 403 | 404), "a non-member: {e}");
+    let e = w
+        .bob
+        .apps()
+        .bytes_egress_set(&w.app, false, None)
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e).0, 403, "a member cannot set it");
+
+    let logged = w
+        .alice
+        .apps()
+        .bytes_egress_set(&w.app, false, Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+    applied_everywhere(&w.c, &w.app, logged.index).await;
+    assert_eq!(
+        read(&w, &w.bob).await,
+        json!({ "declared": true, "on": false, "switch": null })
+    );
+}
+
+/// `GET /apps/{app}/egress/bytes` as `who` sees it, as the node sent it.
+async fn read(w: &World, who: &Client) -> Value {
+    let path = format!("apps/{}/egress/bytes", w.app);
+    let r = who.transport().json(Request::new(Method::GET, path)).await;
+    r.unwrap()
 }
 
 /// No route and no method of the app writes or drops a row: the node's own commands are reserved.

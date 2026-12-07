@@ -18,15 +18,17 @@ T = TypeVar("T", bound="BytesEgress")
 
 @_attrs_define
 class BytesEgress:
-    """`GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, and the owner's switch as last
-    set (absent while it never was: off).
+    """`GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, whether the owner's switch is on,
+    and the switch as last set (absent while it never was: off, and for a member).
 
         Attributes:
             declared (bool):
+            on (bool):
             switch (Union['BytesEgressSwitchType0', None]):
     """
 
     declared: bool
+    on: bool
     switch: Union["BytesEgressSwitchType0", None]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -34,6 +36,8 @@ class BytesEgress:
         from ..models.bytes_egress_switch_type_0 import BytesEgressSwitchType0
 
         declared = self.declared
+
+        on = self.on
 
         switch: Union[None, dict[str, Any]]
         if isinstance(self.switch, BytesEgressSwitchType0):
@@ -46,6 +50,7 @@ class BytesEgress:
         field_dict.update(
             {
                 "declared": declared,
+                "on": on,
                 "switch": switch,
             }
         )
@@ -58,6 +63,8 @@ class BytesEgress:
 
         d = dict(src_dict)
         declared = d.pop("declared")
+
+        on = d.pop("on")
 
         def _parse_switch(data: object) -> Union["BytesEgressSwitchType0", None]:
             if data is None:
@@ -76,6 +83,7 @@ class BytesEgress:
 
         bytes_egress = cls(
             declared=declared,
+            on=on,
             switch=switch,
         )
 
