@@ -382,6 +382,57 @@ fn the_leader_never_ends_a_delivery_as_the_apps_refusal() {
 }
 
 #[test]
+fn the_leader_proposes_only_the_endings_apply_takes() {
+    let from = DeliveryFrom {
+        job: "j1".into(),
+        index: 0,
+    };
+    let codes = [
+        APP_REFUSED,
+        NO_DELIVERY_METHOD,
+        QUOTA_EXCEEDED,
+        FILE_GONE,
+        TIMEOUT,
+        "OTHER",
+    ];
+    for marked in [true, false] {
+        for code in codes {
+            let (mut w, _) = queued();
+            if !marked {
+                upgrade(&mut w, None);
+            }
+            let would = w.r.machine.may_end_delivery(&from, code);
+            let a = w.push(&ComponentCmd::JobDeliveryDone {
+                job: "j1".into(),
+                index: 0,
+                code: code.into(),
+                ts_ms: 9,
+            });
+            assert_eq!(
+                would,
+                a.status == Status::Ok,
+                "{code}, a method marked: {marked}"
+            );
+        }
+    }
+    let (w, _) = queued();
+    assert!(!w.r.machine.may_end_delivery(&from, APP_REFUSED));
+    assert!(
+        !w.r.machine.may_end_delivery(&from, NO_DELIVERY_METHOD),
+        "a method is marked"
+    );
+    assert!(w.r.machine.may_end_delivery(&from, FILE_GONE));
+    let gone = DeliveryFrom {
+        job: "j1".into(),
+        index: 7,
+    };
+    assert!(
+        !w.r.machine.may_end_delivery(&gone, FILE_GONE),
+        "not pending"
+    );
+}
+
+#[test]
 fn the_leader_delivers_the_oldest_pending_file_first() {
     let mut w = submitted(None);
     let (f, g) = (file_mark(4), file_mark(5));

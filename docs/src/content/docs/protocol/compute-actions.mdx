@@ -341,9 +341,9 @@ A valid list starts its steps as the job's runs (`<job>:s<tick>.<index>`, by pla
 Its arguments are `{ "job", "index", "name", "submitter", "via" }`: which delivery of which job it is, the name the runner gave the file, the account that submitted the job and the app it came through, if any.
 The file is the call's one ref (`files::received()`): the app's own copy, keyed by its content id, uploaded by `job:<id>`, keeping the job file's sources and charged as a received xcall's bytes are, while the job keeps its own.
 Only a delivery reaches that method: a client's call or view, another app's call, a timer, a call with a body and any call naming it that is not a delivery are refused `WrongKind`, by the leader and again at apply, which rebuilds the delivery's arguments and copy from the job's records and applies nothing of an entry that differs.
-A delivery that cannot run yet (a timeout, no leader) is retried with backoff for an hour from when it was queued, as an xcall is.
-It ends once: delivered (counted in `jobs.status`), or dead-lettered in the app's dead letters with its job, its index as `seq`, the method and a fixed code, `APP_REFUSED` (the method failed or the node refused the call), `NO_DELIVERY_METHOD` (the running release marks no method), `QUOTA_EXCEEDED`, `FILE_GONE` or `TIMEOUT`; `onXcallFailed` is not called, and a delivery never fails its job.
-A delivery the node made for a method an upgrade has since replaced is made again to the new one.
+A delivery that cannot run yet (a timeout, no leader, a refusal before the call runs) is retried with backoff for an hour from when it was queued, as an xcall is.
+It ends once: delivered (counted in `jobs.status`), or dead-lettered in the app's dead letters with its job, its index as `seq`, the method and a fixed code, `APP_REFUSED` (the method itself answered an error or trapped), `NO_DELIVERY_METHOD` (the running release marks no method), `QUOTA_EXCEEDED`, `FILE_GONE` or `TIMEOUT`; `onXcallFailed` is not called, and a delivery never fails its job.
+Each attempt names the method the running release marks as it is made, so a delivery pending across an upgrade that renames the method reaches the new one.
 
 ## Pipeline runs
 
