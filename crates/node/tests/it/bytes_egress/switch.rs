@@ -181,27 +181,57 @@ async fn a_guest_and_a_removed_member_do_not_read_the_switch() {
     assert_eq!(code(&e).0, 403, "a removed member: {e}");
 }
 
-/// An app nobody outside the organization reaches answers a non-member as if it did not exist,
-/// and still answers its members.
+/// A member reads the switch only of an app they reach: one with no grant, or granted to a team
+/// they are not in, is not found; an owner or admin is not held to the grants.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_app_a_caller_cannot_reach_is_not_found_on_the_switch() {
-    let w = open(true).await;
-    let hidden = s(&w
+async fn a_member_reads_the_switch_only_of_an_app_their_grants_reach() {
+    let mut w = open(true).await;
+    let team = s(&w
         .alice
-        .apps()
-        .create(typed(json!({
-            "name": "hidden", "org": w.org, "package": PACKAGE, "version": "1.0.0", "grants": []
-        })))
+        .orgs()
+        .team_create(&w.org, "crew", TeamJoin::Invite, None)
         .await
         .map(wire)
-        .unwrap()["appId"]);
-    let e = w.carol[0]
-        .apps()
-        .bytes_egress_read(&hidden)
+        .unwrap()["teamId"]);
+    let none = create(&w, "none", json!([])).await;
+    let teamed = create(&w, "teamed", json!([{ "kind": "team", "team": team }])).await;
+    for app in [&none, &teamed] {
+        let e = w.bob.apps().bytes_egress_read(app).await.unwrap_err();
+        assert_eq!(code(&e).0, 404, "a member outside the grants: {e}");
+        let e = w.carol[0].apps().bytes_egress_read(app).await.unwrap_err();
+        assert_eq!(code(&e).0, 404, "a non-member: {e}");
+        w.alice.apps().bytes_egress_read(app).await.unwrap();
+    }
+    let _ok = w
+        .alice
+        .orgs()
+        .team_set_member(
+            &w.org,
+            &team,
+            typed(json!({ "account": w.bob_id })),
+            Some(&mut w.alice_pk),
+        )
         .await
-        .unwrap_err();
-    assert_eq!(code(&e).0, 404, "a non-member: {e}");
-    w.bob.apps().bytes_egress_read(&hidden).await.unwrap();
+        .unwrap();
+    let mut read = None;
+    for _ in 0..100 {
+        match w.bob.apps().bytes_egress_read(&teamed).await {
+            Ok(v) => {
+                read = Some(v);
+                break;
+            }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+        }
+    }
+    assert!(read.is_some(), "a member of the team reads it");
+}
+
+/// Creates an app of the world's package in its organization, open to `grants`.
+async fn create(w: &World, name: &str, grants: Value) -> String {
+    let body = json!({
+        "name": name, "org": w.org, "package": PACKAGE, "version": "1.0.0", "grants": grants
+    });
+    s(&w.alice.apps().create(typed(body)).await.map(wire).unwrap()["appId"])
 }
 
 /// A session bound to an app's own page is not an account holder's console session.

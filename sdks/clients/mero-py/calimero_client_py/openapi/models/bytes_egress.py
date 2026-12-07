@@ -6,8 +6,10 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..types import UNSET, Unset
 from typing import cast
 from typing import cast, Union
+from typing import Union
 
 if TYPE_CHECKING:
     from ..models.bytes_egress_switch_type_0 import BytesEgressSwitchType0
@@ -24,13 +26,13 @@ class BytesEgress:
 
         Attributes:
             declared (bool):
-            on (bool):
             switch (Union['BytesEgressSwitchType0', None]):
+            on (Union[Unset, bool]):
     """
 
     declared: bool
-    on: bool
     switch: Union["BytesEgressSwitchType0", None]
+    on: Union[Unset, bool] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -38,23 +40,24 @@ class BytesEgress:
 
         declared = self.declared
 
-        on = self.on
-
         switch: Union[None, dict[str, Any]]
         if isinstance(self.switch, BytesEgressSwitchType0):
             switch = self.switch.to_dict()
         else:
             switch = self.switch
 
+        on = self.on
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
                 "declared": declared,
-                "on": on,
                 "switch": switch,
             }
         )
+        if on is not UNSET:
+            field_dict["on"] = on
 
         return field_dict
 
@@ -64,8 +67,6 @@ class BytesEgress:
 
         d = dict(src_dict)
         declared = d.pop("declared")
-
-        on = d.pop("on")
 
         def _parse_switch(data: object) -> Union["BytesEgressSwitchType0", None]:
             if data is None:
@@ -82,10 +83,12 @@ class BytesEgress:
 
         switch = _parse_switch(d.pop("switch"))
 
+        on = d.pop("on", UNSET)
+
         bytes_egress = cls(
             declared=declared,
-            on=on,
             switch=switch,
+            on=on,
         )
 
         bytes_egress.additional_properties = d

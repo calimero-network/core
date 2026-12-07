@@ -1355,7 +1355,7 @@ fn components() -> Vec<Component> {
         component(
             "BytesEgress",
             "`GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, whether callers outside the organization may receive the app's bytes (declared and switched on), and the switch as last set (absent while it never was: off, and for a member).",
-            "{ declared: bool, on: bool, switch: { on: bool, by: string, atMs: uint, epoch: uint } | null }",
+            "{ declared: bool, on?: bool, switch: { on: bool, by: string, atMs: uint, epoch: uint } | null }",
         )
         .of::<super::bytes_egress::BytesEgress>(),
         component(

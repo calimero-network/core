@@ -25,7 +25,7 @@ use serde_json::json;
 use tokio::task::JoinHandle;
 
 use super::files::Logged;
-use super::{consent, holder, manages_app, may_handle_files, ApiResult};
+use super::{consent, holder, manages_app, may_handle_files, reaches, ApiResult};
 use crate::app::Status;
 use crate::component::blobs::{
     EgressRow, EgressState, EgressSwitch, EgressTotals, MAX_EGRESS_ROW_REFS,
@@ -68,7 +68,8 @@ pub struct BytesEgress {
     /// Whether the app's release declares `bytes.egress`.
     declared: bool,
     /// Whether callers outside the organization may receive the app's bytes: declared and on.
-    on: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on: Option<bool>,
     /// The switch as last set; none while it never was (off), and none for a member.
     switch: Option<EgressSwitch>,
 }
@@ -163,6 +164,12 @@ pub(super) async fn bytes_egress_set(
     Ok(Json(Logged { index: a.index }))
 }
 
+/// Whether `account` manages `app`, or is a member of its organization that its grants reach.
+fn reads_switch(node: &Node, app: &AppRecord, account: Option<&str>) -> bool {
+    manages_app(node, app, account)
+        || (may_handle_files(node, app, account) && reaches(node, app, account))
+}
+
 /// Whether callers outside the organization may receive the app's bytes (`on`), for the owner,
 /// admins and members, who stream regardless; the switch itself only for the owner and admins.
 pub(super) async fn bytes_egress_read(
@@ -174,19 +181,16 @@ pub(super) async fn bytes_egress_read(
         &node,
         &headers,
         &app_id,
-        "or a member reads its bytes egress",
-        may_handle_files,
+        "or a member it admits reads its bytes egress",
+        reads_switch,
     )
     .await?;
     let state = node.bytes_egress_strong(&app, false).await?;
     let on = node.egress_open(&app.app_id, &app.bundle, state.on_under());
-    let switch = state.switch.map(|s| EgressSwitch {
-        on: s.on && s.epoch == app.egress_epoch,
-        ..s
-    });
+    let switch = state.switch.map(|s| EgressSwitch { on, ..s });
     Ok(Json(BytesEgress {
         declared: node.declares_bytes_egress(&app.app_id, &app.bundle),
-        on,
+        on: Some(on),
         switch: manages_app(&node, &app, p.caller.account())
             .then_some(switch)
             .flatten(),

@@ -9645,7 +9645,7 @@ public enum Components {
             /// - Remark: Generated from `#/components/schemas/BytesEgress/declared`.
             public var declared: Swift.Bool
             /// - Remark: Generated from `#/components/schemas/BytesEgress/on`.
-            public var on: Swift.Bool
+            public var on: Swift.Bool?
             /// - Remark: Generated from `#/components/schemas/BytesEgress/switch`.
             public struct SwitchPayload: Codable, Hashable, Sendable {
                 /// - Remark: Generated from `#/components/schemas/BytesEgress/switch/on`.
@@ -9691,7 +9691,7 @@ public enum Components {
             ///   - _switch:
             public init(
                 declared: Swift.Bool,
-                on: Swift.Bool,
+                on: Swift.Bool? = nil,
                 _switch: Components.Schemas.BytesEgress.SwitchPayload? = nil
             ) {
                 self.declared = declared

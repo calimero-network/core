@@ -2483,7 +2483,8 @@ pub struct BytesEgressSwitch {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BytesEgress {
     pub declared: bool,
-    pub on: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<bool>,
     pub switch: Option<BytesEgressSwitch>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]

@@ -4,7 +4,7 @@
 //!
 //! Builds the files fixture `apps/fixture-files` from this checkout.
 
-use calimero_client::types::ViewsRequestConsistency;
+use calimero_client::types::{TeamJoin, ViewsRequestConsistency};
 use calimero_client::{Client, Passkey, Request};
 use calimero_node::node::CallRequest;
 use calimero_node::types::Caller;
