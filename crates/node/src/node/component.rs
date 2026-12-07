@@ -62,7 +62,7 @@ use crate::component::blobs::{
     MAX_UNREFERENCED_PER_SOURCE,
 };
 use crate::component::xcall::{
-    backoff_ms, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
+    backoff_ms, delivery_refs, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
 };
 use crate::component::{
     parse_hex32, utc_day, Applied, CallBody, CallEntry, ComponentCmd, DayUsage, FileMark, Outcome,
@@ -3535,6 +3535,10 @@ impl Node {
     /// blocks the ones after it; past [`XCALL_WINDOW_MS`] it is dead-lettered. See
     /// [Retries and dead letters](https://calimero-network.github.io/core/protocol/xcall/#retries-and-dead-letters).
     async fn deliver_xcalls(&self, g: &Group<AppMachine>, source: &str, prepared: &Prepared) {
+        #[cfg(feature = "testing")]
+        if crate::testing::xcalls_paused(&self.config.data_dir) {
+            return;
+        }
         for _ in 0..DELIVER_BATCH {
             let Some(msg) = g.read_local(|m, _| {
                 let h = &m.state.component.head.xcall;
@@ -3552,7 +3556,7 @@ impl Node {
             if waiting.is_some_and(|(_, next_at)| now < next_at) {
                 return;
             }
-            let dead = match self.deliver_one(source, &msg).await {
+            let dead = match self.deliver_one(g, source, &msg).await {
                 Ok(dead) => dead,
                 Err(why) if now >= msg.sent_ms.saturating_add(XCALL_WINDOW_MS) => {
                     Some(format!("not delivered within an hour: {why}"))
@@ -3591,7 +3595,12 @@ impl Node {
 
     /// One delivery attempt: `Ok(None)` the target answered (whatever it answered),
     /// `Ok(Some(reason))` it never can (dead letter), `Err` try again later.
-    async fn deliver_one(&self, source: &str, msg: &Outgoing) -> Result<Option<String>, String> {
+    async fn deliver_one(
+        &self,
+        g: &Group<AppMachine>,
+        source: &str,
+        msg: &Outgoing,
+    ) -> Result<Option<String>, String> {
         let target = self.sys(|s| s.apps.records.get(&msg.app).cloned());
         let Some(target) = target else {
             return Ok(Some("the target app does not exist".into()));
@@ -3605,7 +3614,14 @@ impl Node {
         if target.executor != Executor::Component {
             return Ok(Some("the target app is not a component".into()));
         }
-        let refs: Vec<CallBody> = (msg.refs.iter())
+        let resolved =
+            g.read_local(|m, _| delivery_refs(&msg.refs, &m.state.component.blobs, source));
+        let refs = match resolved {
+            Ok(refs) => refs,
+            Err(why) => return Ok(Some(why.to_owned())),
+        };
+        let marks: Vec<FileMark> = refs.iter().map(|r| r.mark.clone()).collect();
+        let refs: Vec<CallBody> = (refs.iter())
             .map(|r| CallBody {
                 mark: r.mark.clone(),
                 uploader: format!("app:{source}"),
@@ -3619,7 +3635,6 @@ impl Node {
             if let Some(why) = self.sys(|s| xcall_bytes_refusal(s, source, &target.app_id)) {
                 return Ok(Some(why.to_owned()));
             }
-            let marks: Vec<FileMark> = msg.refs.iter().map(|r| r.mark.clone()).collect();
             if let Err(e) = self.push_marks_to(source, &target.app_id, &marks).await {
                 return Err(e.message);
             }

@@ -19,6 +19,9 @@ pub enum Error {
 /// One read or write call's size.
 const PIECE: usize = 64 * 1024;
 
+/// The bytes the result method of `digestMake` writes.
+pub const MADE: &[u8] = b"made by the result method";
+
 #[app::state(version = 1)]
 pub struct Compute {
     done: Counter,
@@ -62,6 +65,12 @@ impl Compute {
     /// [`Compute::digest`] whose result method starts another `digest` run.
     #[app::compute(fuel = 20_000_000_000, memory_mib = 256, wall_secs = 60, result = "on_then")]
     pub fn digest_then() -> app::Result<Vec<String>> {
+        digest_inputs()
+    }
+
+    /// [`Compute::digest`] whose result method also makes a file of [`MADE`].
+    #[app::compute(fuel = 20_000_000_000, memory_mib = 256, wall_secs = 60, result = "on_make")]
+    pub fn digest_make() -> app::Result<Vec<String>> {
         digest_inputs()
     }
 
@@ -187,6 +196,11 @@ impl Compute {
         compute::start("digestThen", &(), &inputs)
     }
 
+    /// Starts a `digestMake` run over `inputs`.
+    pub fn start_make(&mut self, inputs: Vec<BlobRef>) -> app::Result<RunId> {
+        compute::start("digestMake", &(), &inputs)
+    }
+
     /// Starts a `check` run over `inputs`.
     pub fn start_check(&mut self, inputs: Vec<BlobRef>) -> app::Result<RunId> {
         compute::start("check", &(), &inputs)
@@ -273,6 +287,18 @@ impl Compute {
         });
         self.outcomes
             .insert(&outcome.run.to_string(), &text.to_string())?;
+        self.done.add(1)?;
+        Ok(())
+    }
+
+    /// Makes a file of [`MADE`], keeps no output and records that it ran.
+    #[app::compute_result]
+    pub fn on_make(&mut self, outcome: ComputeOutcome) -> app::Result<()> {
+        let mut writer = calimero_sdk::files::create()?;
+        writer.write_all(MADE)?;
+        writer.finish()?;
+        self.outcomes
+            .insert(&outcome.run.to_string(), &"made".to_owned())?;
         self.done.add(1)?;
         Ok(())
     }
