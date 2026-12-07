@@ -305,6 +305,7 @@ Its `used` updates as each of the job's runs ends, so it tells app code how many
 `jobs.cancel(id)`, in a logged write, cancels a running job its caller's account submitted (`NOT_THE_SUBMITTER`, `JOB_ENDED`, `NO_SUCH_JOB`); apply judges it again, the job ends `cancelled`, and its pending deliveries still go out.
 The app's owner, in a passkey session, cancels any running job of the app through `POST /apps/{app}/jobs/{job}/cancel` ([Admin API](/operate/admin-api/)); a member, an API key and a visitor are refused.
 However a job ends, each of its runs still active is told to stop, as a cancelled run is.
+A job lives at most 24 hours (`MAX_JOB_LIFE_MS`) from its submit: the first sweep at or past that time ends one still running `failed` with reason `EXPIRED`.
 
 **Ticks.** The runner drives the job in ticks, each a compute run `<job>:t<n>` of the runner on a job node, started by the node: tick 0 when the submit applies, each next one when the last ended with nothing to wait on or when the last of its steps ended.
 A tick is granted the runner's caps cut to what the job's budget has left, held while it runs and settled when it ends; a retry holds one more grant only while the budget has it, else the tick ends `timeout`.

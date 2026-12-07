@@ -1812,7 +1812,11 @@ fn a_job_past_its_life_ends_expired_at_the_sweep_and_its_runs_are_told_to_stop()
     let mut w = steps_granted(355, &["a"]);
     let expires = job(&w).expires_ms;
     assert_eq!(expires, job(&w).created_ts_ms + MAX_JOB_LIFE_MS);
-    assert!(w.r.machine.sweep_due(expires), "an expired job is due");
+    assert!(!w.r.machine.job_expiry_due(expires - 1));
+    assert!(
+        w.r.machine.job_expiry_due(expires),
+        "an expired job makes a sweep due"
+    );
     sweep_at(&mut w, expires - 1);
     assert_eq!(job(&w).state, JobState::Running);
     assert!(!w.record("j0-1-0:s0.0").cancel_requested);

@@ -2254,6 +2254,7 @@ impl AppMachine {
                 head.last_ts_ms = head.last_ts_ms.max(ts_ms);
                 head.last_sweep_ms = head.last_sweep_ms.max(ts_ms);
                 self.sweep_pipelines(tx, ts_ms);
+                self.expire_jobs(ts_ms);
                 host_answer(index, true, "")
             }
             Ok(ComponentCmd::ResultDays { days }) => {
