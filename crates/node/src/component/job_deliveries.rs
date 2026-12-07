@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::jobs::Delivery;
-use super::xcall::XCALL_WINDOW_MS;
+use super::xcall::{DeadLetter, XCALL_WINDOW_MS};
 use super::{parse_hex32, AppMachine, CallBody, CallEntry, Caller, Status};
 use crate::error::ApiError;
 
@@ -138,9 +138,15 @@ impl AppMachine {
                 }
             }
             Some(code) => {
-                let method = c.head.job_delivery.clone().unwrap_or_default();
-                let seq = u64::from(from.index);
-                (c.head.xcall).dead(&c.tables, seq, &self.app_id, &method, code, ts_ms);
+                let letter = DeadLetter {
+                    seq: u64::from(from.index),
+                    job: Some(from.job.clone()),
+                    app: self.app_id.to_string(),
+                    method: c.head.job_delivery.clone().unwrap_or_default(),
+                    reason: code.to_owned(),
+                    at_ms: ts_ms,
+                };
+                c.head.xcall.push_dead(&c.tables, letter);
             }
         }
         true
@@ -155,6 +161,8 @@ impl AppMachine {
     ) -> bool {
         let head = &mut self.state.component.head;
         head.last_ts_ms = head.last_ts_ms.max(ts_ms);
-        is_delivery_code(code) && self.end_delivery(from, Some(code), ts_ms)
+        // The leader read the release before an upgrade that marks a method may have landed.
+        let unmarked = code != NO_DELIVERY_METHOD || head.job_delivery.is_none();
+        is_delivery_code(code) && unmarked && self.end_delivery(from, Some(code), ts_ms)
     }
 }
