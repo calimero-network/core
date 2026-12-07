@@ -9371,7 +9371,7 @@ export interface operations {
                     "application/json": components["schemas"]["IntentResult"];
                 };
             };
-            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `RESERVED_IDEMPOTENCY_KEY`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EGRESS_NOT_LOGGABLE`; `EXPIRED_CHALLENGE`; `RESERVED_IDEMPOTENCY_KEY`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9461,7 +9461,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `QUOTA_EXCEEDED` */
+            /** @description `QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -10163,7 +10163,7 @@ export interface operations {
                     "application/vnd.calimero.stream": string;
                 };
             };
-            /** @description `BAD_ARGS_HEADER`; `BAD_BODY`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `NO_BODY_EXPECTED`; `RESERVED_IDEMPOTENCY_KEY`; `RESERVED_METHOD`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_ARGS_HEADER`; `BAD_BODY`; `BAD_REQUEST`: the request is malformed; `EGRESS_NOT_LOGGABLE`; `EXPIRED_CHALLENGE`; `NO_BODY_EXPECTED`; `RESERVED_IDEMPOTENCY_KEY`; `RESERVED_METHOD`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10244,7 +10244,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `QUOTA_EXCEEDED`; `TOO_MANY_BODIES`; `TOO_MANY_UNUSED_BODIES`. `details` of `TOO_MANY_BODIES`: a `RetryAfter`. */
+            /** @description `QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`); `TOO_MANY_BODIES`; `TOO_MANY_UNUSED_BODIES`. `details` of `RATE_LIMITED`: a `RetryAfter`, `TOO_MANY_BODIES`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
