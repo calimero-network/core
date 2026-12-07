@@ -1799,3 +1799,32 @@ fn a_cancelled_jobs_pending_deliveries_still_go_out() {
     assert_eq!(job(&w).state, JobState::Cancelled);
     assert_eq!(w.r.machine.job_deliveries("j0-1-0").len(), 1);
 }
+
+fn sweep_at(w: &mut World, ts_ms: u64) {
+    let cmd = json!({ "op": "componentSweep", "args": { "ts_ms": ts_ms } });
+    w.last += 1;
+    let a = w.r.apply(w.last, &raw_entry(&cmd));
+    assert!(a.status == Status::Ok, "{a:?}");
+}
+
+#[test]
+fn a_job_past_its_life_ends_expired_at_the_sweep_and_its_runs_are_told_to_stop() {
+    let mut w = steps_granted(355, &["a"]);
+    let expires = job(&w).expires_ms;
+    assert_eq!(expires, job(&w).created_ts_ms + MAX_JOB_LIFE_MS);
+    assert!(w.r.machine.sweep_due(expires), "an expired job is due");
+    sweep_at(&mut w, expires - 1);
+    assert_eq!(job(&w).state, JobState::Running);
+    assert!(!w.record("j0-1-0:s0.0").cancel_requested);
+    sweep_at(&mut w, expires);
+    let j = job(&w);
+    assert_eq!(
+        (j.state, j.reason.as_deref()),
+        (JobState::Failed, Some(EXPIRED))
+    );
+    assert!(!(w.r.machine.state.component.head.open_jobs).contains("j0-1-0"));
+    assert!(
+        w.record("j0-1-0:s0.0").cancel_requested,
+        "the step goes on running"
+    );
+}
