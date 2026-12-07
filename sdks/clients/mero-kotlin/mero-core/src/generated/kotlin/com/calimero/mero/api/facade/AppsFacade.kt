@@ -1011,6 +1011,23 @@ class AppsFacade internal constructor(
         api(passkey, null, emptySet()).apps.intents(app = app, intentsRequest = IntentsRequest(method = method, args = args, idempotencyKey = idempotencyKey, maxUsage = maxUsage))
 
     /**
+     * Cancel a job
+     *
+     * The app's owner only; an API key is refused. The job ends `cancelled` and its active runs stop; its pending deliveries still go out. The submitter cancels from the app with `jobs.cancel`.
+     *
+     * **Who:** a passkey session (an API key is refused).
+     *
+     * `POST /apps/{app}/jobs/{job}/cancel` (`jobs_cancel`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun jobsCancel(
+        app: kotlin.String,
+        job: kotlin.String,
+    ): JobCancelled =
+        api(null, null, emptySet()).apps.jobsCancel(app = app, job = job)
+
+    /**
      * A pipeline run as server-sent events
      *
      * Whoever may read the run. Metadata only; at most 64 streams per app per node, and one lasts an hour.

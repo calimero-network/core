@@ -244,6 +244,7 @@ the release fetches and verifies it again.
 | `GET /apps/{app}/pipeline-runs/{run}/receipt` | the app's owner or its organization's members | `{ receipt, node, signature }` for an ended run, signed by the node's receipt key; `409 RUN_NOT_ENDED` | `cloud compute pipeline receipt` |
 | `GET /apps/{app}/pipeline-runs/{run}/events` | whoever may read the run | Server-sent events, metadata only: `snapshot`, then `run` and `step` per change, then `end` and the stream closes; at most 64 per app per node (`429 TOO_MANY_SUBSCRIBERS`), one hour long | `cloud compute pipeline watch` |
 | `POST /apps/{app}/pipeline-runs/{run}/cancel` | the app's owner or its organization's members | Cancel a pipeline run | `cloud compute pipeline cancel` |
+| `POST /apps/{app}/jobs/{job}/cancel` | the app's owner, in a passkey session | Cancel a running job: it ends `cancelled`, its active runs stop and its pending deliveries still go out; `200 { job }`, `404 NO_SUCH_JOB`, `409 JOB_ENDED` | - |
 | `GET /apps/{app}/openapi.json` | app access | The ABI as an OpenAPI 3.1 document ([App interface](/core/build/app-abi/#as-openapi)) | |
 | `GET /apps/{app}/runs[?limit=N&before=CURSOR]` | app access | The app's compute runs, newest first, 1 to 100 at a time (default 20); `next` is the next page's `before` | - |
 | `GET /apps/{app}/xcalls` | signed in (owner or org admin) | `{ pending, deadLetters }`: how many cross-app calls wait in its outbox, and the ones given up on | - |

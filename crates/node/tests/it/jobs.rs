@@ -9,7 +9,8 @@
 
 use std::time::Duration;
 
-use calimero_client::types::ViewsRequestConsistency;
+use calimero_client::types::{TeamJoin, ViewsRequestConsistency};
+use calimero_client::visitor::Visitor;
 use calimero_client::{Client, Request};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::component::jobs::{job_file_id, Job, JobState};
@@ -18,9 +19,10 @@ use calimero_node::Node;
 use serde_json::{json, Value};
 
 use crate::common;
+use crate::component_cluster::{join_org, new_org};
 use common::UploadBytes as _;
 use common::{
-    home_org, mpk_parts, mpk_with, sha256_hex, signed_up, typed, wire, Cluster, PUBLISHER,
+    code, home_org, mpk_parts, mpk_with, sha256_hex, signed_up, typed, wire, Cluster, PUBLISHER,
 };
 
 async fn cluster_with_app() -> (Cluster, Client, String) {
@@ -558,4 +560,108 @@ async fn deliveries_pending_across_an_upgrade_that_renames_the_method_reach_the_
         let said: Value = serde_json::from_str(said.result.as_str().unwrap()).unwrap();
         assert_eq!(said["method"], "onFiles", "{said}");
     }
+}
+
+/// `POST /apps/{app}/jobs/{job}/cancel` as `client` sends it.
+async fn cancel_route(client: &Client, app: &str, job: &str) -> calimero_client::Result<Value> {
+    let path = format!("apps/{app}/jobs/{job}/cancel");
+    (client.transport())
+        .json(Request::new(reqwest::Method::POST, path.as_str()))
+        .await
+}
+
+/// What `jobState` reads for `job`.
+async fn job_state(client: &Client, app: &str, job: &str) -> String {
+    let consistency = Some(ViewsRequestConsistency::Strong);
+    let args = Some(json!({ "job": job }));
+    let said = client.apps().view(app, "jobState", args, consistency, None);
+    said.await.unwrap().result.as_str().unwrap().to_owned()
+}
+
+/// Only the app's owner, in a passkey session, cancels a job through the route: a member, a
+/// read-only member, the owner's own API key, a visitor and a caller with no account change nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_the_apps_owner_cancels_a_job_through_the_route() {
+    let c = Cluster::start_with(3, |cfg| cfg.allow_unsigned_bundles = false).await;
+    let (owner, mut pk) = signed_up(&c, 0, "owner").await;
+    let (member, _m) = signed_up(&c, 1, "member").await;
+    let (reader, _r) = signed_up(&c, 2, "reader").await;
+    let org = new_org(&owner, "Jobs").await;
+    let team = owner
+        .orgs()
+        .team_create(&org, "Team", TeamJoin::Everyone, None)
+        .await
+        .unwrap()
+        .team_id;
+    for (who, role) in [(&member, "member"), (&reader, "readOnly")] {
+        join_org(&owner, &mut pk, who, &org, "member").await;
+        let id = who.auth().me().await.map(wire).unwrap()["accountId"].clone();
+        let body = typed(json!({ "account": id, "role": role }));
+        let _ok = (owner.orgs())
+            .team_set_member(&org, &team, body, Some(&mut pk))
+            .await
+            .unwrap();
+    }
+    let both = common::components("fixture-compute");
+    let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
+    let mpk = mpk_with(
+        "com.test.compute",
+        "1.0.0",
+        &both.app,
+        both.compute.as_deref(),
+        &key,
+    );
+    let _installed = owner.packages().upload(mpk, Some(&org)).await.unwrap();
+    let grants = json!([{ "kind": "team", "team": team }]);
+    let body = json!({ "name": "compute", "package": "com.test.compute", "version": "1.0.0", "org": org, "grants": grants });
+    let app = owner.apps().create(typed(body)).await.unwrap().app_id;
+
+    let yaml = owner
+        .upload_bytes(&app, b"steps: []".to_vec())
+        .await
+        .unwrap();
+    let args = json!({ "runner": "digest", "yaml": yaml["id"], "inputs": [] });
+    let stated = json!({ "fuel": "1000", "wallMs": "60000" });
+    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
+    let job = intent(&owner, &app, body).await.unwrap()["result"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let made = owner
+        .auth()
+        .apikey_create(typed(json!({ "label": "all" })), Some(&mut pk))
+        .await
+        .unwrap();
+    let keyed = c.client(0);
+    keyed.use_api_key(&made.key).await;
+    let link = owner
+        .apps()
+        .public_link_create(&app, None, None, None, Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap();
+    let visitor = c.client(0);
+    let token = link["token"].as_str().unwrap();
+    visitor.use_visitor(Visitor::new(token, [3; 32])).await;
+    let nobody = c.client(0);
+    for (who, client) in [
+        ("a member", &member),
+        ("a read-only member", &reader),
+        ("the owner's API key", &keyed),
+        ("a visitor", &visitor),
+        ("no account", &nobody),
+    ] {
+        let e = cancel_route(client, &app, &job).await.unwrap_err();
+        assert!(matches!(code(&e).0, 401 | 403 | 404), "{who}: {e}");
+        assert_eq!(job_state(&owner, &app, &job).await, "running", "{who}");
+    }
+
+    let cancelled = cancel_route(&owner, &app, &job).await.unwrap();
+    assert_eq!(cancelled, json!({ "job": job }));
+    assert_eq!(job_state(&owner, &app, &job).await, "cancelled");
+    let again = cancel_route(&owner, &app, &job).await.unwrap_err();
+    assert_eq!(code(&again), (409, "JOB_ENDED".to_owned()), "{again}");
+    let unknown = cancel_route(&owner, &app, "j0-1-0").await.unwrap_err();
+    assert_eq!(code(&unknown), (404, "NO_SUCH_JOB".to_owned()), "{unknown}");
 }

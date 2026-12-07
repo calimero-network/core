@@ -1300,7 +1300,30 @@ impl Node {
         self.call(&req).await
     }
 
-    /// The leader's side of `__pipeline_start`, `__pipeline_cancel` and `__pipeline_input`: the
+    /// Logs the owner's cancel of `job` on the app's leader.
+    pub(crate) async fn cancel_job(
+        &self,
+        app: &AppRecord,
+        job: &str,
+        caller: Caller,
+        sys_index: Option<u64>,
+    ) -> Result<crate::app::Applied, ApiError> {
+        let req = crate::node::CallRequest {
+            sys_index,
+            ..crate::node::CallRequest::host(
+                app.app_id.clone(),
+                "__job_cancel",
+                serde_json::json!({ "job": job }),
+                caller,
+            )
+        };
+        let a = self.call(&req).await?;
+        self.kick_runs();
+        Ok(a)
+    }
+
+    /// The leader's side of `__pipeline_start`, `__pipeline_cancel`, `__pipeline_input` and
+    /// `__job_cancel`: the
     /// entry, stamped.
     pub(in crate::node) async fn component_pipeline_cmd(
         &self,
@@ -1331,6 +1354,9 @@ impl Node {
                         key: None,
                         uploader: Some(b.uploader),
                     }),
+                    "__job_cancel" => serde_json::from_value(req.args["job"].clone())
+                        .map(|job| ComponentCmd::JobCancel { job, ts_ms })
+                        .ok(),
                     _ => serde_json::from_value::<PipelineCancelEntry>(req.args.clone())
                         .map(|e| {
                             ComponentCmd::PipelineCancel(Box::new(PipelineCancelEntry {
