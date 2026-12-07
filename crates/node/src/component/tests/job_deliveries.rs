@@ -379,3 +379,132 @@ fn the_leader_delivers_the_oldest_pending_file_first() {
     assert!(w.r.machine.end_delivery(&from(1), None, 1));
     assert_eq!(next(&w), None);
 }
+
+/// [`queued`] with a second pending delivery of the same file, as `b.csv`.
+fn queued_two() -> World {
+    let (w, _) = queued();
+    let mut j = job(&w);
+    j.delivery_count = 2;
+    let row = crate::component::jobs::Delivery {
+        name: "b.csv".into(),
+        ..w.r.machine.job_deliveries("j1")[0].clone()
+    };
+    let _new = (w.r.machine.state.component.tables.job_deliveries()).insert(("j1".into(), 1), row);
+    let _old = (w.r.machine.state.component.tables.jobs()).insert("j1".into(), j);
+    w
+}
+
+fn upgrade(w: &mut World, job_delivery: Option<&str>) {
+    let a = w.push(&ComponentCmd::Upgrade {
+        bundle: "b3".into(),
+        compute_bundle: None,
+        job_delivery: job_delivery.map(str::to_owned),
+        base_index: w.last,
+    });
+    assert!(a.status == Status::Ok, "{a:?}");
+}
+
+#[test]
+fn a_logged_delivery_the_head_does_not_pair_still_ends_it() {
+    // The head lost its method (an Upgrade entry from a leader that predates the field), while
+    // the bundle's ABI still marks it: the leader's ABI gate admits the delivery.
+    let mut w = queued_two();
+    upgrade(&mut w, None);
+    let call = CallEntry {
+        base_index: w.last,
+        idempotency_key: Some("node:job-deliver-j1-0".into()),
+        ..delivery(&w, 0)
+    };
+    let a = w.push(&ComponentCmd::Call(Box::new(call)));
+    assert!(!a.conflict && !a.timeout, "{a:?}");
+    assert_eq!(
+        settle(&Ok(a.timeout), 0, 1),
+        Settled::Logged,
+        "the node stops retrying"
+    );
+    let reasons: Vec<String> = letters(&w).into_iter().map(|l| l.reason).collect();
+    assert_eq!(reasons, [NO_DELIVERY_METHOD], "it ends dead-lettered");
+    assert_eq!(
+        w.r.machine.next_delivery().map(|(from, _)| from.index),
+        Some(1),
+        "the next delivery is not blocked"
+    );
+}
+
+#[test]
+fn deliveries_after_an_unpaired_one_still_reach_the_app() {
+    let mut w = queued_two();
+    upgrade(&mut w, None);
+    let call = CallEntry {
+        base_index: w.last,
+        ..delivery(&w, 0)
+    };
+    let _a = w.push(&ComponentCmd::Call(Box::new(call)));
+    upgrade(&mut w, Some(METHOD));
+    let call = CallEntry {
+        base_index: w.last,
+        ..delivery(&w, 1)
+    };
+    let a = w.push(&ComponentCmd::Call(Box::new(call)));
+    assert!(a.status == Status::Ok, "{a:?}");
+    assert_eq!(job(&w).delivered, 1);
+    assert!(w.r.machine.next_delivery().is_none());
+}
+
+#[test]
+fn a_delivery_to_a_method_the_head_no_longer_marks_is_retried() {
+    let (mut w, _) = queued();
+    upgrade(&mut w, Some("onFiles"));
+    let call = CallEntry {
+        base_index: w.last,
+        ..delivery(&w, 0)
+    };
+    let a = w.push(&ComponentCmd::Call(Box::new(call)));
+    assert!(
+        a.conflict,
+        "the leader retries with the running release: {a:?}"
+    );
+    assert_eq!(w.r.machine.job_deliveries("j1").len(), 1, "still pending");
+    assert!(letters(&w).is_empty());
+}
+
+#[test]
+fn a_delivery_dead_letter_names_its_job_and_index_and_no_runner_text() {
+    let (mut w, _) = queued();
+    let a = w.push(&ComponentCmd::JobDeliveryDone {
+        job: "j1".into(),
+        index: 0,
+        code: FILE_GONE.into(),
+        ts_ms: 9,
+    });
+    assert!(a.status == Status::Ok, "{a:?}");
+    let [letter] = &letters(&w)[..] else {
+        panic!("{:?}", letters(&w))
+    };
+    let shown = serde_json::to_value(letter).unwrap();
+    assert_eq!(
+        shown,
+        json!({ "seq": 0, "job": "j1", "app": w.r.machine.app_id.to_string(),
+                "method": METHOD, "reason": FILE_GONE, "atMs": 9 }),
+        "told apart from an xcall's, with nothing the runner wrote"
+    );
+}
+
+#[test]
+fn no_delivery_method_ends_a_delivery_only_while_the_head_has_none() {
+    let (mut w, _) = queued();
+    let done = ComponentCmd::JobDeliveryDone {
+        job: "j1".into(),
+        index: 0,
+        code: NO_DELIVERY_METHOD.into(),
+        ts_ms: 9,
+    };
+    // The leader decided before an upgrade that marks the method landed.
+    let a = w.push(&done);
+    assert!(a.status != Status::Ok, "{a:?}");
+    assert_eq!(w.r.machine.job_deliveries("j1").len(), 1, "left to retry");
+    upgrade(&mut w, None);
+    let a = w.push(&done);
+    assert!(a.status == Status::Ok, "{a:?}");
+    assert!(w.r.machine.job_deliveries("j1").is_empty());
+}
