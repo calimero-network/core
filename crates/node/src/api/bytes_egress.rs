@@ -274,11 +274,16 @@ fn named(caller: &Caller) -> String {
 
 /// What the `__exported` entry carries: the refs its row keeps and how many there were, so an
 /// export of any number of files fits one entry.
-fn exported_args(mut refs: Vec<String>, account: &str, bytes: u64) -> serde_json::Value {
+fn exported_args(
+    mut refs: Vec<String>,
+    account: &str,
+    bytes: u64,
+    whole: bool,
+) -> serde_json::Value {
     let ref_count = refs.len();
     refs.truncate(MAX_EGRESS_ROW_REFS);
     let by = format!("account:{account}");
-    json!({ "refs": refs, "refCount": ref_count, "by": by, "bytes": bytes })
+    json!({ "refs": refs, "refCount": ref_count, "whole": whole, "by": by, "bytes": bytes })
 }
 
 impl Node {
@@ -419,7 +424,7 @@ impl Node {
         Ok(sources.into_iter().collect())
     }
 
-    /// Records an export by `account` of `refs` (hex) and `bytes` in the app's export log, as the
+    /// Records an export by `account` of `refs` (hex) and `bytes` (`whole`: of the whole app) in the app's export log, as the
     /// app's leader writes it, before any byte leaves: `503` when it was not logged.
     pub(crate) async fn log_export(
         &self,
@@ -427,12 +432,13 @@ impl Node {
         account: &str,
         refs: Vec<String>,
         bytes: u64,
+        whole: bool,
     ) -> Result<(), ApiError> {
         let a = self
             .call(&CallRequest::host(
                 app.app_id.clone(),
                 "__exported",
-                exported_args(refs, account, bytes),
+                exported_args(refs, account, bytes, whole),
                 Caller::System,
             ))
             .await?;

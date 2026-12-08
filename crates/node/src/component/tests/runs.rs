@@ -2295,6 +2295,75 @@ fn the_egress_switch_and_log_survive_a_restart_and_the_log_stays_bounded() {
     );
 }
 
+/// A row of the export log the way its entry's route builds it: `refs` as named, `whole` for the
+/// whole app's export.
+fn export_cmd(refs: Vec<String>, whole: bool, by: &str, ts_ms: u64) -> ComponentCmd {
+    ComponentCmd::Exported {
+        ref_count: refs.len() as u64,
+        refs,
+        whole,
+        by: by.to_owned(),
+        bytes: 1,
+        ts_ms,
+    }
+}
+
+/// Many single-file exports push out the oldest single-file rows, never a whole-app export's, even
+/// one of an app with no files, whose row names the state alone.
+#[test]
+fn single_file_exports_do_not_evict_a_whole_app_export_row() {
+    let hex_of = |n: u8| hex::encode([n; 32]);
+    for (name, named) in [
+        ("with files", vec![hex_of(1), hex_of(2)]),
+        ("with no files", vec![hex_of(1)]),
+    ] {
+        let mut w = World::new();
+        let whole = export_cmd(named, true, "account:admin", 10);
+        assert_eq!(owner_cmd(&mut w, &whole).status, Status::Ok);
+        for n in 0..blobs::MAX_EGRESS_LOG as u64 + 5 {
+            let one = export_cmd(vec![hex_of(3)], false, "account:bob", 20 + n);
+            assert_eq!(owner_cmd(&mut w, &one).status, Status::Ok);
+        }
+        let log = w.r.machine.bytes_egress(true).export_rows;
+        assert_eq!(log.len(), blobs::MAX_EGRESS_LOG, "{name}");
+        assert_eq!(
+            log[0].by, "account:admin",
+            "{name}: the whole-app row stays"
+        );
+        assert_eq!(
+            log[1].seq, 8,
+            "{name}: the oldest single-file rows went first"
+        );
+        assert_eq!(
+            log.last().map(|r| r.seq),
+            Some(blobs::MAX_EGRESS_LOG as u64 + 6),
+            "{name}"
+        );
+    }
+}
+
+/// A log full of whole-app rows still takes a single-file row: the oldest whole row goes, not the
+/// row the same entry wrote.
+#[test]
+fn a_single_file_export_row_is_kept_when_the_log_is_full_of_whole_app_rows() {
+    let mut w = World::new();
+    let hex_of = |n: u8| hex::encode([n; 32]);
+    for n in 0..blobs::MAX_EGRESS_LOG as u64 {
+        let whole = export_cmd(vec![hex_of(1), hex_of(2)], true, "account:admin", 10 + n);
+        assert_eq!(owner_cmd(&mut w, &whole).status, Status::Ok);
+    }
+    let one = export_cmd(vec![hex_of(3)], false, "account:bob", 5_000);
+    assert_eq!(owner_cmd(&mut w, &one).status, Status::Ok);
+    let log = w.r.machine.bytes_egress(true).export_rows;
+    assert_eq!(log.len(), blobs::MAX_EGRESS_LOG);
+    assert_eq!(log[0].seq, 2, "the oldest whole-app row went");
+    assert_eq!(
+        log.last().map(|r| (r.by.as_str(), r.whole)),
+        Some(("account:bob", false)),
+        "the new single-file row stays"
+    );
+}
+
 /// Streams of one caller and files within a minute of the row's first fold into it; another
 /// caller, other files or a later minute start a row.
 #[test]
@@ -2354,6 +2423,7 @@ fn exports_are_logged_apart_from_egress_and_each_log_stays_bounded() {
         let exported = ComponentCmd::Exported {
             refs: vec![file.clone()],
             ref_count: 0,
+            whole: false,
             by: "account:bob".to_owned(),
             bytes: n + 1,
             ts_ms: 60 + n,
@@ -2363,6 +2433,7 @@ fn exports_are_logged_apart_from_egress_and_each_log_stays_bounded() {
     let bad = ComponentCmd::Exported {
         refs: vec![],
         ref_count: 0,
+        whole: false,
         by: "account:bob".to_owned(),
         bytes: 1,
         ts_ms: 9_000,
@@ -2406,6 +2477,7 @@ fn an_export_row_counts_the_files_its_entry_does_not_name() {
     let exported = ComponentCmd::Exported {
         refs: vec![hex::encode([1; 32])],
         ref_count: 100_000,
+        whole: false,
         by: "account:a".to_owned(),
         bytes: 9,
         ts_ms: 40,

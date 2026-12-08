@@ -2692,6 +2692,7 @@ pub(super) struct AccountUsage {
     api_keys: usize,
     orgs_owned: usize,
     file_bytes: BTreeMap<String, u64>,
+    #[serde(serialize_with = "crate::system::Quotas::serialize_api")]
     quotas: crate::system::Quotas,
     developer_fuel_today: String,
     developer_writes_today: String,

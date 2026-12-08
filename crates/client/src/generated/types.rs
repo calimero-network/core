@@ -2513,6 +2513,8 @@ pub struct BytesEgressLogRowsItem {
     #[serde(rename = "atMs")]
     pub at_ms: u64,
     pub count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole: Option<bool>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2527,7 +2529,7 @@ pub struct BytesEgressLogTotals {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
+/// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BytesEgressLog {
     pub rows: Vec<BytesEgressLogRowsItem>,
@@ -4985,7 +4987,7 @@ pub struct NodeRecord {
     pub extra: Map<String, Value>,
 }
 
-/// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares and `maxEgressStartsPerMinute` cap the byte bodies, view streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
+/// The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Quotas {
     #[serde(rename = "maxAppsPerAccount")]
@@ -5027,6 +5029,10 @@ pub struct Quotas {
     pub max_anonymous_view_streams_per_node: u64,
     #[serde(rename = "maxEgressStartsPerMinute")]
     pub max_egress_starts_per_minute: u64,
+    #[serde(rename = "maxExportStreamsPerNode")]
+    pub max_export_streams_per_node: u64,
+    #[serde(rename = "maxRefExportStreamsPerNode")]
+    pub max_ref_export_streams_per_node: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -5092,6 +5098,10 @@ pub struct QuotaSettings {
     pub max_anonymous_view_streams_per_node: u64,
     #[serde(rename = "maxEgressStartsPerMinute")]
     pub max_egress_starts_per_minute: u64,
+    #[serde(rename = "maxExportStreamsPerNode")]
+    pub max_export_streams_per_node: u64,
+    #[serde(rename = "maxRefExportStreamsPerNode")]
+    pub max_ref_export_streams_per_node: u64,
     pub orgs: BTreeMap<String, OrgQuotas>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
@@ -7592,6 +7602,12 @@ pub struct QuotaChanges {
     #[serde(rename = "maxEgressStartsPerMinute")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_egress_starts_per_minute: Option<u64>,
+    #[serde(rename = "maxExportStreamsPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_export_streams_per_node: Option<u64>,
+    #[serde(rename = "maxRefExportStreamsPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ref_export_streams_per_node: Option<u64>,
     #[serde(rename = "maxConcurrentRuns")]
     #[serde(
         default,
@@ -8676,6 +8692,12 @@ pub struct OpsQuotasSetRequest {
     #[serde(rename = "maxEgressStartsPerMinute")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_egress_starts_per_minute: Option<u64>,
+    #[serde(rename = "maxExportStreamsPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_export_streams_per_node: Option<u64>,
+    #[serde(rename = "maxRefExportStreamsPerNode")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ref_export_streams_per_node: Option<u64>,
     #[serde(rename = "maxConcurrentRuns")]
     #[serde(
         default,

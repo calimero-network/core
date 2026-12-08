@@ -119,6 +119,10 @@ pub struct EgressRow {
     pub refs: Vec<String>,
     /// How many distinct files the stream names.
     pub ref_count: u64,
+    /// Set for an export of the whole app (its state and files), which trimming keeps over a
+    /// single file's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
     /// The caller as the node authenticated it: `account:<id>` or `key:<id>`.
     pub by: String,
     /// The bytes the stream sends; the sum of the streams a row folds.
@@ -743,23 +747,27 @@ fn track(count: &mut HashMap<String, usize>, old: Option<&BlobRecord>, new: Opti
     }
 }
 
-/// The keys of a log in `rows::CBLOB`: its rows' prefix and its totals, and whether a stream
-/// folds into the newest row when it is the same caller and files (`EgressRow::folds`).
+/// The keys of a log in `rows::CBLOB`: its rows' prefix and its totals, whether a stream
+/// folds into the newest row when it is the same caller and files (`EgressRow::folds`), and
+/// whether trimming drops single-file rows before any other.
 struct LogKeys {
     rows: &'static [u8],
     totals: &'static [u8],
     folds: bool,
+    single_first: bool,
 }
 
 const EGRESS_KEYS: LogKeys = LogKeys {
     rows: EGRESS_LOG_KEY,
     totals: EGRESS_TOTALS_KEY,
     folds: true,
+    single_first: false,
 };
 const EXPORT_KEYS: LogKeys = LogKeys {
     rows: EXPORT_LOG_KEY,
     totals: EXPORT_TOTALS_KEY,
     folds: false,
+    single_first: true,
 };
 
 /// A capped log of streams, oldest first, with the totals trimming does not lower.
@@ -770,8 +778,8 @@ pub struct StreamLog {
 }
 
 impl StreamLog {
-    /// Appends `row` (its `seq` is set here), dropping the oldest past [`MAX_EGRESS_LOG`]; into
-    /// the newest row instead when the log folds and `row` is the same caller and files.
+    /// Appends `row` (its `seq` is set here), dropping the oldest past [`MAX_EGRESS_LOG`] (a
+    /// single-file one first where the log asks); into the newest row when it folds and `row` matches.
     fn push(&mut self, tx: &mut StateTx<'_>, keys: &LogKeys, mut row: EgressRow) {
         self.totals.rows += 1;
         self.totals.bytes = self.totals.bytes.saturating_add(row.bytes);
@@ -795,7 +803,13 @@ impl StreamLog {
         }
         self.rows.push_back(row);
         while self.rows.len() > MAX_EGRESS_LOG {
-            if let Some(old) = self.rows.pop_front() {
+            let older = self.rows.len() - 1; // the row just pushed is never the one to drop
+            let single = (self.rows.iter().take(older)).position(|r| !r.whole);
+            let old = match single.filter(|_| keys.single_first) {
+                Some(at) => self.rows.remove(at),
+                None => self.rows.pop_front(),
+            };
+            if let Some(old) = old {
                 tx.delete_hidden(rows::CBLOB, &log_key(keys.rows, old.seq));
             }
         }

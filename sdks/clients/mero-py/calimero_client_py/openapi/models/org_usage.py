@@ -28,10 +28,11 @@ class OrgUsage:
                 account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are
                 JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an
                 organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the
-                `maxViewStreams*` and `maxAnonymousViewStreams*` shares and `maxEgressStartsPerMinute` cap the byte bodies, view
-                streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a
-                change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap
-                is not its default).
+                `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode`
+                (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies,
+                view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most
+                the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier
+                release and a cap is not its default).
     """
 
     apps: int

@@ -164,6 +164,36 @@ pub struct Quotas {
     pub max_anonymous_view_streams_per_node: u32,
     /// Starts of bytes egress one caller may make on one app per minute.
     pub max_egress_starts_per_minute: u32,
+    /// Exports one node streams at once, whole-app ones included (`byte_caps`).
+    #[serde(skip_serializing_if = "is_default_export_streams")]
+    pub max_export_streams_per_node: u32,
+    /// Of them, the single-file exports; the rest stay open for a whole-app export.
+    #[serde(skip_serializing_if = "is_default_ref_export_streams")]
+    pub max_ref_export_streams_per_node: u32,
+}
+
+impl Quotas {
+    /// Every limit, the export caps at their defaults included, as the API shows them.
+    pub fn to_api_json(&self) -> Value {
+        let mut v = serde_json::to_value(self).unwrap_or_default();
+        v["maxExportStreamsPerNode"] = json!(self.max_export_streams_per_node);
+        v["maxRefExportStreamsPerNode"] = json!(self.max_ref_export_streams_per_node);
+        v
+    }
+
+    /// `serialize_with` for an API answer that carries the quotas.
+    pub fn serialize_api<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.to_api_json().serialize(s)
+    }
+}
+
+// Omitted at the default so a row an older release wrote keeps its bytes.
+fn is_default_export_streams(n: &u32) -> bool {
+    *n == byte_caps::DEFAULT_EXPORT_STREAMS_PER_NODE
+}
+
+fn is_default_ref_export_streams(n: &u32) -> bool {
+    *n == byte_caps::DEFAULT_REF_EXPORT_STREAMS_PER_NODE
 }
 
 /// A `u64` as a decimal string in JSON: digits only, no sign, no leading zero.
@@ -334,6 +364,8 @@ impl Default for Quotas {
             max_anonymous_view_streams_per_app: byte_caps::DEFAULT_ANONYMOUS_VIEW_STREAMS_PER_APP,
             max_anonymous_view_streams_per_node: byte_caps::DEFAULT_ANONYMOUS_VIEW_STREAMS_PER_NODE,
             max_egress_starts_per_minute: byte_caps::DEFAULT_EGRESS_STARTS_PER_MINUTE,
+            max_export_streams_per_node: byte_caps::DEFAULT_EXPORT_STREAMS_PER_NODE,
+            max_ref_export_streams_per_node: byte_caps::DEFAULT_REF_EXPORT_STREAMS_PER_NODE,
         }
     }
 }

@@ -2,17 +2,17 @@
 //!
 //! The whole app goes only to its owner or an admin with a passkey step-up, as one stream opened by a manifest; one file goes to any member. No app code runs, the egress switch does not apply, and every export is a row of the export log.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path as FsPath;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use calimero_log::PortableRow;
+use calimero_log::{Group, PortableRow};
 use calimero_sealed::file::{
     ExportManifest, ExportRef, Segment, SegmentWriter, StreamPiece, StreamRecord,
 };
@@ -21,13 +21,13 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::bytes_egress::{manager, BytesEgressLog};
-use super::exports::spend_export;
+use super::exports::{require_export_budget, spend_export};
 use super::files::{reach_file, sealed_file};
 use super::view_stream::{export_slot, pieces_of, serve_export};
 use super::{
     consent, gate, manages_app, may_handle_files, parse_blob_id, ApiResult, ConfirmBody, Principal,
 };
-use crate::app::rows;
+use crate::app::{rows, AppMachine};
 use crate::component::blobs::{BlobRecord, EgressState, FileSeal};
 use crate::error::ApiError;
 use crate::node::{off_workers, require_caught_up, Node, SHARED_HTTP_TIMEOUT};
@@ -39,6 +39,11 @@ const EXPORT_TMP_DIR: &str = "exports"; // under the data directory: the state s
 const EXPORT_METHOD: &str = "__export"; // the step-up's method: signed with the app, so no other approval opens an export
 const PROBE_READS: usize = 4; // files whose segments an export looks for at once
 const PROBE_DEADLINE: Duration = SHARED_HTTP_TIMEOUT; // the whole search for the files' segments takes as long as one peer request may
+const MAX_EXPORT_FILES: usize = 200_000; // twice the files an app may hold, for the hidden ones the snapshot lists too
+const MAX_EXPORT_STATE_BYTES: u64 = 8 << 30; // the state's rows, written as plaintext segments to the data directory's disk
+const EXPORT_RECHECK: Duration = Duration::from_millis(250); // how often an export asks the leader again about the file in flight
+const MAX_SILENT_CHECKS: u8 = 2; // leader checks in a row an export lives through with no answer
+const BUILD_DEADLINE: Duration = Duration::from_secs(600); // reading the snapshot into segments: minutes of disk work, far over its largest state
 
 /// The apps with a whole-app export under way on this node: one at a time each.
 #[derive(Default)]
@@ -91,18 +96,131 @@ pub(super) struct Holder {
     app: AppRecord,
     account: String,
     whole: bool,
+    owners: HashMap<String, Owner>,
+    last: Option<Owner>,
+    checked: Instant,
+    silent: u8,
+}
+
+/// The files a segment belongs to, by id; none for a segment of the state's rows.
+type Owner = Arc<[[u8; 32]]>;
+
+/// What the leader says of a file about to leave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leader {
+    Yes,
+    No,
+    Silent,
+}
+
+/// What the leader's record of a file means for its export.
+fn judge(record: Option<Option<(u64, FileSeal)>>) -> Leader {
+    match record {
+        None => Leader::Silent,
+        Some(Some((_, seal))) if exportable(&seal) => Leader::Yes,
+        Some(_) => Leader::No,
+    }
+}
+
+/// Whether an export goes on after `answer`, `silent` counting the answers the leader gave none to
+/// in a row.
+fn tolerate(silent: &mut u8, answer: Leader) -> bool {
+    match answer {
+        Leader::Yes => {
+            *silent = 0;
+            true
+        }
+        Leader::No => false,
+        Leader::Silent => {
+            *silent += 1;
+            *silent <= MAX_SILENT_CHECKS
+        }
+    }
 }
 
 impl Holder {
+    /// A holder for `account`; `state` are the segments of the state's rows the stream sends and
+    /// `files` the files (hex id and segments) it sends.
+    fn new<'a>(
+        app: &AppRecord,
+        account: String,
+        whole: bool,
+        state: &[String],
+        files: impl Iterator<Item = (&'a str, &'a [String])>,
+    ) -> eyre::Result<Self> {
+        let mut by_segment: HashMap<String, Vec<[u8; 32]>> = HashMap::new();
+        for hash in state {
+            by_segment.entry(hash.clone()).or_default();
+        }
+        for (id, segments) in files {
+            let id: [u8; 32] = hex::decode(id)?
+                .try_into()
+                .map_err(|_| eyre::eyre!("file id {id} is not 32 bytes"))?;
+            for hash in segments {
+                by_segment.entry(hash.clone()).or_default().push(id);
+            }
+        }
+        Ok(Self {
+            app: app.clone(),
+            account,
+            whole,
+            owners: by_segment
+                .into_iter()
+                .map(|(h, ids)| (h, ids.into()))
+                .collect(),
+            last: None,
+            checked: Instant::now(),
+            silent: 0,
+        })
+    }
+
+    /// The files `segment` belongs to, none when the stream does not send it.
+    fn owner_of(&self, segment: Option<&str>) -> Option<Owner> {
+        self.owners.get(segment?).cloned()
+    }
+
+    /// Whether the export goes on with `segment`, the one in flight: asked of the leader again
+    /// every [`EXPORT_RECHECK`], and whenever the segment's files differ from the last asked about.
+    /// A segment the export does not send is never kept.
+    pub(super) async fn keeps(&mut self, node: &Node, segment: Option<&str>) -> bool {
+        let Some(owner) = self.owner_of(segment) else {
+            return false;
+        };
+        if self.checked.elapsed() < EXPORT_RECHECK && self.last.as_ref() == Some(&owner) {
+            return true;
+        }
+        self.checked = Instant::now();
+        self.last = Some(owner.clone());
+        self.holds(node, &owner).await
+    }
+
     /// Whether the account still manages the app (a whole export) or handles its files (one
-    /// ref), on an organization state that is caught up.
-    pub(super) async fn holds(&self, node: &Node) -> bool {
-        node.org_fresh_from(None, &self.app.org).await
+    /// ref), on an organization state that is caught up, and the leader still lists `files` as
+    /// ones that may leave.
+    async fn holds(&mut self, node: &Node, files: &[[u8; 32]]) -> bool {
+        if !(node.org_fresh_from(None, &self.app.org).await
             && if self.whole {
                 manages_app(node, &self.app, Some(&self.account))
             } else {
                 may_handle_files(node, &self.app, Some(&self.account))
+            })
+        {
+            return false;
+        }
+        for id in files {
+            let answer = self.leader_says(node, id).await;
+            if !tolerate(&mut self.silent, answer) {
+                return false;
             }
+        }
+        true
+    }
+
+    async fn leader_says(&self, node: &Node, id: &[u8; 32]) -> Leader {
+        let record = node.file_record_strong(&self.app, id).await;
+        #[cfg(feature = "testing")]
+        let record = crate::testing::scope_export_record(&node.config.data_dir, record);
+        judge(record)
     }
 }
 
@@ -143,21 +261,25 @@ async fn export_ref(
     let raw = parse_blob_id(&reference)?;
     let (app, p, account) = exporter(&node, &headers, &app_id).await?;
     reach_file(&node, &app, &p, &raw).await?;
-    let slot = export_slot(&node, &account, &app.app_id)?;
+    let slot = export_slot(&node, &account, &app.app_id, false)?;
     spend_export(&node, &account)?;
     let (size, seal) = sealed_file(&node, &app, &raw, exportable).await?;
-    node.log_export(&app, &account, vec![hex::encode(raw)], size)
+    node.log_export(&app, &account, vec![hex::encode(raw)], size, false)
         .await?;
     let record = StreamRecord {
         size,
         pieces: pieces_of(size, &seal.segments, None)?,
         manifest: None,
     };
-    let holder = Holder {
-        app: app.clone(),
+    let id = hex::encode(raw);
+    let holder = Holder::new(
+        &app,
         account,
-        whole: false,
-    };
+        false,
+        &[],
+        std::iter::once((id.as_str(), &seal.segments[..])),
+    )
+    .map_err(|e| ApiError::internal(&e.to_string()))?;
     serve_export(&node, &app, slot, record, None, holder, Box::new(()))
 }
 
@@ -177,7 +299,12 @@ async fn export_app(
     }
     let account = p.account()?;
     let running = Running::take(&node, &app.app_id)?;
-    let slot = export_slot(&node, &account, &app.app_id)?;
+    let slot = export_slot(&node, &account, &app.app_id, true)?;
+    let group = hosted_group(&node, &app)?;
+    // The request that only asks for the step-up spends nothing, and a refused approval no token.
+    if body.confirm.is_some() {
+        require_export_budget(&node, &account)?;
+    }
     let _consent = consent(
         &node,
         &p,
@@ -188,18 +315,20 @@ async fn export_app(
     )
     .await?;
     spend_export(&node, &account)?;
-    let (record, dir) = build_manifest(&node, &app).await?;
+    let (record, dir) = build_manifest(&node, &app, &group).await?;
     let manifest = record.manifest.as_ref().expect("export_record sets it");
     let named = std::iter::once(manifest.state.sha256.clone())
         .chain(manifest.refs.iter().map(|r| r.id.clone()))
         .collect();
-    node.log_export(&app, &account, named, record.size).await?;
+    node.log_export(&app, &account, named, record.size, true)
+        .await?;
     let local = dir.path().to_path_buf();
-    let holder = Holder {
-        app: app.clone(),
-        account,
-        whole: true,
-    };
+    let files = manifest
+        .refs
+        .iter()
+        .map(|r| (r.id.as_str(), &r.segments[..]));
+    let holder = Holder::new(&app, account, true, &manifest.state.segments, files)
+        .map_err(|e| ApiError::internal(&e.to_string()))?;
     serve_export(
         &node,
         &app,
@@ -211,25 +340,57 @@ async fn export_app(
     )
 }
 
-/// The record that opens `app`'s whole export, read from its latest snapshot, and the directory
-/// holding the state's segments.
-async fn build_manifest(
-    node: &Node,
-    app: &AppRecord,
-) -> Result<(StreamRecord, tempfile::TempDir), ApiError> {
-    let group = node
-        .hosted(&app.app_id)
+/// The group of `app` this node hosts, else `503`.
+fn hosted_group(node: &Node, app: &AppRecord) -> Result<Arc<Group<AppMachine>>, ApiError> {
+    node.hosted(&app.app_id)
         .filter(|g| g.id() == app.group)
         .ok_or_else(|| {
             ApiError::unavailable("this node does not host the app; ask one of its replicas")
-        })?;
+        })
+}
+
+/// What building a whole export may take: files listed, bytes of state and time.
+struct BuildLimits {
+    files: usize,
+    state_bytes: u64,
+    time: Duration,
+}
+
+/// The limit a whole export's build went past.
+#[derive(Debug, thiserror::Error)]
+enum TooLarge {
+    #[error("it holds more than {MAX_EXPORT_FILES} files")]
+    Files,
+    #[error("its state is larger than {} GiB", MAX_EXPORT_STATE_BYTES >> 30)]
+    State,
+    #[error("reading its state took longer than {} s", BUILD_DEADLINE.as_secs())]
+    Time,
+}
+
+/// The record that opens `app`'s whole export, read from its latest snapshot of `group`, and the
+/// directory holding the state's segments.
+async fn build_manifest(
+    node: &Node,
+    app: &AppRecord,
+    group: &Group<AppMachine>,
+) -> Result<(StreamRecord, tempfile::TempDir), ApiError> {
     let (index, snapshot_id, file) = node
-        .fresh_snapshot(&group)
+        .fresh_snapshot(group)
         .await
         .map_err(|e| ApiError::internal(&format!("the app's state was not read: {e}")))?
         .ok_or_else(|| ApiError::unavailable("the app's group has no snapshot yet"))?;
     let parent = node.config.data_dir.join(EXPORT_TMP_DIR);
     let (key, group_id) = (*node.cluster_key(), group.id());
+    let limits = tuned!(
+        node,
+        EXPORT_BUILD,
+        (MAX_EXPORT_FILES, MAX_EXPORT_STATE_BYTES, BUILD_DEADLINE)
+    );
+    let limits = BuildLimits {
+        files: limits.0,
+        state_bytes: limits.1,
+        time: limits.2,
+    };
     let (dir, collected) = off_workers(|| {
         std::fs::create_dir_all(&parent)?;
         let dir = tempfile::Builder::new()
@@ -241,10 +402,17 @@ async fn build_manifest(
             id: &snapshot_id,
             file: &file,
         };
-        let collected = collect(&source, dir.path())?;
+        let collected = collect(&source, dir.path(), &limits)?;
         Ok::<_, eyre::Report>((dir, collected))
     })
-    .map_err(|e| ApiError::internal(&format!("the app's state was not read: {e:#}")))?;
+    .map_err(|e| match e.downcast_ref::<TooLarge>() {
+        Some(over) => ApiError::new(
+            413,
+            "TOO_LARGE",
+            &format!("the app is too large to export whole: {over}"),
+        ),
+        None => ApiError::internal(&format!("the app's state was not read: {e:#}")),
+    })?;
     let (refs, missing) = reachable(node, app, collected.files).await;
     let manifest = ExportManifest {
         app: app.app_id.clone(),
@@ -376,11 +544,13 @@ fn classify(row: &PortableRow) -> eyre::Result<Row> {
     })
 }
 
-/// Reads the snapshot once: its state rows go to segment files in `dir`, its files are listed.
-fn collect(snapshot: &Snapshot<'_>, dir: &FsPath) -> eyre::Result<Collected> {
+/// Reads the snapshot once: its state rows go to segment files in `dir`, its files are listed,
+/// all within `limits`.
+fn collect(snapshot: &Snapshot<'_>, dir: &FsPath, limits: &BuildLimits) -> eyre::Result<Collected> {
     let store = |s: &Segment| std::fs::write(dir.join(hex::encode(s.hash)), &s.bytes);
     let mut writer = SegmentWriter::new();
     let mut files = BTreeMap::new();
+    let (started, mut written) = (Instant::now(), 0_u64);
     calimero_log::read_snapshot_rows(
         snapshot.key,
         snapshot.group,
@@ -396,11 +566,22 @@ fn collect(snapshot: &Snapshot<'_>, dir: &FsPath) -> eyre::Result<Collected> {
             }
             write_row(
                 &mut |bytes| {
+                    written = written.saturating_add(bytes.len() as u64);
                     writer.write(bytes)?.iter().try_for_each(store)?;
                     Ok(())
                 },
                 &row,
-            )
+            )?;
+            if files.len() > limits.files {
+                return Err(TooLarge::Files.into());
+            }
+            if written > limits.state_bytes {
+                return Err(TooLarge::State.into());
+            }
+            if started.elapsed() >= limits.time {
+                return Err(TooLarge::Time.into());
+            }
+            Ok(())
         },
     )?;
     let done = writer.finish()?;
