@@ -1339,13 +1339,16 @@ impl AppMachine {
         self.component_record(caller, key).map(|r| r.applied)
     }
 
-    /// What `key` was spent on, if it was.
+    /// What `key` was spent on, if it was. A `page:` key with no record finds the same caller's
+    /// record under the key without the prefix, which a call sent before the class applied wrote.
     pub fn component_record(&self, caller: &Caller, key: &str) -> Option<Spent> {
-        let raw = self
-            .state
-            .kv
-            .group()?
-            .get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())?;
+        let group = self.state.kv.group()?;
+        let raw = group
+            .get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())
+            .or_else(|| {
+                let bare = key.strip_prefix(idempotency::PAGE_KEY_PREFIX)?;
+                group.get_hidden(rows::CIDEM, idem_key(caller, bare).as_bytes())
+            })?;
         crate::stored::read::<IdemRecord>(&raw).ok().map(|r| Spent {
             applied: r.applied,
             body_hash: r.body_hash,
@@ -3334,6 +3337,25 @@ mod tests {
         let expires = |key: &str| r.machine.component_expiry(&who, key).expect("a record");
         assert_eq!(expires(unmarked), 1 + idempotency::ttl_ms(0));
         assert_eq!(expires(marked), 1 + idempotency::ttl_ms(1));
+    }
+
+    /// A `page:` key finds its caller's record under the bare key, as a call sent before the
+    /// class applied wrote it, and no other caller's.
+    #[test]
+    fn a_page_key_finds_its_callers_record_under_the_bare_key() {
+        let mine = Caller::Account {
+            account: "a".into(),
+        };
+        let other = Caller::Account {
+            account: "b".into(),
+        };
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _k = r.apply(2, &call(1, Some("k"), vec![]));
+        let found = |who: &Caller, key: &str| r.machine.component_record(who, key).is_some();
+        assert!(found(&mine, "page:k"));
+        assert!(!found(&other, "page:k"));
+        assert!(!found(&mine, "page:other"));
     }
 
     /// A call entry with the fields of the egress row and the retention class.
