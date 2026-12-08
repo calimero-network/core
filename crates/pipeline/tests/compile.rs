@@ -214,6 +214,36 @@ fn description_length_is_bounded() {
 }
 
 #[test]
+fn input_and_param_descriptions_are_optional_bounded_and_round_trip() {
+    let src = |i: &str, p: &str| {
+        doc(&format!(
+            "inputs:\n  m: {{ kind: artifact{i} }}\nparams:\n  n: {{ type: number{p} }}\nsteps:\n  a: {{ method: r }}\n"
+        ))
+    };
+    let with = compile(&src(", description: The model", ", description: Rows")).unwrap();
+    assert_eq!(with.inputs["m"].description.as_deref(), Some("The model"));
+    assert_eq!(with.params["n"].description.as_deref(), Some("Rows"));
+    let json = String::from_utf8(canonical_json(&with)).unwrap();
+    let again: calimero_pipeline::Pipeline = serde_json::from_str(&json).unwrap();
+    assert_eq!(again.inputs["m"].description, with.inputs["m"].description);
+    assert_eq!(again.params["n"].description, with.params["n"].description);
+
+    // absent fields leave the canonical JSON, and so the hash, as it was before the field existed
+    let without = compile(&src("", "")).unwrap();
+    assert_eq!(without.inputs["m"].description, None);
+    assert_eq!(
+        String::from_utf8(canonical_json(&without)).unwrap(),
+        r#"{"apiVersion":"compute.calimero.network/v1","failFast":false,"inputs":{"m":{"default":null,"kind":"artifact","maxItems":null}},"kind":"Pipeline","module":"m","name":"p","outputs":[],"params":{"n":{"default":null,"enum":null,"max":null,"min":null,"type":"number"}},"steps":{"a":{"allowFailures":null,"args":{},"batch":null,"cache":true,"collect":null,"forEach":null,"inputs":[],"limits":null,"maxItems":null,"maxParallel":null,"method":"r","module":null,"needs":[],"pool":null}}}"#
+    );
+
+    let long = format!(", description: {}", "d".repeat(MAX_DESCRIPTION_CHARS + 1));
+    let ok = format!(", description: {}", "d".repeat(MAX_DESCRIPTION_CHARS));
+    compile(&src(&ok, &ok)).unwrap();
+    assert_error(&src(&long, ""), "BAD_DESCRIPTION", "inputs.m.description");
+    assert_error(&src("", &long), "BAD_DESCRIPTION", "params.n.description");
+}
+
+#[test]
 fn args_expanded_by_aliases_are_bounded() {
     let big = "x".repeat(MAX_SOURCE_BYTES / 2 - 200);
     let src = doc(&format!(
