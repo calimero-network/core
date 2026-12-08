@@ -1,0 +1,5 @@
+{
+  "verdict": "refuse",
+  "code": "BAD_PACKAGE",
+  "reason": "Ed25519 signature verification failed"
+}

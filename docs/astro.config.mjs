@@ -272,6 +272,7 @@ export default defineConfig({
               label: 'Apps',
               items: [
                 'protocol/applications',
+                'protocol/mpk-format',
                 'protocol/context-lifecycle',
                 'protocol/upgrades',
                 'protocol/xcall',
