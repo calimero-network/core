@@ -846,7 +846,7 @@ async fn ops_quotas_get(State(node): State<Arc<Node>>, headers: HeaderMap) -> Ap
     // An operator reads back what it just set, through any node.
     let _caught_up = node.sys_fresh().await;
     let (quotas, orgs) = node.sys(|s| (s.fleet.quotas.clone(), s.fleet.org_quotas.clone()));
-    let mut shown = serde_json::to_value(quotas).unwrap_or_default();
+    let mut shown = quotas.to_api_json();
     shown["orgs"] = serde_json::to_value(orgs).unwrap_or_default();
     Ok(Json(shown))
 }
@@ -925,8 +925,7 @@ async fn ops_quotas_set(
         return ops_org_quotas_set(&node, &payer, changes, given).await;
     }
     crate::node::require_caught_up(node.sys_fresh().await)?;
-    let mut merged = serde_json::to_value(node.sys(|s| s.fleet.quotas.clone()))
-        .map_err(|e| ApiError::internal(&e.to_string()))?;
+    let mut merged = node.sys(|s| s.fleet.quotas.to_api_json());
     let limits = merged
         .as_object_mut()
         .ok_or_else(|| ApiError::internal("quotas are not an object"))?;

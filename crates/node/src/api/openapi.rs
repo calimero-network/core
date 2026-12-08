@@ -2110,7 +2110,7 @@ fn components() -> Vec<Component> {
             "The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).",
             "{ maxAppsPerAccount: uint, maxBundleBytesPerAccount: uint, maxApiKeysPerAccount: uint, maxOrgsPerAccount: uint, maxAccounts: uint, maxFileBytesPerOrg: uint, maxConcurrentRunsPerOrg: uint, computeFuelPerOrg: uint, maxFuelPerDeveloperPerDay: u64, maxTeamsPerOrg: uint, maxMetadataBytesPerOrg: uint, maxMetadataBytesPerAccount: uint, maxBodiesPerAccount: uint, maxViewStreamsPerNode: uint, maxViewStreamsPerAccount: uint, maxViewStreamsPerApp: uint, maxAnonymousViewStreamsPerApp: uint, maxAnonymousViewStreamsPerNode: uint, maxEgressStartsPerMinute: uint, maxExportStreamsPerNode: uint, maxRefExportStreamsPerNode: uint }",
         )
-        .of::<crate::system::Quotas>(),
+        .of::<ApiQuotas>(),
         component(
             "OrgQuotas",
             "One payer's limits in place of the cluster's; a limit left out is the cluster's.",
@@ -2469,11 +2469,18 @@ struct StallAnswer {
     after: String,
 }
 
+/// The cluster's limits as the API answers them: the export caps always shown.
+#[derive(Serialize, serde::Deserialize)]
+#[serde(transparent)]
+struct ApiQuotas(
+    #[serde(serialize_with = "crate::system::Quotas::serialize_api")] crate::system::Quotas,
+);
+
 /// `GET /ops/quotas`'s answer, for the checks: the cluster's limits and the per-payer
 /// overrides `ops_quotas_get` adds under `orgs`.
 #[derive(Serialize, serde::Deserialize)]
 struct QuotaSettings {
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "crate::system::Quotas::serialize_api")]
     quotas: crate::system::Quotas,
     orgs: BTreeMap<String, crate::system::OrgQuotas>,
 }

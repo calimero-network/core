@@ -135,6 +135,7 @@ pub(super) struct OrgUsage {
     apps: usize,
     developer_fuel_today: String,
     developer_writes_today: String,
+    #[serde(serialize_with = "crate::system::Quotas::serialize_api")]
     quotas: crate::system::Quotas,
 }
 
@@ -1947,7 +1948,7 @@ mod answer_tests {
                 "apps": 4,
                 "developerFuelToday": 18_446_744_073_709_551_615_u64.to_string(),
                 "developerWritesToday": 0_u64.to_string(),
-                "quotas": quotas,
+                "quotas": quotas.to_api_json(),
             }),
         );
         for caps in [Some(3), None] {

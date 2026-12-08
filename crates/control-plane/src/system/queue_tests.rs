@@ -1144,3 +1144,20 @@ fn queue_room_counts_each_pool_apart_and_a_pool_with_no_job_node_has_none() {
         "a run taken in standard leaves highmem"
     );
 }
+
+#[test]
+fn export_stream_caps_are_stored_only_when_they_differ_from_the_defaults() {
+    let shown = serde_json::to_value(Quotas::default()).unwrap();
+    assert!(shown.get("maxExportStreamsPerNode").is_none());
+    assert!(shown.get("maxRefExportStreamsPerNode").is_none());
+    let q = Quotas {
+        max_export_streams_per_node: 5,
+        max_ref_export_streams_per_node: 2,
+        ..Quotas::default()
+    };
+    let back: Quotas = serde_json::from_value(serde_json::to_value(&q).unwrap()).unwrap();
+    assert_eq!(back, q);
+    let old: Quotas = serde_json::from_value(json!({ "maxAccounts": 7 })).unwrap();
+    assert_eq!(old.max_export_streams_per_node, 32);
+    assert_eq!(old.max_ref_export_streams_per_node, 24);
+}
