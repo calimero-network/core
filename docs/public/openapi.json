@@ -2981,7 +2981,7 @@
             ]
           },
           "409": {
-            "description": "`RELEASE_DEADLINE`. `details` of `RELEASE_DEADLINE`: a `ReleaseDeadline`.",
+            "description": "`FEATURE_NOT_ACTIVE`; `RELEASE_DEADLINE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `RELEASE_DEADLINE`: a `ReleaseDeadline`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2990,9 +2990,13 @@
               }
             },
             "x-calimero-codes": [
+              "FEATURE_NOT_ACTIVE",
               "RELEASE_DEADLINE"
             ],
             "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              },
               "RELEASE_DEADLINE": {
                 "$ref": "#/components/schemas/ReleaseDeadline"
               }
@@ -4411,7 +4415,7 @@
             ]
           },
           "409": {
-            "description": "`KEY_BODY_MISMATCH`; `RELEASE_DEADLINE`. `details` of `RELEASE_DEADLINE`: a `ReleaseDeadline`.",
+            "description": "`FEATURE_NOT_ACTIVE`; `KEY_BODY_MISMATCH`; `RELEASE_DEADLINE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `RELEASE_DEADLINE`: a `ReleaseDeadline`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4420,10 +4424,14 @@
               }
             },
             "x-calimero-codes": [
+              "FEATURE_NOT_ACTIVE",
               "KEY_BODY_MISMATCH",
               "RELEASE_DEADLINE"
             ],
             "x-calimero-details": {
+              "FEATURE_NOT_ACTIVE": {
+                "$ref": "#/components/schemas/FeatureNotActive"
+              },
               "RELEASE_DEADLINE": {
                 "$ref": "#/components/schemas/ReleaseDeadline"
               }
