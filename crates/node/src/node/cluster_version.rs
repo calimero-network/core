@@ -123,6 +123,12 @@ impl Node {
         }
     }
 
+    /// Whether the logged cluster version brings `feature`: what the node's leader may write.
+    pub(crate) fn feature_logged(&self, feature: Feature) -> bool {
+        let logged = self.sys(|s| s.cluster_version.clone());
+        cv::check(logged.as_deref(), &[feature]).is_ok()
+    }
+
     /// On the system leader: log the cluster version every registered node
     /// supports once it is above the logged one (`SetClusterVersion`). Asks
     /// the nodes at most every [`RAISE_EVERY`], in the background, and not at

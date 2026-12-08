@@ -23,6 +23,7 @@ fn egressing_call(args: Value) -> ComponentCmd {
             bytes: 5,
         }),
         opened: None,
+        page_key: false,
     }))
 }
 

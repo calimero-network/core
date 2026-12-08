@@ -1071,6 +1071,7 @@ fn an_output_the_app_holds_is_that_file_and_one_listed_twice_is_refused() {
         body_hash: None,
         egressed: None,
         opened: None,
+        page_key: false,
         outcome: Outcome {
             files: vec![out(1)],
             ..Outcome::default()

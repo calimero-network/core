@@ -70,6 +70,7 @@ use crate::component::{
 };
 use crate::error::ApiError;
 use crate::metrics::CallPhase;
+use crate::system::cluster_version::Feature;
 use crate::types::{now_ms, AppRecord, Caller, Executor};
 use crate::usage::{Kind as RunKind, Meter};
 
@@ -555,6 +556,13 @@ type OpenedFiles = Vec<(String, u64)>;
 pub(crate) struct Opened {
     pub from: Option<Vec<String>>, // the apps the files came from; none when it opened no file
     pub logged: bool,
+}
+
+/// The entry shapes the cluster version lets a call carry ([`Node::call_entry_gates`]).
+struct EntryGates {
+    rows: Result<(), ApiError>,
+    rows_on: bool,
+    page_key: bool,
 }
 
 /// What `internal/call` answers: the applied call, and under `opened` the apps the files its run
@@ -1936,6 +1944,29 @@ impl Node {
         Ok(())
     }
 
+    /// What the cluster version lets a call's entry carry: `rows` is the refusal for a call that
+    /// opened files for a caller outside the organization while `CallEgressRows` is not active,
+    /// `rows_on` whether the logged version brings it, `page_key` whether the key's class may be
+    /// read past `page:` (`PageKeyRetention`).
+    async fn call_entry_gates(&self, app: Option<&AppRecord>, req: &CallRequest) -> EntryGates {
+        let rows = match app.filter(|app| self.call_is_logged(app, req)) {
+            Some(_) => self.require_features(&[Feature::CallEgressRows]).await,
+            None => Ok(()),
+        };
+        let page_key = match &req.idempotency_key {
+            Some(key) if key.starts_with(crate::idempotency::PAGE_KEY_PREFIX) => self
+                .require_features(&[Feature::PageKeyRetention])
+                .await
+                .is_ok(),
+            _ => false,
+        };
+        EntryGates {
+            rows,
+            rows_on: self.feature_logged(Feature::CallEgressRows),
+            page_key,
+        }
+    }
+
     /// Run a component's call on this node, which must be the app group's leader; with the files
     /// its run opened, which a call that did not run (a replay, a refusal) has none of. `charged`
     /// is set once the call has been counted among its caller's egress starts, whatever number
@@ -2062,6 +2093,7 @@ impl Node {
         // before it burned, so every run is kept.
         let mut timed_out = Vec::new();
         let egress_fenced = self.egress_fenced(&req.app_id, &bundle).await;
+        let gates = self.call_entry_gates(app.as_ref(), req).await;
         let mut build = |stage: Stage<'_, AppMachine, LoggedRun>, basis: Basis| {
             let leadership = basis.leadership;
             let (m, applied) = match stage {
@@ -2222,6 +2254,10 @@ impl Node {
                         .as_ref()
                         .filter(|_| sent)
                         .and_then(|app| self.egressed_by_call(app, req, &ran.opened));
+                    if let (Some(_), Err(e)) = (&egressed, &gates.rows) {
+                        refused = Some(e.clone());
+                        return Staged::Done(Proposal::Reply(Vec::new()));
+                    }
                     if let Some(e) = egressed
                         .as_ref()
                         .and_then(|row| call_row_refusal(row, &req.caller))
@@ -2293,7 +2329,8 @@ impl Node {
                         received,
                         body_hash: body_hash(req),
                         egressed,
-                        opened: opened.from.clone(),
+                        opened: opened.from.clone().filter(|_| gates.rows_on),
+                        page_key: gates.page_key,
                     }));
                     // The files are on a majority of the replicas before the entry that marks
                     // them is proposed; if not, nothing is logged and the key is not spent.

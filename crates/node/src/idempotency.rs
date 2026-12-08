@@ -81,11 +81,15 @@ impl Ring {
 
 /// The class of an idempotency key as the call carried it (not the stored
 /// `caller|key`): `1` for a key starting `node:`, `0` for a caller's own key: a
-/// key's class is decided by its prefix, read past a page session's [`PAGE_KEY_PREFIX`]. A
-/// caller's key that merely contains `node:` (`sync-node:42`) is a caller's key.
+/// key's class is decided by its prefix, read past a page session's [`PAGE_KEY_PREFIX`] only when
+/// the entry is marked (`CallEntry::page_key`). A caller's key that merely contains `node:`
+/// (`sync-node:42`) is a caller's key.
 #[must_use]
-pub fn class_of(key: &str) -> usize {
-    let key = key.strip_prefix(PAGE_KEY_PREFIX).unwrap_or(key);
+pub fn class_of(key: &str, page_key: bool) -> usize {
+    let key = key
+        .strip_prefix(PAGE_KEY_PREFIX)
+        .filter(|_| page_key)
+        .unwrap_or(key);
     usize::from(key.starts_with(NODE_KEY_PREFIX))
 }
 

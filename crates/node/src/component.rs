@@ -610,6 +610,10 @@ pub struct CallEntry {
     /// carries app data: the idempotency record keeps them, so a replay is judged on the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened: Option<Vec<String>>,
+    /// The leader read the key's retention class past its `page:` prefix: set only once the
+    /// cluster version brings `Feature::PageKeyRetention`, so every replica classes the key alike.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub page_key: bool,
 }
 
 /// The files a call opened, as its egress row keeps them.
@@ -1344,6 +1348,14 @@ impl AppMachine {
         })
     }
 
+    /// When the record of `key` expires, if it is kept.
+    #[must_use]
+    pub fn component_expiry(&self, caller: &Caller, key: &str) -> Option<u64> {
+        let raw =
+            (self.state.kv.group()?).get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())?;
+        stamps(&raw).map(|(expires_ms, _)| expires_ms)
+    }
+
     /// The state a component's run reads: the current version, shared.
     #[must_use]
     pub fn view(&self) -> Arc<dyn host::StateView> {
@@ -1585,11 +1597,11 @@ impl AppMachine {
         caller: &Caller,
         key: &str,
         (applied, body_hash, call_hash): (&Applied, Option<String>, Option<String>),
-        (opened, logged): (Option<&[String]>, bool),
+        (opened, logged, page_key): (Option<&[String]>, bool, bool),
     ) {
         let id = idem_key(caller, key);
         // The class (and so the TTL) is the call's key's prefix.
-        let class = idempotency::class_of(key);
+        let class = idempotency::class_of(key, page_key);
         let record = IdemRecord {
             applied: applied.clone(),
             expires_ms: ts_ms.saturating_add(idempotency::ttl_ms(class)),
@@ -1689,7 +1701,7 @@ impl AppMachine {
                 &Caller::System,
                 key,
                 (applied, None, None),
-                (None, false),
+                (None, false, false),
             );
         }
     }
@@ -1924,13 +1936,17 @@ impl AppMachine {
                         call.body_hash.clone(),
                         Some(call_hash(&call.method, &call.args)),
                     );
-                    let opened = (call.opened.as_deref(), call.egressed.is_some());
+                    let opened = (
+                        call.opened.as_deref(),
+                        call.egressed.is_some(),
+                        call.page_key,
+                    );
                     self.remember_component(tx, call.ts_ms, &call.caller, key, spent, opened);
                 }
                 if let (Some(e), false) = (&call.egressed, a.conflict) {
                     let by = crate::api::named(&call.caller);
                     let row = (e.refs.clone(), by, e.bytes, call.ts_ms);
-                    let logged = self.apply_stream_log(tx, index, false, e.ref_count, row);
+                    let logged = self.apply_stream_log(tx, index, false, (e.ref_count, false), row);
                     debug_assert!(logged.status == Status::Ok, "the leader checked the row");
                 }
                 // Whatever its status, a delivered xcall was answered: an app error or a trap
@@ -2669,6 +2685,7 @@ mod tests {
                     body_hash: None,
                     egressed: None,
                     opened: None,
+                    page_key: false,
                     method: "addNote".into(),
                     args: serde_json::from_slice(args).expect("json"),
                     caller: caller.clone(),
@@ -2921,6 +2938,7 @@ mod tests {
                 body_hash: None,
                 egressed: None,
                 opened: None,
+                page_key: false,
                 method: "m".into(),
                 args: Value::Null,
                 caller: Caller::Account {
@@ -3164,6 +3182,7 @@ mod tests {
             body_hash: None,
             egressed: None,
             opened: None,
+            page_key: false,
             method: "m".into(),
             args: Value::Null,
             caller: Caller::Account {
@@ -3283,6 +3302,25 @@ mod tests {
 
     fn queued(r: &Rig) -> Vec<String> {
         sorted(r.machine.state.component.head.collect.clone())
+    }
+
+    /// A `page:` key is classed past its prefix only on an entry the leader marked, so every
+    /// node gives an unmarked one the expiry it always had, whatever it runs.
+    #[test]
+    fn a_page_key_is_classed_past_its_prefix_only_on_a_marked_entry() {
+        let who = Caller::Account {
+            account: "a".into(),
+        };
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let (unmarked, marked) = ("page:node:u", "page:node:m");
+        let _u = r.apply(2, &call(1, Some(unmarked), vec![]));
+        let mut entry = entry_value(&call(2, Some(marked), vec![]));
+        entry["args"]["pageKey"] = json!(true);
+        let _m = r.apply(3, &raw_entry(&entry));
+        let expires = |key: &str| r.machine.component_expiry(&who, key).expect("a record");
+        assert_eq!(expires(unmarked), 1 + idempotency::ttl_ms(0));
+        assert_eq!(expires(marked), 1 + idempotency::ttl_ms(1));
     }
 
     /// This release writes and applies format 1 only. A release candidate's entries (JSON; CBOR
