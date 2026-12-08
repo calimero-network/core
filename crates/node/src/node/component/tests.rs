@@ -24,6 +24,7 @@ fn egressing_call(args: Value) -> ComponentCmd {
         }),
         opened: None,
         page_key: false,
+        judged: false,
     }))
 }
 
@@ -435,13 +436,74 @@ fn an_internal_answer_without_row_logged_reads_as_not_logged() {
     let logged = Opened {
         from: from.clone(),
         logged: true,
+        judged: true,
+        files: None,
     };
     let sent = applied_json(&applied, &logged).unwrap();
     let (_, read) = applied_with_opened(sent.clone()).unwrap();
-    assert!(read.logged && read.from == from, "{:?}", read.from);
+    assert!(
+        read.logged && read.judged && read.from == from,
+        "{:?}",
+        read.from
+    );
     let mut bare = sent;
     let _row = bare.as_object_mut().unwrap().remove("rowLogged");
     let (_, read) = applied_with_opened(bare).unwrap();
     assert!(!read.logged);
     assert_eq!(read.from, from);
+}
+
+/// What the previous release's API node reads from an answer: `opened` as `[[hex, size], ...]`
+/// under that name, and the applied call from the rest, which ignores the fields it does not know.
+#[test]
+fn the_leaders_answer_reads_as_the_previous_releases() {
+    let applied = Applied::unlogged(7, Outcome::default());
+    let id = "ab".repeat(32);
+    let opened = Opened {
+        files: Some(vec![(id.clone(), 5)]),
+        from: Some(vec!["app-a".to_owned()]),
+        logged: true,
+        judged: true,
+    };
+    let sent = applied_json(&applied, &opened).unwrap();
+    assert_eq!(sent["opened"], json!([[id, 5]]), "{sent}");
+    assert_eq!(sent["openedFrom"], json!(["app-a"]));
+    assert_eq!(sent["egressJudged"], json!(true));
+    let mut previous = sent.clone();
+    let files: Vec<(String, u64)> =
+        serde_json::from_value(previous.as_object_mut().unwrap().remove("opened").unwrap())
+            .unwrap();
+    assert_eq!(files, [(id, 5)]);
+    let read: Applied = serde_json::from_value(previous).unwrap();
+    assert_eq!(read.index, 7);
+    let none = applied_json(&applied, &Opened::fresh()).unwrap();
+    assert!(none.get("opened").is_none(), "empty is omitted: {none}");
+    assert_eq!(
+        none["egressJudged"],
+        json!(true),
+        "the marker is always set"
+    );
+}
+
+/// An answer of the previous release (no marker) reads as not judged, with its `opened` kept.
+#[test]
+fn an_answer_of_the_previous_release_reads_as_not_judged() {
+    let applied = Applied::unlogged(1, Outcome::default());
+    let mut v = serde_json::to_value(&applied).unwrap();
+    let _prev = v
+        .as_object_mut()
+        .unwrap()
+        .insert("opened".into(), json!([["ab".repeat(32), 5]]));
+    let (_, read) = applied_with_opened(v).unwrap();
+    assert!(!read.judged && read.from.is_none());
+    assert_eq!(read.files.map(|f| f.len()), Some(1));
+}
+
+/// An entry that carries an egress row is refused unless the logged version brings rows, whether
+/// or not the gate that decides the row ran.
+#[test]
+fn an_egress_row_needs_the_logged_version() {
+    assert!(require_row_logged(true, false).is_err_and(|e| e.code == "FEATURE_NOT_ACTIVE"));
+    assert!(require_row_logged(true, true).is_ok());
+    assert!(require_row_logged(false, false).is_ok());
 }
