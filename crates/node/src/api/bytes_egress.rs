@@ -534,7 +534,8 @@ impl Node {
     /// outside the organization: it goes only when the entry carries the row and egress is still
     /// open for the app and the apps its files came from; nothing is logged or counted. An answer
     /// the rules of this release did not judge (a leader or a record of the previous release)
-    /// goes only when it names an empty `opened`, else `409 FEATURE_NOT_ACTIVE`.
+    /// goes only when it names an empty `opened`, else `409 FEATURE_NOT_ACTIVE`. The previous
+    /// release omits an empty `opened`, so its leader's answer is always refused here.
     pub(crate) async fn egress_recheck(
         &self,
         app_id: &str,
