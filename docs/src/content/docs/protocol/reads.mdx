@@ -200,6 +200,10 @@ applied state:
   reads now. A run that now reads past the caps ends the watch.
 - **A trap or a timeout** sends nothing; the watch tries again after its
   interval.
+- **A refresh the egress log refuses** (`429` past the caller's starts of the minute, which the
+  add and every refresh count against, or `404` once egress is off) sends one `view-result`
+  with `error` `{ code, message }`; the watch tries again after its interval and sends the next
+  answer that differs. Any other failure, a log that cannot be reached (`503`) included, only tries again.
 
 ### Frames
 
@@ -247,6 +251,8 @@ getting answers at once.
 
 - Watches of the same view, arguments and caller share one run per state. When
   the view did not read who called it, every caller's watch shares the run.
+  A run that opened files is never shared, not even between two watches of one account (the
+  console's and the app's own page's): each is logged for itself ([Bytes egress](/protocol/blobs/#bytes-egress)).
 - At most 16 runs at once (fewer on a machine with fewer cores) and 2,000 runs
   a second, over every stream. Past the per-second budget a due watch waits one
   more interval for each run put off in a row, and its changes coalesce: a burst

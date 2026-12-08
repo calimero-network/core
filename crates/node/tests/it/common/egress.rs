@@ -1,11 +1,13 @@
 //! The world of the bytes egress tests: a three-node cluster, an organization, an app of a
 //! release that declares `bytes.egress` or not, and one file in it.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::Client;
 use calimero_identity::testing::SoftAuthenticator;
+use calimero_node::system::cluster_version::{check, Feature};
 use serde_json::{json, Value};
 
 use super::{self as common, code, sha256_hex, signed_up, typed, wire, Cluster};
@@ -66,6 +68,38 @@ pub async fn join(alice: &Client, pk: &mut SoftAuthenticator, org: &str, role: &
     let _ok = who.orgs().invite_redeem(&token).await.unwrap();
 }
 
+/// Whether the cluster version node `i` logged brings the features of this release.
+pub fn logged_on(c: &Cluster, i: usize) -> bool {
+    let logged = c.nodes[i]
+        .as_ref()
+        .unwrap()
+        .node
+        .sys(|s| s.cluster_version.clone());
+    check(
+        logged.as_deref(),
+        &[Feature::CallEgressRows, Feature::PageKeyRetention],
+    )
+    .is_ok()
+}
+
+/// Has the cluster version logged on every node, as the system leader's background pass does
+/// within seconds, so a test does not race it. Every node advertises this build's version.
+pub async fn activate(c: &Cluster) {
+    for url in &c.urls {
+        calimero_node::testing::advertise_cluster_version(url, None);
+    }
+    for _ in 0..200 {
+        for n in c.nodes.iter().flatten() {
+            let _pass = n.node.raise_cluster_version_once().await;
+        }
+        if (0..c.nodes.len()).all(|i| logged_on(c, i)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the cluster version was not logged");
+}
+
 /// An app of alice's organization anyone signed in reaches, from a release that declares
 /// `bytes.egress` when `declared`, holding one file.
 pub async fn open(declared: bool) -> World {
@@ -79,6 +113,12 @@ pub async fn open_with(declared: bool, configure: impl Fn(&mut calimero_node::Co
 
 /// [`open`] on cluster `c`, which has at least three nodes.
 pub async fn open_in(c: Cluster, declared: bool) -> World {
+    let held = |cfg: &calimero_node::Config| {
+        calimero_node::testing::advertised_cluster_version(&cfg.public_url).is_some()
+    };
+    if !c.configs.iter().any(held) {
+        activate(&c).await;
+    }
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
     let (carol0, mut carol_pk) = signed_up(&c, 2, "carol").await;
@@ -295,4 +335,46 @@ pub async fn big_file(w: &World) -> String {
         .unwrap();
     applied_everywhere(&w.c, &w.app, put.index).await;
     s(&put.result)
+}
+
+/// Makes every node hold the call answers that reach their post-commit egress check, or not.
+pub fn hold_answers(w: &World, hold: bool) {
+    for cfg in &w.c.configs {
+        calimero_node::testing::hold_call_answers(&cfg.data_dir, hold);
+    }
+}
+
+/// Waits until a call answer is parked after its entry committed.
+pub async fn wait_parked(w: &World) {
+    for _ in 0..200 {
+        if w.c
+            .configs
+            .iter()
+            .any(|c| calimero_node::testing::parked_call_answers(&c.data_dir) > 0)
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the call's answer was never parked");
+}
+
+/// Starts `client`'s call of `method` on the world's file under `key`, and returns once its
+/// answer is parked after the call's entry committed.
+pub async fn parked_call(
+    w: &World,
+    client: &Arc<Client>,
+    (method, key): (&'static str, Option<&'static str>),
+) -> tokio::task::JoinHandle<Result<Value, calimero_client::Error>> {
+    hold_answers(w, true);
+    let (client, app, file) = (Arc::clone(client), w.app.clone(), w.file.clone());
+    let call = tokio::spawn(async move {
+        let got = client
+            .apps()
+            .call(&app, method, Some(json!({ "id": file })), key, None)
+            .await;
+        got.map(|a| a.result)
+    });
+    wait_parked(w).await;
+    call
 }

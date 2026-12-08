@@ -1684,6 +1684,7 @@ impl Drive<'_> {
                                 _pending: None,
                                 read_set: None,
                                 opened: Vec::new(),
+                                from: Vec::new(),
                             }
                         } else {
                             Ran {
@@ -1695,6 +1696,7 @@ impl Drive<'_> {
                                 _pending: None,
                                 read_set: None,
                                 opened: Vec::new(),
+                                from: Vec::new(),
                             }
                         };
                         if ran.outcome.status == Status::Ok

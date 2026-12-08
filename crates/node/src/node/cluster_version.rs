@@ -31,6 +31,10 @@ pub(super) struct Raising {
     behind: BTreeSet<NodeId>,
 }
 
+fn not_active(refused: cv::NotActive) -> ApiError {
+    ApiError::new(409, FEATURE_NOT_ACTIVE, &refused.message()).with_details(refused.details())
+}
+
 impl Node {
     /// The newest cluster version this node supports, as its `/health` advertises it:
     /// this build's ([`cv::supported`]), or in a test the older one
@@ -98,10 +102,6 @@ impl Node {
         if features.is_empty() {
             return Ok(());
         }
-        let not_active = |refused: cv::NotActive| {
-            ApiError::new(409, FEATURE_NOT_ACTIVE, &refused.message())
-                .with_details(refused.details())
-        };
         let logged = self.sys(|s| s.cluster_version.clone());
         if cv::check(logged.as_deref(), features).is_ok() {
             return Ok(());
@@ -121,6 +121,18 @@ impl Node {
                 cv::check(logged.as_deref(), features).map_err(not_active)
             }
         }
+    }
+
+    /// Whether the logged cluster version brings `feature`: what the node's leader may write.
+    pub(crate) fn feature_logged(&self, feature: Feature) -> bool {
+        self.require_logged(feature).is_ok()
+    }
+
+    /// `409 FEATURE_NOT_ACTIVE` unless the logged cluster version brings `feature`; asks no node
+    /// and logs nothing.
+    pub(crate) fn require_logged(&self, feature: Feature) -> Result<(), ApiError> {
+        let logged = self.sys(|s| s.cluster_version.clone());
+        cv::check(logged.as_deref(), &[feature]).map_err(not_active)
     }
 
     /// On the system leader: log the cluster version every registered node

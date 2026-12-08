@@ -70,7 +70,7 @@ pub use component::{
     app_refusal, args_bytes, args_too_large, due_slot, timeout_error, Clock, BAD_BUNDLE, JOB_POLL,
     MAX_ARGS_BYTES, NOT_REACHED, TIMER_POLL, USAGE_REFRESH,
 };
-pub(crate) use component::{key_uploader, may_replay, valid_uploader, UploadOp};
+pub(crate) use component::{key_uploader, may_replay, valid_uploader, Opened, UploadOp};
 pub(crate) use component::{secret_params_key, shown_params, PIPELINE_VIEW, RUN_VIEW};
 /// The run view's types, which the API's OpenAPI registry names (`api::openapi`).
 #[cfg(test)]
@@ -449,6 +449,10 @@ pub struct CallRequest {
     /// Set only by the source's leader; peers pass it along on `internal/call`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<crate::component::CallBody>,
+    /// The caller's session was opened on the app's own page, so it is outside the organization
+    /// whoever signed in. Set only by the API.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_page: bool,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
@@ -514,6 +518,7 @@ impl CallRequest {
             site: None,
             body: None,
             refs: Vec::new(),
+            own_page: false,
         }
     }
 
@@ -6400,7 +6405,11 @@ impl Node {
         if !req.host {
             crate::types::require_app_component(&app)?;
             let (a, opened) = self.call_here_component(&app, req).await?;
-            return component::applied_json(&a, &opened);
+            #[cfg_attr(not(feature = "testing"), allow(unused_mut))]
+            let mut answer = component::applied_json(&a, &opened)?;
+            #[cfg(feature = "testing")]
+            crate::testing::answer_shaped(&self.config.data_dir, &mut answer);
+            return Ok(answer);
         }
         let a = self.call_here(req).await?;
         serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()))
@@ -6484,8 +6493,8 @@ impl Node {
             .await
     }
 
-    /// What `key` of `caller` was spent on, read at the app's
-    /// read index; none when this node cannot tell, which the app's leader then judges.
+    /// What `key` of `caller` was spent on, read at the app's read index; none when this node
+    /// cannot tell, which the app's leader then judges.
     pub(crate) async fn recorded_call(
         &self,
         app_id: &str,

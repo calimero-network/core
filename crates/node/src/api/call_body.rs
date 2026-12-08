@@ -70,8 +70,9 @@ pub(super) fn refused_body(
     Ok(rejection.into_response())
 }
 
-/// The answer a retried body call replays, asked before its body is uploaded; `409` when the key
-/// was spent on another body (`sent` is this one's hash).
+/// The answer a retried body call replays, asked before its body is uploaded, judged on the files
+/// its run opened as a first answer is; `409` when the key was spent on another body (`sent` is
+/// this one's hash).
 pub(super) async fn recorded(
     node: &Node,
     app_id: &str,
@@ -86,6 +87,12 @@ pub(super) async fn recorded(
         return Ok(None);
     };
     crate::node::may_replay(&spent, Some(sent), method, args)?;
+    if spent.applied.status.carries_app_data() {
+        let opened = crate::node::Opened::of_record(&spent);
+        let own_page = p.bound_app().is_some();
+        node.egress_recheck(app_id, &p.caller, own_page, &opened)
+            .await?;
+    }
     Ok(Some(component_answer(node, app_id, p, spent.applied)))
 }
 

@@ -25,14 +25,17 @@ use serde_json::json;
 use tokio::task::JoinHandle;
 
 use super::files::Logged;
-use super::{consent, holder, manages_app, may_handle_files, reaches, ApiResult};
+use super::{
+    consent, holder, manages_app, may_handle_files, reaches, ApiResult, FEATURE_NOT_ACTIVE,
+};
 use crate::app::Status;
 use crate::component::blobs::{
     EgressRow, EgressState, EgressSwitch, EgressTotals, MAX_EGRESS_ROW_REFS,
 };
-use crate::component::parse_hex32;
+use crate::component::{parse_hex32, Egressed};
 use crate::error::ApiError;
-use crate::node::{require_caught_up, CallRequest, Node};
+use crate::node::{require_caught_up, CallRequest, Node, Opened};
+use crate::system::cluster_version::Feature;
 use crate::types::{AppRecord, Caller};
 
 const NOT_DECLARED: &str = "BYTES_EGRESS_NOT_DECLARED";
@@ -262,7 +265,7 @@ impl EgressWatch {
 }
 
 /// How a row names `caller`.
-fn named(caller: &Caller) -> String {
+pub(crate) fn named(caller: &Caller) -> String {
     match caller {
         Caller::Account { account } => format!("account:{account}"),
         Caller::ApiKey { key, .. } => format!("key:{key}"),
@@ -467,10 +470,47 @@ impl Node {
         self.egress_log(app, caller, refs, bytes, true).await
     }
 
-    /// Logs the files a run for `caller` opened (hex id and size) before its answer goes out, when
-    /// the caller is outside the organization or on the app's own page (`own_page`); any other
-    /// caller, and a run that opened nothing, passes. `limited` counts it among the caller's
-    /// starts of the minute: a call is not, since its entry is logged and a retry replays it.
+    /// Whether a call by `req`'s caller is one whose opened files are logged: a client outside
+    /// the organization or on the app's own page.
+    pub(crate) fn call_is_logged(&self, app: &AppRecord, req: &CallRequest) -> bool {
+        let client = matches!(
+            req.caller,
+            Caller::Account { .. }
+                | Caller::ApiKey { .. }
+                | Caller::Visitor { .. }
+                | Caller::Public
+        );
+        client && (req.own_page || !may_handle_files(self, app, req.caller.account()))
+    }
+
+    /// The row a call's entry carries for the files its run opened (hex id and size), when the
+    /// caller is outside the organization or on the app's own page; none for any other caller
+    /// and for a run that opened nothing.
+    pub(crate) fn egressed_by_call(
+        &self,
+        app: &AppRecord,
+        req: &CallRequest,
+        opened: &[(String, u64)],
+    ) -> Option<Egressed> {
+        if opened.is_empty() || !self.call_is_logged(app, req) {
+            return None;
+        }
+        let ref_count = opened.len() as u64;
+        let refs = (opened.iter().take(MAX_EGRESS_ROW_REFS))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let bytes = (opened.iter()).fold(0, |sum: u64, (_, size)| sum.saturating_add(*size));
+        Some(Egressed {
+            refs,
+            ref_count,
+            bytes,
+        })
+    }
+
+    /// Logs the files a view's run for `caller` opened (hex id and size) before its answer goes
+    /// out, when the caller is outside the organization or on the app's own page (`own_page`);
+    /// any other caller, and a run that opened nothing, passes. `limited` counts it among the
+    /// caller's starts of the minute.
     pub(crate) async fn egress_reads(
         &self,
         app_id: &str,
@@ -479,6 +519,98 @@ impl Node {
         opened: &[(String, u64)],
         limited: bool,
     ) -> Result<(), ApiError> {
+        let Some((app, refs, bytes)) = self.egress_files(app_id, caller, own_page, opened).await?
+        else {
+            return Ok(());
+        };
+        let sources = self.sources_of(&app, &refs).await?;
+        if !self.egress_open_now(&app).await? || !self.sources_open(&sources).await? {
+            return Err(ApiError::not_found("no such stream"));
+        }
+        self.egress_log(&app, caller, refs, bytes, limited).await
+    }
+
+    /// Judges again, after its entry committed, a call's answer that opened files for a caller
+    /// outside the organization: it goes only when the entry carries the row and egress is still
+    /// open for the app and the apps its files came from; nothing is logged or counted. An answer
+    /// the rules of this release did not judge (a leader or a record of the previous release)
+    /// goes only when it names an empty `opened`, else `409 FEATURE_NOT_ACTIVE`. The previous
+    /// release omits an empty `opened`, so its leader's answer is always refused here.
+    pub(crate) async fn egress_recheck(
+        &self,
+        app_id: &str,
+        caller: &Caller,
+        own_page: bool,
+        opened: &Opened,
+    ) -> Result<(), ApiError> {
+        #[cfg(feature = "testing")]
+        crate::testing::park_call_answer(&self.config.data_dir).await;
+        if !opened.judged {
+            if self.egress_gate(app_id, caller, own_page).await?.is_none()
+                || opened.files.as_ref().is_some_and(Vec::is_empty)
+            {
+                return Ok(());
+            }
+            return Err(self.unjudged_answer());
+        }
+        let Some(sources) = &opened.from else {
+            return Ok(());
+        };
+        let Some(app) = self.egress_gate(app_id, caller, own_page).await? else {
+            return Ok(());
+        };
+        if !opened.logged
+            || !self.egress_open_now(&app).await?
+            || !self.sources_open(sources).await?
+        {
+            return Err(ApiError::not_found("no such stream"));
+        }
+        Ok(())
+    }
+
+    /// The refusal of an answer whose egress the previous release's rules judged: the cluster
+    /// version's while it is not active, else a record written before it that is not replayed.
+    fn unjudged_answer(&self) -> ApiError {
+        let feature = Feature::CallEgressRows;
+        (self.require_logged(feature).err()).unwrap_or_else(|| {
+            let active = self.sys(|s| s.cluster_version.clone());
+            let msg = "the saved answer predates the cluster version that logs a call's files: retry with a new idempotency key";
+            ApiError::new(409, FEATURE_NOT_ACTIVE, msg).with_details(
+                json!({ "feature": feature.name(), "needs": feature.since(), "active": active }),
+            )
+        })
+    }
+
+    /// The app, hex refs and total size of `opened` when `caller` needs them logged to receive
+    /// them, after a caught-up read of the organization; none when it needs nothing.
+    async fn egress_files(
+        &self,
+        app_id: &str,
+        caller: &Caller,
+        own_page: bool,
+        opened: &[(String, u64)],
+    ) -> Result<Option<(AppRecord, Vec<String>, u64)>, ApiError> {
+        if opened.is_empty() {
+            return Ok(None);
+        }
+        let Some(app) = self.egress_gate(app_id, caller, own_page).await? else {
+            return Ok(None);
+        };
+        let refs: Vec<String> = opened.iter().map(|(id, _)| id.clone()).collect();
+        let bytes = opened
+            .iter()
+            .fold(0, |sum: u64, (_, size)| sum.saturating_add(*size));
+        Ok(Some((app, refs, bytes)))
+    }
+
+    /// The app, when `caller` needs what it received logged and judged: a client outside the
+    /// organization or on the app's own page, after a caught-up read of the organization.
+    async fn egress_gate(
+        &self,
+        app_id: &str,
+        caller: &Caller,
+        own_page: bool,
+    ) -> Result<Option<AppRecord>, ApiError> {
         let client = matches!(
             caller,
             Caller::Account { .. }
@@ -486,23 +618,31 @@ impl Node {
                 | Caller::Visitor { .. }
                 | Caller::Public
         );
-        if opened.is_empty() || !client {
-            return Ok(());
+        if !client {
+            return Ok(None);
         }
         let app = self.app(app_id).await?;
         require_caught_up(self.org_fresh(&app.org).await)?;
         if !own_page && may_handle_files(self, &app, caller.account()) {
-            return Ok(());
+            return Ok(None);
         }
-        let refs: Vec<String> = opened.iter().map(|(id, _)| id.clone()).collect();
-        let bytes = opened
-            .iter()
-            .fold(0, |sum: u64, (_, size)| sum.saturating_add(*size));
-        let sources = self.sources_of(&app, &refs).await?;
-        if !self.egress_open_now(&app).await? || !self.sources_open(&sources).await? {
-            return Err(ApiError::not_found("no such stream"));
-        }
-        self.egress_log(&app, caller, refs, bytes, limited).await
+        Ok(Some(app))
+    }
+
+    /// Counts a start by `caller` among its starts of the minute on `app_id`; `429` past them.
+    pub(crate) fn charge_egress_start(
+        &self,
+        app_id: &str,
+        caller: &Caller,
+    ) -> Result<(), ApiError> {
+        let per_minute = tuned!(
+            self,
+            EGRESS_STARTS,
+            self.sys(|s| s.fleet.quotas.max_egress_starts_per_minute)
+        );
+        self.api_limits
+            .egress_start(app_id, &named(caller), per_minute)
+            .map_err(too_many_starts)
     }
 
     /// Counts a release of `refs` and `bytes` to `caller` among its starts of the minute when
@@ -515,23 +655,18 @@ impl Node {
         bytes: u64,
         limited: bool,
     ) -> Result<(), ApiError> {
-        let by = named(caller);
-        let per_minute = tuned!(
-            self,
-            EGRESS_STARTS,
-            self.sys(|s| s.fleet.quotas.max_egress_starts_per_minute)
-        );
         if limited {
-            self.api_limits
-                .egress_start(&app.app_id, &by, per_minute)
-                .map_err(|secs| {
-                    ApiError::new(
-                        429,
-                        "RATE_LIMITED",
-                        "this caller has started too many streams of this app's files; try again later",
-                    )
-                    .with_retry_after(secs)
-                })?;
+            self.charge_egress_start(&app.app_id, caller)?;
+        }
+        let by = named(caller);
+        #[cfg(feature = "testing")]
+        if crate::testing::EGRESS_LOG_FAILS.update(&self.config.data_dir, |n| {
+            let hit = *n > 0;
+            *n = n.saturating_sub(1);
+            hit
+        }) == Some(true)
+        {
+            return Err(ApiError::unavailable("the stream could not be logged"));
         }
         let a = self
             .call(&CallRequest::host(
@@ -546,6 +681,15 @@ impl Node {
         }
         Ok(())
     }
+}
+
+fn too_many_starts(retry_after: u32) -> ApiError {
+    ApiError::new(
+        429,
+        "RATE_LIMITED",
+        "this caller has started too many streams of this app's files; try again later",
+    )
+    .with_retry_after(retry_after)
 }
 
 #[cfg(test)]

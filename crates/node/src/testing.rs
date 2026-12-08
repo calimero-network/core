@@ -99,7 +99,7 @@ pub fn advertise_cluster_version(public_url: &str, version: Option<&str>) {
 }
 
 /// The version [`advertise_cluster_version`] set for the node at `public_url`.
-pub(crate) fn advertised_cluster_version(public_url: &str) -> Option<String> {
+pub fn advertised_cluster_version(public_url: &str) -> Option<String> {
     ADVERTISED_VERSION
         .lock()
         .ok()?
@@ -298,6 +298,66 @@ pub(crate) static EGRESS_STARTS: PerNode<u32> = PerNode::new();
 /// bytes egress on an app. Set it in `Cluster::start_with`'s `configure`.
 pub fn egress_starts_per_minute(data_dir: &std::path::Path, per_minute: u32) {
     EGRESS_STARTS.set(data_dir, per_minute);
+}
+
+/// The egress log writes that fail next on a node, so a row that cannot be written is testable.
+pub(crate) static EGRESS_LOG_FAILS: PerNode<u32> = PerNode::new();
+
+/// Make the next `writes` egress log writes of the node whose data directory is `data_dir` fail,
+/// as a log that cannot be reached does. Settable at any time.
+pub fn fail_egress_log(data_dir: &std::path::Path, writes: u32) {
+    EGRESS_LOG_FAILS.set(data_dir, writes);
+}
+
+/// Per node: the shape its `internal/call` answers take, `0` this release's, `1` the previous
+/// release's (`opened` only when the run opened a file), `2` that with `opened` always present.
+pub(crate) static ANSWER_SHAPE: PerNode<u8> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` answer a peer's `internal/call` as a leader
+/// of the previous release does (`shape` 1, or 2 for an `opened` that is always present).
+pub fn previous_release_answers(data_dir: &std::path::Path, shape: u8) {
+    ANSWER_SHAPE.set(data_dir, shape);
+}
+
+pub(crate) fn answer_shaped(data_dir: &std::path::Path, answer: &mut serde_json::Value) {
+    let shape = ANSWER_SHAPE.get(data_dir).unwrap_or(0);
+    let Some(map) = answer.as_object_mut().filter(|_| shape > 0) else {
+        return;
+    };
+    for key in ["openedFrom", "rowLogged", "egressJudged"] {
+        let _gone = map.remove(key);
+    }
+    if shape == 2 {
+        let _kept = map.entry("opened").or_insert_with(|| serde_json::json!([]));
+    }
+}
+
+/// Per node: whether call answers wait before their post-commit egress check, and how many wait.
+pub(crate) static CALL_ANSWERS: PerNode<(bool, u32)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` hold every call answer just before its
+/// post-commit egress check, until `hold` is `false`.
+pub fn hold_call_answers(data_dir: &std::path::Path, hold: bool) {
+    CALL_ANSWERS.set(data_dir, (hold, 0));
+}
+
+/// How many call answers of the node wait under [`hold_call_answers`].
+pub fn parked_call_answers(data_dir: &std::path::Path) -> u32 {
+    CALL_ANSWERS.get(data_dir).map_or(0, |(_, n)| n)
+}
+
+pub(crate) async fn park_call_answer(data_dir: &std::path::Path) {
+    if CALL_ANSWERS.update(data_dir, |(hold, n)| {
+        *n += u32::from(*hold);
+        *hold
+    }) != Some(true)
+    {
+        return;
+    }
+    while CALL_ANSWERS.get(data_dir).is_some_and(|(hold, _)| hold) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let _left = CALL_ANSWERS.update(data_dir, |(_, n)| *n = n.saturating_sub(1));
 }
 
 /// Nodes whose `GET /internal/segment/{hash}` answers late, by public URL.

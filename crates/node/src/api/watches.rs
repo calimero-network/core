@@ -494,13 +494,15 @@ async fn refresh(
                 // An answer too large to push is not kept for others: each client reads
                 // it itself, and the node holds no copy of it.
                 let keep = answer_bytes(&run.answer) <= MAX_PUSHED_ANSWER_BYTES;
-                if keep && !run.read_set.reads_caller() {
+                if keep && run.for_any_caller() {
                     let free = runs.slot((stream.app.clone(), d.view.clone(), args, None));
                     if let Ok(mut kept) = free.try_lock() {
                         *kept = Some(Arc::clone(&run));
                     };
                 }
-                *held = keep.then(|| Arc::clone(&run));
+                // A run that opened files is logged for the caller it ran for: no other watch of that
+                // caller (the same account on the console and on a page) takes it.
+                *held = (keep && !run.opened).then(|| Arc::clone(&run));
                 run
             }
         }
@@ -600,8 +602,8 @@ async fn run_view(
         true,
     ))
     .await;
-    if logged.is_err() {
-        stream.remark(&d.sub, d.index, false);
+    if let Err(e) = logged {
+        refused_refresh(stream, out, d, &e);
         return None;
     }
     let answer = match run.answer.status {
@@ -631,7 +633,37 @@ async fn run_view(
         answer,
         read_set,
         last_entry: run.last_entry,
+        opened: !run.answer.opened.is_empty(),
     }))
+}
+
+/// Whether a refused refresh is told to the watcher: the log's own refusals (`429`, or `404`
+/// once egress closed); anything else is only tried again.
+fn told(e: &ApiError) -> bool {
+    matches!(e.status, 404 | 429)
+}
+
+/// A refresh the egress log refused is told to the watcher as an error answer, once; the watch
+/// tries again after its interval.
+fn refused_refresh(stream: &WatchStream, out: &mpsc::Sender<Notice>, d: &Due, e: &ApiError) {
+    stream.remark(&d.sub, d.index, false);
+    if !told(e) {
+        return;
+    }
+    let answer = Err(json!({ "code": e.code, "message": e.message }));
+    if !stream.answer_changed(&d.sub, &answer) {
+        return;
+    }
+    let (sub, index, seq) = (d.sub.clone(), d.index, stream.next_seq());
+    let notice = Notice::Result {
+        sub,
+        index,
+        seq,
+        answer,
+    };
+    if out.try_send(notice).is_err() {
+        stream.remark(&d.sub, index, true);
+    }
 }
 
 /// Forgets a watch and tells the client (if it is still there to hear it).
@@ -998,23 +1030,4 @@ pub(super) fn routes() -> Router<Arc<Node>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::node::app_refusal;
-
-    /// A view the app no longer lets the holder watch ends its watches: an upgrade that drops
-    /// `subscribable`, removes the view or makes it something else; a passing failure does not.
-    #[test]
-    fn a_view_no_longer_watchable_is_refused_not_retried() {
-        let not_subscribable = ApiError::bad_request("NOT_SUBSCRIBABLE", "get is not subscribable");
-        assert!(refuses(&not_subscribable));
-        for code in ["UnknownMethod", "WrongKind", "NotAView", "Forbidden"] {
-            assert!(refuses(&app_refusal(code)), "{code}");
-        }
-        assert!(refuses(&ApiError::new(403, "FORBIDDEN", "no")));
-        assert!(!refuses(&ApiError::unavailable(
-            "the app is not initialized yet"
-        )));
-        assert!(!refuses(&ApiError::bad_request("BAD_ARGS", "args")));
-    }
-}
+mod tests;

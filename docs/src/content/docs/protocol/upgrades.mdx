@@ -817,6 +817,13 @@ the cluster's system log; the other nodes go on.
 | --- | --- | --- |
 | `clusterVersion` | `SetClusterVersion` | 1.0.0 |
 | `foundingUntilVoters` | `MarkGroupsFormed` keeps a group's founding voters until `NoteGroupVoters` (an apply rule; nothing refused) | 1.0.0 |
+| `callEgressRows` | an app call's entry carries an egress row (`egressed`) and the apps its files came from (`opened`); a call opening files for a caller outside the organization is refused until it is active | 1.0.1 |
+| `pageKeyRetention` | a call entry marked `pageKey` keeps a `page:` idempotency key as long as the key it wraps (an apply rule on the mark; nothing refused) | 1.0.1 |
+
+Until every registered node runs a release that brings `callEgressRows`, calls that open a file for a
+non-member or a page session answer `409 FEATURE_NOT_ACTIVE`. The system leader raises the logged
+version in the background, every 10 seconds, to what every registered node advertises; one node that
+never upgrades, or does not answer, keeps the version where it is.
 
 1.0.0 starts the list. It is a hard cutover from its release candidates: a
 cluster is founded again from genesis, and no entry or state a release
