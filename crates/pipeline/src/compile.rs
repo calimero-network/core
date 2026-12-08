@@ -14,6 +14,7 @@ pub const MAX_STEP_INPUTS: usize = 64; // files bound to one step, the engine's 
 pub const MAX_ITEMS: u32 = 10_000; // upper bound for any maxItems
 pub const MAX_RUN_FILES: usize = 1024; // file ids across all inputs of one run, which its log entry carries
 pub const MAX_NAME_BYTES: usize = 64; // pipeline, step, input and param names
+pub const MAX_DESCRIPTION_CHARS: usize = 500; // the pipeline's description
 pub const MAX_ARGS_BYTES: usize = 64 * 1024; // one step's args as JSON
 const NOT_IN_V1_FIELDS: &[&str] = &[
     "when",
@@ -36,6 +37,7 @@ const TOP_FIELDS: &[&str] = &[
     "apiVersion",
     "kind",
     "name",
+    "description",
     "module",
     "params",
     "inputs",
@@ -221,6 +223,16 @@ fn validate(p: &mut Pipeline, errs: &mut Vec<SpecError>) {
         errs.push(err("kind", "BAD_KIND", format!("expected `{KIND}`")));
     }
     check_name(&p.name, "name", errs);
+    if p.description
+        .as_ref()
+        .is_some_and(|d| d.chars().count() > MAX_DESCRIPTION_CHARS)
+    {
+        errs.push(err(
+            "description",
+            "BAD_DESCRIPTION",
+            format!("at most {MAX_DESCRIPTION_CHARS} characters"),
+        ));
+    }
     for (section, len, max) in [
         ("steps", p.steps.len(), MAX_STEPS),
         ("inputs", p.inputs.len(), MAX_INPUTS),

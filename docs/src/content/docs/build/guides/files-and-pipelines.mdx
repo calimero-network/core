@@ -230,6 +230,7 @@ outputs: [total.outputs]
 | Field | Meaning |
 | --- | --- |
 | `apiVersion`, `kind`, `name` | Required: `compute.calimero.network/v1`, `Pipeline`, and a name of 1 to 64 characters of `[a-z0-9-]` starting with a letter (the same rule for every step, input and param name; `inputs`, `params` and `item` are reserved). |
+| `description` | Optional text saying what the pipeline does, at most 500 characters (`BAD_DESCRIPTION`). A registered pipeline's JSON carries it. |
 | `module` | The module steps run in when they name none: `self` (the release's own compute component, the default) or another installed package, `com.acme.pdf[@0.1.0]`, pinned at install. |
 | `params` | Typed values a run passes: `type` (`number`, `string`, `boolean`), `default`, `min`, `max`, `enum`, `secret`. A step reads one as `params.<name>`. |
 | `inputs` | What a run binds: `kind: files` (with `maxItems`), `artifact` or `table` (one file each), and an optional `default`. |

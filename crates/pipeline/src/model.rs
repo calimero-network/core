@@ -70,6 +70,8 @@ pub struct Pipeline {
     pub api_version: String,
     pub kind: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(default)]
     pub module: Option<String>,
     #[serde(default)]

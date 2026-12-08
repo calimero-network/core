@@ -1,5 +1,6 @@
 use calimero_pipeline::{
-    canonical_json, compile, SpecError, MAX_NAME_BYTES, MAX_SOURCE_BYTES, MAX_STEPS,
+    canonical_json, compile, SpecError, MAX_DESCRIPTION_CHARS, MAX_NAME_BYTES, MAX_SOURCE_BYTES,
+    MAX_STEPS,
 };
 use proptest::prelude::*;
 
@@ -172,6 +173,44 @@ fn name_length_is_bounded() {
     );
     let ok = "a".repeat(MAX_NAME_BYTES);
     compile(&doc(&format!("steps:\n  {ok}: {{ method: r }}\n"))).unwrap();
+}
+
+#[test]
+fn description_is_optional_and_round_trips() {
+    let steps = "steps:\n  a: { method: r }\n";
+    let with = compile(&doc(&format!("description: Counts words.\n{steps}"))).unwrap();
+    assert_eq!(with.description.as_deref(), Some("Counts words."));
+    let json = String::from_utf8(canonical_json(&with)).unwrap();
+    assert!(json.contains(r#""description":"Counts words.""#), "{json}");
+    let again: calimero_pipeline::Pipeline = serde_json::from_str(&json).unwrap();
+    assert_eq!(again.description, with.description);
+
+    let without = compile(&doc(steps)).unwrap();
+    assert_eq!(without.description, None);
+    let json = String::from_utf8(canonical_json(&without)).unwrap();
+    assert!(!json.contains("description"), "{json}");
+}
+
+#[test]
+fn description_length_is_bounded() {
+    let at = |n: usize| {
+        doc(&format!(
+            "description: {}\nsteps:\n  a: {{ method: r }}\n",
+            "d".repeat(n)
+        ))
+    };
+    compile(&at(MAX_DESCRIPTION_CHARS)).unwrap();
+    let errs = errors(&at(MAX_DESCRIPTION_CHARS + 1));
+    let e = errs
+        .iter()
+        .find(|e| e.path == "description")
+        .expect("description error");
+    assert_eq!(e.code, "BAD_DESCRIPTION");
+    assert!(
+        e.message.contains(&MAX_DESCRIPTION_CHARS.to_string()),
+        "{}",
+        e.message
+    );
 }
 
 #[test]
