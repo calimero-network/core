@@ -25,7 +25,9 @@ use serde_json::json;
 use tokio::task::JoinHandle;
 
 use super::files::Logged;
-use super::{consent, holder, manages_app, may_handle_files, reaches, ApiResult};
+use super::{
+    consent, holder, manages_app, may_handle_files, reaches, ApiResult, FEATURE_NOT_ACTIVE,
+};
 use crate::app::Status;
 use crate::component::blobs::{
     EgressRow, EgressState, EgressSwitch, EgressTotals, MAX_EGRESS_ROW_REFS,
@@ -33,6 +35,7 @@ use crate::component::blobs::{
 use crate::component::{parse_hex32, Egressed};
 use crate::error::ApiError;
 use crate::node::{require_caught_up, CallRequest, Node, Opened};
+use crate::system::cluster_version::Feature;
 use crate::types::{AppRecord, Caller};
 
 const NOT_DECLARED: &str = "BYTES_EGRESS_NOT_DECLARED";
@@ -529,7 +532,9 @@ impl Node {
 
     /// Judges again, after its entry committed, a call's answer that opened files for a caller
     /// outside the organization: it goes only when the entry carries the row and egress is still
-    /// open for the app and the apps its files came from; nothing is logged or counted.
+    /// open for the app and the apps its files came from; nothing is logged or counted. An answer
+    /// the rules of this release did not judge (a leader or a record of the previous release)
+    /// goes only when it names an empty `opened`, else `409 FEATURE_NOT_ACTIVE`.
     pub(crate) async fn egress_recheck(
         &self,
         app_id: &str,
@@ -539,6 +544,14 @@ impl Node {
     ) -> Result<(), ApiError> {
         #[cfg(feature = "testing")]
         crate::testing::park_call_answer(&self.config.data_dir).await;
+        if !opened.judged {
+            if self.egress_gate(app_id, caller, own_page).await?.is_none()
+                || opened.files.as_ref().is_some_and(Vec::is_empty)
+            {
+                return Ok(());
+            }
+            return Err(self.unjudged_answer());
+        }
         let Some(sources) = &opened.from else {
             return Ok(());
         };
@@ -552,6 +565,13 @@ impl Node {
             return Err(ApiError::not_found("no such stream"));
         }
         Ok(())
+    }
+
+    /// The refusal of an answer whose egress the previous release's rules judged.
+    fn unjudged_answer(&self) -> ApiError {
+        let msg = "the app's leader or this call's record predates logging a call's files: try again once every node is upgraded";
+        (self.require_logged(Feature::CallEgressRows).err())
+            .unwrap_or_else(|| ApiError::new(409, FEATURE_NOT_ACTIVE, msg))
     }
 
     /// The app, hex refs and total size of `opened` when `caller` needs them logged to receive

@@ -88,10 +88,7 @@ pub(super) async fn recorded(
     };
     crate::node::may_replay(&spent, Some(sent), method, args)?;
     if spent.applied.status.carries_app_data() {
-        let opened = crate::node::Opened {
-            from: spent.opened,
-            logged: spent.logged,
-        };
+        let opened = crate::node::Opened::of_record(&spent);
         let own_page = p.bound_app().is_some();
         node.egress_recheck(app_id, &p.caller, own_page, &opened)
             .await?;

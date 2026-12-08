@@ -55,6 +55,7 @@ use tracing::debug;
 use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stored};
 use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::pipelines::{self, AppMethod};
+use crate::api::FEATURE_NOT_ACTIVE;
 use crate::app::{AppMachine, Status};
 use crate::component::action::Admit;
 use crate::component::blobs::{
@@ -66,7 +67,7 @@ use crate::component::xcall::{
 };
 use crate::component::{
     parse_hex32, utc_day, Applied, CallBody, CallEntry, ComponentCmd, DayUsage, Egressed, FileMark,
-    Outcome, RunUsage, SysDirectory, TickEntry, UsageBook, SWEEP_EVERY_MS,
+    Outcome, RunUsage, Spent, SysDirectory, TickEntry, UsageBook, SWEEP_EVERY_MS,
 };
 use crate::error::ApiError;
 use crate::metrics::CallPhase;
@@ -549,43 +550,103 @@ fn moves_runs(outcome: &Outcome) -> bool {
 }
 
 /// The files a run opened with `bytes.open` (hex id and size), each once.
-type OpenedFiles = Vec<(String, u64)>;
+pub(crate) type OpenedFiles = Vec<(String, u64)>;
 
 /// What a call's run opened, and whether its entry carries the egress row for it.
 #[derive(Default)]
 pub(crate) struct Opened {
+    /// The previous release's `opened`: the files, sent only when the run opened any.
+    pub files: Option<OpenedFiles>,
     pub from: Option<Vec<String>>, // the apps the files came from; none when it opened no file
     pub logged: bool,
+    /// The answer's egress was gated and logged by this release's rules; false for an answer
+    /// from a leader on the previous release and for a record written before they applied.
+    pub judged: bool,
+}
+
+impl Opened {
+    /// What a saved answer says of its run's files: judged only when its entry was written under the logged version that records them.
+    pub(crate) fn of_record(spent: &Spent) -> Self {
+        Self {
+            judged: spent.judged,
+            from: spent.opened.clone(),
+            logged: spent.logged,
+            files: None,
+        }
+    }
+
+    /// A call that opened nothing under this release's rules.
+    fn fresh() -> Self {
+        Self {
+            judged: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// Refuses a call whose entry would carry an egress row before the logged cluster version brings
+/// rows, whether or not the gate ran: a replica that does not know the row would drop it.
+fn require_row_logged(egressed: bool, rows_on: bool) -> Result<(), ApiError> {
+    if egressed && !rows_on {
+        return Err(ApiError::new(
+            409,
+            FEATURE_NOT_ACTIVE,
+            "the cluster version does not yet log the files a call opens",
+        ));
+    }
+    Ok(())
 }
 
 /// The entry shapes the cluster version lets a call carry ([`Node::call_entry_gates`]).
 struct EntryGates {
-    rows: Result<(), ApiError>,
     rows_on: bool,
     page_key: bool,
 }
 
-/// What `internal/call` answers: the applied call, and under `opened` the apps the files its run
-/// opened came from and under `rowLogged` whether its entry carries their row.
+/// What `internal/call` answers: the applied call, and under `opened` the files its run opened
+/// (the previous release's shape), `openedFrom` the apps they came from, `rowLogged` whether its
+/// entry carries their row and `egressJudged` whether this release's rules judged the answer.
 pub(super) fn applied_json(a: &Applied, opened: &Opened) -> Result<Value, ApiError> {
     let mut v = serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()))?;
-    if let (Some(map), Some(from)) = (v.as_object_mut(), &opened.from) {
-        let _prev = map.insert("opened".to_owned(), json!(from));
-        let _prev = map.insert("rowLogged".to_owned(), json!(opened.logged));
+    if let Some(map) = v.as_object_mut() {
+        if let Some(files) = opened.files.as_ref().filter(|f| !f.is_empty()) {
+            let _prev = map.insert("opened".to_owned(), json!(files));
+        }
+        if let Some(from) = &opened.from {
+            let _prev = map.insert("openedFrom".to_owned(), json!(from));
+            let _prev = map.insert("rowLogged".to_owned(), json!(opened.logged));
+        }
+        let _prev = map.insert("egressJudged".to_owned(), json!(opened.judged));
     }
     Ok(v)
 }
 
-/// [`applied_json`] read back.
+/// [`applied_json`] read back; an answer of the previous release has `opened` only.
 fn applied_with_opened(mut v: Value) -> Result<(Applied, Opened), ApiError> {
     let mut take = |key| v.as_object_mut().and_then(|map| map.remove(key));
-    let from = take("opened")
+    let bad = |e: serde_json::Error| ApiError::internal(&e.to_string());
+    let files = take("opened")
         .map(serde_json::from_value)
         .transpose()
-        .map_err(|e| ApiError::internal(&e.to_string()))?;
+        .map_err(bad)?;
+    let from = take("openedFrom")
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(bad)?;
     let logged = take("rowLogged").and_then(|l| l.as_bool()).unwrap_or(false);
-    let applied = serde_json::from_value(v).map_err(|e| ApiError::internal(&e.to_string()))?;
-    Ok((applied, Opened { from, logged }))
+    let judged = take("egressJudged")
+        .and_then(|l| l.as_bool())
+        .unwrap_or(false);
+    let applied = serde_json::from_value(v).map_err(bad)?;
+    Ok((
+        applied,
+        Opened {
+            files,
+            from,
+            logged,
+            judged,
+        },
+    ))
 }
 
 /// A finished run: its outcome, and the ciphertext of the files it made, which stays
@@ -1944,24 +2005,14 @@ impl Node {
         Ok(())
     }
 
-    /// What the cluster version lets a call's entry carry: `rows` is the refusal for a call that
-    /// opened files for a caller outside the organization while `CallEgressRows` is not active,
-    /// `rows_on` whether the logged version brings it, `page_key` whether the key's class may be
-    /// read past `page:` (`PageKeyRetention`).
-    async fn call_entry_gates(&self, app: Option<&AppRecord>, req: &CallRequest) -> EntryGates {
-        let rows = match app.filter(|app| self.call_is_logged(app, req)) {
-            Some(_) => self.require_features(&[Feature::CallEgressRows]).await,
-            None => Ok(()),
-        };
-        let page_key = match &req.idempotency_key {
-            Some(key) if key.starts_with(crate::idempotency::PAGE_KEY_PREFIX) => self
-                .require_features(&[Feature::PageKeyRetention])
-                .await
-                .is_ok(),
-            _ => false,
-        };
+    /// What the logged cluster version lets a call's entry carry: `rows_on` whether it brings
+    /// `CallEgressRows`, `page_key` whether the key's class may be read past `page:`
+    /// (`PageKeyRetention`). The system leader's background raise activates them.
+    fn call_entry_gates(&self, req: &CallRequest) -> EntryGates {
+        let page_key = (req.idempotency_key.as_deref())
+            .is_some_and(|k| k.starts_with(crate::idempotency::PAGE_KEY_PREFIX))
+            && self.feature_logged(Feature::PageKeyRetention);
         EntryGates {
-            rows,
             rows_on: self.feature_logged(Feature::CallEgressRows),
             page_key,
         }
@@ -2038,7 +2089,7 @@ impl Node {
                     ..Outcome::default()
                 },
             );
-            return Ok((unreached, Opened::default()));
+            return Ok((unreached, Opened::fresh()));
         }
         // A read-only member's call runs, but one that would write keys or emit
         // events is refused (v1 discarded such writes; a client is told).
@@ -2080,7 +2131,7 @@ impl Node {
         let meter = self.meter(&req.app_id, &bundle);
         let mut answered = false;
         let mut persisted = Stored::default();
-        let mut opened = Opened::default();
+        let mut opened = Opened::fresh();
         let mut replayed = false;
         // The run that built the entry, and when the entry was proposed: a logged
         // call's two phases (`calimero_call_phase_duration_seconds`).
@@ -2093,7 +2144,7 @@ impl Node {
         // before it burned, so every run is kept.
         let mut timed_out = Vec::new();
         let egress_fenced = self.egress_fenced(&req.app_id, &bundle).await;
-        let gates = self.call_entry_gates(app.as_ref(), req).await;
+        let gates = self.call_entry_gates(req);
         let mut build = |stage: Stage<'_, AppMachine, LoggedRun>, basis: Basis| {
             let leadership = basis.leadership;
             let (m, applied) = match stage {
@@ -2254,8 +2305,8 @@ impl Node {
                         .as_ref()
                         .filter(|_| sent)
                         .and_then(|app| self.egressed_by_call(app, req, &ran.opened));
-                    if let (Some(_), Err(e)) = (&egressed, &gates.rows) {
-                        refused = Some(e.clone());
+                    if let Err(e) = require_row_logged(egressed.is_some(), gates.rows_on) {
+                        refused = Some(e);
                         return Staged::Done(Proposal::Reply(Vec::new()));
                     }
                     if let Some(e) = egressed
@@ -2273,9 +2324,12 @@ impl Node {
                         }
                         charged.store(true, Ordering::Release);
                     }
+                    let any = sent && !ran.opened.is_empty();
                     opened = Opened {
-                        from: (sent && !ran.opened.is_empty()).then(|| ran.from.clone()),
+                        files: any.then(|| ran.opened.clone()),
+                        from: any.then(|| ran.from.clone()),
                         logged: egressed.is_some(),
+                        judged: true,
                     };
                     let outcome = ran.outcome;
                     // A retryable run (wall clock or node unavailable) is not logged and does not spend the
@@ -2331,6 +2385,7 @@ impl Node {
                         egressed,
                         opened: opened.from.clone().filter(|_| gates.rows_on),
                         page_key: gates.page_key,
+                        judged: gates.rows_on,
                     }));
                     // The files are on a majority of the replicas before the entry that marks
                     // them is proposed; if not, nothing is logged and the key is not spent.
@@ -2351,7 +2406,7 @@ impl Node {
             refused = None;
             answered = false;
             replayed = false;
-            opened = Opened::default();
+            opened = Opened::fresh();
             moved_runs = false;
             ran_for = None;
             proposed_at = None;
@@ -2365,10 +2420,7 @@ impl Node {
                         return Staged::Done(Proposal::Reply(Vec::new()));
                     }
                     // The replay is judged on the apps the saved answer's files came from.
-                    opened = Opened {
-                        from: spent.opened,
-                        logged: spent.logged,
-                    };
+                    opened = Opened::of_record(&spent);
                     replayed = true;
                     let prev = spent.applied;
                     return Staged::Done(Proposal::Reply(crate::app::applied_bytes(
@@ -2502,7 +2554,7 @@ impl Node {
         }
         // Only a run whose entry was logged, or a replay of one, answers with what it opened.
         if !replayed && (!(p.appended && answered) || a.conflict) {
-            opened = Opened::default();
+            opened = Opened::fresh();
         }
         Ok((a, opened))
     }

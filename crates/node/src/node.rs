@@ -6405,7 +6405,11 @@ impl Node {
         if !req.host {
             crate::types::require_app_component(&app)?;
             let (a, opened) = self.call_here_component(&app, req).await?;
-            return component::applied_json(&a, &opened);
+            #[cfg_attr(not(feature = "testing"), allow(unused_mut))]
+            let mut answer = component::applied_json(&a, &opened)?;
+            #[cfg(feature = "testing")]
+            crate::testing::answer_shaped(&self.config.data_dir, &mut answer);
+            return Ok(answer);
         }
         let a = self.call_here(req).await?;
         serde_json::to_value(a).map_err(|e| ApiError::internal(&e.to_string()))

@@ -614,6 +614,10 @@ pub struct CallEntry {
     /// cluster version brings `Feature::PageKeyRetention`, so every replica classes the key alike.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub page_key: bool,
+    /// The entry was written under the logged version that brings `Feature::CallEgressRows`, so
+    /// its record says what the run opened; an unset mark is an entry from before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub judged: bool,
 }
 
 /// The files a call opened, as its egress row keeps them.
@@ -993,6 +997,8 @@ struct IdemRecord {
     opened: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     logged: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    judged: bool,
 }
 
 /// What an idempotency key was spent on: the answer, the byte body's hash, the call's
@@ -1004,6 +1010,7 @@ pub struct Spent {
     pub call_hash: Option<String>,
     pub opened: Option<Vec<String>>,
     pub logged: bool,
+    pub judged: bool,
 }
 
 /// The hash a call's idempotency record keeps of its method and arguments (as the guest takes
@@ -1345,6 +1352,7 @@ impl AppMachine {
             call_hash: r.call_hash,
             opened: r.opened,
             logged: r.logged,
+            judged: r.judged,
         })
     }
 
@@ -1597,7 +1605,7 @@ impl AppMachine {
         caller: &Caller,
         key: &str,
         (applied, body_hash, call_hash): (&Applied, Option<String>, Option<String>),
-        (opened, logged, page_key): (Option<&[String]>, bool, bool),
+        (opened, logged, page_key, judged): (Option<&[String]>, bool, bool, bool),
     ) {
         let id = idem_key(caller, key);
         // The class (and so the TTL) is the call's key's prefix.
@@ -1609,6 +1617,7 @@ impl AppMachine {
             call_hash,
             opened: opened.map(<[String]>::to_vec),
             logged,
+            judged,
         };
         match crate::stored::row(&record) {
             Ok(v) => idempotency::record(
@@ -1701,7 +1710,7 @@ impl AppMachine {
                 &Caller::System,
                 key,
                 (applied, None, None),
-                (None, false, false),
+                (None, false, false, false),
             );
         }
     }
@@ -1940,6 +1949,7 @@ impl AppMachine {
                         call.opened.as_deref(),
                         call.egressed.is_some(),
                         call.page_key,
+                        call.judged,
                     );
                     self.remember_component(tx, call.ts_ms, &call.caller, key, spent, opened);
                 }
@@ -2686,6 +2696,7 @@ mod tests {
                     egressed: None,
                     opened: None,
                     page_key: false,
+                    judged: false,
                     method: "addNote".into(),
                     args: serde_json::from_slice(args).expect("json"),
                     caller: caller.clone(),
@@ -2939,6 +2950,7 @@ mod tests {
                 egressed: None,
                 opened: None,
                 page_key: false,
+                judged: false,
                 method: "m".into(),
                 args: Value::Null,
                 caller: Caller::Account {
@@ -3183,6 +3195,7 @@ mod tests {
             egressed: None,
             opened: None,
             page_key: false,
+            judged: false,
             method: "m".into(),
             args: Value::Null,
             caller: Caller::Account {
@@ -3321,6 +3334,144 @@ mod tests {
         let expires = |key: &str| r.machine.component_expiry(&who, key).expect("a record");
         assert_eq!(expires(unmarked), 1 + idempotency::ttl_ms(0));
         assert_eq!(expires(marked), 1 + idempotency::ttl_ms(1));
+    }
+
+    /// A call entry with the fields of the egress row and the retention class.
+    fn call_entry(key: &str, egressed: Option<Egressed>, page_key: bool) -> CallEntry {
+        let ComponentCmd::Call(mut entry) =
+            serde_json::from_value(entry_value(&call(1, Some(key), vec![]))).unwrap()
+        else {
+            unreachable!()
+        };
+        entry.opened = egressed.as_ref().map(|e| e.refs.clone());
+        entry.egressed = egressed;
+        entry.page_key = page_key;
+        *entry
+    }
+
+    /// Replicas applying the same entry keep the same expiry and the same egress row: both
+    /// come from the entry alone, never from the node's own cluster version.
+    #[test]
+    fn replicas_applying_an_entry_keep_its_expiry_and_row() {
+        let who = Caller::Account {
+            account: "a".into(),
+        };
+        let row = Egressed {
+            refs: vec!["ab".repeat(32)],
+            ref_count: 1,
+            bytes: 5,
+        };
+        let entries = [
+            init(0),
+            enc(&ComponentCmd::Call(Box::new(CallEntry {
+                judged: true,
+                ..call_entry("page:node:k", Some(row), true)
+            })))
+            .unwrap(),
+        ];
+        let [mut leader, mut follower] = [Rig::new(), Rig::new()];
+        for rig in [&mut leader, &mut follower] {
+            for (i, e) in entries.iter().enumerate() {
+                let _a = rig.apply(i as u64 + 1, e);
+            }
+        }
+        let seen = |r: &Rig| {
+            (
+                r.machine.component_expiry(&who, "page:node:k"),
+                r.machine.state.component.blobs.egress_log.rows.clone(),
+                r.machine
+                    .component_record(&who, "page:node:k")
+                    .map(|s| (s.opened, s.logged, s.judged)),
+            )
+        };
+        let got = seen(&leader);
+        assert_eq!(got, seen(&follower));
+        assert!(
+            got.0.is_some() && got.1.len() == 1 && got.2.is_some(),
+            "{got:?}"
+        );
+    }
+
+    /// An entry and an idempotency record whose new fields are unset encode to the bytes the
+    /// previous release's definitions give, so a node of it reads and replays them alike.
+    #[test]
+    fn unset_new_fields_leave_the_previous_releases_bytes() {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PrevCall {
+            method: String,
+            args: Value,
+            caller: Caller,
+            idempotency_key: Option<String>,
+            consent: Option<Value>,
+            ts_ms: u64,
+            base_index: u64,
+            id_term: u64,
+            id_seq: u64,
+            outcome: Outcome,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            xcall: Option<XcallFrom>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            base_digest: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            body: Option<CallBody>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            received: Vec<CallBody>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            body_hash: Option<String>,
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PrevRecord {
+            applied: Applied,
+            expires_ms: u64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            body_hash: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            call_hash: Option<String>,
+        }
+        let e = call_entry("k", None, false);
+        let prev = PrevCall {
+            method: e.method.clone(),
+            args: e.args.clone(),
+            caller: e.caller.clone(),
+            idempotency_key: e.idempotency_key.clone(),
+            consent: e.consent.clone(),
+            ts_ms: e.ts_ms,
+            base_index: e.base_index,
+            id_term: e.id_term,
+            id_seq: e.id_seq,
+            outcome: e.outcome.clone(),
+            xcall: None,
+            base_digest: None,
+            body: None,
+            received: Vec::new(),
+            body_hash: None,
+        };
+        assert_eq!(
+            crate::stored::entry(&e).unwrap(),
+            crate::stored::entry(&prev).unwrap()
+        );
+        let applied = Applied::unlogged(3, Outcome::default());
+        let record = IdemRecord {
+            applied: applied.clone(),
+            expires_ms: 9,
+            body_hash: None,
+            call_hash: Some("h".into()),
+            opened: None,
+            logged: false,
+            judged: false,
+        };
+        let prev = PrevRecord {
+            applied,
+            expires_ms: 9,
+            body_hash: None,
+            call_hash: Some("h".into()),
+        };
+        assert_eq!(
+            crate::stored::row(&record).unwrap(),
+            crate::stored::row(&prev).unwrap()
+        );
     }
 
     /// This release writes and applies format 1 only. A release candidate's entries (JSON; CBOR
