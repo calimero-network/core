@@ -183,14 +183,42 @@ async fn a_record_from_before_the_cluster_version_is_not_replayed_to_a_non_membe
     set(&mut w, true).await;
     let carol = &w.carol[0];
     let _before = forget_call(&w, carol, Some("before")).await.unwrap();
+    let e = forget_call(&w, carol, Some("before"))
+        .await
+        .expect_err("not active");
+    assert!(e.to_string().contains("every node must run"), "{e}");
     activate(&w.c).await;
     let e = forget_call(&w, carol, Some("before"))
         .await
         .expect_err("withheld");
     assert_eq!(code(&e), (409, "FEATURE_NOT_ACTIVE".to_owned()), "{e}");
+    assert!(e.to_string().contains("new idempotency key"), "{e}");
     let _after = forget_call(&w, carol, Some("after")).await.unwrap();
     assert!(
         forget_call(&w, carol, Some("after")).await.is_ok(),
         "replayed"
     );
+}
+
+/// A call sent under key `k` before the page class applied, retried after as `page:k`, finds its
+/// record and is not run again: it opened no file the record says so of, so it is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_page_sessions_retry_across_the_cluster_version_is_not_run_twice() {
+    let mut w = open_with(true, |cfg| {
+        cfg.apps_domain = Some("localhost".into());
+        calimero_node::testing::advertise_cluster_version(&cfg.public_url, Some(BEFORE));
+    })
+    .await;
+    set(&mut w, true).await;
+    let (page, _console) = member_on_page(&mut w).await;
+    let call = || async {
+        let args = Some(json!({ "id": w.file }));
+        page.apps()
+            .call(&w.app, "forgetFile", args, Some("k"), None)
+            .await
+    };
+    let _first = call().await.unwrap();
+    activate(&w.c).await;
+    let e = call().await.expect_err("replayed, not run again");
+    assert_eq!(code(&e), (409, "FEATURE_NOT_ACTIVE".to_owned()), "{e}");
 }

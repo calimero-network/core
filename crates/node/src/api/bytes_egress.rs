@@ -567,11 +567,17 @@ impl Node {
         Ok(())
     }
 
-    /// The refusal of an answer whose egress the previous release's rules judged.
+    /// The refusal of an answer whose egress the previous release's rules judged: the cluster
+    /// version's while it is not active, else a record written before it that is not replayed.
     fn unjudged_answer(&self) -> ApiError {
-        let msg = "the app's leader or this call's record predates logging a call's files: try again once every node is upgraded";
-        (self.require_logged(Feature::CallEgressRows).err())
-            .unwrap_or_else(|| ApiError::new(409, FEATURE_NOT_ACTIVE, msg))
+        let feature = Feature::CallEgressRows;
+        (self.require_logged(feature).err()).unwrap_or_else(|| {
+            let active = self.sys(|s| s.cluster_version.clone());
+            let msg = "the saved answer predates the cluster version that logs a call's files: retry with a new idempotency key";
+            ApiError::new(409, FEATURE_NOT_ACTIVE, msg).with_details(
+                json!({ "feature": feature.name(), "needs": feature.since(), "active": active }),
+            )
+        })
     }
 
     /// The app, hex refs and total size of `opened` when `caller` needs them logged to receive
