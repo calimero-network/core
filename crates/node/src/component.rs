@@ -1340,22 +1340,24 @@ impl AppMachine {
     }
 
     /// What `key` was spent on, if it was. A `page:` key with no record finds the same caller's
-    /// record under the key without the prefix, which a call sent before the class applied wrote.
+    /// unjudged record under the bare key: a call sent before the class applied wrote it there.
     pub fn component_record(&self, caller: &Caller, key: &str) -> Option<Spent> {
         let group = self.state.kv.group()?;
-        let raw = group
-            .get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())
-            .or_else(|| {
-                let bare = key.strip_prefix(idempotency::PAGE_KEY_PREFIX)?;
-                group.get_hidden(rows::CIDEM, idem_key(caller, bare).as_bytes())
-            })?;
-        crate::stored::read::<IdemRecord>(&raw).ok().map(|r| Spent {
-            applied: r.applied,
-            body_hash: r.body_hash,
-            call_hash: r.call_hash,
-            opened: r.opened,
-            logged: r.logged,
-            judged: r.judged,
+        let read = |key: &str| {
+            let raw = group.get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())?;
+            crate::stored::read::<IdemRecord>(&raw).ok()
+        };
+        let record = read(key).or_else(|| {
+            let bare = key.strip_prefix(idempotency::PAGE_KEY_PREFIX)?;
+            read(bare).filter(|r| !r.judged)
+        })?;
+        Some(Spent {
+            applied: record.applied,
+            body_hash: record.body_hash,
+            call_hash: record.call_hash,
+            opened: record.opened,
+            logged: record.logged,
+            judged: record.judged,
         })
     }
 
@@ -3339,8 +3341,8 @@ mod tests {
         assert_eq!(expires(marked), 1 + idempotency::ttl_ms(1));
     }
 
-    /// A `page:` key finds its caller's record under the bare key, as a call sent before the
-    /// class applied wrote it, and no other caller's.
+    /// A `page:` key finds its caller's unjudged record under the bare key, as a call sent
+    /// before the class applied wrote it, and no other caller's, nor a judged one.
     #[test]
     fn a_page_key_finds_its_callers_record_under_the_bare_key() {
         let mine = Caller::Account {
@@ -3351,11 +3353,18 @@ mod tests {
         };
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let _k = r.apply(2, &call(1, Some("k"), vec![]));
+        let judged = CallEntry {
+            judged: true,
+            ..call_entry("j", None, false)
+        };
+        let _j = r.apply(2, &enc(&ComponentCmd::Call(Box::new(judged))).unwrap());
+        let _k = r.apply(3, &call(2, Some("k"), vec![]));
         let found = |who: &Caller, key: &str| r.machine.component_record(who, key).is_some();
         assert!(found(&mine, "page:k"));
         assert!(!found(&other, "page:k"));
         assert!(!found(&mine, "page:other"));
+        assert!(found(&mine, "j"));
+        assert!(!found(&mine, "page:j"), "a judged record is its own key's");
     }
 
     /// A call entry with the fields of the egress row and the retention class.
