@@ -50,6 +50,13 @@ pub enum Feature {
     ManagedPackages,
     /// A grant of an operator's secret to a deployment (`Grantee::Deployment`).
     DeploymentGrants,
+    /// A call entry's egress row (`CallEntry::egressed`) and the apps its files came from
+    /// (`CallEntry::opened`), kept in the call's idempotency record: an older node applies
+    /// such a call without logging the row.
+    CallEgressRows,
+    /// A page session's idempotency key (`page:`) takes the retention class of the key it wraps,
+    /// for an entry the leader marked (`CallEntry::page_key`): an older node gives it its own.
+    PageKeyRetention,
     /// A feature of a later release, for the gate's own tests.
     #[cfg(test)]
     Later,
@@ -62,6 +69,8 @@ pub const FEATURES: &[Feature] = &[
     Feature::OperatorSecretLimits,
     Feature::ManagedPackages,
     Feature::DeploymentGrants,
+    Feature::CallEgressRows,
+    Feature::PageKeyRetention,
 ];
 
 /// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
@@ -80,6 +89,8 @@ impl Feature {
             Self::OperatorSecretLimits => "operatorSecretLimits",
             Self::ManagedPackages => "managedPackages",
             Self::DeploymentGrants => "deploymentGrants",
+            Self::CallEgressRows => "callEgressRows",
+            Self::PageKeyRetention => "pageKeyRetention",
             #[cfg(test)]
             Self::Later => "later",
         }
@@ -95,6 +106,8 @@ impl Feature {
             | Self::OperatorSecretLimits
             | Self::ManagedPackages
             | Self::DeploymentGrants => "1.0.0",
+            // Above 1.0.0, which every build before them advertises (`supported`).
+            Self::CallEgressRows | Self::PageKeyRetention => "1.0.1",
             #[cfg(test)]
             Self::Later => "1.1.0",
         }
@@ -591,6 +604,24 @@ mod tests {
         assert_eq!(advertised(&json!({ "release": V1_0 })), Some(V1_0.into()));
         assert_eq!(advertised(&json!({ "waiting": "key" })), None);
         assert_eq!(advertised(&json!({ "release": "x".repeat(65) })), None);
+    }
+
+    /// A node of the last release candidate advertises 1.0.0 (`supported`): the features after it
+    /// are above that, so such a node holds them back, and a build that has them does not.
+    #[test]
+    fn the_features_after_the_last_release_candidate_need_more_than_it_advertises() {
+        for f in [Feature::CallEgressRows, Feature::PageKeyRetention] {
+            assert!(check(Some(V1_0), &[f]).is_err(), "{f:?}");
+            assert!(check(Some(supported()), &[f]).is_ok(), "{f:?}");
+            assert!(matches!(
+                admit(Some(V1_0), Some(V1_0), &[f]),
+                Admission::Refused(_)
+            ));
+        }
+        assert_eq!(
+            compare_versions(supported(), V1_0),
+            std::cmp::Ordering::Greater
+        );
     }
 
     /// This build supports every feature it knows and its own release.
