@@ -152,13 +152,13 @@ A streamed view whose caller is outside the instance is an egress stream.
 An API key is judged by the account that owns it, and a caller with no account is outside.
 A session on the app's own page is judged like any other session of its account: the page runs the release the organization approved, and what its account may receive there is what the account may receive anywhere.
 The owner and the members are judged as the file routes judge "owner and organization members only", on the app's and its organization's own records as of the request, not root's mirror of them, so a removed or demoted member is outside at once.
-A caller the grants admit is judged on the same records, and on root's guest lists and site registrations after a caught-up read of root and of the organization, so a guest taken off the list, a session whose site was removed and a member of an organization the app left are outside at once; a node that cannot catch up to decide that answers `503`.
+A caller the grants admit is judged on the same records (a guest list is the app's, or its unit's top instance's, in the organization's own state), and on root's site registrations and the release's guest policy after a caught-up read of root and of the organization, so a guest taken off the list, a session whose site was removed and a member of an organization the app left are outside at once; a node that cannot catch up to decide that answers `503`.
 An egress stream, on the app's own page or not, is served only while egress is declared and on, and is otherwise `404`.
 A stream to a caller inside is never affected by the declaration or the switch, and is not logged or counted against the caller's starts of the minute.
-It is still `404` for a caller who may not handle files (a guest, an `anyone` account, a site session) while egress is closed for an app the bytes were received from ([Bytes in xcalls](/protocol/xcall/#where-received-bytes-may-go)), as an outside caller's is; the owner and the members skip origins.
+It is still `404` while egress is closed for an app the bytes were received from ([Bytes in xcalls](/protocol/xcall/#where-received-bytes-may-go)), as an outside caller's is, for a caller who may not handle files (a guest, an `anyone` account, a site session) and for anyone, the owner and members included, on one of the app's own pages; the owner and the members off the pages skip origins.
 The check runs when the stream starts, after the view answered and before any byte is sent.
 A stream to an outside caller asks again every 250 ms, without slowing what it sends, and ends without its trailer once the switch is off.
-A stream to an inside caller who may handle files is never asked, and one to an inside guest asks only about the origins of its files, so a guest taken off the list while it runs finishes its stream, as a removed member's does.
+A stream to an inside owner or member off the app's pages is never asked, and one to any other inside caller asks only about the origins of its files, so a guest taken off the list while it runs finishes its stream, as a removed member's does.
 An ask that gets no answer (a leader election, a node behind) is not an off: the stream goes on and ends only if no answer has confirmed the switch for 5 s.
 The switch is read from the app's leader, so turning it off stops the next egress stream, and the next read of a call or view, on every node.
 A call's reads are decided by its leader, and followers apply what the leader logged, so no node judges a read on its own.
@@ -179,7 +179,7 @@ Each is judged as above: declared, on, and under its current epoch, as its own l
 A source whose switch is off, whose release no longer declares egress, that moved organization or that no longer exists keeps the bytes in.
 A source that cannot be read now is `503` on a stream and an unavailable `bytes.open` in a logged run, never open.
 A stream already running asks about each source with the holder, and ends when one is closed.
-Streams to the owner and to members, and exports, do not look at origins.
+Streams to the owner and to members off the app's own pages, and exports, do not look at origins.
 A `HEAD` of a public view answers as the `GET` does: `404` while an origin is closed.
 A compute run gives the origins of the files it opens to its outputs ([Bytes in xcalls](/protocol/xcall/#where-received-bytes-may-go)), so a copy or a derivation of received bytes is gated the same.
 

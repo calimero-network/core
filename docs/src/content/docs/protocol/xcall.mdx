@@ -269,8 +269,8 @@ Bytes that no received file went into name no origin.
 Only content a client supplies, in a call body, makes bytes the app's own: the same bytes a client then sends are its own from then on, whichever came first.
 Bytes received from two apps name both.
 The leader of the sender decides the names and carries them in the delivery's entry, so every replica records the same.
-The owner and the members of the organization stream, export and read the received file as any other file of the app: that is not egress.
-To a caller who is not the owner or a member, in a stream or a public view, and as content to the app's own code in `bytes.open`, the bytes go only while egress is open for each origin; an outside caller needs it open for the app holding them as well, an inside one (a guest the instance's grants admit) does not ([Bytes egress](/protocol/blobs/#bytes-egress)).
+The owner and the members of the organization stream, export and read the received file as any other file of the app: that is not egress, except on the app's own pages, where they are judged as an inside caller is below.
+To a caller who is not the owner or a member, or who is one on the app's own page, in a stream or a public view, and as content to the app's own code in `bytes.open`, the bytes go only while egress is open for each origin; an outside caller needs it open for the app holding them as well, an inside one (a guest the instance's grants admit, or a member on the page) does not ([Bytes egress](/protocol/blobs/#bytes-egress)).
 So an origin whose owner never switched egress on keeps its bytes in, whatever the receiver's release and switch say.
 An origin that has been deleted counts as closed.
 
