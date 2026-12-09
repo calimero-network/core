@@ -247,6 +247,7 @@ fn a_final_is_charged_for_its_result_methods_files_only() {
         id_seq: 0,
         origins: Default::default(),
         pins: Vec::new(),
+        charged: 0,
     };
     assert_eq!(
         new_file_bytes(&ComponentCmd::ComputeFinal(Box::new(entry))),
@@ -291,6 +292,7 @@ fn big_final(result_bytes: usize, outputs: usize) -> ComponentCmd {
         id_seq: 0,
         origins: Default::default(),
         pins: Vec::new(),
+        charged: 0,
     }))
 }
 

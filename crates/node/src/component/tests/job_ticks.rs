@@ -1903,7 +1903,7 @@ fn status(w: &World) -> Option<calimero_app_host::JobStatus> {
 #[test]
 fn a_sweep_releases_at_most_its_step_of_rows_and_stays_due_until_the_job_is_released() {
     let mut w = submitted(None);
-    let extra = 300;
+    let extra = JOB_RELEASE_STEP + 44;
     for i in 0..extra {
         let row = (format!("{i:064x}"), "j0-1-0".to_owned());
         let _new = (w.r.machine.state.component.tables.job_files()).insert(row.0, row.1);
@@ -1922,6 +1922,54 @@ fn a_sweep_releases_at_most_its_step_of_rows_and_stays_due_until_the_job_is_rele
     );
     sweep_at(&mut w, at + SWEEP_EVERY_MS);
     assert!(job_files(&w).is_empty());
+    assert!(w.r.machine.state.component.head.releasing.is_empty());
+}
+
+#[test]
+fn ending_a_job_reads_none_of_its_ended_runs() {
+    let reads = |ended: usize| {
+        let mut w = submitted(None);
+        let mut rows = w.r.machine.state.component.tables.job_runs();
+        let mut done = rows.get(T0).unwrap();
+        done.state = RunState::Done;
+        for i in 0..ended {
+            let _new = rows.insert(format!("j0-1-0:old{i}"), done.clone());
+        }
+        let store = w.r.machine.state.component.tables.store().clone();
+        let before = store.reads();
+        w.r.machine.cancel_running("j0-1-0").unwrap();
+        let read = store.reads() - before;
+        assert!(rows.get(T0).unwrap().cancel_requested);
+        read
+    };
+    assert_eq!(reads(2_000), reads(1));
+}
+
+#[test]
+fn ended_jobs_two_sweeps_of_rows_deep_are_released_a_minute_after_their_first_sweep() {
+    let mut w = submitted(None);
+    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+    let ended = job(&w);
+    for i in 1..2 * JOB_RELEASE_STEP - 8 {
+        let id = format!("j{i}");
+        let c = &mut w.r.machine.state.component;
+        let _new = c.tables.jobs().insert(
+            id.clone(),
+            Job {
+                id: id.clone(),
+                ..ended.clone()
+            },
+        );
+        let _new = c.tables.job_files().insert(format!("{i:064x}"), id.clone());
+        let _new = c.head.releasing.insert(id);
+    }
+    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    sweep_at(&mut w, at);
+    assert!(
+        w.r.machine.sweep_due(at + RELEASE_EVERY_MS),
+        "jobs left to release make the next sweep due a minute on"
+    );
+    sweep_at(&mut w, at + RELEASE_EVERY_MS);
     assert!(w.r.machine.state.component.head.releasing.is_empty());
 }
 
@@ -1999,6 +2047,42 @@ fn refunded_after_release(charged: u64) -> u64 {
     assert!(job_files(&w).is_empty());
     sweep_at(&mut w, at + BLOB_IDLE_MS + SWEEP_EVERY_MS);
     refunded(&w, &files)
+}
+
+/// What the collect queue gives back for job `j0-1-0` itself, past its files.
+fn dropped(w: &World) -> u64 {
+    let queued = &w.r.machine.state.component.head.collect_files;
+    queued.get("job-drop:j0-1-0").copied().unwrap_or_default()
+}
+
+#[test]
+fn an_output_two_steps_both_charged_for_is_kept_once_and_the_other_charge_given_back() {
+    let mut w = submitted(None);
+    let list = json!({ "v": 1, "commands": [
+        { "start": { "step": "a", "method": "step", "args": {}, "inputs": [] } },
+        { "start": { "step": "b", "method": "step", "args": {}, "inputs": [] } },
+    ] });
+    end_tick(&mut w, T0, &list, vec![]);
+    let out = file_mark(7);
+    for run in ["j0-1-0:s0.0", "j0-1-0:s0.1"] {
+        let mut entry = tick_final(&mut w, run, b"", vec![out.clone()], None);
+        entry.charged = out.size;
+        assert!(w.finish(entry).status == Status::Ok);
+    }
+    assert_eq!(dropped(&w), out.size, "the second copy's charge");
+
+    let mut w = submitted(None);
+    end_tick(&mut w, T0, &list, vec![]);
+    let mut entry = tick_final(&mut w, "j0-1-0:s0.0", b"", vec![out.clone()], None);
+    entry.charged = out.size;
+    assert!(w.finish(entry).status == Status::Ok);
+    let entry = tick_final(&mut w, "j0-1-0:s0.1", b"", vec![out.clone()], None);
+    assert!(w.finish(entry).status == Status::Ok);
+    assert_eq!(
+        dropped(&w),
+        0,
+        "an output the job held already was not charged"
+    );
 }
 
 #[test]
