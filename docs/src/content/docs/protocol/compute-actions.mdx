@@ -307,6 +307,8 @@ Its `used` updates as each of the job's runs ends, so it tells app code how many
 `jobs.release(id)`, in a logged write, frees the files and state a resume of an ended job would need, for the job its caller's account submitted (`NOT_THE_SUBMITTER`, `JOB_RUNNING`): apply judges it again and marks the job released.
 No call drops its receipt, status or reason early.
 A repeat, and a job already gone, answer ok and change nothing.
+
+`jobs.reason(id)`, from any run of the app, answers why a job failed or was cancelled (a node code such as `EXPIRED` or `BUDGET_EXHAUSTED`, or the runner's own reason), none while it runs or once it finished, or `NO_SUCH_JOB`; the read is charged.
 `jobs.cancel(id)`, in a logged write, cancels a running job its caller's account submitted (`NOT_THE_SUBMITTER`, `JOB_ENDED`, `NO_SUCH_JOB`); apply judges it again, the job ends `cancelled`, and its pending deliveries still go out.
 The app's owner, in a passkey session, cancels any running job of the app through `POST /apps/{app}/jobs/{job}/cancel` ([Admin API](/operate/admin-api/)); a member, an API key and a visitor are refused.
 However a job ends, each of its runs still active is told to stop, as a cancelled run is.

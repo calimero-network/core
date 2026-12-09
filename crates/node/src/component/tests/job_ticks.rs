@@ -3137,3 +3137,12 @@ fn the_kept_count_equals_the_slimmed_rows_through_every_sweep_until_all_are_gone
     );
     assert!(t.job_releasing().under(&[]).is_empty());
 }
+
+#[test]
+fn the_host_reads_why_a_job_ended_from_its_record() {
+    let mut w = submitted(None);
+    assert_eq!(status(&w).unwrap().reason, None);
+    let expires = job(&w).expires_ms;
+    sweep_at(&mut w, expires);
+    assert_eq!(status(&w).unwrap().reason.as_deref(), Some(EXPIRED));
+}
