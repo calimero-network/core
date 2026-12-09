@@ -235,6 +235,7 @@ private let jobReportDomain = Data("calimero.compute.report.v1\0".utf8)
 private let jobReportLogDomain = Data("calimero.compute.report.log.v1\0".utf8)
 private let jobKeyDomain = Data("calimero.tee-attest.job-key.v1".utf8)
 private let receiptKeyDomain = Data("calimero.tee-attest.receipt-key.v3".utf8)
+private let receiptVersionSigned: UInt32 = 1
 private let receiptVersionJobs: UInt32 = 2
 private let jobFailReasons: Set<String> = ["fuel", "memory", "trap", "app-error", "integrity", "cancelled"]
 private let leaderFailReasons: Set<String> = ["lost", "refused", "timeout", "quota", "not-granted", "too-large"]
@@ -460,12 +461,36 @@ public func verifyReceiptSignature(_ answer: JSONValue, key: Data) throws -> Pip
     }
 }
 
+/// What a caller holds a job receipt to besides its signature: the app and job it is of, and the
+/// lowest version.
+public struct JobExpect: Sendable, Equatable {
+    public let app: String
+    public let job: String
+    public let minVersion: UInt32
+
+    public init(app: String, job: String, minVersion: UInt32) {
+        (self.app, self.job, self.minVersion) = (app, job, minVersion)
+    }
+}
+
 /// ``verifyReceiptSignature(_:key:)`` for a job receipt, under its own signature domain
-/// (core's `verify_signed_job_receipt`).
-public func verifyJobReceiptSignature(_ answer: JSONValue, key: Data) throws -> JobReceipt {
-    try verifiedReceipt(answer, key: key, domain: jobReceiptDomain, what: "job receipt") {
+/// (core's `verify_signed_job_receipt`): a known version (1 or 2), at least `expect.minVersion`,
+/// of `expect.app` and `expect.job`.
+public func verifyJobReceiptSignature(_ answer: JSONValue, key: Data, expect: JobExpect) throws -> JobReceipt {
+    let receipt: JobReceipt = try verifiedReceipt(answer, key: key, domain: jobReceiptDomain, what: "job receipt") {
         try ReceiptSchema.jobReceipt($0, "receipt")
     }
+    guard receipt.version == receiptVersionSigned || receipt.version == receiptVersionJobs else {
+        throw ReceiptError("version \(receipt.version) is not a job receipt version")
+    }
+    guard receipt.version >= expect.minVersion else {
+        throw ReceiptError("the receipt is version \(receipt.version), below the \(expect.minVersion) expected")
+    }
+    guard receipt.app == expect.app, receipt.job == expect.job else {
+        throw ReceiptError(
+            "the receipt is of job \(receipt.job) of app \(receipt.app), not job \(expect.job) of app \(expect.app)")
+    }
+    return receipt
 }
 
 private func verifiedReceipt<T: Decodable>(
@@ -626,6 +651,11 @@ public func verifyJobRuns(_ receipt: JobReceipt) throws -> [String: UInt64] {
         }
         if let last, last >= at { throw ReceiptError("\(p.run) is listed out of start order or twice") }
         last = at
+        // A tick has no step and its tick number for index; a step's index is its own.
+        let isTick = at.1 == 0
+        guard p.index == (isTick ? at.0 : at.1 - 1), !isTick || p.step.isEmpty else {
+            throw ReceiptError("the proof of \(p.run) names the wrong step or index")
+        }
         guard let proved = try checkReport(receipt.app, p) else { continue }
         if let other = keys[proved.key], other != proved.node {
             throw ReceiptError("job key \(proved.key) is named on two nodes")

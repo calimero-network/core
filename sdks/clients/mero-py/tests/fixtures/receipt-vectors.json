@@ -725,6 +725,11 @@
   "jobRunReceipt": {
     "clusterIdentity": "2121212121212121212121212121212121212121212121212121212121212121",
     "jobNonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+    "expect": {
+      "app": "app-1",
+      "job": "j7-3-0",
+      "minVersion": 2
+    },
     "answer": {
       "receipt": {
         "version": 2,
@@ -773,6 +778,15 @@
               "id": "0909090909090909090909090909090909090909090909090909090909090909",
               "size": 1,
               "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+            }
+          },
+          {
+            "index": 2,
+            "name": "\u0001\"\\ 😀",
+            "file": {
+              "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+              "size": 2,
+              "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
             }
           }
         ],
@@ -915,12 +929,17 @@
         }
       },
       "node": 1,
-      "signature": "b463ba2a90973df61904cc05682e81871e3ffd914ba50a39c860e44bbe48eaea86c8171c515e1807e1c73c34d9eb4dbc2a66fae1abb00a718223fc1f81559208"
+      "signature": "c0ca6753942733733604bfec714f29850cb9c2d26637e82dd147d49613e8c597c1de778fa5c1bcf2e9302becff4f05a7fc048e7a3b9b520b8816b357b97c430a"
     },
     "refused": [
       {
         "what": "the end state",
         "stage": "signature",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
         "answer": {
           "receipt": {
             "version": 2,
@@ -970,6 +989,15 @@
                   "size": 1,
                   "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
                 }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
               }
             ],
             "runs": [
@@ -1111,12 +1139,17 @@
             }
           },
           "node": 1,
-          "signature": "b463ba2a90973df61904cc05682e81871e3ffd914ba50a39c860e44bbe48eaea86c8171c515e1807e1c73c34d9eb4dbc2a66fae1abb00a718223fc1f81559208"
+          "signature": "c0ca6753942733733604bfec714f29850cb9c2d26637e82dd147d49613e8c597c1de778fa5c1bcf2e9302becff4f05a7fc048e7a3b9b520b8816b357b97c430a"
         }
       },
       {
         "what": "the release",
         "stage": "signature",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
         "answer": {
           "receipt": {
             "version": 2,
@@ -1166,6 +1199,15 @@
                   "size": 1,
                   "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
                 }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
               }
             ],
             "runs": [
@@ -1307,12 +1349,17 @@
             }
           },
           "node": 1,
-          "signature": "b463ba2a90973df61904cc05682e81871e3ffd914ba50a39c860e44bbe48eaea86c8171c515e1807e1c73c34d9eb4dbc2a66fae1abb00a718223fc1f81559208"
+          "signature": "c0ca6753942733733604bfec714f29850cb9c2d26637e82dd147d49613e8c597c1de778fa5c1bcf2e9302becff4f05a7fc048e7a3b9b520b8816b357b97c430a"
         }
       },
       {
         "what": "a delivered file",
         "stage": "signature",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
         "answer": {
           "receipt": {
             "version": 2,
@@ -1362,6 +1409,15 @@
                   "size": 1,
                   "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
                 }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
               }
             ],
             "runs": [
@@ -1503,12 +1559,17 @@
             }
           },
           "node": 1,
-          "signature": "b463ba2a90973df61904cc05682e81871e3ffd914ba50a39c860e44bbe48eaea86c8171c515e1807e1c73c34d9eb4dbc2a66fae1abb00a718223fc1f81559208"
+          "signature": "c0ca6753942733733604bfec714f29850cb9c2d26637e82dd147d49613e8c597c1de778fa5c1bcf2e9302becff4f05a7fc048e7a3b9b520b8816b357b97c430a"
         }
       },
       {
         "what": "a module hash",
         "stage": "signature",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
         "answer": {
           "receipt": {
             "version": 2,
@@ -1558,6 +1619,15 @@
                   "size": 1,
                   "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
                 }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
               }
             ],
             "runs": [
@@ -1699,12 +1769,17 @@
             }
           },
           "node": 1,
-          "signature": "b463ba2a90973df61904cc05682e81871e3ffd914ba50a39c860e44bbe48eaea86c8171c515e1807e1c73c34d9eb4dbc2a66fae1abb00a718223fc1f81559208"
+          "signature": "c0ca6753942733733604bfec714f29850cb9c2d26637e82dd147d49613e8c597c1de778fa5c1bcf2e9302becff4f05a7fc048e7a3b9b520b8816b357b97c430a"
         }
       },
       {
         "what": "an input",
         "stage": "signature",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
         "answer": {
           "receipt": {
             "version": 2,
@@ -1754,6 +1829,15 @@
                   "size": 1,
                   "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
                 }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
               }
             ],
             "runs": [
@@ -1895,12 +1979,17 @@
             }
           },
           "node": 1,
-          "signature": "b463ba2a90973df61904cc05682e81871e3ffd914ba50a39c860e44bbe48eaea86c8171c515e1807e1c73c34d9eb4dbc2a66fae1abb00a718223fc1f81559208"
+          "signature": "c0ca6753942733733604bfec714f29850cb9c2d26637e82dd147d49613e8c597c1de778fa5c1bcf2e9302becff4f05a7fc048e7a3b9b520b8816b357b97c430a"
         }
       },
       {
         "what": "a pipeline receipt's signature",
         "stage": "signature",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
         "answer": {
           "receipt": {
             "version": 2,
@@ -1949,6 +2038,15 @@
                   "id": "0909090909090909090909090909090909090909090909090909090909090909",
                   "size": 1,
                   "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
                 }
               }
             ],
@@ -2091,12 +2189,1698 @@
             }
           },
           "node": 1,
-          "signature": "78ecffc7be7a85ed60637701a693361600324d6302a3372d917525b560caf3953c403d9ada8dd1f78133e255af327da80fc25e92f6ac9fcef5af43e8a6f92809"
+          "signature": "09ac94bf59d161c0894878b7afb35f2d71a1035be9601309850a681814fddae1a43db1e23d95d418cf37273465c4abdb26778d605cccc65717a78dc211cd4807"
+        }
+      },
+      {
+        "what": "an unknown top-level field",
+        "stage": "signature",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
+        "answer": {
+          "receipt": {
+            "version": 2,
+            "cluster": "2121212121212121212121212121212121212121212121212121212121212121",
+            "app": "app-1",
+            "job": "j7-3-0",
+            "release": "com.test.etl@1.0.0",
+            "runner": "run",
+            "state": "finished",
+            "createdTsMs": 1700000000000,
+            "yaml": {
+              "id": "0101010101010101010101010101010101010101010101010101010101010101",
+              "size": 64,
+              "sha256": "0202020202020202020202020202020202020202020202020202020202020202"
+            },
+            "inputs": [
+              {
+                "id": "0303030303030303030303030303030303030303030303030303030303030303",
+                "size": 7,
+                "sha256": "0404040404040404040404040404040404040404040404040404040404040404"
+              },
+              {
+                "id": "0505050505050505050505050505050505050505050505050505050505050505",
+                "size": 9,
+                "sha256": "0606060606060606060606060606060606060606060606060606060606060606"
+              }
+            ],
+            "modules": {
+              "self": "1212121212121212121212121212121212121212121212121212121212121212",
+              "com.test.load@2.0.0": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+            },
+            "deliveries": [
+              {
+                "index": 0,
+                "name": "report.csv",
+                "file": {
+                  "id": "0707070707070707070707070707070707070707070707070707070707070707",
+                  "size": 11,
+                  "sha256": "0808080808080808080808080808080808080808080808080808080808080808"
+                }
+              },
+              {
+                "index": 1,
+                "name": "café.txt",
+                "file": {
+                  "id": "0909090909090909090909090909090909090909090909090909090909090909",
+                  "size": 1,
+                  "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
+              }
+            ],
+            "runs": [
+              {
+                "run": "j7-3-0:t0",
+                "step": "",
+                "index": 0,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "414a3ff02ed44c97f87f0d8b93b06e46845494353226b99d9b8bf7b0ae16a4bc",
+                "reportSha256": "bc26001d1f7c6aad30c5ee97b43ab188f55e2b6cd2f606c9e38739863089d0bd",
+                "signature": "ca0371a4b065d7d42a90b50f0d2518bed9021aeba2fe2aaecf620c2a3cb7f81abcb1090c98cff455bd77a47976dd644403bc46b432d02dc35a91c5a498beaf00",
+                "outputs": [
+                  {
+                    "id": "954113dbd02ce4c03ae80ffd89f4edf37fb485611fb3af494596755394a70bb3",
+                    "size": 2048,
+                    "sha256": "ba3146bf3096eaf5fe07a579fd3cf38dbd43280b4ef18e9853138869fc6315b1"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "e6fb06252b3039239b0a1791a54902a86b28b05ee17449cb55513ec98ab45b06",
+                  "segments": [
+                    [
+                      "a8dc8b569ee9d67a5b81f5fdf184491f244e6d57dfdd687c1d1f3f3c445fe173",
+                      "8a3f71d8291d875761ba95c73280d189d7d124829584e94b52176cb3015eb270"
+                    ]
+                  ]
+                }
+              },
+              {
+                "run": "j7-3-0:s0.0",
+                "step": "load",
+                "index": 0,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "5c9c99c42972f495e64db79cdba6d3ac3f509dafbaf2a52a684c93b14f98b17f",
+                "reportSha256": "5db3e7adbddd6b959f7b1b290329bba2b4ba0a27195ed0a16e3322e808b5a7dd",
+                "signature": "5ca8a326c554fe3cddb50b7d4f7841faf8dd85710acad72c9ae74d86618431d2c89248c18dad764686dc65d448ba9b34fc080b6aad9253ad674366d753b8ab05",
+                "outputs": [
+                  {
+                    "id": "1bef15f240e6c4ba50f83324a2eae3aeb12a745bb35597af8ceb80ecd7ccc99b",
+                    "size": 2048,
+                    "sha256": "645f1193bfa2a31e1fccea72eccd2b84f8fa11ba462c0b19b499e0a9274ce47b"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "ce530e182b736e515332df1bcf61e6db8b843d792290f18c30058392accab201",
+                  "segments": [
+                    [
+                      "02e6c616befb1b2282cd67b097f8ae6bd697f4cfdd697b20a14a3d44d4ba0e62",
+                      "6763056a3e52e32c33ee28b53d0456ef44aff787226d264e3d42eebe9fbd61e8"
+                    ]
+                  ]
+                }
+              },
+              {
+                "run": "j7-3-0:s0.1",
+                "step": "merge",
+                "index": 1,
+                "outcome": "failed:lost",
+                "attempt": 1,
+                "node": 5,
+                "jobKey": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12",
+                "outputs": [],
+                "usage": {
+                  "cpuMicros": "0",
+                  "gibMicros": "0",
+                  "fuel": "0"
+                }
+              },
+              {
+                "run": "j7-3-0:t1",
+                "step": "",
+                "index": 1,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "52b6f0b550001d188e801228618c803d5d99ec273be0bcc45747df6be8a68a04",
+                "reportSha256": "621a6e0cd47c074df1a3d0dfacadb7c84a34447aa056273822ca5501a1a34e83",
+                "signature": "699ee03aa0648860b886818efb8f0d1ad270e854cce299c6a860b782ad64284f0960577cd50e462f5e7c970730fd6452e09e609f90163ef98a3fd1306ec64603",
+                "outputs": [
+                  {
+                    "id": "12d0001a51e1deecbcbf4b962fdcf741e8ab5fc0fb60e1457190f68ad7a6e03f",
+                    "size": 2048,
+                    "sha256": "ca8e030a5c5faf369c4e85d6e71cdfdbdec49c6051134a6f09cbdd7ccdac0b67"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "dd33eca52eb1a798aa9f6ffafa14e873e780ed1a9041698c11f8f36423354371",
+                  "segments": [
+                    [
+                      "bf57e74ff9347ca8bdf47f5b63e533fcf7bf35d05b897fa731c69bfeceb60f4a",
+                      "3cc36fa7e920e209649e759781445c54bb25a0003787145f33eb6858d0bd8800"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "usage": {
+              "fuel": "100000",
+              "wallMs": "2000"
+            },
+            "jobAttestations": {
+              "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d": {
+                "quote": "TU9DS19URFhfUVVPVEVfVjEKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCvHB7Hb5nW5I4CaF1WqpN5faacoIBtPP1tdl4UbX6w59",
+                "transportKey": "3131313131313131313131313131313131313131313131313131313131313131",
+                "appHash": "0000000000000000000000000000000000000000000000000000000000000000",
+                "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+                "release": {
+                  "version": "2.3.109",
+                  "profile": "locked-read-only"
+                },
+                "cluster": "eu-shared-1",
+                "node": 4,
+                "mock": true,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "clusterIdentity": "2121212121212121212121212121212121212121212121212121212121212121"
+              }
+            },
+            "extra": 1
+          },
+          "node": 1,
+          "signature": "b7e8c78069d318c490914de5e1249d9f1fe43b6fe17c42ff6949669b9fe77bd7650e7d85ea0820a4c6d2fbf2434fb3066e23e5b238c3df0a9463d7dcc4743a08"
+        }
+      },
+      {
+        "what": "version 3",
+        "stage": "signature",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
+        "answer": {
+          "receipt": {
+            "version": 3,
+            "cluster": "2121212121212121212121212121212121212121212121212121212121212121",
+            "app": "app-1",
+            "job": "j7-3-0",
+            "release": "com.test.etl@1.0.0",
+            "runner": "run",
+            "state": "finished",
+            "createdTsMs": 1700000000000,
+            "yaml": {
+              "id": "0101010101010101010101010101010101010101010101010101010101010101",
+              "size": 64,
+              "sha256": "0202020202020202020202020202020202020202020202020202020202020202"
+            },
+            "inputs": [
+              {
+                "id": "0303030303030303030303030303030303030303030303030303030303030303",
+                "size": 7,
+                "sha256": "0404040404040404040404040404040404040404040404040404040404040404"
+              },
+              {
+                "id": "0505050505050505050505050505050505050505050505050505050505050505",
+                "size": 9,
+                "sha256": "0606060606060606060606060606060606060606060606060606060606060606"
+              }
+            ],
+            "modules": {
+              "self": "1212121212121212121212121212121212121212121212121212121212121212",
+              "com.test.load@2.0.0": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+            },
+            "deliveries": [
+              {
+                "index": 0,
+                "name": "report.csv",
+                "file": {
+                  "id": "0707070707070707070707070707070707070707070707070707070707070707",
+                  "size": 11,
+                  "sha256": "0808080808080808080808080808080808080808080808080808080808080808"
+                }
+              },
+              {
+                "index": 1,
+                "name": "café.txt",
+                "file": {
+                  "id": "0909090909090909090909090909090909090909090909090909090909090909",
+                  "size": 1,
+                  "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
+              }
+            ],
+            "runs": [
+              {
+                "run": "j7-3-0:t0",
+                "step": "",
+                "index": 0,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "414a3ff02ed44c97f87f0d8b93b06e46845494353226b99d9b8bf7b0ae16a4bc",
+                "reportSha256": "bc26001d1f7c6aad30c5ee97b43ab188f55e2b6cd2f606c9e38739863089d0bd",
+                "signature": "ca0371a4b065d7d42a90b50f0d2518bed9021aeba2fe2aaecf620c2a3cb7f81abcb1090c98cff455bd77a47976dd644403bc46b432d02dc35a91c5a498beaf00",
+                "outputs": [
+                  {
+                    "id": "954113dbd02ce4c03ae80ffd89f4edf37fb485611fb3af494596755394a70bb3",
+                    "size": 2048,
+                    "sha256": "ba3146bf3096eaf5fe07a579fd3cf38dbd43280b4ef18e9853138869fc6315b1"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "e6fb06252b3039239b0a1791a54902a86b28b05ee17449cb55513ec98ab45b06",
+                  "segments": [
+                    [
+                      "a8dc8b569ee9d67a5b81f5fdf184491f244e6d57dfdd687c1d1f3f3c445fe173",
+                      "8a3f71d8291d875761ba95c73280d189d7d124829584e94b52176cb3015eb270"
+                    ]
+                  ]
+                }
+              },
+              {
+                "run": "j7-3-0:s0.0",
+                "step": "load",
+                "index": 0,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "5c9c99c42972f495e64db79cdba6d3ac3f509dafbaf2a52a684c93b14f98b17f",
+                "reportSha256": "5db3e7adbddd6b959f7b1b290329bba2b4ba0a27195ed0a16e3322e808b5a7dd",
+                "signature": "5ca8a326c554fe3cddb50b7d4f7841faf8dd85710acad72c9ae74d86618431d2c89248c18dad764686dc65d448ba9b34fc080b6aad9253ad674366d753b8ab05",
+                "outputs": [
+                  {
+                    "id": "1bef15f240e6c4ba50f83324a2eae3aeb12a745bb35597af8ceb80ecd7ccc99b",
+                    "size": 2048,
+                    "sha256": "645f1193bfa2a31e1fccea72eccd2b84f8fa11ba462c0b19b499e0a9274ce47b"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "ce530e182b736e515332df1bcf61e6db8b843d792290f18c30058392accab201",
+                  "segments": [
+                    [
+                      "02e6c616befb1b2282cd67b097f8ae6bd697f4cfdd697b20a14a3d44d4ba0e62",
+                      "6763056a3e52e32c33ee28b53d0456ef44aff787226d264e3d42eebe9fbd61e8"
+                    ]
+                  ]
+                }
+              },
+              {
+                "run": "j7-3-0:s0.1",
+                "step": "merge",
+                "index": 1,
+                "outcome": "failed:lost",
+                "attempt": 1,
+                "node": 5,
+                "jobKey": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12",
+                "outputs": [],
+                "usage": {
+                  "cpuMicros": "0",
+                  "gibMicros": "0",
+                  "fuel": "0"
+                }
+              },
+              {
+                "run": "j7-3-0:t1",
+                "step": "",
+                "index": 1,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "52b6f0b550001d188e801228618c803d5d99ec273be0bcc45747df6be8a68a04",
+                "reportSha256": "621a6e0cd47c074df1a3d0dfacadb7c84a34447aa056273822ca5501a1a34e83",
+                "signature": "699ee03aa0648860b886818efb8f0d1ad270e854cce299c6a860b782ad64284f0960577cd50e462f5e7c970730fd6452e09e609f90163ef98a3fd1306ec64603",
+                "outputs": [
+                  {
+                    "id": "12d0001a51e1deecbcbf4b962fdcf741e8ab5fc0fb60e1457190f68ad7a6e03f",
+                    "size": 2048,
+                    "sha256": "ca8e030a5c5faf369c4e85d6e71cdfdbdec49c6051134a6f09cbdd7ccdac0b67"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "dd33eca52eb1a798aa9f6ffafa14e873e780ed1a9041698c11f8f36423354371",
+                  "segments": [
+                    [
+                      "bf57e74ff9347ca8bdf47f5b63e533fcf7bf35d05b897fa731c69bfeceb60f4a",
+                      "3cc36fa7e920e209649e759781445c54bb25a0003787145f33eb6858d0bd8800"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "usage": {
+              "fuel": "100000",
+              "wallMs": "2000"
+            },
+            "jobAttestations": {
+              "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d": {
+                "quote": "TU9DS19URFhfUVVPVEVfVjEKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCvHB7Hb5nW5I4CaF1WqpN5faacoIBtPP1tdl4UbX6w59",
+                "transportKey": "3131313131313131313131313131313131313131313131313131313131313131",
+                "appHash": "0000000000000000000000000000000000000000000000000000000000000000",
+                "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+                "release": {
+                  "version": "2.3.109",
+                  "profile": "locked-read-only"
+                },
+                "cluster": "eu-shared-1",
+                "node": 4,
+                "mock": true,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "clusterIdentity": "2121212121212121212121212121212121212121212121212121212121212121"
+              }
+            }
+          },
+          "node": 1,
+          "signature": "e4fc4709fe7adbead0ded7f92dfe4fef6d676b972c74c4506df604d9fce23fff7eb02d15dc1fbef492d635d4645a1fbe8daaad2aed5fb99beb4c345e6fcf540b"
+        }
+      },
+      {
+        "what": "another job",
+        "stage": "signature",
+        "expect": {
+          "app": "app-1",
+          "job": "j8-3-0",
+          "minVersion": 2
+        },
+        "answer": {
+          "receipt": {
+            "version": 2,
+            "cluster": "2121212121212121212121212121212121212121212121212121212121212121",
+            "app": "app-1",
+            "job": "j7-3-0",
+            "release": "com.test.etl@1.0.0",
+            "runner": "run",
+            "state": "finished",
+            "createdTsMs": 1700000000000,
+            "yaml": {
+              "id": "0101010101010101010101010101010101010101010101010101010101010101",
+              "size": 64,
+              "sha256": "0202020202020202020202020202020202020202020202020202020202020202"
+            },
+            "inputs": [
+              {
+                "id": "0303030303030303030303030303030303030303030303030303030303030303",
+                "size": 7,
+                "sha256": "0404040404040404040404040404040404040404040404040404040404040404"
+              },
+              {
+                "id": "0505050505050505050505050505050505050505050505050505050505050505",
+                "size": 9,
+                "sha256": "0606060606060606060606060606060606060606060606060606060606060606"
+              }
+            ],
+            "modules": {
+              "self": "1212121212121212121212121212121212121212121212121212121212121212",
+              "com.test.load@2.0.0": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+            },
+            "deliveries": [
+              {
+                "index": 0,
+                "name": "report.csv",
+                "file": {
+                  "id": "0707070707070707070707070707070707070707070707070707070707070707",
+                  "size": 11,
+                  "sha256": "0808080808080808080808080808080808080808080808080808080808080808"
+                }
+              },
+              {
+                "index": 1,
+                "name": "café.txt",
+                "file": {
+                  "id": "0909090909090909090909090909090909090909090909090909090909090909",
+                  "size": 1,
+                  "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
+              }
+            ],
+            "runs": [
+              {
+                "run": "j7-3-0:t0",
+                "step": "",
+                "index": 0,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "414a3ff02ed44c97f87f0d8b93b06e46845494353226b99d9b8bf7b0ae16a4bc",
+                "reportSha256": "bc26001d1f7c6aad30c5ee97b43ab188f55e2b6cd2f606c9e38739863089d0bd",
+                "signature": "ca0371a4b065d7d42a90b50f0d2518bed9021aeba2fe2aaecf620c2a3cb7f81abcb1090c98cff455bd77a47976dd644403bc46b432d02dc35a91c5a498beaf00",
+                "outputs": [
+                  {
+                    "id": "954113dbd02ce4c03ae80ffd89f4edf37fb485611fb3af494596755394a70bb3",
+                    "size": 2048,
+                    "sha256": "ba3146bf3096eaf5fe07a579fd3cf38dbd43280b4ef18e9853138869fc6315b1"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "e6fb06252b3039239b0a1791a54902a86b28b05ee17449cb55513ec98ab45b06",
+                  "segments": [
+                    [
+                      "a8dc8b569ee9d67a5b81f5fdf184491f244e6d57dfdd687c1d1f3f3c445fe173",
+                      "8a3f71d8291d875761ba95c73280d189d7d124829584e94b52176cb3015eb270"
+                    ]
+                  ]
+                }
+              },
+              {
+                "run": "j7-3-0:s0.0",
+                "step": "load",
+                "index": 0,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "5c9c99c42972f495e64db79cdba6d3ac3f509dafbaf2a52a684c93b14f98b17f",
+                "reportSha256": "5db3e7adbddd6b959f7b1b290329bba2b4ba0a27195ed0a16e3322e808b5a7dd",
+                "signature": "5ca8a326c554fe3cddb50b7d4f7841faf8dd85710acad72c9ae74d86618431d2c89248c18dad764686dc65d448ba9b34fc080b6aad9253ad674366d753b8ab05",
+                "outputs": [
+                  {
+                    "id": "1bef15f240e6c4ba50f83324a2eae3aeb12a745bb35597af8ceb80ecd7ccc99b",
+                    "size": 2048,
+                    "sha256": "645f1193bfa2a31e1fccea72eccd2b84f8fa11ba462c0b19b499e0a9274ce47b"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "ce530e182b736e515332df1bcf61e6db8b843d792290f18c30058392accab201",
+                  "segments": [
+                    [
+                      "02e6c616befb1b2282cd67b097f8ae6bd697f4cfdd697b20a14a3d44d4ba0e62",
+                      "6763056a3e52e32c33ee28b53d0456ef44aff787226d264e3d42eebe9fbd61e8"
+                    ]
+                  ]
+                }
+              },
+              {
+                "run": "j7-3-0:s0.1",
+                "step": "merge",
+                "index": 1,
+                "outcome": "failed:lost",
+                "attempt": 1,
+                "node": 5,
+                "jobKey": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12",
+                "outputs": [],
+                "usage": {
+                  "cpuMicros": "0",
+                  "gibMicros": "0",
+                  "fuel": "0"
+                }
+              },
+              {
+                "run": "j7-3-0:t1",
+                "step": "",
+                "index": 1,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "52b6f0b550001d188e801228618c803d5d99ec273be0bcc45747df6be8a68a04",
+                "reportSha256": "621a6e0cd47c074df1a3d0dfacadb7c84a34447aa056273822ca5501a1a34e83",
+                "signature": "699ee03aa0648860b886818efb8f0d1ad270e854cce299c6a860b782ad64284f0960577cd50e462f5e7c970730fd6452e09e609f90163ef98a3fd1306ec64603",
+                "outputs": [
+                  {
+                    "id": "12d0001a51e1deecbcbf4b962fdcf741e8ab5fc0fb60e1457190f68ad7a6e03f",
+                    "size": 2048,
+                    "sha256": "ca8e030a5c5faf369c4e85d6e71cdfdbdec49c6051134a6f09cbdd7ccdac0b67"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "dd33eca52eb1a798aa9f6ffafa14e873e780ed1a9041698c11f8f36423354371",
+                  "segments": [
+                    [
+                      "bf57e74ff9347ca8bdf47f5b63e533fcf7bf35d05b897fa731c69bfeceb60f4a",
+                      "3cc36fa7e920e209649e759781445c54bb25a0003787145f33eb6858d0bd8800"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "usage": {
+              "fuel": "100000",
+              "wallMs": "2000"
+            },
+            "jobAttestations": {
+              "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d": {
+                "quote": "TU9DS19URFhfUVVPVEVfVjEKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCvHB7Hb5nW5I4CaF1WqpN5faacoIBtPP1tdl4UbX6w59",
+                "transportKey": "3131313131313131313131313131313131313131313131313131313131313131",
+                "appHash": "0000000000000000000000000000000000000000000000000000000000000000",
+                "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+                "release": {
+                  "version": "2.3.109",
+                  "profile": "locked-read-only"
+                },
+                "cluster": "eu-shared-1",
+                "node": 4,
+                "mock": true,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "clusterIdentity": "2121212121212121212121212121212121212121212121212121212121212121"
+              }
+            }
+          },
+          "node": 1,
+          "signature": "c0ca6753942733733604bfec714f29850cb9c2d26637e82dd147d49613e8c597c1de778fa5c1bcf2e9302becff4f05a7fc048e7a3b9b520b8816b357b97c430a"
+        }
+      },
+      {
+        "what": "another app",
+        "stage": "signature",
+        "expect": {
+          "app": "app-2",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
+        "answer": {
+          "receipt": {
+            "version": 2,
+            "cluster": "2121212121212121212121212121212121212121212121212121212121212121",
+            "app": "app-1",
+            "job": "j7-3-0",
+            "release": "com.test.etl@1.0.0",
+            "runner": "run",
+            "state": "finished",
+            "createdTsMs": 1700000000000,
+            "yaml": {
+              "id": "0101010101010101010101010101010101010101010101010101010101010101",
+              "size": 64,
+              "sha256": "0202020202020202020202020202020202020202020202020202020202020202"
+            },
+            "inputs": [
+              {
+                "id": "0303030303030303030303030303030303030303030303030303030303030303",
+                "size": 7,
+                "sha256": "0404040404040404040404040404040404040404040404040404040404040404"
+              },
+              {
+                "id": "0505050505050505050505050505050505050505050505050505050505050505",
+                "size": 9,
+                "sha256": "0606060606060606060606060606060606060606060606060606060606060606"
+              }
+            ],
+            "modules": {
+              "self": "1212121212121212121212121212121212121212121212121212121212121212",
+              "com.test.load@2.0.0": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+            },
+            "deliveries": [
+              {
+                "index": 0,
+                "name": "report.csv",
+                "file": {
+                  "id": "0707070707070707070707070707070707070707070707070707070707070707",
+                  "size": 11,
+                  "sha256": "0808080808080808080808080808080808080808080808080808080808080808"
+                }
+              },
+              {
+                "index": 1,
+                "name": "café.txt",
+                "file": {
+                  "id": "0909090909090909090909090909090909090909090909090909090909090909",
+                  "size": 1,
+                  "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
+              }
+            ],
+            "runs": [
+              {
+                "run": "j7-3-0:t0",
+                "step": "",
+                "index": 0,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "414a3ff02ed44c97f87f0d8b93b06e46845494353226b99d9b8bf7b0ae16a4bc",
+                "reportSha256": "bc26001d1f7c6aad30c5ee97b43ab188f55e2b6cd2f606c9e38739863089d0bd",
+                "signature": "ca0371a4b065d7d42a90b50f0d2518bed9021aeba2fe2aaecf620c2a3cb7f81abcb1090c98cff455bd77a47976dd644403bc46b432d02dc35a91c5a498beaf00",
+                "outputs": [
+                  {
+                    "id": "954113dbd02ce4c03ae80ffd89f4edf37fb485611fb3af494596755394a70bb3",
+                    "size": 2048,
+                    "sha256": "ba3146bf3096eaf5fe07a579fd3cf38dbd43280b4ef18e9853138869fc6315b1"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "e6fb06252b3039239b0a1791a54902a86b28b05ee17449cb55513ec98ab45b06",
+                  "segments": [
+                    [
+                      "a8dc8b569ee9d67a5b81f5fdf184491f244e6d57dfdd687c1d1f3f3c445fe173",
+                      "8a3f71d8291d875761ba95c73280d189d7d124829584e94b52176cb3015eb270"
+                    ]
+                  ]
+                }
+              },
+              {
+                "run": "j7-3-0:s0.0",
+                "step": "load",
+                "index": 0,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "5c9c99c42972f495e64db79cdba6d3ac3f509dafbaf2a52a684c93b14f98b17f",
+                "reportSha256": "5db3e7adbddd6b959f7b1b290329bba2b4ba0a27195ed0a16e3322e808b5a7dd",
+                "signature": "5ca8a326c554fe3cddb50b7d4f7841faf8dd85710acad72c9ae74d86618431d2c89248c18dad764686dc65d448ba9b34fc080b6aad9253ad674366d753b8ab05",
+                "outputs": [
+                  {
+                    "id": "1bef15f240e6c4ba50f83324a2eae3aeb12a745bb35597af8ceb80ecd7ccc99b",
+                    "size": 2048,
+                    "sha256": "645f1193bfa2a31e1fccea72eccd2b84f8fa11ba462c0b19b499e0a9274ce47b"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "ce530e182b736e515332df1bcf61e6db8b843d792290f18c30058392accab201",
+                  "segments": [
+                    [
+                      "02e6c616befb1b2282cd67b097f8ae6bd697f4cfdd697b20a14a3d44d4ba0e62",
+                      "6763056a3e52e32c33ee28b53d0456ef44aff787226d264e3d42eebe9fbd61e8"
+                    ]
+                  ]
+                }
+              },
+              {
+                "run": "j7-3-0:s0.1",
+                "step": "merge",
+                "index": 1,
+                "outcome": "failed:lost",
+                "attempt": 1,
+                "node": 5,
+                "jobKey": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12",
+                "outputs": [],
+                "usage": {
+                  "cpuMicros": "0",
+                  "gibMicros": "0",
+                  "fuel": "0"
+                }
+              },
+              {
+                "run": "j7-3-0:t1",
+                "step": "",
+                "index": 1,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "52b6f0b550001d188e801228618c803d5d99ec273be0bcc45747df6be8a68a04",
+                "reportSha256": "621a6e0cd47c074df1a3d0dfacadb7c84a34447aa056273822ca5501a1a34e83",
+                "signature": "699ee03aa0648860b886818efb8f0d1ad270e854cce299c6a860b782ad64284f0960577cd50e462f5e7c970730fd6452e09e609f90163ef98a3fd1306ec64603",
+                "outputs": [
+                  {
+                    "id": "12d0001a51e1deecbcbf4b962fdcf741e8ab5fc0fb60e1457190f68ad7a6e03f",
+                    "size": 2048,
+                    "sha256": "ca8e030a5c5faf369c4e85d6e71cdfdbdec49c6051134a6f09cbdd7ccdac0b67"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "dd33eca52eb1a798aa9f6ffafa14e873e780ed1a9041698c11f8f36423354371",
+                  "segments": [
+                    [
+                      "bf57e74ff9347ca8bdf47f5b63e533fcf7bf35d05b897fa731c69bfeceb60f4a",
+                      "3cc36fa7e920e209649e759781445c54bb25a0003787145f33eb6858d0bd8800"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "usage": {
+              "fuel": "100000",
+              "wallMs": "2000"
+            },
+            "jobAttestations": {
+              "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d": {
+                "quote": "TU9DS19URFhfUVVPVEVfVjEKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCvHB7Hb5nW5I4CaF1WqpN5faacoIBtPP1tdl4UbX6w59",
+                "transportKey": "3131313131313131313131313131313131313131313131313131313131313131",
+                "appHash": "0000000000000000000000000000000000000000000000000000000000000000",
+                "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+                "release": {
+                  "version": "2.3.109",
+                  "profile": "locked-read-only"
+                },
+                "cluster": "eu-shared-1",
+                "node": 4,
+                "mock": true,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "clusterIdentity": "2121212121212121212121212121212121212121212121212121212121212121"
+              }
+            }
+          },
+          "node": 1,
+          "signature": "c0ca6753942733733604bfec714f29850cb9c2d26637e82dd147d49613e8c597c1de778fa5c1bcf2e9302becff4f05a7fc048e7a3b9b520b8816b357b97c430a"
+        }
+      },
+      {
+        "what": "version 1 held to version 2",
+        "stage": "signature",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
+        "answer": {
+          "receipt": {
+            "version": 1,
+            "cluster": "2121212121212121212121212121212121212121212121212121212121212121",
+            "app": "app-1",
+            "job": "j7-3-0",
+            "release": "com.test.etl@1.0.0",
+            "runner": "run",
+            "state": "finished",
+            "createdTsMs": 1700000000000,
+            "yaml": {
+              "id": "0101010101010101010101010101010101010101010101010101010101010101",
+              "size": 64,
+              "sha256": "0202020202020202020202020202020202020202020202020202020202020202"
+            },
+            "inputs": [
+              {
+                "id": "0303030303030303030303030303030303030303030303030303030303030303",
+                "size": 7,
+                "sha256": "0404040404040404040404040404040404040404040404040404040404040404"
+              },
+              {
+                "id": "0505050505050505050505050505050505050505050505050505050505050505",
+                "size": 9,
+                "sha256": "0606060606060606060606060606060606060606060606060606060606060606"
+              }
+            ],
+            "modules": {
+              "self": "1212121212121212121212121212121212121212121212121212121212121212",
+              "com.test.load@2.0.0": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+            },
+            "deliveries": [
+              {
+                "index": 0,
+                "name": "report.csv",
+                "file": {
+                  "id": "0707070707070707070707070707070707070707070707070707070707070707",
+                  "size": 11,
+                  "sha256": "0808080808080808080808080808080808080808080808080808080808080808"
+                }
+              },
+              {
+                "index": 1,
+                "name": "café.txt",
+                "file": {
+                  "id": "0909090909090909090909090909090909090909090909090909090909090909",
+                  "size": 1,
+                  "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
+              }
+            ],
+            "runs": [
+              {
+                "run": "j7-3-0:t0",
+                "step": "",
+                "index": 0,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "414a3ff02ed44c97f87f0d8b93b06e46845494353226b99d9b8bf7b0ae16a4bc",
+                "reportSha256": "bc26001d1f7c6aad30c5ee97b43ab188f55e2b6cd2f606c9e38739863089d0bd",
+                "signature": "ca0371a4b065d7d42a90b50f0d2518bed9021aeba2fe2aaecf620c2a3cb7f81abcb1090c98cff455bd77a47976dd644403bc46b432d02dc35a91c5a498beaf00",
+                "outputs": [
+                  {
+                    "id": "954113dbd02ce4c03ae80ffd89f4edf37fb485611fb3af494596755394a70bb3",
+                    "size": 2048,
+                    "sha256": "ba3146bf3096eaf5fe07a579fd3cf38dbd43280b4ef18e9853138869fc6315b1"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "e6fb06252b3039239b0a1791a54902a86b28b05ee17449cb55513ec98ab45b06",
+                  "segments": [
+                    [
+                      "a8dc8b569ee9d67a5b81f5fdf184491f244e6d57dfdd687c1d1f3f3c445fe173",
+                      "8a3f71d8291d875761ba95c73280d189d7d124829584e94b52176cb3015eb270"
+                    ]
+                  ]
+                }
+              },
+              {
+                "run": "j7-3-0:s0.0",
+                "step": "load",
+                "index": 0,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "5c9c99c42972f495e64db79cdba6d3ac3f509dafbaf2a52a684c93b14f98b17f",
+                "reportSha256": "5db3e7adbddd6b959f7b1b290329bba2b4ba0a27195ed0a16e3322e808b5a7dd",
+                "signature": "5ca8a326c554fe3cddb50b7d4f7841faf8dd85710acad72c9ae74d86618431d2c89248c18dad764686dc65d448ba9b34fc080b6aad9253ad674366d753b8ab05",
+                "outputs": [
+                  {
+                    "id": "1bef15f240e6c4ba50f83324a2eae3aeb12a745bb35597af8ceb80ecd7ccc99b",
+                    "size": 2048,
+                    "sha256": "645f1193bfa2a31e1fccea72eccd2b84f8fa11ba462c0b19b499e0a9274ce47b"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "ce530e182b736e515332df1bcf61e6db8b843d792290f18c30058392accab201",
+                  "segments": [
+                    [
+                      "02e6c616befb1b2282cd67b097f8ae6bd697f4cfdd697b20a14a3d44d4ba0e62",
+                      "6763056a3e52e32c33ee28b53d0456ef44aff787226d264e3d42eebe9fbd61e8"
+                    ]
+                  ]
+                }
+              },
+              {
+                "run": "j7-3-0:s0.1",
+                "step": "merge",
+                "index": 1,
+                "outcome": "failed:lost",
+                "attempt": 1,
+                "node": 5,
+                "jobKey": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12",
+                "outputs": [],
+                "usage": {
+                  "cpuMicros": "0",
+                  "gibMicros": "0",
+                  "fuel": "0"
+                }
+              },
+              {
+                "run": "j7-3-0:t1",
+                "step": "",
+                "index": 1,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "52b6f0b550001d188e801228618c803d5d99ec273be0bcc45747df6be8a68a04",
+                "reportSha256": "621a6e0cd47c074df1a3d0dfacadb7c84a34447aa056273822ca5501a1a34e83",
+                "signature": "699ee03aa0648860b886818efb8f0d1ad270e854cce299c6a860b782ad64284f0960577cd50e462f5e7c970730fd6452e09e609f90163ef98a3fd1306ec64603",
+                "outputs": [
+                  {
+                    "id": "12d0001a51e1deecbcbf4b962fdcf741e8ab5fc0fb60e1457190f68ad7a6e03f",
+                    "size": 2048,
+                    "sha256": "ca8e030a5c5faf369c4e85d6e71cdfdbdec49c6051134a6f09cbdd7ccdac0b67"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "dd33eca52eb1a798aa9f6ffafa14e873e780ed1a9041698c11f8f36423354371",
+                  "segments": [
+                    [
+                      "bf57e74ff9347ca8bdf47f5b63e533fcf7bf35d05b897fa731c69bfeceb60f4a",
+                      "3cc36fa7e920e209649e759781445c54bb25a0003787145f33eb6858d0bd8800"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "usage": {
+              "fuel": "100000",
+              "wallMs": "2000"
+            },
+            "jobAttestations": {
+              "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d": {
+                "quote": "TU9DS19URFhfUVVPVEVfVjEKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCvHB7Hb5nW5I4CaF1WqpN5faacoIBtPP1tdl4UbX6w59",
+                "transportKey": "3131313131313131313131313131313131313131313131313131313131313131",
+                "appHash": "0000000000000000000000000000000000000000000000000000000000000000",
+                "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+                "release": {
+                  "version": "2.3.109",
+                  "profile": "locked-read-only"
+                },
+                "cluster": "eu-shared-1",
+                "node": 4,
+                "mock": true,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "clusterIdentity": "2121212121212121212121212121212121212121212121212121212121212121"
+              }
+            }
+          },
+          "node": 1,
+          "signature": "66f03ba34141e1507047a20ed1e5d67d058b656288b899cc06127a653c9573f0918187c5af12c8ecce6f598fbc463ea4b729c1774085ceb2c4c9273aca5f010a"
+        }
+      },
+      {
+        "what": "a tick with another tick's index",
+        "stage": "runs",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
+        "answer": {
+          "receipt": {
+            "version": 2,
+            "cluster": "2121212121212121212121212121212121212121212121212121212121212121",
+            "app": "app-1",
+            "job": "j7-3-0",
+            "release": "com.test.etl@1.0.0",
+            "runner": "run",
+            "state": "finished",
+            "createdTsMs": 1700000000000,
+            "yaml": {
+              "id": "0101010101010101010101010101010101010101010101010101010101010101",
+              "size": 64,
+              "sha256": "0202020202020202020202020202020202020202020202020202020202020202"
+            },
+            "inputs": [
+              {
+                "id": "0303030303030303030303030303030303030303030303030303030303030303",
+                "size": 7,
+                "sha256": "0404040404040404040404040404040404040404040404040404040404040404"
+              },
+              {
+                "id": "0505050505050505050505050505050505050505050505050505050505050505",
+                "size": 9,
+                "sha256": "0606060606060606060606060606060606060606060606060606060606060606"
+              }
+            ],
+            "modules": {
+              "self": "1212121212121212121212121212121212121212121212121212121212121212",
+              "com.test.load@2.0.0": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+            },
+            "deliveries": [
+              {
+                "index": 0,
+                "name": "report.csv",
+                "file": {
+                  "id": "0707070707070707070707070707070707070707070707070707070707070707",
+                  "size": 11,
+                  "sha256": "0808080808080808080808080808080808080808080808080808080808080808"
+                }
+              },
+              {
+                "index": 1,
+                "name": "café.txt",
+                "file": {
+                  "id": "0909090909090909090909090909090909090909090909090909090909090909",
+                  "size": 1,
+                  "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
+              }
+            ],
+            "runs": [
+              {
+                "run": "j7-3-0:t0",
+                "step": "",
+                "index": 7,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "414a3ff02ed44c97f87f0d8b93b06e46845494353226b99d9b8bf7b0ae16a4bc",
+                "reportSha256": "bc26001d1f7c6aad30c5ee97b43ab188f55e2b6cd2f606c9e38739863089d0bd",
+                "signature": "ca0371a4b065d7d42a90b50f0d2518bed9021aeba2fe2aaecf620c2a3cb7f81abcb1090c98cff455bd77a47976dd644403bc46b432d02dc35a91c5a498beaf00",
+                "outputs": [
+                  {
+                    "id": "954113dbd02ce4c03ae80ffd89f4edf37fb485611fb3af494596755394a70bb3",
+                    "size": 2048,
+                    "sha256": "ba3146bf3096eaf5fe07a579fd3cf38dbd43280b4ef18e9853138869fc6315b1"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "e6fb06252b3039239b0a1791a54902a86b28b05ee17449cb55513ec98ab45b06",
+                  "segments": [
+                    [
+                      "a8dc8b569ee9d67a5b81f5fdf184491f244e6d57dfdd687c1d1f3f3c445fe173",
+                      "8a3f71d8291d875761ba95c73280d189d7d124829584e94b52176cb3015eb270"
+                    ]
+                  ]
+                }
+              },
+              {
+                "run": "j7-3-0:s0.0",
+                "step": "load",
+                "index": 0,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "5c9c99c42972f495e64db79cdba6d3ac3f509dafbaf2a52a684c93b14f98b17f",
+                "reportSha256": "5db3e7adbddd6b959f7b1b290329bba2b4ba0a27195ed0a16e3322e808b5a7dd",
+                "signature": "5ca8a326c554fe3cddb50b7d4f7841faf8dd85710acad72c9ae74d86618431d2c89248c18dad764686dc65d448ba9b34fc080b6aad9253ad674366d753b8ab05",
+                "outputs": [
+                  {
+                    "id": "1bef15f240e6c4ba50f83324a2eae3aeb12a745bb35597af8ceb80ecd7ccc99b",
+                    "size": 2048,
+                    "sha256": "645f1193bfa2a31e1fccea72eccd2b84f8fa11ba462c0b19b499e0a9274ce47b"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "ce530e182b736e515332df1bcf61e6db8b843d792290f18c30058392accab201",
+                  "segments": [
+                    [
+                      "02e6c616befb1b2282cd67b097f8ae6bd697f4cfdd697b20a14a3d44d4ba0e62",
+                      "6763056a3e52e32c33ee28b53d0456ef44aff787226d264e3d42eebe9fbd61e8"
+                    ]
+                  ]
+                }
+              },
+              {
+                "run": "j7-3-0:s0.1",
+                "step": "merge",
+                "index": 1,
+                "outcome": "failed:lost",
+                "attempt": 1,
+                "node": 5,
+                "jobKey": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12",
+                "outputs": [],
+                "usage": {
+                  "cpuMicros": "0",
+                  "gibMicros": "0",
+                  "fuel": "0"
+                }
+              },
+              {
+                "run": "j7-3-0:t1",
+                "step": "",
+                "index": 1,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "52b6f0b550001d188e801228618c803d5d99ec273be0bcc45747df6be8a68a04",
+                "reportSha256": "621a6e0cd47c074df1a3d0dfacadb7c84a34447aa056273822ca5501a1a34e83",
+                "signature": "699ee03aa0648860b886818efb8f0d1ad270e854cce299c6a860b782ad64284f0960577cd50e462f5e7c970730fd6452e09e609f90163ef98a3fd1306ec64603",
+                "outputs": [
+                  {
+                    "id": "12d0001a51e1deecbcbf4b962fdcf741e8ab5fc0fb60e1457190f68ad7a6e03f",
+                    "size": 2048,
+                    "sha256": "ca8e030a5c5faf369c4e85d6e71cdfdbdec49c6051134a6f09cbdd7ccdac0b67"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "dd33eca52eb1a798aa9f6ffafa14e873e780ed1a9041698c11f8f36423354371",
+                  "segments": [
+                    [
+                      "bf57e74ff9347ca8bdf47f5b63e533fcf7bf35d05b897fa731c69bfeceb60f4a",
+                      "3cc36fa7e920e209649e759781445c54bb25a0003787145f33eb6858d0bd8800"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "usage": {
+              "fuel": "100000",
+              "wallMs": "2000"
+            },
+            "jobAttestations": {
+              "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d": {
+                "quote": "TU9DS19URFhfUVVPVEVfVjEKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCvHB7Hb5nW5I4CaF1WqpN5faacoIBtPP1tdl4UbX6w59",
+                "transportKey": "3131313131313131313131313131313131313131313131313131313131313131",
+                "appHash": "0000000000000000000000000000000000000000000000000000000000000000",
+                "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+                "release": {
+                  "version": "2.3.109",
+                  "profile": "locked-read-only"
+                },
+                "cluster": "eu-shared-1",
+                "node": 4,
+                "mock": true,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "clusterIdentity": "2121212121212121212121212121212121212121212121212121212121212121"
+              }
+            }
+          },
+          "node": 1,
+          "signature": "d85b8a066648860adc6acf75c742f2e462dc980d05e0341bbb6b6b1b903fec609728da9cd7402345a8f1dc205f594706c764c6a571985ca597751dbc33bfc800"
+        }
+      },
+      {
+        "what": "a step with another step's index",
+        "stage": "runs",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
+        "answer": {
+          "receipt": {
+            "version": 2,
+            "cluster": "2121212121212121212121212121212121212121212121212121212121212121",
+            "app": "app-1",
+            "job": "j7-3-0",
+            "release": "com.test.etl@1.0.0",
+            "runner": "run",
+            "state": "finished",
+            "createdTsMs": 1700000000000,
+            "yaml": {
+              "id": "0101010101010101010101010101010101010101010101010101010101010101",
+              "size": 64,
+              "sha256": "0202020202020202020202020202020202020202020202020202020202020202"
+            },
+            "inputs": [
+              {
+                "id": "0303030303030303030303030303030303030303030303030303030303030303",
+                "size": 7,
+                "sha256": "0404040404040404040404040404040404040404040404040404040404040404"
+              },
+              {
+                "id": "0505050505050505050505050505050505050505050505050505050505050505",
+                "size": 9,
+                "sha256": "0606060606060606060606060606060606060606060606060606060606060606"
+              }
+            ],
+            "modules": {
+              "self": "1212121212121212121212121212121212121212121212121212121212121212",
+              "com.test.load@2.0.0": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+            },
+            "deliveries": [
+              {
+                "index": 0,
+                "name": "report.csv",
+                "file": {
+                  "id": "0707070707070707070707070707070707070707070707070707070707070707",
+                  "size": 11,
+                  "sha256": "0808080808080808080808080808080808080808080808080808080808080808"
+                }
+              },
+              {
+                "index": 1,
+                "name": "café.txt",
+                "file": {
+                  "id": "0909090909090909090909090909090909090909090909090909090909090909",
+                  "size": 1,
+                  "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
+              }
+            ],
+            "runs": [
+              {
+                "run": "j7-3-0:t0",
+                "step": "",
+                "index": 0,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "414a3ff02ed44c97f87f0d8b93b06e46845494353226b99d9b8bf7b0ae16a4bc",
+                "reportSha256": "bc26001d1f7c6aad30c5ee97b43ab188f55e2b6cd2f606c9e38739863089d0bd",
+                "signature": "ca0371a4b065d7d42a90b50f0d2518bed9021aeba2fe2aaecf620c2a3cb7f81abcb1090c98cff455bd77a47976dd644403bc46b432d02dc35a91c5a498beaf00",
+                "outputs": [
+                  {
+                    "id": "954113dbd02ce4c03ae80ffd89f4edf37fb485611fb3af494596755394a70bb3",
+                    "size": 2048,
+                    "sha256": "ba3146bf3096eaf5fe07a579fd3cf38dbd43280b4ef18e9853138869fc6315b1"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "e6fb06252b3039239b0a1791a54902a86b28b05ee17449cb55513ec98ab45b06",
+                  "segments": [
+                    [
+                      "a8dc8b569ee9d67a5b81f5fdf184491f244e6d57dfdd687c1d1f3f3c445fe173",
+                      "8a3f71d8291d875761ba95c73280d189d7d124829584e94b52176cb3015eb270"
+                    ]
+                  ]
+                }
+              },
+              {
+                "run": "j7-3-0:s0.0",
+                "step": "load",
+                "index": 1,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "5c9c99c42972f495e64db79cdba6d3ac3f509dafbaf2a52a684c93b14f98b17f",
+                "reportSha256": "5db3e7adbddd6b959f7b1b290329bba2b4ba0a27195ed0a16e3322e808b5a7dd",
+                "signature": "5ca8a326c554fe3cddb50b7d4f7841faf8dd85710acad72c9ae74d86618431d2c89248c18dad764686dc65d448ba9b34fc080b6aad9253ad674366d753b8ab05",
+                "outputs": [
+                  {
+                    "id": "1bef15f240e6c4ba50f83324a2eae3aeb12a745bb35597af8ceb80ecd7ccc99b",
+                    "size": 2048,
+                    "sha256": "645f1193bfa2a31e1fccea72eccd2b84f8fa11ba462c0b19b499e0a9274ce47b"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "ce530e182b736e515332df1bcf61e6db8b843d792290f18c30058392accab201",
+                  "segments": [
+                    [
+                      "02e6c616befb1b2282cd67b097f8ae6bd697f4cfdd697b20a14a3d44d4ba0e62",
+                      "6763056a3e52e32c33ee28b53d0456ef44aff787226d264e3d42eebe9fbd61e8"
+                    ]
+                  ]
+                }
+              },
+              {
+                "run": "j7-3-0:s0.1",
+                "step": "merge",
+                "index": 1,
+                "outcome": "failed:lost",
+                "attempt": 1,
+                "node": 5,
+                "jobKey": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12",
+                "outputs": [],
+                "usage": {
+                  "cpuMicros": "0",
+                  "gibMicros": "0",
+                  "fuel": "0"
+                }
+              },
+              {
+                "run": "j7-3-0:t1",
+                "step": "",
+                "index": 1,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "52b6f0b550001d188e801228618c803d5d99ec273be0bcc45747df6be8a68a04",
+                "reportSha256": "621a6e0cd47c074df1a3d0dfacadb7c84a34447aa056273822ca5501a1a34e83",
+                "signature": "699ee03aa0648860b886818efb8f0d1ad270e854cce299c6a860b782ad64284f0960577cd50e462f5e7c970730fd6452e09e609f90163ef98a3fd1306ec64603",
+                "outputs": [
+                  {
+                    "id": "12d0001a51e1deecbcbf4b962fdcf741e8ab5fc0fb60e1457190f68ad7a6e03f",
+                    "size": 2048,
+                    "sha256": "ca8e030a5c5faf369c4e85d6e71cdfdbdec49c6051134a6f09cbdd7ccdac0b67"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "dd33eca52eb1a798aa9f6ffafa14e873e780ed1a9041698c11f8f36423354371",
+                  "segments": [
+                    [
+                      "bf57e74ff9347ca8bdf47f5b63e533fcf7bf35d05b897fa731c69bfeceb60f4a",
+                      "3cc36fa7e920e209649e759781445c54bb25a0003787145f33eb6858d0bd8800"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "usage": {
+              "fuel": "100000",
+              "wallMs": "2000"
+            },
+            "jobAttestations": {
+              "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d": {
+                "quote": "TU9DS19URFhfUVVPVEVfVjEKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCvHB7Hb5nW5I4CaF1WqpN5faacoIBtPP1tdl4UbX6w59",
+                "transportKey": "3131313131313131313131313131313131313131313131313131313131313131",
+                "appHash": "0000000000000000000000000000000000000000000000000000000000000000",
+                "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+                "release": {
+                  "version": "2.3.109",
+                  "profile": "locked-read-only"
+                },
+                "cluster": "eu-shared-1",
+                "node": 4,
+                "mock": true,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "clusterIdentity": "2121212121212121212121212121212121212121212121212121212121212121"
+              }
+            }
+          },
+          "node": 1,
+          "signature": "1f17b020e46c7db2789a10b01570f3559c97ba459e7c49780b2a5672169dad63abe087fb9bef6c389c61ef0259ccd05b64a0e213a411b5f68c6b6799e0b93d0a"
+        }
+      },
+      {
+        "what": "a tick that names a step",
+        "stage": "runs",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
+        "answer": {
+          "receipt": {
+            "version": 2,
+            "cluster": "2121212121212121212121212121212121212121212121212121212121212121",
+            "app": "app-1",
+            "job": "j7-3-0",
+            "release": "com.test.etl@1.0.0",
+            "runner": "run",
+            "state": "finished",
+            "createdTsMs": 1700000000000,
+            "yaml": {
+              "id": "0101010101010101010101010101010101010101010101010101010101010101",
+              "size": 64,
+              "sha256": "0202020202020202020202020202020202020202020202020202020202020202"
+            },
+            "inputs": [
+              {
+                "id": "0303030303030303030303030303030303030303030303030303030303030303",
+                "size": 7,
+                "sha256": "0404040404040404040404040404040404040404040404040404040404040404"
+              },
+              {
+                "id": "0505050505050505050505050505050505050505050505050505050505050505",
+                "size": 9,
+                "sha256": "0606060606060606060606060606060606060606060606060606060606060606"
+              }
+            ],
+            "modules": {
+              "self": "1212121212121212121212121212121212121212121212121212121212121212",
+              "com.test.load@2.0.0": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+            },
+            "deliveries": [
+              {
+                "index": 0,
+                "name": "report.csv",
+                "file": {
+                  "id": "0707070707070707070707070707070707070707070707070707070707070707",
+                  "size": 11,
+                  "sha256": "0808080808080808080808080808080808080808080808080808080808080808"
+                }
+              },
+              {
+                "index": 1,
+                "name": "café.txt",
+                "file": {
+                  "id": "0909090909090909090909090909090909090909090909090909090909090909",
+                  "size": 1,
+                  "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
+              }
+            ],
+            "runs": [
+              {
+                "run": "j7-3-0:t0",
+                "step": "load",
+                "index": 0,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "414a3ff02ed44c97f87f0d8b93b06e46845494353226b99d9b8bf7b0ae16a4bc",
+                "reportSha256": "bc26001d1f7c6aad30c5ee97b43ab188f55e2b6cd2f606c9e38739863089d0bd",
+                "signature": "ca0371a4b065d7d42a90b50f0d2518bed9021aeba2fe2aaecf620c2a3cb7f81abcb1090c98cff455bd77a47976dd644403bc46b432d02dc35a91c5a498beaf00",
+                "outputs": [
+                  {
+                    "id": "954113dbd02ce4c03ae80ffd89f4edf37fb485611fb3af494596755394a70bb3",
+                    "size": 2048,
+                    "sha256": "ba3146bf3096eaf5fe07a579fd3cf38dbd43280b4ef18e9853138869fc6315b1"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "e6fb06252b3039239b0a1791a54902a86b28b05ee17449cb55513ec98ab45b06",
+                  "segments": [
+                    [
+                      "a8dc8b569ee9d67a5b81f5fdf184491f244e6d57dfdd687c1d1f3f3c445fe173",
+                      "8a3f71d8291d875761ba95c73280d189d7d124829584e94b52176cb3015eb270"
+                    ]
+                  ]
+                }
+              },
+              {
+                "run": "j7-3-0:s0.0",
+                "step": "load",
+                "index": 0,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "5c9c99c42972f495e64db79cdba6d3ac3f509dafbaf2a52a684c93b14f98b17f",
+                "reportSha256": "5db3e7adbddd6b959f7b1b290329bba2b4ba0a27195ed0a16e3322e808b5a7dd",
+                "signature": "5ca8a326c554fe3cddb50b7d4f7841faf8dd85710acad72c9ae74d86618431d2c89248c18dad764686dc65d448ba9b34fc080b6aad9253ad674366d753b8ab05",
+                "outputs": [
+                  {
+                    "id": "1bef15f240e6c4ba50f83324a2eae3aeb12a745bb35597af8ceb80ecd7ccc99b",
+                    "size": 2048,
+                    "sha256": "645f1193bfa2a31e1fccea72eccd2b84f8fa11ba462c0b19b499e0a9274ce47b"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "ce530e182b736e515332df1bcf61e6db8b843d792290f18c30058392accab201",
+                  "segments": [
+                    [
+                      "02e6c616befb1b2282cd67b097f8ae6bd697f4cfdd697b20a14a3d44d4ba0e62",
+                      "6763056a3e52e32c33ee28b53d0456ef44aff787226d264e3d42eebe9fbd61e8"
+                    ]
+                  ]
+                }
+              },
+              {
+                "run": "j7-3-0:s0.1",
+                "step": "merge",
+                "index": 1,
+                "outcome": "failed:lost",
+                "attempt": 1,
+                "node": 5,
+                "jobKey": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12",
+                "outputs": [],
+                "usage": {
+                  "cpuMicros": "0",
+                  "gibMicros": "0",
+                  "fuel": "0"
+                }
+              },
+              {
+                "run": "j7-3-0:t1",
+                "step": "",
+                "index": 1,
+                "outcome": "done",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "52b6f0b550001d188e801228618c803d5d99ec273be0bcc45747df6be8a68a04",
+                "reportSha256": "621a6e0cd47c074df1a3d0dfacadb7c84a34447aa056273822ca5501a1a34e83",
+                "signature": "699ee03aa0648860b886818efb8f0d1ad270e854cce299c6a860b782ad64284f0960577cd50e462f5e7c970730fd6452e09e609f90163ef98a3fd1306ec64603",
+                "outputs": [
+                  {
+                    "id": "12d0001a51e1deecbcbf4b962fdcf741e8ab5fc0fb60e1457190f68ad7a6e03f",
+                    "size": 2048,
+                    "sha256": "ca8e030a5c5faf369c4e85d6e71cdfdbdec49c6051134a6f09cbdd7ccdac0b67"
+                  }
+                ],
+                "usage": {
+                  "cpuMicros": "1500",
+                  "gibMicros": "2500",
+                  "fuel": "3500"
+                },
+                "job": {
+                  "resultSha256": "dd33eca52eb1a798aa9f6ffafa14e873e780ed1a9041698c11f8f36423354371",
+                  "segments": [
+                    [
+                      "bf57e74ff9347ca8bdf47f5b63e533fcf7bf35d05b897fa731c69bfeceb60f4a",
+                      "3cc36fa7e920e209649e759781445c54bb25a0003787145f33eb6858d0bd8800"
+                    ]
+                  ]
+                }
+              }
+            ],
+            "usage": {
+              "fuel": "100000",
+              "wallMs": "2000"
+            },
+            "jobAttestations": {
+              "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d": {
+                "quote": "TU9DS19URFhfUVVPVEVfVjEKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCvHB7Hb5nW5I4CaF1WqpN5faacoIBtPP1tdl4UbX6w59",
+                "transportKey": "3131313131313131313131313131313131313131313131313131313131313131",
+                "appHash": "0000000000000000000000000000000000000000000000000000000000000000",
+                "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+                "release": {
+                  "version": "2.3.109",
+                  "profile": "locked-read-only"
+                },
+                "cluster": "eu-shared-1",
+                "node": 4,
+                "mock": true,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "clusterIdentity": "2121212121212121212121212121212121212121212121212121212121212121"
+              }
+            }
+          },
+          "node": 1,
+          "signature": "18e7bdd339ddb21e76026462278a9520d94d03a5850f7a9a4a27c9c2e7cefba9f79f50b8cddda306f81745a22df381705772b8023cc85f7df7b96c2a5fe11604"
         }
       },
       {
         "what": "runs out of order",
         "stage": "runs",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
         "answer": {
           "receipt": {
             "version": 2,
@@ -2145,6 +3929,15 @@
                   "id": "0909090909090909090909090909090909090909090909090909090909090909",
                   "size": 1,
                   "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
                 }
               }
             ],
@@ -2287,12 +4080,17 @@
             }
           },
           "node": 1,
-          "signature": "ff7e10cc7f5beb9eb9e7c91da73eda063cd930c890eafb310a9de733f74dd29266847004d33fe9b65becd5147230877b5e351fa542eb1cb7c513b907e8bab20c"
+          "signature": "6b58c736b12e1b56acf2113b9d143bc3572ab32bf5125820e2cae3520420cf35fee5bd92336bf608672a3cea2a35a641586b50ae1511d376f09c07b5fe22f50f"
         }
       },
       {
-        "what": "a run of another job",
-        "stage": "runs",
+        "what": "a receipt of another job",
+        "stage": "signature",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
         "answer": {
           "receipt": {
             "version": 2,
@@ -2342,6 +4140,15 @@
                   "size": 1,
                   "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
                 }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+                }
               }
             ],
             "runs": [
@@ -2483,12 +4290,17 @@
             }
           },
           "node": 1,
-          "signature": "2d3d15cc1aa1d0422c2587e425d0dc02bfd0419de4064d514abec5e5545548cac66b5ae105a546531a114f78b1b7713e48f71b4f838cd6851fab776babd2c00c"
+          "signature": "9118502945411708664eaf023d730781cc2ef9a4f6df51a408c6fb4c9a77c89c03a6a76e76d7fae106829649834f27bd402bce6e40cbbdd4f7f09e962c2cdd0e"
         }
       },
       {
         "what": "usage the job did not sign",
         "stage": "runs",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
         "answer": {
           "receipt": {
             "version": 2,
@@ -2537,6 +4349,15 @@
                   "id": "0909090909090909090909090909090909090909090909090909090909090909",
                   "size": 1,
                   "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
                 }
               }
             ],
@@ -2679,12 +4500,17 @@
             }
           },
           "node": 1,
-          "signature": "93f8c639dbf1a00a8f9df344514df0a89c12b302207795e9587aeaea211908ac1f4b57b10122028c01fd3b1b40632fe597b17c1185f3ec77976a1087e5a6de0c"
+          "signature": "0ac3d51d5071cabf398633a62204851562a2e7d302886d47c95a35b068130468f3eaec92a3be11228fa661232b403cbeb100d96e3ab8bbc2588205e0fe49d40f"
         }
       },
       {
         "what": "an output the job did not sign",
         "stage": "runs",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
         "answer": {
           "receipt": {
             "version": 2,
@@ -2733,6 +4559,15 @@
                   "id": "0909090909090909090909090909090909090909090909090909090909090909",
                   "size": 1,
                   "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
                 }
               }
             ],
@@ -2875,12 +4710,17 @@
             }
           },
           "node": 1,
-          "signature": "c9ad16c1918503f2c6583557ae247456f45836375d8cdc95aae86149db90cd59fcd539fdd0a91f5aceb0f1b85c055521e08fd5fc0638c1901f9972123c263203"
+          "signature": "583eb0ba7d11e500a5a149d4b43d9b7d7c61aae4d872764ea45a88bedacd6a12d4fba91ff280f096596151b3111aed2a17932dce9723179fad54b5af6bfbd007"
         }
       },
       {
         "what": "a leader-ended run that names usage",
         "stage": "runs",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
         "answer": {
           "receipt": {
             "version": 2,
@@ -2929,6 +4769,15 @@
                   "id": "0909090909090909090909090909090909090909090909090909090909090909",
                   "size": 1,
                   "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
                 }
               }
             ],
@@ -3071,12 +4920,17 @@
             }
           },
           "node": 1,
-          "signature": "2646dfc37c7ced06a78e1c44a1e600345f6e2179b56d1f2b1c21516a528c53cd7c7e9b876f820b3716227911b70943ef3bf762868d4676237f20939771cc800c"
+          "signature": "f965c4e89d895141fef3023e882f9b12732d933dc7884b003e21e698a12f8e48d9fa842ed8c3662730d52ce369c6ecb3fe6fca3210fbc1e12b89683904ca8800"
         }
       },
       {
         "what": "a job key on two nodes",
         "stage": "runs",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
         "answer": {
           "receipt": {
             "version": 2,
@@ -3125,6 +4979,15 @@
                   "id": "0909090909090909090909090909090909090909090909090909090909090909",
                   "size": 1,
                   "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
                 }
               }
             ],
@@ -3267,12 +5130,17 @@
             }
           },
           "node": 1,
-          "signature": "c95c67a0a58b934850dae38865237b863c14d6a15ae7e67db5c540ca93ff9db70a10ba236372212ecf063128e5adac751a2d9047aacbe25363e6f285b3097100"
+          "signature": "9f99098c1ca4a86f474aa0d2cf9c149bfc2b0da9e16983fedf6bea71c6c97cbab15541e479f41c1b8b452988e663bb0939ae35e582695ee2e15be305e3d6c10d"
         }
       },
       {
         "what": "a run without its evidence",
         "stage": "runs",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 2
+        },
         "answer": {
           "receipt": {
             "version": 2,
@@ -3321,6 +5189,15 @@
                   "id": "0909090909090909090909090909090909090909090909090909090909090909",
                   "size": 1,
                   "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
                 }
               }
             ],
@@ -3454,12 +5331,17 @@
             }
           },
           "node": 1,
-          "signature": "bac8be321f979badf72d0000eda4a317acce3dfc04186a92c9b2c71038659880255d708463fe650a495f6264344806c342df1966a53a342543786758ca43e404"
+          "signature": "5b831032ca14592ace03d4f13989f75388b3da619e0f8cbb1d3302071f49ccaca84b32570e719146e6461566e854a4802fbc784693516d14da519708f7094c05"
         }
       },
       {
         "what": "version 1",
         "stage": "runs",
+        "expect": {
+          "app": "app-1",
+          "job": "j7-3-0",
+          "minVersion": 1
+        },
         "answer": {
           "receipt": {
             "version": 1,
@@ -3508,6 +5390,15 @@
                   "id": "0909090909090909090909090909090909090909090909090909090909090909",
                   "size": 1,
                   "sha256": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+                }
+              },
+              {
+                "index": 2,
+                "name": "\u0001\"\\ 😀",
+                "file": {
+                  "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                  "size": 2,
+                  "sha256": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
                 }
               }
             ],
@@ -3650,7 +5541,7 @@
             }
           },
           "node": 1,
-          "signature": "61e31fb3d33c126536243cdde5720470f23a3cbe6d21c0d7f29c13a87c5a66217048a833e9bfaf1ad7c38a1b3eaf92e69f5275d9fd6b57535a21cf53ceedb80b"
+          "signature": "66f03ba34141e1507047a20ed1e5d67d058b656288b899cc06127a653c9573f0918187c5af12c8ecce6f598fbc463ea4b729c1774085ceb2c4c9273aca5f010a"
         }
       }
     ]

@@ -810,8 +810,15 @@ final class ReceiptTests: XCTestCase {
 
     private var jobRun: JSONValue { v["jobRunReceipt"] ?? .null }
 
+    private func expectOf(_ holder: JSONValue) -> JobExpect {
+        let e = holder["expect"] ?? .null
+        return JobExpect(
+            app: e["app"]?.stringValue ?? "", job: e["job"]?.stringValue ?? "",
+            minVersion: UInt32(e["minVersion"]?.intValue ?? 0))
+    }
+
     private func goodJobReceipt() throws -> JobReceipt {
-        try verifyJobReceiptSignature(jobRun["answer"] ?? .null, key: keyOf(1))
+        try verifyJobReceiptSignature(jobRun["answer"] ?? .null, key: keyOf(1), expect: expectOf(jobRun))
     }
 
     func testAJobReceiptVerifiesItsSignatureRunsAndAttestation() async throws {
@@ -833,7 +840,7 @@ final class ReceiptTests: XCTestCase {
             XCTAssertTrue("\($0)".contains("not signed by that key"))
         }
         let pipeline = v["receiptAnswer"] ?? .null
-        XCTAssertThrowsError(try verifyJobReceiptSignature(pipeline, key: keyOf(1))) {
+        XCTAssertThrowsError(try verifyJobReceiptSignature(pipeline, key: keyOf(1), expect: expectOf(jobRun))) {
             XCTAssertTrue("\($0)".contains("not signed by that key"))
         }
     }
@@ -846,11 +853,12 @@ final class ReceiptTests: XCTestCase {
                 entry["what"]?.stringValue ?? "", entry["stage"]?.stringValue, entry["answer"] ?? .null
             )
             if stage == "signature" {
-                XCTAssertThrowsError(try verifyJobReceiptSignature(answer, key: keyOf(1)), what)
+                XCTAssertThrowsError(
+                    try verifyJobReceiptSignature(answer, key: keyOf(1), expect: expectOf(entry)), what)
                 continue
             }
             XCTAssertEqual(stage, "runs", what)
-            let receipt = try verifyJobReceiptSignature(answer, key: keyOf(1))
+            let receipt = try verifyJobReceiptSignature(answer, key: keyOf(1), expect: expectOf(entry))
             XCTAssertThrowsError(try verifyJobRuns(receipt), what)
         }
     }

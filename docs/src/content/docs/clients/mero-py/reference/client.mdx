@@ -357,12 +357,12 @@ An in-memory ES256 passkey for scripts and tests against development clusters.
 ## `verify_job_receipt`
 
 ```python
-verify_job_receipt(answer_json, key_hex)
+verify_job_receipt(answer_json, key_hex, expected_app, expected_job, min_version)
 ```
 
 Checks a job receipt (`client.json.apps.job_receipt_receipt(app=..., job=..., version=2)`) offline.
-`answer_json` is the route's answer as JSON text, `key_hex` the answering node's receipt key from `verify_app_cluster`.
-Answers `{"receipt": {...}, "keys": {job_key: node}}`, or raises `ValueError` unless the key signed the receipt and every run's proof holds.
+`answer_json` is the route's answer as JSON text, `key_hex` the answering node's receipt key from `verify_app_cluster`, and `expected_app`, `expected_job` and `min_version` what the caller asked for.
+Answers `{"receipt": {...}, "keys": {job_key: node}}`, or raises `ValueError` unless the key signed the receipt, it is of that app and job at that version or later, and every run's proof holds.
 The job keys' attestations are not checked here.
 
 ## `VERSION`

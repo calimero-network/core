@@ -267,12 +267,43 @@ pub fn verify_pipeline_receipt(
     verified(answer, key, &receipt_message(&answer.receipt))
 }
 
-/// [`verify_pipeline_receipt`] for a job receipt, under [`JOB_RECEIPT_DOMAIN`].
+/// What a caller holds a job receipt to besides its signature: the receipt is of this app and
+/// job, and of at least this version.
+#[derive(Clone, Copy, Debug)]
+pub struct JobExpect<'a> {
+    pub app: &'a str,
+    pub job: &'a str,
+    pub min_version: u32,
+}
+
+/// [`verify_pipeline_receipt`] for a job receipt, under [`JOB_RECEIPT_DOMAIN`]: a known version
+/// (1 or 2), at least `expect.min_version`, of `expect.app` and `expect.job`.
 pub fn verify_signed_job_receipt(
     answer: &ReceiptAnswer,
     key: &[u8; 32],
+    expect: &JobExpect<'_>,
 ) -> eyre::Result<JobReceipt> {
-    verified(answer, key, &job_receipt_message(&answer.receipt))
+    let receipt: JobReceipt = verified(answer, key, &job_receipt_message(&answer.receipt))?;
+    if ![RECEIPT_VERSION_SIGNED, RECEIPT_VERSION_JOBS].contains(&receipt.version) {
+        eyre::bail!("version {} is not a job receipt version", receipt.version);
+    }
+    if receipt.version < expect.min_version {
+        eyre::bail!(
+            "the receipt is version {}, below the {} expected",
+            receipt.version,
+            expect.min_version
+        );
+    }
+    if receipt.app != expect.app || receipt.job != expect.job {
+        eyre::bail!(
+            "the receipt is of job {} of app {}, not job {} of app {}",
+            receipt.job,
+            receipt.app,
+            expect.job,
+            expect.app
+        );
+    }
+    Ok(receipt)
 }
 
 fn verified<T: serde::de::DeserializeOwned>(
@@ -610,6 +641,15 @@ pub fn verify_job_runs(receipt: &JobReceipt) -> eyre::Result<BTreeMap<String, u6
     for p in &receipt.runs {
         let at = job_run_position(&receipt.job, &p.run)
             .ok_or_else(|| eyre::eyre!("{} is no run of job {}", p.run, receipt.job))?;
+        // A tick has no step and its tick number for index; a step's index is its own.
+        let (index, tick) = if at.1 == 0 {
+            (at.0, true)
+        } else {
+            (at.1 - 1, false)
+        };
+        if p.index != index || (tick && !p.step.is_empty()) {
+            eyre::bail!("the proof of {} names the wrong step or index", p.run);
+        }
         if last.is_some_and(|l| l >= at) {
             eyre::bail!("{} is listed out of start order or twice", p.run);
         }
@@ -1214,7 +1254,10 @@ mod tests {
             } else {
                 "load".into()
             },
-            index: 0,
+            index: run
+                .rsplit_once(":t")
+                .and_then(|(_, tick)| tick.parse().ok())
+                .unwrap_or(0),
             outcome: reason.map_or("done".to_owned(), |r| format!("failed:{r}")),
             attempt: 1,
             node: Some(node),
@@ -1277,6 +1320,12 @@ mod tests {
         }
     }
 
+    const EXPECT: JobExpect<'static> = JobExpect {
+        app: "app-1",
+        job: "j1-3-0",
+        min_version: RECEIPT_VERSION_SIGNED,
+    };
+
     fn job_signed(sk: &ed25519_dalek::SigningKey, receipt: &JobReceipt) -> ReceiptAnswer {
         let receipt = serde_json::to_value(receipt).unwrap();
         ReceiptAnswer {
@@ -1292,18 +1341,18 @@ mod tests {
         let key = sk.verifying_key().to_bytes();
         let answer = job_signed(&sk, &job_receipt());
         assert_eq!(
-            verify_signed_job_receipt(&answer, &key).unwrap(),
+            verify_signed_job_receipt(&answer, &key, &EXPECT).unwrap(),
             job_receipt()
         );
         assert!(
-            verify_signed_job_receipt(&answer, &[9; 32]).is_err(),
+            verify_signed_job_receipt(&answer, &[9; 32], &EXPECT).is_err(),
             "another key"
         );
         // A pipeline receipt's signature over the same JSON is not a job receipt's.
         let mut cross = answer.clone();
         cross.signature = hex::encode(sk.sign(&receipt_message(&answer.receipt)).to_bytes());
         assert!(
-            verify_signed_job_receipt(&cross, &key).is_err(),
+            verify_signed_job_receipt(&cross, &key, &EXPECT).is_err(),
             "another domain"
         );
         for (field, value) in [
@@ -1314,20 +1363,79 @@ mod tests {
         ] {
             let mut forged = answer.clone();
             forged.receipt[field] = value;
-            assert!(verify_signed_job_receipt(&forged, &key).is_err(), "{field}");
+            assert!(
+                verify_signed_job_receipt(&forged, &key, &EXPECT).is_err(),
+                "{field}"
+            );
         }
         let mut forged = answer.clone();
         forged.receipt["deliveries"][0]["file"]["sha256"] = json!("00".repeat(32));
         assert!(
-            verify_signed_job_receipt(&forged, &key).is_err(),
+            verify_signed_job_receipt(&forged, &key, &EXPECT).is_err(),
             "a delivered file"
         );
         let mut forged = answer;
         forged.receipt["modules"]["self"] = json!("00".repeat(32));
         assert!(
-            verify_signed_job_receipt(&forged, &key).is_err(),
+            verify_signed_job_receipt(&forged, &key, &EXPECT).is_err(),
             "a module hash"
         );
+    }
+
+    #[test]
+    fn a_job_receipt_is_held_to_the_app_job_and_version_its_caller_expects() {
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
+        let key = sk.verifying_key().to_bytes();
+        let signed = |edit: fn(&mut JobReceipt)| {
+            let mut r = job_receipt();
+            edit(&mut r);
+            job_signed(&sk, &r)
+        };
+        let held = |answer: &ReceiptAnswer, expect: JobExpect<'_>| {
+            verify_signed_job_receipt(answer, &key, &expect).is_ok()
+        };
+        let own = signed(|_| ());
+        assert!(held(
+            &own,
+            JobExpect {
+                min_version: 2,
+                ..EXPECT
+            }
+        ));
+        assert!(
+            !held(
+                &own,
+                JobExpect {
+                    job: "j2-3-0",
+                    ..EXPECT
+                }
+            ),
+            "another job"
+        );
+        assert!(
+            !held(
+                &own,
+                JobExpect {
+                    app: "app-2",
+                    ..EXPECT
+                }
+            ),
+            "another app"
+        );
+        let v1 = signed(|r| r.version = RECEIPT_VERSION_SIGNED);
+        assert!(held(&v1, EXPECT));
+        assert!(
+            !held(
+                &v1,
+                JobExpect {
+                    min_version: 2,
+                    ..EXPECT
+                }
+            ),
+            "below min"
+        );
+        let v3 = signed(|r| r.version = 3);
+        assert!(!held(&v3, EXPECT), "an unknown version");
     }
 
     #[test]
@@ -1346,7 +1454,7 @@ mod tests {
     #[test]
     fn a_job_receipts_runs_are_the_jobs_own_each_listed_once_in_start_order() {
         type Edit = fn(&mut JobReceipt);
-        let edits: [(&str, Edit); 9] = [
+        let edits: [(&str, Edit); 12] = [
             ("another job's run", |r| r.job = "j2-3-0".into()),
             ("a run out of order", |r| r.runs.swap(0, 2)),
             ("a run listed twice", |r| r.runs[2] = r.runs[0].clone()),
@@ -1364,6 +1472,11 @@ mod tests {
                 r.runs[1].run = "j1-3-0.s0.0".into()
             }),
             ("version 1", |r| r.version = RECEIPT_VERSION_SIGNED),
+            ("a tick with another tick's index", |r| r.runs[0].index = 5),
+            ("a step with another step's index", |r| r.runs[1].index = 1),
+            ("a tick that names a step", |r| {
+                r.runs[0].step = "load".into()
+            }),
         ];
         for (what, edit) in edits {
             let mut r = job_receipt();
