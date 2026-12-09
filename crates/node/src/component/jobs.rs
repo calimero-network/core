@@ -412,7 +412,7 @@ impl AppMachine {
             match change {
                 // A call submits at most one job; any further submit in the outcome is dropped.
                 JobChange::Submit { job, charged, .. } if submitted => {
-                    self.refund_submit(job, *charged);
+                    self.refund_job(job, *charged);
                 }
                 JobChange::Submit {
                     job,
@@ -458,14 +458,14 @@ impl AppMachine {
         );
         let files = self.submitted_files(submission);
         let (true, Some(max), Some((yaml, inputs))) = (pinned, max, files) else {
-            return self.refund_submit(job, charged);
+            return self.refund_job(job, charged);
         };
         let mut left = charged;
         let yaml = self.job_copy(tx, job, yaml, ts_ms, &mut left);
         let inputs = (inputs.into_iter())
             .map(|input| self.job_copy(tx, job, input, ts_ms, &mut left))
             .collect();
-        self.refund_submit(job, left);
+        self.refund_job(job, left);
         let mut record = Job {
             id: job.to_owned(),
             principal: acting.caller.clone(),
@@ -495,8 +495,8 @@ impl AppMachine {
         self.start_tick(tx, ts_ms, record);
     }
 
-    /// Gives back through the collect queue what `job`'s submit was charged and no copy holds.
-    fn refund_submit(&mut self, job: &str, bytes: u64) {
+    /// Gives back through the collect queue bytes `job`'s entries were charged and no copy holds.
+    pub(super) fn refund_job(&mut self, job: &str, bytes: u64) {
         if bytes > 0 {
             (self.state.component).queue_collect(format!("job-drop:{job}"), Some(bytes));
         }

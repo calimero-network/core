@@ -129,7 +129,7 @@ impl Collection for JobFiles {
 }
 
 /// The runs jobs started, ticks and steps, by run id, its `active` index listing those not ended
-/// and its `job` index each job's:
+/// and its `job` index each job's, the ended ones first:
 /// never in `runs`, so no run set, index or export of the app's names one.
 pub struct JobRuns;
 
@@ -137,7 +137,7 @@ impl Collection for JobRuns {
     const NAME: &'static str = "jobRuns";
     type Key = String;
     type Value = RunRecord;
-    const INDEXES: &'static [FieldSet] = &[("active", &["active"]), ("job", &["job"])];
+    const INDEXES: &'static [FieldSet] = &[("active", &["active"]), ("job", &["job", "active"])];
 
     fn field(value: &RunRecord, field: &str) -> KeyPart {
         match field {

@@ -1871,15 +1871,15 @@ impl Node {
         }
     }
 
-    /// Whether `group` was last checked at least [`SWEEP_EVERY_MS`] ago, and notes this check.
-    fn sweep_check_due(&self, group: GroupId) -> bool {
+    /// Whether `group` was last checked at least `every_ms` ago, and notes this check.
+    fn sweep_check_due(&self, group: GroupId, every_ms: u64) -> bool {
         let now = self.clock.now_ms();
         let Ok(mut checked) = self.swept.lock() else {
             return false;
         };
         let due = checked
             .get(&group)
-            .is_none_or(|last| last.saturating_add(SWEEP_EVERY_MS) <= now);
+            .is_none_or(|last| last.saturating_add(every_ms) <= now);
         if due {
             let _prev = checked.insert(group, now);
         }
@@ -1889,11 +1889,12 @@ impl Node {
     /// Collects the bytes of the files the app forgot, which gives their quota back, and logs a
     /// sweep when files are due for release: for every component app, a compute-only one too.
     async fn sweep_files(&self, g: &Group<AppMachine>) {
-        let collect = g.read_local(|m, _| m.state.component.head.collect.clone());
+        let (collect, every_ms) =
+            g.read_local(|m, _| (m.state.component.head.collect.clone(), m.sweep_every_ms()));
         if !collect.is_empty() {
             self.collect_component_blobs(g, collect).await;
         }
-        if !self.sweep_check_due(g.id()) {
+        if !self.sweep_check_due(g.id(), every_ms) {
             return;
         }
         let logged = g
