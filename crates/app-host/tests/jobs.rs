@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use calimero_app_host::{
     Abi, ActiveRun, Caller, ComputeCaps, Directory, HostCore, Invocation, InvocationKind,
-    JobChange, JobModule, JobState, JobStatus, MemoryFiles, OpenJobs, OrgRole, Runs, Status,
-    Submission, TimerCtx, Units, Usage, BAD_MAX_USAGE, BAD_RUNNER, FUEL_STATE_ACCESS,
+    JobChange, JobModule, JobState, JobStatus, MemoryFiles, OpenJobs, OrgRole, Outcome, Runs,
+    Status, Submission, TimerCtx, Units, Usage, BAD_MAX_USAGE, BAD_RUNNER, FUEL_STATE_ACCESS,
     INPUTS_RELEASED, JOB_ENDED, JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE,
     JOB_NOT_RETRYABLE, JOB_SUBMITTER_UNKNOWN, MAX_JOB_ID_BYTES, MAX_JOB_INPUTS, MAX_JOB_METHODS,
     MAX_MODULE_REF_BYTES, MAX_OPEN_JOBS, MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RECEIPT_BYTES,
@@ -22,6 +22,7 @@ use calimero_app_host::{
 };
 use serde_json::json;
 
+/// Installed packages: `pkg@1.0.0` a job of the app may pin, `priv@1.0.0` one it may not.
 struct NoDirectory;
 
 impl Directory for NoDirectory {
@@ -42,6 +43,13 @@ impl Directory for NoDirectory {
     }
     fn orgs_of(&self, _account: &str) -> Vec<(String, OrgRole)> {
         Vec::new()
+    }
+    fn job_module(&self, package: &str, version: &str) -> Result<JobModule, &'static str> {
+        match (package, version) {
+            ("pkg", "1.0.0") => Ok(pkg_module()),
+            ("priv", "1.0.0") => Err(MODULE_NOT_ALLOWED),
+            _ => Err(MODULE_UNAVAILABLE),
+        }
     }
 }
 
@@ -201,12 +209,28 @@ fn submission(max_usage: Option<Units>) -> Submission {
     }
 }
 
+fn done(h: HostCore) -> Outcome {
+    h.finish(Status::Ok, Vec::new(), Usage::default())
+}
+
+/// The kinds of run that are not a logged write.
+const NOT_LOGGED: [InvocationKind; 3] = [
+    InvocationKind::View,
+    InvocationKind::Action,
+    InvocationKind::Migrate,
+];
+
+fn broken() -> Result<usize, String> {
+    Err("bad row".to_owned())
+}
+
 fn submit(h: &mut HostCore, max_usage: Option<Units>) -> Result<String, String> {
     h.job_submit(submission(max_usage)).unwrap()
 }
 
 #[test]
-fn a_job_is_submitted_by_logged_writes_only() {
+fn a_job_is_submitted_cancelled_and_retried_by_logged_writes_only_and_never_over_unreadable_records(
+) {
     for kind in [
         InvocationKind::Call,
         InvocationKind::Timer,
@@ -216,14 +240,16 @@ fn a_job_is_submitted_by_logged_writes_only() {
         let mut h = host(kind, person(), Ok(0));
         submit(&mut h, Some(BUDGET)).unwrap();
     }
-    for kind in [
-        InvocationKind::View,
-        InvocationKind::Action,
-        InvocationKind::Migrate,
-    ] {
+    for kind in NOT_LOGGED {
         let mut h = host(kind, person(), Ok(0));
         h.job_submit(submission(Some(BUDGET))).unwrap_err();
+        h.job_cancel("j1").unwrap_err();
+        h.job_retry("failed", None).unwrap_err();
     }
+    let mut h = host(InvocationKind::Call, person(), broken());
+    h.job_submit(submission(None)).unwrap_err();
+    h.job_cancel("j1").unwrap_err();
+    h.job_retry("failed", None).unwrap_err();
 }
 
 /// Every kind of caller a job could be submitted for.
@@ -294,7 +320,7 @@ fn every_job_needs_a_budget_its_caller_stated_a_person_included() {
                 "{who:?}"
             );
         }
-        let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+        let out = done(h);
         assert!(out.job_changes.is_empty(), "{who:?}");
     }
     for asked in [None, Some(BUDGET)] {
@@ -317,7 +343,7 @@ fn a_budget_with_a_zero_figure_is_refused() {
     ] {
         assert_eq!(submit(&mut h, Some(bad)).unwrap_err(), BAD_MAX_USAGE);
     }
-    let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+    let out = done(h);
     assert!(out.job_changes.is_empty());
 }
 
@@ -339,7 +365,7 @@ fn a_call_submits_at_most_one_job_with_an_id_that_has_no_dot_or_slash() {
         "{j}"
     );
     assert_eq!(submit(&mut h, None).unwrap_err(), ONE_JOB_PER_CALL);
-    let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+    let out = done(h);
     assert_eq!(out.job_changes.len(), 1);
 }
 
@@ -355,19 +381,13 @@ fn an_account_opens_at_most_its_own_limit_and_the_app_at_most_its_bound() {
 }
 
 #[test]
-fn unreadable_job_records_deny_the_submit() {
-    let mut h = host(InvocationKind::Call, person(), Err("bad row".to_owned()));
-    h.job_submit(submission(None)).unwrap_err();
-}
-
-#[test]
 fn a_submit_reaches_the_outcome_with_a_fresh_id_only_if_the_run_ends_ok() {
     let mut a = host(InvocationKind::Call, person(), Ok(0));
     let mut b = host(InvocationKind::Call, person(), Ok(0));
     let ja = submit(&mut a, Some(BUDGET)).unwrap();
     let jb = submit(&mut b, None).unwrap();
     assert_eq!(ja, jb, "ids come from the invocation's unique ids");
-    let out = a.finish(Status::Ok, Vec::new(), Usage::default());
+    let out = done(a);
     assert_eq!(
         out.job_changes,
         [JobChange::Submit {
@@ -548,7 +568,7 @@ fn any_run_reads_a_jobs_status_and_the_read_is_charged() {
         );
         assert!(h.take_host_fuel() >= 2 * FUEL_STATE_ACCESS);
     }
-    let mut broken = host(InvocationKind::View, person(), Err("bad row".to_owned()));
+    let mut broken = host(InvocationKind::View, person(), broken());
     broken.job_status("j1").unwrap_err();
 }
 
@@ -578,7 +598,7 @@ fn a_jobs_receipt_is_read_in_a_view_only_and_the_read_is_charged() {
         );
         assert!(h.take_host_fuel() >= FUEL_STATE_ACCESS);
     }
-    let mut broken = host(InvocationKind::View, person(), Err("bad row".to_owned()));
+    let mut broken = host(InvocationKind::View, person(), broken());
     broken.job_receipt("j1", false).unwrap_err();
 }
 
@@ -635,7 +655,7 @@ fn a_view_reads_why_a_job_ended_and_the_read_is_charged() {
         assert_eq!(h.job_reason("j2").unwrap().unwrap_err(), NO_SUCH_JOB);
         assert!(h.take_host_fuel() >= 4 * FUEL_STATE_ACCESS);
     }
-    let mut broken = host(InvocationKind::View, person(), Err("bad row".to_owned()));
+    let mut broken = host(InvocationKind::View, person(), broken());
     broken.job_reason("expired").unwrap_err();
 }
 
@@ -669,42 +689,11 @@ fn a_job_records_at_most_its_limit_of_compute_methods() {
     );
     let mut at = with(MAX_JOB_METHODS);
     submit(&mut at, None).unwrap();
-    let out = at.finish(Status::Ok, Vec::new(), Usage::default());
+    let out = done(at);
     let [JobChange::Submit { methods, .. }] = &out.job_changes[..] else {
         panic!("one submit")
     };
     assert_eq!(methods.len(), MAX_JOB_METHODS);
-}
-
-/// Installed packages: `pkg@1.0.0` a job of the app may pin, `priv@1.0.0` one it may not.
-struct Packages;
-
-impl Directory for Packages {
-    fn org(&self) -> Option<String> {
-        None
-    }
-    fn app_owner(&self) -> String {
-        "owner".to_owned()
-    }
-    fn org_role(&self, _account: &str) -> Option<OrgRole> {
-        None
-    }
-    fn in_team(&self, _account: &str, _team: &str) -> bool {
-        false
-    }
-    fn team_exists(&self, _team: &str) -> bool {
-        false
-    }
-    fn orgs_of(&self, _account: &str) -> Vec<(String, OrgRole)> {
-        Vec::new()
-    }
-    fn job_module(&self, package: &str, version: &str) -> Result<JobModule, &'static str> {
-        match (package, version) {
-            ("pkg", "1.0.0") => Ok(pkg_module()),
-            ("priv", "1.0.0") => Err(MODULE_NOT_ALLOWED),
-            _ => Err(MODULE_UNAVAILABLE),
-        }
-    }
 }
 
 fn pkg_module() -> JobModule {
@@ -731,7 +720,7 @@ fn a_package_runner_is_pinned_at_submit_by_exact_version() {
             InvocationKind::Call,
             person(),
             Ok(OpenJobs::default()),
-            Arc::new(Packages),
+            Arc::new(NoDirectory),
         )
         .with_compute_component(false)
     };
@@ -755,7 +744,7 @@ fn a_package_runner_is_pinned_at_submit_by_exact_version() {
         h.take_host_fuel() >= base + FUEL_STATE_ACCESS,
         "the lookup is charged"
     );
-    let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+    let out = done(h);
     let [JobChange::Submit { modules, .. }] = &out.job_changes[..] else {
         panic!("one submit")
     };
@@ -771,7 +760,7 @@ fn the_submitter_cancels_its_running_job_once_from_a_logged_write() {
             Ok(()),
             "a repeat records nothing more"
         );
-        let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+        let out = done(h);
         assert_eq!(out.job_changes, [JobChange::Cancel { job: "j1".into() }]);
     }
 }
@@ -787,18 +776,8 @@ fn only_the_submitter_cancels_and_only_a_running_job() {
     for mut h in callers_without_an_account() {
         assert_eq!(h.job_cancel("j1").unwrap().unwrap_err(), NOT_THE_SUBMITTER);
     }
-    let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+    let out = done(h);
     assert!(out.job_changes.is_empty());
-    for kind in [
-        InvocationKind::View,
-        InvocationKind::Action,
-        InvocationKind::Migrate,
-    ] {
-        let mut h = host(kind, person(), Ok(0));
-        h.job_cancel("j1").unwrap_err();
-    }
-    let mut broken = host(InvocationKind::Call, person(), Err("bad row".to_owned()));
-    broken.job_cancel("j1").unwrap_err();
 }
 
 #[test]
@@ -824,7 +803,7 @@ fn the_submitter_retries_its_failed_or_cancelled_job_once_from_a_logged_write() 
                 ONE_JOB_PER_CALL,
                 "{id}: one job per call"
             );
-            let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+            let out = done(h);
             let want = JobChange::Retry {
                 job,
                 of: id.to_owned(),
@@ -871,22 +850,19 @@ fn a_retry_is_refused_for_all_but_the_submitters_ended_job_with_its_files() {
         full.job_retry("failed", None).unwrap().unwrap_err(),
         TOO_MANY_JOBS
     );
-    let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+    let out = done(h);
     assert!(out.job_changes.is_empty());
-    for kind in [
-        InvocationKind::View,
-        InvocationKind::Action,
-        InvocationKind::Migrate,
-    ] {
-        let mut h = host(kind, person(), Ok(0));
-        h.job_retry("failed", None).unwrap_err();
-    }
-    let mut broken = host(InvocationKind::Call, person(), Err("bad row".to_owned()));
-    broken.job_retry("failed", None).unwrap_err();
 }
 
 #[test]
 fn a_retry_needs_the_budget_the_caller_stated_and_takes_the_calls_one_job() {
+    for h in callers() {
+        let mut h = h.with_max_usage(None);
+        assert_eq!(
+            h.job_retry("failed", Some(LOWER)).unwrap().unwrap_err(),
+            MAX_USAGE_REQUIRED
+        );
+    }
     let mut h = host(InvocationKind::Call, person(), Ok(0));
     h.job_retry("failed", None).unwrap().unwrap();
     assert_eq!(submit(&mut h, Some(BUDGET)).unwrap_err(), ONE_JOB_PER_CALL);
@@ -896,15 +872,4 @@ fn a_retry_needs_the_budget_the_caller_stated_and_takes_the_calls_one_job() {
         h.job_retry("failed", None).unwrap().unwrap_err(),
         ONE_JOB_PER_CALL
     );
-}
-
-#[test]
-fn a_retry_needs_the_budget_its_caller_stated() {
-    for h in callers() {
-        let mut h = h.with_max_usage(None);
-        assert_eq!(
-            h.job_retry("failed", Some(LOWER)).unwrap().unwrap_err(),
-            MAX_USAGE_REQUIRED
-        );
-    }
 }
