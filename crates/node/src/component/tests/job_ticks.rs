@@ -1708,7 +1708,7 @@ fn a_ticks_selectors_are_charged_for_every_id_they_expand_overlaps_included() {
 #[test]
 fn a_selector_a_start_repeats_is_expanded_and_charged_once() {
     let repeated = vec![tick_selector(); 3];
-    let starts = MAX_TICK_START_INPUTS / MAX_START_INPUTS;
+    let starts = (MAX_TICK_START_INPUTS / MAX_START_INPUTS) - 1;
     let w = collecting_starts(starts, &repeated);
     assert_eq!(job(&w).state, JobState::Running);
     for i in 0..starts {
@@ -1799,11 +1799,153 @@ fn a_step_selector_reads_the_rows_of_that_step_alone() {
             tables,
             job: "j0-1-0",
         };
-        let got = steps.of_step("s0", 3).expect("no such step");
+        let got = steps.of_step("s0", 3, &mut 100_000).expect("no such step");
         assert_eq!(got.len(), 3, "s0 of each wave");
         tables.store().reads() - before
     };
     assert_eq!(reads(40), reads(2));
+}
+
+/// Plants `n` ended `name` steps in `tick` of job `j0-1-0`, each making `per` files.
+fn plant_rows(w: &mut World, tick: u32, name: &str, n: u32, per: usize) {
+    let mut rows = w.r.machine.state.component.tables.job_steps();
+    for i in 0..n {
+        let row = StepRow {
+            job: "j0-1-0".into(),
+            step: name.into(),
+            run: format!("j0-1-0:s{tick}.{i}"),
+            end: Some(StepEnd {
+                status: StepStatus::Done,
+                reason: None,
+                outputs: (0..per).map(|k| format!("{i:08x}{k:056x}")).collect(),
+            }),
+        };
+        let _new = rows.insert(("j0-1-0".into(), tick, i), row);
+    }
+}
+
+#[test]
+fn a_selector_stops_reading_rows_once_the_ticks_bound_is_spent() {
+    let cap = 100;
+    for (case, of_tick) in [("by step", false), ("by tick", true)] {
+        let mut w = waves(1, 1);
+        plant_rows(&mut w, 0, "x", 5_000, 0);
+        let tables = &w.r.machine.state.component.tables;
+        let before = tables.store().reads();
+        let steps = StepRows {
+            tables,
+            job: "j0-1-0",
+        };
+        let mut left = cap;
+        let got = if of_tick {
+            steps.of_tick(0, 1, &mut left)
+        } else {
+            steps.of_step("x", 1, &mut left)
+        };
+        assert_eq!(got, Err(TOO_MANY_START_INPUTS), "{case}");
+        let read = tables.store().reads() - before;
+        assert!(read <= 4 * (cap as u64 + 1), "{case}: {read} reads");
+    }
+}
+
+#[test]
+fn rows_that_made_nothing_still_count_against_a_ticks_bound() {
+    let mut w = wide_tick(MAX_TICK_STARTS);
+    for i in 0..MAX_TICK_STARTS {
+        let _done = end_done(&mut w, &format!("j0-1-0:s0.{i}"), b"\"ok\"", Vec::new());
+    }
+    let selector = json!({ "outputsOf": { "tick": 0 } });
+    let starts: Vec<Value> = (0..MAX_TICK_STARTS)
+        .map(|i| json!({ "start": { "step": format!("c{i}"), "method": "step", "inputs": [selector] } }))
+        .collect();
+    end_tick(
+        &mut w,
+        "j0-1-0:t1",
+        &json!({ "v": 1, "commands": starts }),
+        Vec::new(),
+    );
+    let j = job(&w);
+    assert_eq!(
+        (j.state, j.reason.as_deref()),
+        (JobState::Failed, Some(TOO_MANY_START_INPUTS)),
+        "{MAX_TICK_STARTS} starts read {MAX_TICK_STARTS} rows each"
+    );
+}
+
+#[test]
+fn a_tick_that_started_nothing_is_as_unknown_as_a_step_no_one_named() {
+    for selector in [
+        json!({ "outputsOf": { "tick": 1 } }),
+        json!({ "outputsOf": { "step": "nobody" } }),
+    ] {
+        let mut w = waves(3, 1);
+        let mut rows = w.r.machine.state.component.tables.job_steps();
+        let _gone = rows.remove(&("j0-1-0".into(), 1, 0));
+        end_tick(&mut w, "j0-1-0:t3", &collecting(&selector), Vec::new());
+        assert_eq!(job(&w).reason.as_deref(), Some(BAD_COMMANDS), "{selector}");
+    }
+}
+
+#[test]
+fn a_job_keeps_the_ids_of_its_steps_up_to_a_bound_and_later_steps_end_too_many_outputs() {
+    let per = calimero_app_host::MAX_NEW_FILES;
+    let steps = MAX_JOB_KEPT_OUTPUTS / per + 5;
+    let mut w = wide_tick(steps);
+    for i in 0..steps {
+        let made = (0..per)
+            .map(|k| mark(u16::try_from(i * per + k).unwrap()))
+            .collect();
+        let _done = end_done(&mut w, &format!("j0-1-0:s0.{i}"), b"\"ok\"", made);
+    }
+    let rows = w.r.machine.job_steps("j0-1-0", 0);
+    let kept: usize = rows
+        .iter()
+        .filter_map(|r| r.end.as_ref())
+        .map(|e| e.outputs.len())
+        .sum();
+    assert_eq!(kept, MAX_JOB_KEPT_OUTPUTS);
+    let end = |i: usize| rows[i].end.clone().unwrap();
+    assert_eq!(end(0).status, StepStatus::Done);
+    let over = end(steps - 1);
+    assert_eq!(
+        (over.status, over.reason.as_deref(), over.outputs.len()),
+        (StepStatus::Failed, Some(STEP_TOO_MANY_OUTPUTS), 0)
+    );
+}
+
+#[test]
+fn a_released_jobs_step_rows_go_a_bounded_page_per_sweep_and_its_row_slims_after_the_last() {
+    let mut w = submitted(None);
+    let rows = u32::try_from(JOB_RELEASE_STEP).unwrap() * 3 + 5;
+    plant_rows(&mut w, 0, "x", rows, 0);
+    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+    let left = |w: &World| w.r.machine.job_steps("j0-1-0", 0).len();
+    let mut at = w.r.machine.state.component.head.last_ts_ms;
+    let mut seen = vec![left(&w)];
+    for _ in 0..6 {
+        at += SWEEP_EVERY_MS;
+        sweep_at(&mut w, at);
+        seen.push(left(&w));
+        let slim = job(&w).inputs.is_empty();
+        assert_eq!(
+            slim,
+            *seen.last().unwrap() == 0,
+            "slim only once none are left"
+        );
+    }
+    assert!(
+        seen.windows(2).all(|p| p[0] - p[1] <= JOB_RELEASE_STEP),
+        "{seen:?}"
+    );
+    assert_eq!(*seen.last().unwrap(), 0, "{seen:?}");
+    assert!(!w
+        .r
+        .machine
+        .state
+        .component
+        .head
+        .releasing
+        .contains("j0-1-0"));
 }
 
 #[test]

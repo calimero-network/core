@@ -104,6 +104,9 @@ pub struct Job {
     /// Its submitter released it: the held files and state a resume needs are no longer kept.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub released: bool,
+    /// Output ids its step rows keep, at most `MAX_JOB_KEPT_OUTPUTS`.
+    #[serde(default, skip_serializing_if = "super::is_zero_u32")]
+    pub kept_outputs: u32,
 }
 
 /// A package release pinned for a job, as the leader resolved it; a refused one names only the
@@ -549,6 +552,7 @@ impl AppMachine {
             reserve: Units::default(),
             delivery_count: 0,
             dead_deliveries: 0,
+            kept_outputs: 0,
             reason: None,
             released: false,
             slim_until_ms: 0,
@@ -720,6 +724,21 @@ impl AppMachine {
             let _gone = files.remove(id);
         }
         self.pin_files(tx, read.iter().map(|(id, _)| id), -1, now_ms);
+        if *left == 0 {
+            return false;
+        }
+        let mut keys = Vec::new();
+        let room = *left;
+        let steps = self.state.component.tables.job_steps();
+        steps.under_while(&at, |key, _| {
+            keys.push(key);
+            keys.len() < room
+        });
+        *left -= keys.len();
+        let mut steps = self.state.component.tables.job_steps();
+        for key in &keys {
+            let _gone = steps.remove(key);
+        }
         *left > 0
     }
 
