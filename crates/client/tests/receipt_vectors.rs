@@ -17,8 +17,9 @@ use calimero_client::attest::{
     AttestationDoc, Governance, KmsKeys, Policy, Release, MOCK_QUOTE_HEADER,
 };
 use calimero_client::receipt::{
-    receipt_message, report_message, verify_job_reports, verify_pipeline_receipt, JobOutput,
-    ReceiptAnswer, ReportFields,
+    job_receipt_message, job_run_attestation, receipt_message, report_message, verify_job_reports,
+    verify_job_runs, verify_pipeline_receipt, verify_signed_job_receipt, JobOutput, ReceiptAnswer,
+    ReportFields,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};
@@ -549,6 +550,143 @@ fn job_receipt() -> Value {
     })
 }
 
+fn sign_job(receipt: &Value, node: u64, seed: u8) -> ReceiptAnswer {
+    let signature = key(seed).sign(&job_receipt_message(receipt));
+    ReceiptAnswer {
+        receipt: receipt.clone(),
+        node,
+        signature: hx(signature.to_bytes()),
+    }
+}
+
+/// One job node's signed run proof, as a job receipt lists it.
+fn job_proof(run: &str, step: &str, index: u32, seed: u8, node: u64, tag: &str) -> Value {
+    let outputs = vec![output(&format!("{tag}-out"), 2048, 2)];
+    let report = Report {
+        assignment: digest(&format!("{tag}.assignment")),
+        app: "app-1",
+        run: Box::leak(run.to_owned().into_boxed_str()),
+        attempt: 1,
+        reason: None,
+        message: "",
+        result_sha256: digest(&format!("{tag}.result")),
+        outputs: outputs.clone(),
+        usage: [1_500, 2_500, 3_500],
+        log: None,
+    };
+    let message = report.message_bytes();
+    let file = |o: &JobOutput| json!({"id": o.id, "size": o.size, "sha256": o.sha256});
+    json!({
+        "run": run, "step": step, "index": index, "outcome": "done", "attempt": 1,
+        "node": node, "jobKey": hx(public(seed)), "assignmentDigest": hx(report.assignment),
+        "reportSha256": hx(Sha256::digest(&message)),
+        "signature": hx(key(seed).sign(&message).to_bytes()),
+        "outputs": outputs.iter().map(file).collect::<Vec<_>>(),
+        "usage": {"cpuMicros": "1500", "gibMicros": "2500", "fuel": "3500"},
+        "job": {
+            "resultSha256": hx(report.result_sha256),
+            "segments": outputs.iter().map(|o| o.segments.clone()).collect::<Vec<_>>(),
+        }
+    })
+}
+
+/// The version 2 receipt of a finished job: a tick and a step signed by job node 4, a step the
+/// leader ended as lost on node 5, and a second tick.
+fn job_run_receipt() -> Value {
+    let identity = [0x21; 32];
+    let node = 4;
+    let doc = job_doc(public(0x41), identity, node);
+    let lost = json!({
+        "run": "j7-3-0:s0.1", "step": "merge", "index": 1, "outcome": "failed:lost", "attempt": 1,
+        "node": 5, "jobKey": hx(public(0x42)), "outputs": [],
+        "usage": {"cpuMicros": "0", "gibMicros": "0", "fuel": "0"}
+    });
+    json!({
+        "version": 2,
+        "cluster": hx(identity),
+        "app": "app-1",
+        "job": "j7-3-0",
+        "release": "com.test.etl@1.0.0",
+        "runner": "run",
+        "state": "finished",
+        "createdTsMs": 1_700_000_000_000u64,
+        "yaml": {"id": hx([1; 32]), "size": 64, "sha256": hx([2; 32])},
+        "inputs": [
+            {"id": hx([3; 32]), "size": 7, "sha256": hx([4; 32])},
+            {"id": hx([5; 32]), "size": 9, "sha256": hx([6; 32])},
+        ],
+        "modules": {"self": hx([0x12; 32]), "com.test.load@2.0.0": hx([0xef; 32])},
+        "deliveries": [
+            {"index": 0, "name": "report.csv", "file": {"id": hx([7; 32]), "size": 11, "sha256": hx([8; 32])}},
+            {"index": 1, "name": "caf\u{e9}.txt", "file": {"id": hx([9; 32]), "size": 1, "sha256": hx([10; 32])}},
+        ],
+        "runs": [
+            job_proof("j7-3-0:t0", "", 0, 0x41, node, "t0"),
+            job_proof("j7-3-0:s0.0", "load", 0, 0x41, node, "s00"),
+            lost,
+            job_proof("j7-3-0:t1", "", 1, 0x41, node, "t1"),
+        ],
+        "usage": {"fuel": "100000", "wallMs": "2000"},
+        "jobAttestations": {hx(public(0x41)): doc},
+    })
+}
+
+fn edited(receipt: &Value, edit: impl FnOnce(&mut Value)) -> Value {
+    let mut r = receipt.clone();
+    edit(&mut r);
+    r
+}
+
+/// Receipts a verifier must refuse, each with the stage it is refused at: `signature` when the
+/// node's signature no longer covers it, `runs` when the node signed it but its runs do not hold.
+fn job_run_refusals(receipt: &Value, answer: &ReceiptAnswer) -> Vec<Value> {
+    let forged = |what: &str, edit: &dyn Fn(&mut Value)| {
+        let mut a = answer.clone();
+        edit(&mut a.receipt);
+        json!({"what": what, "stage": "signature", "answer": a})
+    };
+    let resigned = |what: &str, edit: &dyn Fn(&mut Value)| {
+        let r = edited(receipt, |r| edit(r));
+        json!({"what": what, "stage": "runs", "answer": sign_job(&r, 1, NODE_1_SEED)})
+    };
+    let mut cross = answer.clone();
+    cross.signature = hx(key(NODE_1_SEED).sign(&receipt_message(receipt)).to_bytes());
+    vec![
+        forged("the end state", &|r| r["state"] = json!("failed")),
+        forged("the release", &|r| {
+            r["release"] = json!("com.test.etl@9.9.9")
+        }),
+        forged("a delivered file", &|r| {
+            r["deliveries"][0]["file"]["sha256"] = json!(hx([0; 32]))
+        }),
+        forged("a module hash", &|r| {
+            r["modules"]["self"] = json!(hx([0; 32]))
+        }),
+        forged("an input", &|r| r["inputs"][1]["id"] = json!(hx([0; 32]))),
+        json!({"what": "a pipeline receipt's signature", "stage": "signature", "answer": cross}),
+        resigned("runs out of order", &|r| {
+            r["runs"].as_array_mut().unwrap().swap(0, 3)
+        }),
+        resigned("a run of another job", &|r| r["job"] = json!("j8-3-0")),
+        resigned("usage the job did not sign", &|r| {
+            r["runs"][1]["usage"]["fuel"] = json!("3501")
+        }),
+        resigned("an output the job did not sign", &|r| {
+            r["runs"][1]["outputs"][0]["size"] = json!(2049)
+        }),
+        resigned("a leader-ended run that names usage", &|r| {
+            r["runs"][2]["usage"]["fuel"] = json!("5")
+        }),
+        resigned("a job key on two nodes", &|r| {
+            r["runs"][3]["node"] = json!(9)
+        }),
+        resigned("a run without its evidence", &|r| {
+            r["runs"][1].as_object_mut().unwrap().remove("job");
+        }),
+        resigned("version 1", &|r| r["version"] = json!(1)),
+    ]
+}
+
 async fn build() -> Value {
     let mock = Policy {
         allow_mock: true,
@@ -602,6 +740,23 @@ async fn build() -> Value {
     let (_, got) = verify_job_key(job_doc, &JOB_NONCE, &mock).await.unwrap();
     assert_eq!(hx(got), job_key);
 
+    let run_receipt = job_run_receipt();
+    let run_answer = sign_job(&run_receipt, 1, NODE_1_SEED);
+    let parsed = verify_signed_job_receipt(&run_answer, &node1).unwrap();
+    let keys = verify_job_runs(&parsed).unwrap();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys.get(&job_key), Some(&4));
+    let run_doc = job_run_attestation(&parsed, CLUSTER, &job_key, 4).unwrap();
+    verify_job_key(run_doc, &JOB_NONCE, &mock).await.unwrap();
+    let refusals = job_run_refusals(&run_receipt, &run_answer);
+    for r in &refusals {
+        let a: ReceiptAnswer = serde_json::from_value(r["answer"].clone()).unwrap();
+        let checked = verify_signed_job_receipt(&a, &node1).and_then(|p| verify_job_runs(&p));
+        assert!(checked.is_err(), "{}", r["what"]);
+        let signed = verify_signed_job_receipt(&a, &node1).is_ok();
+        assert_eq!(signed, r["stage"] == "runs", "{}", r["what"]);
+    }
+
     json!({
         "bindings": bindings(),
         "nonce": hx(NONCE),
@@ -620,6 +775,12 @@ async fn build() -> Value {
             "clusterIdentity": hx([0x21; 32]),
             "jobNonce": hx(JOB_NONCE),
             "answer": job_answer,
+        },
+        "jobRunReceipt": {
+            "clusterIdentity": hx([0x21; 32]),
+            "jobNonce": hx(JOB_NONCE),
+            "answer": run_answer,
+            "refused": refusals,
         },
     })
 }

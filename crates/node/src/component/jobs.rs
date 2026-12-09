@@ -58,6 +58,9 @@ pub struct Job {
     pub inputs: Vec<RunInputRef>,
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub delivered: u32,
+    /// The package release the app ran when it was submitted, as the leader named it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub release: String,
     /// The compute methods of the app's own component, with their caps.
     pub methods: BTreeMap<String, RunCaps>,
     /// How many packages it pinned, each in `jobPins` at the release first pinned for its life.
@@ -253,7 +256,7 @@ pub struct Submission {
 }
 
 /// A change a logged run made to the app's jobs. `methods` are the app's own component's compute
-/// methods, read off its ABI by the leader; `modules` the runner's package pin, when it names one.
+/// methods, read off its ABI by the leader; `release` the app's package release, which the leader names; `modules` the runner's package pin, when it names one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum JobChange {
@@ -262,6 +265,8 @@ pub enum JobChange {
         submission: Submission,
         #[serde(default)]
         methods: BTreeMap<String, RunCaps>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        release: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         modules: Vec<JobPin>,
         /// The bytes of the job's copies the leader charged with the entry ([`copy_bytes`]).
@@ -284,6 +289,7 @@ impl From<host::JobChange> for JobChange {
                 job,
                 methods: run_caps(methods),
                 charged: 0,
+                release: String::new(),
                 modules: (modules.into_iter())
                     .map(|m| JobPin {
                         package: m.package,
@@ -418,6 +424,7 @@ impl AppMachine {
                     job,
                     submission,
                     methods,
+                    release,
                     modules,
                     charged,
                 } => {
@@ -427,7 +434,7 @@ impl AppMachine {
                         ts_ms,
                         acting,
                         job,
-                        (submission, methods, modules),
+                        (submission, methods, modules, release),
                         *charged,
                     );
                 }
@@ -443,7 +450,12 @@ impl AppMachine {
         ts_ms: u64,
         acting: Acting<'_>,
         job: &str,
-        (submission, methods, modules): (&Submission, &BTreeMap<String, RunCaps>, &Vec<JobPin>),
+        (submission, methods, modules, release): (
+            &Submission,
+            &BTreeMap<String, RunCaps>,
+            &Vec<JobPin>,
+            &str,
+        ),
         charged: u64,
     ) {
         let pinned =
@@ -462,10 +474,11 @@ impl AppMachine {
         };
         let mut left = charged;
         let yaml = self.job_copy(tx, job, yaml, ts_ms, &mut left);
-        let inputs = (inputs.into_iter())
+        let inputs: Vec<RunInputRef> = (inputs.into_iter())
             .map(|input| self.job_copy(tx, job, input, ts_ms, &mut left))
             .collect();
         self.refund_job(job, left);
+        self.seal_inputs(job, &yaml, &inputs);
         let mut record = Job {
             id: job.to_owned(),
             principal: acting.caller.clone(),
@@ -479,6 +492,7 @@ impl AppMachine {
             yaml,
             inputs,
             delivered: 0,
+            release: release.to_owned(),
             methods: methods.clone(),
             pin_count: 0,
             ticks: 0,
@@ -575,6 +589,7 @@ impl AppMachine {
             };
             let _was = head.slim_jobs.remove(&due);
             let _gone = self.state.component.tables.jobs().remove(&due.1);
+            self.drop_receipt_rows(&due.1);
             left -= 1;
         }
     }
@@ -619,8 +634,9 @@ impl AppMachine {
         for (key, _) in c.tables.job_steps().under(&at) {
             let _gone = c.tables.job_steps().remove(&key);
         }
-        for (key, _) in c.tables.job_pins().under(&at) {
-            let _gone = c.tables.job_pins().remove(&key);
+        for (key, mut pin) in c.tables.job_pins().under(&at) {
+            pin.methods.clear();
+            let _new = c.tables.job_pins().insert(key, pin);
         }
         if let Some(mut record) = c.tables.jobs().get(job) {
             record.methods.clear();

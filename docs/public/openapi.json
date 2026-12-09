@@ -3764,6 +3764,145 @@
         }
       }
     },
+    "/apps/{app}/jobs/{job}/receipt": {
+      "get": {
+        "operationId": "job_receipt_receipt",
+        "tags": [
+          "Apps"
+        ],
+        "x-calimero-group": "apps",
+        "summary": "A job's receipt",
+        "description": "The app's owner only, in a passkey session; an API key is refused. For a job that has ended with every run of it: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proofs (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out. The submitting app reads the same with `jobs.receipt`.\n\n**Who:** a passkey session (an API key is refused).",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-calimero-who": "a passkey session (an API key is refused)",
+        "x-calimero-sealed": true,
+        "parameters": [
+          {
+            "name": "app",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "job",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedJobReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`BAD_REQUEST`: the request is malformed; `BAD_VERSION`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "BAD_REQUEST",
+              "BAD_VERSION"
+            ]
+          },
+          "401": {
+            "description": "`UNAUTHENTICATED`: no, unknown, expired or revoked credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "UNAUTHENTICATED"
+            ]
+          },
+          "403": {
+            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "FORBIDDEN"
+            ]
+          },
+          "404": {
+            "description": "`NOT_FOUND`: no such object, or one the caller may not see; `NO_SUCH_JOB`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NOT_FOUND",
+              "NO_SUCH_JOB"
+            ]
+          },
+          "409": {
+            "description": "`JOB_NOT_ENDED`; `NO_RECEIPT`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "JOB_NOT_ENDED",
+              "NO_RECEIPT"
+            ]
+          },
+          "421": {
+            "description": "`WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "WRONG_NODE"
+            ]
+          }
+        }
+      }
+    },
     "/apps/{app}/links": {
       "get": {
         "operationId": "app_links",
@@ -38423,6 +38562,28 @@
           "signature"
         ],
         "description": "`GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it."
+      },
+      "SignedJobReceipt": {
+        "type": "object",
+        "properties": {
+          "receipt": {
+            "description": "Free-form JSON: its shape is not this API's (see the description around it for whose it is)."
+          },
+          "node": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "signature": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "receipt",
+          "node",
+          "signature"
+        ],
+        "description": "`GET /apps/{app}/jobs/{job}/receipt`: a job's receipt (`calimero_client::receipt::JobReceipt`) with the signature of the answering node's receipt key over it, under its own signature domain."
       },
       "StepEstimate": {
         "type": "object",

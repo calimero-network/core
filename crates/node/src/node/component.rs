@@ -26,7 +26,9 @@ pub use self::compute::ComputeLimits;
 pub(super) use self::compute::ComputeLimits;
 pub(super) use self::compute::ComputeState;
 pub use self::compute::JOB_POLL;
-pub(crate) use self::compute::{secret_params_key, shown_params, PIPELINE_VIEW, RUN_VIEW};
+pub(crate) use self::compute::{
+    secret_params_key, shown_params, JOB_RECEIPT_VIEW, PIPELINE_VIEW, RUN_VIEW,
+};
 #[cfg(test)]
 pub(crate) use self::compute::{RunFileView, RunList, RunView};
 #[cfg(feature = "testing")]
@@ -1365,8 +1367,15 @@ impl Node {
             .reading((!open || extras.egress_fenced).then_some(open));
         let pending = files.pending();
         let files = Arc::new(files);
-        let owner = self
-            .sys(|s| s.apps.records.get(app_id).map(|a| a.owner.clone()))
+        let (owner, release) = self
+            .sys(|s| {
+                s.apps.records.get(app_id).map(|a| {
+                    let release = (a.release.as_ref())
+                        .map(|r| format!("{}@{}", r.package, r.version))
+                        .unwrap_or_default();
+                    (a.owner.clone(), release)
+                })
+            })
             .unwrap_or_default();
         let (kind, method) = (invocation.kind, invocation.method.clone());
         match HostCore::new(app_id, state, applied, invocation, directory)
@@ -1414,7 +1423,7 @@ impl Node {
                 let blobs: Vec<Blob> = out.new_files.iter_mut().flat_map(blobs_of).collect();
                 files.forget_made(&blobs);
                 let mut outcome = Outcome::from_host(out);
-                outcome.name_owner(&owner);
+                outcome.name_app(&owner, &release);
                 // An outbox row names the person its run served, and carries its chain's
                 // budget.
                 for x in &mut outcome.xcalls {
@@ -3225,6 +3234,9 @@ impl Node {
         if req.method == PIPELINE_VIEW {
             return self.pipeline_view(g, req);
         }
+        if req.method == JOB_RECEIPT_VIEW {
+            return self.job_receipt_view(g, req);
+        }
         if req.method == crate::node::PIPELINE_SETTINGS_VIEW {
             let (days, applied) = g.read_local(|m, applied| (m.result_days(), applied));
             return Ok(ViewAnswer {
@@ -3307,6 +3319,13 @@ impl Node {
         let setup = Instant::now();
         // The state, its blobs and the search index as of one applied index; an upgrade
         // applied since the bundle was read runs on its own bundle next time.
+        let signer = self.job_receipt_signer(&req.app_id);
+        let receipt_signer: crate::component::ReceiptSigner = Arc::new(move |source, evidence| {
+            let signed = signer
+                .sign(if evidence { 2 } else { 1 }, source)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_string(&signed).map_err(|e| e.to_string())
+        });
         let (bundle_now, state, applied, ts_ms, search, last_entry, egress_epoch, runs) = g
             .read_local(|m, applied| {
                 (
@@ -3318,8 +3337,8 @@ impl Node {
                         .for_view(&prepared.abi.search, m, applied),
                     m.state.last_index,
                     m.state.component.blobs.egress_epoch(),
-                    // A view starts nothing, but reads a job's status from the records.
-                    m.runs_provider(None),
+                    // A view starts nothing, but reads a job's status and receipt from the records.
+                    m.runs_provider_signing(None, Some(receipt_signer.clone())),
                 )
             });
         if bundle_now.as_deref() != Some(bundle.as_str()) {

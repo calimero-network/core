@@ -182,6 +182,7 @@ fn a_call_that_submits_a_job_is_a_write() {
             job: "j1".into(),
             submission: crate::component::jobs::Submission::default(),
             methods: std::collections::BTreeMap::new(),
+            release: String::new(),
             modules: Vec::new(),
             charged: 0,
         }],

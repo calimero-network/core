@@ -353,6 +353,21 @@ A delivery that cannot run yet (a timeout, no leader, a refusal before the call 
 It ends once: delivered (counted in `jobs.status`), or dead-lettered in the app's dead letters with its job, its index as `seq`, the method and a fixed code, `APP_REFUSED` (the method itself answered an error or trapped), `NO_DELIVERY_METHOD` (the running release marks no method), `QUOTA_EXCEEDED`, `FILE_GONE` or `TIMEOUT`; `onXcallFailed` is not called, and a delivery never fails its job.
 Each attempt names the method the running release marks as it is made, so a delivery pending across an upgrade that renames the method reaches the new one.
 
+## Job receipts
+
+`GET /apps/{app}/jobs/{job}/receipt` answers, once the job ended and none of its runs is still active, `{ receipt, node, signature }`, signed by the answering node's receipt key over `"calimero.job.receipt.v1\0" ‖ JCS(receipt)`.
+Only the app's owner, signed in with a passkey session, reads it over HTTP (`404 NOT_FOUND` for anyone else, as for an app they cannot see); app code reads it with the view-only `jobs.receipt(id, evidence)`, and only for a job its own app submitted.
+`404 NO_SUCH_JOB` names no job, `409 JOB_NOT_ENDED` a job still running, `409 NO_RECEIPT` a job that ended before receipts were sealed.
+`?version=1` (the default) leaves out evidence; `?version=2` adds each run's `JobEvidence` and the attestation of every job key that ran a tick or a step, else `400 BAD_VERSION`.
+
+The body names the job, the app and its release, the runner's and each step module's pinned component hash, the content id of the yaml, of each input and of each delivered file (by delivery index and name), one proof per run (ticks and steps, in start order), the total usage, the end state and its reason code.
+Each run's proof is the one a pipeline step has (`StepRunProof`), and a job-signed report in it is checked as a pipeline's is, so a receipt proves what each job node signed.
+The delivered-file list, the content ids and a leader-ended run are the signing replica's word: they are sealed at apply into `jobReceiptFiles` and `jobReceiptProofs`, never read from live records, which a job drops as it settles.
+A job's receipt rows and its pins (cut to their hashes when its record is slimmed) go with that record, after the app's result days, so its receipt is read for as long as `jobs.status` answers.
+A job node's failure message is kept only in `jobReceiptProofs`, because the report's signature covers it; it leaves the node only with `?version=2`, and an export never carries it.
+The receipt lists what the runner queued for delivery, not whether the app received it.
+A client checks it with `calimero_client::receipt::verify_signed_job_receipt` and `verify_job_runs`, and every SDK client has the same verifier, checked against the shared `receipt-vectors.json`.
+
 ## Pipeline runs
 
 A release that registers pipelines (`pipelines` in its manifest, checked at install) can run them in the group of any app made from it, compute-only apps included.

@@ -27,6 +27,7 @@ use super::files::{holds_file, Blob, Stored};
 use super::{entry_bytes, LoggedRun, Node, Ran, RunExtras};
 use crate::app::{AppMachine, Status};
 use crate::component::blobs::{files_overflow, taint_of, Blobs};
+use crate::component::job_receipts::{Unready, JOB_NOT_ENDED, NO_RECEIPT};
 use crate::component::job_ticks::{is_tick, named_packages};
 use crate::component::jobs::{pin_for, JobPin};
 use crate::component::xcall::TOO_MANY_ORIGINS;
@@ -58,6 +59,24 @@ const WALL_FALLBACK_FACTOR: u32 = 10;
 pub const RUN_VIEW: &str = "__run";
 /// The reserved view that answers a pipeline run's record, or a page of them.
 pub const PIPELINE_VIEW: &str = "__pipeline_run";
+/// The refusal that answers a job with no receipt to give.
+pub(crate) fn unready_error(why: Unready) -> ApiError {
+    match why {
+        Unready::NoSuchJob => ApiError::new(404, host::NO_SUCH_JOB, "no such job"),
+        Unready::NotEnded => ApiError::new(
+            409,
+            JOB_NOT_ENDED,
+            "the job or one of its runs is still going; only an ended job has a receipt",
+        ),
+        Unready::NoRecord => {
+            ApiError::new(409, NO_RECEIPT, "the job began before its receipt was kept")
+        }
+        Unready::Unreadable(e) => ApiError::internal(&e),
+    }
+}
+
+/// The reserved view that answers an ended job's receipt source.
+pub const JOB_RECEIPT_VIEW: &str = "__job_receipt";
 /// How many runs a list answers when the caller names no limit.
 const DEFAULT_RUNS_PAGE: usize = 20;
 /// The most runs a list page holds.
@@ -897,6 +916,31 @@ impl Node {
         })
     }
 
+    /// The reserved view of an ended job's receipt source; `evidence` adds what each job signed
+    /// and the attestations. Only the node's own routes and host call name it.
+    pub(super) fn job_receipt_view(
+        &self,
+        g: &Group<AppMachine>,
+        req: &ViewRequest,
+    ) -> Result<ViewAnswer, ApiError> {
+        let job = (req.args["job"].as_str())
+            .ok_or_else(|| ApiError::bad_request("BAD_JOB", "name the job"))?;
+        let evidence = req.args["evidence"].as_bool() == Some(true);
+        let (source, applied) =
+            g.read_local(|m, applied| (m.job_receipt_source(job, evidence), applied));
+        let source = source.map_err(unready_error)?;
+        Ok(ViewAnswer {
+            index: applied,
+            status: Status::Ok,
+            result: serde_json::to_value(&source)
+                .map_err(|e| ApiError::internal(&e.to_string()))?,
+            error: Value::Null,
+            timeout: false,
+            stream: Vec::new(),
+            opened: Vec::new(),
+        })
+    }
+
     /// Where the queue holds a queued run, read from this node's system state; for `files` only.
     fn queue_json(&self, app_id: &str, rec: &RunRecord, files: bool) -> Option<Value> {
         (files && rec.state == RunState::Queued).then(|| {
@@ -1235,11 +1279,14 @@ impl Drive<'_> {
     ) -> bool {
         let node = self.node;
         let run = &self.rec.run;
-        // Only a pipeline receipt reads it, and a replica on an older release would drop it.
-        let receipt_run = match &self.rec.pipeline {
-            Some(link) if self.node.replicas_take_logs().await => Some(link.run.clone()),
+        // Only a receipt reads it, and a replica on an older release would drop it.
+        let receipt_owner =
+            (self.rec.pipeline.as_ref().map(|l| l.run.clone())).or_else(|| self.rec.job.clone());
+        let receipt_run = match receipt_owner {
+            Some(owner) if self.node.replicas_take_logs().await => Some(owner),
             _ => None,
         };
+        let is_job = self.rec.job.is_some();
         let job_key = hex::encode(peer.job_key);
         // Noted first: an attempt that commits while its answer is lost is still this node's.
         node.compute
@@ -1262,10 +1309,10 @@ impl Drive<'_> {
                     job_key: job_key.clone(),
                     assignment_digest: digest.to_owned(),
                     ts_ms: node.stamp(m),
-                    // Once per pipeline run and job key: an earlier final already kept it.
+                    // Once per pipeline run or job, and job key: an earlier final already kept it.
                     job_attestation: receipt_run
                         .as_deref()
-                        .filter(|r| m.job_attestation(r, &job_key).is_none())
+                        .filter(|r| !m.attestation_kept(is_job, r, &job_key))
                         .map(|_| peer.doc.clone()),
                     owner: owner.to_owned(),
                 }));

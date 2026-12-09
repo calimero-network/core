@@ -12,10 +12,14 @@ import binding from '../recovery/rust-binding.json';
 import { CalimeroClient } from './calimero-client.js';
 import {
   jobKeyBinding,
+  jobRunAttestation,
   jobScratchBinding,
   reportMessage,
   verifyAppCluster,
+  verifyJobAttestation,
+  verifyJobReceipt,
   verifyJobReports,
+  verifyJobRuns,
   verifyPipelineReceipt,
   verifyReceiptSignature,
   receiptMessage,
@@ -44,6 +48,7 @@ interface Vectors {
   jobKeyBindings: { transportKey: string; jobKey: string; release: string; cluster: string; node: number; clusterIdentity: string | null; binding: string }[];
   jobScratchBindings: { inner: string; scratch: string; kms: Record<string, unknown> | null; binding: string }[];
   jobReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer };
+  jobRunReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer; refused: { what: string; stage: 'signature' | 'runs'; answer: ReceiptAnswer }[] };
 }
 const v = JSON.parse(
   readFileSync(fileURLToPath(new URL('./fixtures/receipt-vectors.json', import.meta.url)), 'utf8'),
@@ -826,5 +831,52 @@ describe('the answer and the attestation keep to core schema', () => {
       r.jobAttestations[JOB_KEY][field] = 5;
       await refusedAs(r, `${field} is not an object`);
     }
+  });
+});
+
+describe('a job receipt (core receipt_vectors jobRunReceipt)', () => {
+  const { answer, refused, jobNonce } = v.jobRunReceipt;
+
+  it('verifies: its signature, its runs, and each job key attestation', async () => {
+    const receipt = await verifyJobReceipt(answer, keyOf('1'));
+    const keys = await verifyJobRuns(receipt);
+    expect(keys.size).toBeGreaterThan(0);
+    for (const [key, node] of keys) {
+      const doc = jobRunAttestation(receipt, receipt.jobAttestations![key].cluster, key, node);
+      expect(doc.nonce).toBe(jobNonce);
+      await verifyJobAttestation(receipt, doc.cluster, key, node, MOCK);
+    }
+  });
+
+  it('is refused at the stage each refused vector names, and not before', async () => {
+    expect(refused.length).toBeGreaterThan(0);
+    for (const r of refused) {
+      if (r.stage === 'signature') {
+        await expect(verifyJobReceipt(r.answer, keyOf('1')), r.what).rejects.toThrow();
+        continue;
+      }
+      const receipt = await verifyJobReceipt(r.answer, keyOf('1'));
+      await expect(verifyJobRuns(receipt), r.what).rejects.toThrow();
+    }
+  });
+
+  it('is not a pipeline receipt, and a pipeline receipt is not a job receipt', async () => {
+    await expect(verifyJobReceipt(jobAnswer, keyOf('1'))).rejects.toThrow('not signed by that key');
+    await expect(verifyReceiptSignature(answer, keyOf('1'))).rejects.toThrow('not signed by that key');
+  });
+
+  it('refuses a run id spelled with a leading zero, a sign or another job', async () => {
+    const receipt = await verifyJobReceipt(answer, keyOf('1'));
+    for (const run of ['t00', 't+1', 's0.01', 's0.', 'x0', '']) {
+      const bad = { ...receipt, runs: [{ ...receipt.runs[0], run: `${receipt.job}:${run}` }] };
+      await expect(verifyJobRuns(bad), run).rejects.toThrow('is no run of job');
+    }
+    await expect(verifyJobRuns({ ...receipt, runs: [{ ...receipt.runs[0], run: 'other:t0' }] })).rejects.toThrow('is no run of job');
+  });
+
+  it('refuses a run listed twice and a version 1 receipt', async () => {
+    const receipt = await verifyJobReceipt(answer, keyOf('1'));
+    await expect(verifyJobRuns({ ...receipt, runs: [receipt.runs[0], receipt.runs[0]] })).rejects.toThrow('out of start order or twice');
+    await expect(verifyJobRuns({ ...receipt, version: 1 })).rejects.toThrow('only version 2');
   });
 });

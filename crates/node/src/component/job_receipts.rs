@@ -1,0 +1,218 @@
+//! What a job keeps so its receipt can be built after it ends: the content ids of its files, the
+//! proof of each run that ended and the attestation of each job node it ran on
+//! ([jobs](https://calimero-network.github.io/core/protocol/compute-actions/#job-receipts)).
+//!
+//! The run records and the delivery queue are deleted as a job proceeds, so the receipt reads only
+//! these rows. Each is written by an entry's apply, from that entry and the replica's own state,
+//! so every replica keeps the same.
+
+use std::collections::BTreeMap;
+
+use calimero_client::receipt::{Delivered, FileRef, StepRunProof};
+use calimero_collections::encoding::key::KeyPart;
+use serde::{Deserialize, Serialize};
+
+use super::job_ticks::run_position;
+use super::jobs::{Job, JobPin, JobState};
+use super::runs::RunInputRef;
+use super::tables::AppTables;
+use super::{parse_hex32, AppMachine};
+use crate::attest::AttestationDoc;
+
+pub const FILE_YAML: u32 = 0; // `jobReceiptFiles` kind of the job's pipeline file
+pub const FILE_INPUT: u32 = 1; // kind of an input, by its place in the submit
+pub const FILE_DELIVERY: u32 = 2; // kind of a file the runner delivered, by its delivery index
+
+pub const NO_RECEIPT: &str = "NO_RECEIPT"; // the job began before its receipt was kept
+pub const JOB_NOT_ENDED: &str = "JOB_NOT_ENDED"; // the job or one of its runs is still going
+
+/// A file a job's receipt names, by content id; `name` is the runner's, for a delivered one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SealedFile {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    pub file: FileRef,
+}
+
+/// What the receipt of an ended job states, as the node reads it from the rows it kept; the
+/// cluster that signs it and the app it belongs to are the signer's to add.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobReceiptSource {
+    pub job: Job,
+    pub pins: Vec<JobPin>,
+    pub yaml: FileRef,
+    pub inputs: Vec<FileRef>,
+    pub deliveries: Vec<Delivered>,
+    /// Each run's proof in start order, without what its job signed unless evidence was asked for.
+    pub runs: Vec<StepRunProof>,
+    /// Each job key a proof names, when evidence was asked for.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attestations: BTreeMap<String, AttestationDoc>,
+}
+
+/// Why a job has no receipt: the stable code and what it says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unready {
+    NoSuchJob,
+    NotEnded,
+    NoRecord,
+    Unreadable(String),
+}
+
+impl Unready {
+    /// The code a refusal carries, for the WIT call and the route alike.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NoSuchJob => calimero_app_host::NO_SUCH_JOB,
+            Self::NotEnded => JOB_NOT_ENDED,
+            Self::NoRecord => NO_RECEIPT,
+            Self::Unreadable(_) => "UNREADABLE",
+        }
+    }
+}
+
+/// The receipt source of job `id` from `tables`: only a job that has ended and whose every run
+/// has ended has one, so what it states never changes after.
+pub fn receipt_source(
+    tables: &AppTables,
+    id: &str,
+    evidence: bool,
+) -> Result<JobReceiptSource, Unready> {
+    let job = tables.jobs().get(id).ok_or(Unready::NoSuchJob)?;
+    let prefix = [KeyPart::Str(id.to_owned())];
+    let running = (tables.job_runs().find("job", &prefix, None, None))
+        .iter()
+        .any(|(_, r)| r.state.is_active());
+    if job.state == JobState::Running || running {
+        return Err(Unready::NotEnded);
+    }
+    let (mut yaml, mut inputs, mut deliveries) = (None, Vec::new(), Vec::new());
+    for ((_, kind, index), sealed) in tables.job_receipt_files().under(&prefix) {
+        match kind {
+            FILE_YAML => yaml = Some(sealed.file),
+            FILE_INPUT => inputs.push(sealed.file),
+            _ => deliveries.push(Delivered {
+                index,
+                name: sealed.name,
+                file: sealed.file,
+            }),
+        }
+    }
+    let kept = deliveries.len() == job.delivery_count as usize;
+    let yaml = yaml.filter(|_| kept).ok_or(Unready::NoRecord)?;
+    let mut runs: Vec<StepRunProof> = tables
+        .job_receipt_proofs()
+        .under(&prefix)
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect();
+    runs.sort_by_key(|p| run_position(id, &p.run));
+    let attestations = if evidence {
+        (tables.job_receipt_keys().under(&prefix))
+            .into_iter()
+            .map(|((_, key), doc)| (key, doc))
+            .collect()
+    } else {
+        for p in &mut runs {
+            p.job = None;
+        }
+        BTreeMap::new()
+    };
+    let pins = (tables.job_pins().under(&prefix))
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect();
+    tables
+        .take_fault()
+        .map_or(Ok(()), |e| Err(Unready::Unreadable(e)))?;
+    Ok(JobReceiptSource {
+        job,
+        pins,
+        yaml,
+        inputs,
+        deliveries,
+        runs,
+        attestations,
+    })
+}
+
+impl AppMachine {
+    /// [`receipt_source`] over this replica's rows.
+    pub fn job_receipt_source(
+        &self,
+        id: &str,
+        evidence: bool,
+    ) -> Result<JobReceiptSource, Unready> {
+        receipt_source(&self.state.component.tables, id, evidence)
+    }
+
+    /// The file blob `key` names, by content id, size and plaintext SHA-256.
+    fn content_ref(&self, key: &str, size: u64, sha256: &str) -> Option<FileRef> {
+        let record = self.state.component.blobs.records.get(&parse_hex32(key)?)?;
+        Some(FileRef {
+            id: record.file.content_id()?,
+            size,
+            sha256: sha256.to_owned(),
+        })
+    }
+
+    /// Keeps the content ids of a submit's files, `yaml` and `inputs` as the app held them; none
+    /// when one has no content id, so a job with a yaml row has every input row.
+    pub(super) fn seal_inputs(&self, job: &str, yaml: &RunInputRef, inputs: &[RunInputRef]) {
+        let named = std::iter::once((FILE_YAML, 0, yaml))
+            .chain((0u32..).zip(inputs).map(|(i, f)| (FILE_INPUT, i, f)));
+        let sealed: Option<Vec<_>> = named
+            .map(|(kind, index, f)| {
+                let file = self.content_ref(&f.id, f.size, &f.sha256)?;
+                let sealed = SealedFile {
+                    name: String::new(),
+                    file,
+                };
+                Some(((job.to_owned(), kind, index), sealed))
+            })
+            .collect();
+        let mut rows = self.state.component.tables.job_receipt_files();
+        for (key, sealed) in sealed.into_iter().flatten() {
+            let _new = rows.insert(key, sealed);
+        }
+    }
+
+    /// Drops every row a job's receipt keeps, with the job's own row.
+    pub(super) fn drop_receipt_rows(&mut self, job: &str) {
+        let tables = &self.state.component.tables;
+        let at = [KeyPart::Str(job.to_owned())];
+        for (key, _) in tables.job_receipt_proofs().under(&at) {
+            let _gone = tables.job_receipt_proofs().remove(&key);
+        }
+        for (key, _) in tables.job_receipt_keys().under(&at) {
+            let _gone = tables.job_receipt_keys().remove(&key);
+        }
+        for (key, _) in tables.job_receipt_files().under(&at) {
+            let _gone = tables.job_receipt_files().remove(&key);
+        }
+        for (key, _) in tables.job_pins().under(&at) {
+            let _gone = tables.job_pins().remove(&key);
+        }
+    }
+
+    /// Keeps delivery `index` of `job`: the name the runner gave `file`, a job file, and its
+    /// content id.
+    pub(super) fn seal_delivery(&self, job: &str, index: u32, name: &str, file: &RunInputRef) {
+        if let Some(file) = self.content_ref(&file.id, file.size, &file.sha256) {
+            let sealed = SealedFile {
+                name: name.to_owned(),
+                file,
+            };
+            let key = (job.to_owned(), FILE_DELIVERY, index);
+            let _new = self
+                .state
+                .component
+                .tables
+                .job_receipt_files()
+                .insert(key, sealed);
+        }
+    }
+}

@@ -350,6 +350,29 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, passkey, None, false).await
     }
 
+    /// A job's receipt.
+    ///
+    /// `GET /apps/{app}/jobs/{job}/receipt` (`job_receipt_receipt`). Who: a passkey session (an API key is refused).
+    pub async fn job_receipt_receipt(
+        self,
+        app: &str,
+        job: &str,
+        version: Option<u64>,
+    ) -> Result<SignedJobReceipt> {
+        let mut req = Request::new(
+            Method::GET,
+            format!(
+                "apps/{}/jobs/{}/receipt",
+                route::segment(app),
+                route::segment(job)
+            ),
+        );
+        if let Some(v) = version {
+            req = req.query("version", v.to_string());
+        }
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Cancel a job.
     ///
     /// `POST /apps/{app}/jobs/{job}/cancel` (`jobs_cancel`). Who: a passkey session (an API key is refused).

@@ -240,6 +240,15 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /apps/{app}/jobs/{job}/cancel`.
     /// - Remark: Generated from `#/paths//apps/{app}/jobs/{job}/cancel/post(jobs_cancel)`.
     func jobsCancel(_ input: Operations.JobsCancel.Input) async throws -> Operations.JobsCancel.Output
+    /// A job's receipt
+    ///
+    /// The app's owner only, in a passkey session; an API key is refused. For a job that has ended with every run of it: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proofs (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out. The submitting app reads the same with `jobs.receipt`.
+    ///
+    /// **Who:** a passkey session (an API key is refused).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/jobs/{job}/receipt`.
+    /// - Remark: Generated from `#/paths//apps/{app}/jobs/{job}/receipt/get(job_receipt_receipt)`.
+    func jobReceiptReceipt(_ input: Operations.JobReceiptReceipt.Input) async throws -> Operations.JobReceiptReceipt.Output
     /// List an app's links to the apps its release uses
     ///
     /// One row per reference (`uses`) of the release the app runs, with the app linked under it: a member made with the instance (`mode: create`) or an app its owner attached (`mode: attach`), `null` when none. `version` is the release that app runs and `inRange` whether it is inside the reference's range (`null` with nothing linked). A link the release no longer names is listed with `package`, `range` and `mode` `null`.
@@ -2186,6 +2195,25 @@ extension APIProtocol {
     ) async throws -> Operations.JobsCancel.Output {
         try await jobsCancel(Operations.JobsCancel.Input(
             path: path,
+            headers: headers
+        ))
+    }
+    /// A job's receipt
+    ///
+    /// The app's owner only, in a passkey session; an API key is refused. For a job that has ended with every run of it: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proofs (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out. The submitting app reads the same with `jobs.receipt`.
+    ///
+    /// **Who:** a passkey session (an API key is refused).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/jobs/{job}/receipt`.
+    /// - Remark: Generated from `#/paths//apps/{app}/jobs/{job}/receipt/get(job_receipt_receipt)`.
+    public func jobReceiptReceipt(
+        path: Operations.JobReceiptReceipt.Input.Path,
+        query: Operations.JobReceiptReceipt.Input.Query = .init(),
+        headers: Operations.JobReceiptReceipt.Input.Headers = .init()
+    ) async throws -> Operations.JobReceiptReceipt.Output {
+        try await jobReceiptReceipt(Operations.JobReceiptReceipt.Input(
+            path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -9156,6 +9184,39 @@ public enum Components {
             /// - Remark: Generated from `#/components/schemas/SignedPipelineReceipt/signature`.
             public var signature: Swift.String
             /// Creates a new `SignedPipelineReceipt`.
+            ///
+            /// - Parameters:
+            ///   - receipt: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+            ///   - node:
+            ///   - signature:
+            public init(
+                receipt: OpenAPIRuntime.OpenAPIValueContainer,
+                node: Swift.Int64,
+                signature: Swift.String
+            ) {
+                self.receipt = receipt
+                self.node = node
+                self.signature = signature
+            }
+            public enum CodingKeys: String, CodingKey {
+                case receipt
+                case node
+                case signature
+            }
+        }
+        /// `GET /apps/{app}/jobs/{job}/receipt`: a job's receipt (`calimero_client::receipt::JobReceipt`) with the signature of the answering node's receipt key over it, under its own signature domain.
+        ///
+        /// - Remark: Generated from `#/components/schemas/SignedJobReceipt`.
+        public struct SignedJobReceipt: Codable, Hashable, Sendable {
+            /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+            ///
+            /// - Remark: Generated from `#/components/schemas/SignedJobReceipt/receipt`.
+            public var receipt: OpenAPIRuntime.OpenAPIValueContainer
+            /// - Remark: Generated from `#/components/schemas/SignedJobReceipt/node`.
+            public var node: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/SignedJobReceipt/signature`.
+            public var signature: Swift.String
+            /// Creates a new `SignedJobReceipt`.
             ///
             /// - Parameters:
             ///   - receipt: Free-form JSON: its shape is not this API's (see the description around it for whose it is).
@@ -25288,6 +25349,161 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.ok`.
             /// - SeeAlso: `.ok`.
             public var ok: Operations.JobsCancel.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// A job's receipt
+    ///
+    /// The app's owner only, in a passkey session; an API key is refused. For a job that has ended with every run of it: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proofs (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out. The submitting app reads the same with `jobs.receipt`.
+    ///
+    /// **Who:** a passkey session (an API key is refused).
+    ///
+    /// - Remark: HTTP `GET /apps/{app}/jobs/{job}/receipt`.
+    /// - Remark: Generated from `#/paths//apps/{app}/jobs/{job}/receipt/get(job_receipt_receipt)`.
+    public enum JobReceiptReceipt {
+        public static let id: Swift.String = "job_receipt_receipt"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/apps/{app}/jobs/{job}/receipt/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/jobs/{job}/receipt/GET/path/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/paths/apps/{app}/jobs/{job}/receipt/GET/path/job`.
+                public var job: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - job:
+                public init(
+                    app: Swift.String,
+                    job: Swift.String
+                ) {
+                    self.app = app
+                    self.job = job
+                }
+            }
+            public var path: Operations.JobReceiptReceipt.Input.Path
+            /// - Remark: Generated from `#/paths/apps/{app}/jobs/{job}/receipt/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/jobs/{job}/receipt/GET/query/version`.
+                public var version: Swift.Int64?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - version:
+                public init(version: Swift.Int64? = nil) {
+                    self.version = version
+                }
+            }
+            public var query: Operations.JobReceiptReceipt.Input.Query
+            /// - Remark: Generated from `#/paths/apps/{app}/jobs/{job}/receipt/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.JobReceiptReceipt.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.JobReceiptReceipt.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.JobReceiptReceipt.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - query:
+            ///   - headers:
+            public init(
+                path: Operations.JobReceiptReceipt.Input.Path,
+                query: Operations.JobReceiptReceipt.Input.Query = .init(),
+                headers: Operations.JobReceiptReceipt.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.query = query
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/apps/{app}/jobs/{job}/receipt/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/apps/{app}/jobs/{job}/receipt/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.SignedJobReceipt)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.SignedJobReceipt {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.JobReceiptReceipt.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.JobReceiptReceipt.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//apps/{app}/jobs/{job}/receipt/get(job_receipt_receipt)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.JobReceiptReceipt.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.JobReceiptReceipt.Output.Ok {
                 get throws {
                     switch self {
                     case let .ok(response):

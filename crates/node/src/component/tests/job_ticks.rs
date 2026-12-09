@@ -13,6 +13,7 @@ use super::*;
 use crate::api::app_export::{classify, Row};
 use crate::app::rows;
 use crate::component::budget::Units;
+use crate::component::job_receipts::Unready;
 use crate::component::job_ticks::*;
 use crate::component::jobs::{
     copy_bytes, job_file_id, pin_for, Job, JobChange, JobPin, JobState, StepEnd, StepRow,
@@ -941,13 +942,13 @@ fn an_export_carries_nothing_a_runner_wrote() {
         assert!(!holds(&export, text), "the export carries {text}");
     }
     assert!(
-        !holds(&state, "SECRET-MESSAGE"),
-        "a job run's message is never kept"
+        holds(&state, "SECRET-MESSAGE"),
+        "a run's message is kept for its receipt, whose report signs it"
     );
 }
 
 /// A new attempt of `run` and its job node's signed app-error final with `message`.
-fn list_failing(w: &mut World, run: &str, message: &str) -> FinalEntry {
+pub(super) fn list_failing(w: &mut World, run: &str, message: &str) -> FinalEntry {
     let a = w.assign(run, &job_key(1));
     assert!(a.status == Status::Ok, "{a:?}");
     let n = u32::try_from(w.record(run).attempts.len()).unwrap();
@@ -1013,6 +1014,7 @@ fn submit_pinned(w: &mut World, runner: &str, modules: Vec<JobPin>) {
         job,
         submission,
         methods,
+        release,
         ..
     } = submit_of("j0-1-0", s)
     else {
@@ -1022,6 +1024,7 @@ fn submit_pinned(w: &mut World, runner: &str, modules: Vec<JobPin>) {
         job,
         submission,
         methods,
+        release,
         modules,
         charged: 0,
     };
@@ -1894,6 +1897,66 @@ fn an_ended_jobs_runs_and_files_go_at_a_sweep_and_its_slimmed_row_after_result_d
     sweep_at(&mut w, gone);
     assert!(w.r.machine.job("j0-1-0").is_none());
     assert!(status(&w).is_none(), "jobs.status answers NO_SUCH_JOB");
+}
+
+/// How many rows job `j0-1-0` keeps for its receipt: files, proofs, attestations and pins.
+fn receipt_rows(w: &World) -> usize {
+    let tables = &w.r.machine.state.component.tables;
+    let at = [KeyPart::Str("j0-1-0".into())];
+    tables.job_receipt_files().under(&at).len()
+        + tables.job_receipt_proofs().under(&at).len()
+        + tables.job_receipt_keys().under(&at).len()
+        + tables.job_pins().under(&at).len()
+}
+
+#[test]
+fn a_released_jobs_receipt_rows_and_pins_go_with_its_slimmed_row_after_result_days() {
+    let mut w = submitted(None);
+    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+    let pin_key = (
+        "j0-1-0".to_owned(),
+        "com.test.load".to_owned(),
+        "1.0.0".to_owned(),
+    );
+    let pin = JobPin {
+        package: "com.test.load".into(),
+        version: "1.0.0".into(),
+        refused: false,
+        compute: "ef".repeat(32),
+        methods: BTreeMap::from([("m".to_owned(), RUNNER_CAPS)]),
+    };
+    let _new =
+        w.r.machine
+            .state
+            .component
+            .tables
+            .job_pins()
+            .insert(pin_key.clone(), pin);
+    let sealed = receipt_rows(&w);
+    assert!(sealed > 1, "the receipt's rows were sealed");
+    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    sweep_at(&mut w, at);
+    assert!(
+        w.r.machine.job_receipt_source("j0-1-0", true).is_ok(),
+        "the slimmed row still answers a receipt"
+    );
+    assert_eq!(receipt_rows(&w), sealed);
+    let slim = w.r.machine.state.component.tables.job_pins().get(&pin_key);
+    assert!(
+        slim.unwrap().methods.is_empty(),
+        "a pin keeps its hash only"
+    );
+
+    let gone = at + u64::from(w.r.machine.result_days()) * DAY_MS;
+    sweep_at(&mut w, gone - 1);
+    assert_eq!(receipt_rows(&w), sealed);
+    sweep_at(&mut w, gone);
+    assert!(w.r.machine.job("j0-1-0").is_none());
+    assert_eq!(receipt_rows(&w), 0, "no receipt row outlives the job's row");
+    assert_eq!(
+        w.r.machine.job_receipt_source("j0-1-0", true),
+        Err(Unready::NoSuchJob)
+    );
 }
 
 fn status(w: &World) -> Option<calimero_app_host::JobStatus> {

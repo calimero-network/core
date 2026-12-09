@@ -24,6 +24,7 @@ CLIENT = {
     "Visitor",
     "WrongNode",
     "new_visitor_seed",
+    "verify_job_receipt",
 }
 
 V1 = {

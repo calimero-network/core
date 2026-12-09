@@ -10,7 +10,7 @@ fn only_a_calimero_app_import_of_another_wit_minor_is_unlinked() {
     assert!(is_unlinked_wit("calimero:app/storage@0.7.3", world));
     assert!(is_unlinked_wit("calimero:app/storage@1.1.0", world));
     assert!(!is_unlinked_wit("calimero:app/storage@1.0.0", world));
-    assert!(!is_unlinked_wit("calimero:app/storage@1.0.3", world));
+    assert!(!is_unlinked_wit("calimero:app/storage@1.0.4", world));
     assert!(!is_unlinked_wit("wasi:sockets/tcp@0.2.12", world));
     assert!(!is_unlinked_wit("calimero:app/storage", world));
 }

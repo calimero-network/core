@@ -13,6 +13,7 @@
   "inputs": [
     "docs/public/openapi.json",
     "crates/client/tests/fixtures/stream-vectors.json",
+    "crates/client/tests/fixtures/receipt-vectors.json",
     "crates/client",
     "crates/identity",
     "crates/sealed",
@@ -36,6 +37,7 @@
     "calimero_client_py/facade.py",
     "calimero_client_py/products/kv/client.py",
     "tests/fixtures/stream-vectors.json",
+    "tests/fixtures/receipt-vectors.json",
     "../../../docs/src/content/docs/clients/mero-py/reference/methods.mdx",
     "abi-codegen/examples/generated_client"
   ],

@@ -12,6 +12,9 @@ use crate::attest::AttestationDoc;
 
 /// What a receipt's signature covers before the receipt.
 pub const PIPELINE_RECEIPT_DOMAIN: &[u8] = b"calimero.pipeline.receipt.v1\0";
+/// What a job receipt's signature covers before the receipt: its own, so a signature over one kind
+/// of receipt is never one over the other.
+pub const JOB_RECEIPT_DOMAIN: &[u8] = b"calimero.job.receipt.v1\0";
 /// A receipt without job evidence (what a caller gets unless it asks for more).
 pub const RECEIPT_VERSION_SIGNED: u32 = 1;
 /// A receipt whose proofs carry what each job signed and whose job keys carry their attestations.
@@ -174,6 +177,58 @@ pub struct PipelineReceipt {
     pub job_attestations: BTreeMap<String, AttestationDoc>,
 }
 
+/// A file a job's runner delivered to its app: the delivery's index, the name the runner gave it
+/// and the file's content id, size and plaintext SHA-256.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Delivered {
+    pub index: u32,
+    pub name: String,
+    pub file: FileRef,
+}
+
+/// What a job used in all, as decimal strings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JobUsage {
+    pub fuel: String,
+    pub wall_ms: String,
+}
+
+/// What the node states about an ended job. `runs` lists every run the job started that ran or
+/// was assigned, its ticks and steps, in start order; a step the budget refused starts no run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JobReceipt {
+    /// [`RECEIPT_VERSION_SIGNED`] or, with what each job signed, [`RECEIPT_VERSION_JOBS`].
+    pub version: u32,
+    /// The cluster identity key, hex.
+    pub cluster: String,
+    pub app: String,
+    pub job: String,
+    /// The package release the app ran when the job was submitted.
+    pub release: String,
+    /// The runner as the submitter named it: `<method>`, or `<package>@<version>:<method>`.
+    pub runner: String,
+    /// How it ended: `finished`, `failed` or `cancelled`.
+    pub state: String,
+    /// The node's code or the runner's own reason for a job that did not finish.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub created_ts_ms: u64,
+    pub yaml: FileRef,
+    pub inputs: Vec<FileRef>,
+    /// The compute component hash each module ran: `self` for the app's own, else `package@version`.
+    pub modules: BTreeMap<String, String>,
+    pub deliveries: Vec<Delivered>,
+    pub runs: Vec<StepRunProof>,
+    pub usage: JobUsage,
+    /// Each job key a proof names, its job node's `purpose=jobs` attestation as the leader
+    /// verified it before assigning the run (version 2 only).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub job_attestations: BTreeMap<String, AttestationDoc>,
+}
+
 /// `GET /apps/{app}/pipeline-runs/{run}/receipt`: the receipt as the node built it (kept as JSON
 /// so the bytes signed are the ones sent), the answering node and its receipt key's signature.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,7 +243,17 @@ pub struct ReceiptAnswer {
 /// The bytes signed: [`PIPELINE_RECEIPT_DOMAIN`] then the receipt's canonical JSON (RFC 8785).
 #[must_use]
 pub fn receipt_message(receipt: &Value) -> Vec<u8> {
-    let mut m = PIPELINE_RECEIPT_DOMAIN.to_vec();
+    signed_message(PIPELINE_RECEIPT_DOMAIN, receipt)
+}
+
+/// The bytes a job receipt's signature covers: [`JOB_RECEIPT_DOMAIN`] then its canonical JSON.
+#[must_use]
+pub fn job_receipt_message(receipt: &Value) -> Vec<u8> {
+    signed_message(JOB_RECEIPT_DOMAIN, receipt)
+}
+
+fn signed_message(domain: &[u8], receipt: &Value) -> Vec<u8> {
+    let mut m = domain.to_vec();
     m.extend(serde_json_canonicalizer::to_vec(receipt).unwrap_or_default());
     m
 }
@@ -199,17 +264,30 @@ pub fn verify_pipeline_receipt(
     answer: &ReceiptAnswer,
     key: &[u8; 32],
 ) -> eyre::Result<PipelineReceipt> {
+    verified(answer, key, &receipt_message(&answer.receipt))
+}
+
+/// [`verify_pipeline_receipt`] for a job receipt, under [`JOB_RECEIPT_DOMAIN`].
+pub fn verify_signed_job_receipt(
+    answer: &ReceiptAnswer,
+    key: &[u8; 32],
+) -> eyre::Result<JobReceipt> {
+    verified(answer, key, &job_receipt_message(&answer.receipt))
+}
+
+fn verified<T: serde::de::DeserializeOwned>(
+    answer: &ReceiptAnswer,
+    key: &[u8; 32],
+    message: &[u8],
+) -> eyre::Result<T> {
     let vk = ed25519_dalek::VerifyingKey::from_bytes(key)
         .map_err(|e| eyre::eyre!("not a receipt key: {e}"))?;
     let sig = hex::decode(&answer.signature)
         .ok()
         .and_then(|b| <[u8; 64]>::try_from(b).ok())
         .ok_or_else(|| eyre::eyre!("the signature is not 64 bytes of hex"))?;
-    vk.verify(
-        &receipt_message(&answer.receipt),
-        &ed25519_dalek::Signature::from_bytes(&sig),
-    )
-    .map_err(|_| eyre::eyre!("the receipt is not signed by that key"))?;
+    vk.verify(message, &ed25519_dalek::Signature::from_bytes(&sig))
+        .map_err(|_| eyre::eyre!("the receipt is not signed by that key"))?;
     // The receipt as signed: JCS writes every number as an f64, so two spellings of one past 2^53
     // verify alike, and only the canonical one is what the node signed.
     let canonical = serde_json_canonicalizer::to_vec(&answer.receipt)?;
@@ -335,6 +413,12 @@ fn check_proof(
     if p.run != expected || p.step != step {
         eyre::bail!("the proof of {} is listed as {expected}", p.run);
     }
+    check_report(&receipt.app, p)
+}
+
+/// What [`check_proof`] says of a proof once it is known to be the run's own: the checks on what
+/// the leader or the job signed, with `app` the report names.
+fn check_report(app: &str, p: &StepRunProof) -> eyre::Result<Option<(String, u64)>> {
     let reported = p.signature.is_some();
     let Some(reason) = signed_reason(&p.outcome, reported)? else {
         let zero = [&p.usage.cpu_micros, &p.usage.gib_micros, &p.usage.fuel]
@@ -395,7 +479,7 @@ fn check_proof(
         .collect();
     let message = report_message(&ReportFields {
         assignment: &hash_bytes(digest)?,
-        app: &receipt.app,
+        app,
         run: &p.run,
         attempt: p.attempt,
         reason,
@@ -436,8 +520,23 @@ pub fn job_attestation<'a>(
     key: &str,
     node: u64,
 ) -> eyre::Result<&'a AttestationDoc> {
-    let doc = receipt
-        .job_attestations
+    attestation_of(
+        &receipt.job_attestations,
+        &receipt.cluster,
+        cluster,
+        key,
+        node,
+    )
+}
+
+fn attestation_of<'a>(
+    docs: &'a BTreeMap<String, AttestationDoc>,
+    identity: &str,
+    cluster: &str,
+    key: &str,
+    node: u64,
+) -> eyre::Result<&'a AttestationDoc> {
+    let doc = docs
         .get(key)
         .ok_or_else(|| eyre::eyre!("the receipt carries no attestation for it"))?;
     if doc.job_key.as_deref() != Some(key) {
@@ -450,7 +549,7 @@ pub fn job_attestation<'a>(
             doc.cluster
         );
     }
-    if doc.cluster_identity.as_deref() != Some(receipt.cluster.as_str()) {
+    if doc.cluster_identity.as_deref() != Some(identity) {
         eyre::bail!("its job node takes work from another cluster identity");
     }
     Ok(doc)
@@ -491,6 +590,74 @@ pub fn verify_job_reports(receipt: &PipelineReceipt) -> eyre::Result<BTreeMap<St
         }
     }
     Ok(keys)
+}
+
+/// Checks every run of a version 2 job receipt: each is one of the job's own runs, listed once in
+/// start order, and carries what its job node signed (`check_report`). Answers each job key that
+/// signed a report with its node; a key named on two nodes is refused. The attestation of each
+/// key, in `job_attestations`, is for the caller to verify ([`job_run_attestation`]). What a job
+/// signed is proven; the rest (a leader-ended run's node and key, the delivered files, the usage
+/// in all and the end state) is the signing replica's word.
+pub fn verify_job_runs(receipt: &JobReceipt) -> eyre::Result<BTreeMap<String, u64>> {
+    if receipt.version != RECEIPT_VERSION_JOBS {
+        eyre::bail!(
+            "the receipt is version {}; only version {RECEIPT_VERSION_JOBS} carries what each job signed",
+            receipt.version
+        );
+    }
+    let mut keys = BTreeMap::new();
+    let mut last = None;
+    for p in &receipt.runs {
+        let at = job_run_position(&receipt.job, &p.run)
+            .ok_or_else(|| eyre::eyre!("{} is no run of job {}", p.run, receipt.job))?;
+        if last.is_some_and(|l| l >= at) {
+            eyre::bail!("{} is listed out of start order or twice", p.run);
+        }
+        last = Some(at);
+        if let Some((key, node)) = check_report(&receipt.app, p)? {
+            if *keys.entry(key.clone()).or_insert(node) != node {
+                eyre::bail!("job key {key} is named on two nodes");
+            }
+        }
+    }
+    Ok(keys)
+}
+
+/// Where `run` falls in job `job`'s start order, `(tick, 0)` for the tick `<job>:t<tick>` and
+/// `(tick, index + 1)` for its step `<job>:s<tick>.<index>`; none for any other spelling.
+fn job_run_position(job: &str, run: &str) -> Option<(u32, u32)> {
+    let rest = run.strip_prefix(job)?.strip_prefix(':')?;
+    let position = match rest.strip_prefix('t') {
+        Some(tick) => (tick.parse().ok()?, 0),
+        None => {
+            let (tick, index) = rest.strip_prefix('s')?.split_once('.')?;
+            (
+                tick.parse().ok()?,
+                index.parse::<u32>().ok()?.checked_add(1)?,
+            )
+        }
+    };
+    let spelled = match position {
+        (tick, 0) => format!("{job}:t{tick}"),
+        (tick, slot) => format!("{job}:s{tick}.{}", slot - 1),
+    };
+    (spelled == run).then_some(position)
+}
+
+/// [`job_attestation`] for a job receipt.
+pub fn job_run_attestation<'a>(
+    receipt: &'a JobReceipt,
+    cluster: &str,
+    key: &str,
+    node: u64,
+) -> eyre::Result<&'a AttestationDoc> {
+    attestation_of(
+        &receipt.job_attestations,
+        &receipt.cluster,
+        cluster,
+        key,
+        node,
+    )
 }
 
 #[cfg(test)]
@@ -1007,6 +1174,312 @@ mod tests {
         assert!(
             job_attestation(&no_identity, "eu-1", &key, 4).is_err(),
             "no cluster identity"
+        );
+    }
+
+    fn file(n: u8) -> FileRef {
+        FileRef {
+            id: format!("{n:02x}").repeat(32),
+            size: u64::from(n),
+            sha256: format!("{:02x}", n + 1).repeat(32),
+        }
+    }
+
+    /// The proof a job node signed for run `run`, ended `reason` (none for done).
+    fn signed_proof(run: &str, seed: u8, node: u64, reason: Option<&str>) -> StepRunProof {
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+        let outputs: Vec<JobOutput> = if reason.is_some() {
+            vec![]
+        } else {
+            vec![job_output(0x10)]
+        };
+        let result_sha256 = [0x33; 32];
+        let bytes = report_message(&ReportFields {
+            assignment: &[0x44; 32],
+            app: "app-1",
+            run,
+            attempt: 1,
+            reason,
+            message: "",
+            result_sha256: &result_sha256,
+            outputs: &outputs,
+            usage: [11, 22, 33],
+            log: None,
+        })
+        .unwrap();
+        StepRunProof {
+            run: run.into(),
+            step: if run.contains(":t") {
+                String::new()
+            } else {
+                "load".into()
+            },
+            index: 0,
+            outcome: reason.map_or("done".to_owned(), |r| format!("failed:{r}")),
+            attempt: 1,
+            node: Some(node),
+            job_key: Some(hex::encode(sk.verifying_key().to_bytes())),
+            assignment_digest: Some("44".repeat(32)),
+            report_sha256: Some(hex::encode(sha2::Sha256::digest(&bytes))),
+            signature: Some(hex::encode(sk.sign(&bytes).to_bytes())),
+            outputs: outputs
+                .iter()
+                .map(|o| FileRef {
+                    id: o.id.clone(),
+                    size: o.size,
+                    sha256: o.sha256.clone(),
+                })
+                .collect(),
+            usage: ProofUsage {
+                cpu_micros: "11".into(),
+                gib_micros: "22".into(),
+                fuel: "33".into(),
+            },
+            job: Some(JobEvidence {
+                result_sha256: hex::encode(result_sha256),
+                message: String::new(),
+                segments: outputs.iter().map(|o| o.segments.clone()).collect(),
+                log: None,
+            }),
+        }
+    }
+
+    /// An ended version 2 job receipt: tick 0 on node 4, then one step on node 5 of tick 0.
+    fn job_receipt() -> JobReceipt {
+        JobReceipt {
+            version: RECEIPT_VERSION_JOBS,
+            cluster: "ab".repeat(32),
+            app: "app-1".into(),
+            job: "j1-3-0".into(),
+            release: "com.test.app@1.0.0".into(),
+            runner: "run".into(),
+            state: "finished".into(),
+            reason: None,
+            created_ts_ms: 1_700_000_000_000,
+            yaml: file(1),
+            inputs: vec![file(3), file(5)],
+            modules: BTreeMap::from([("self".to_owned(), "12".repeat(32))]),
+            deliveries: vec![Delivered {
+                index: 0,
+                name: "out.csv".into(),
+                file: file(7),
+            }],
+            runs: vec![
+                signed_proof("j1-3-0:t0", 7, 4, None),
+                signed_proof("j1-3-0:s0.0", 8, 5, None),
+                signed_proof("j1-3-0:t1", 7, 4, None),
+            ],
+            usage: JobUsage {
+                fuel: "100".into(),
+                wall_ms: "2000".into(),
+            },
+            job_attestations: BTreeMap::new(),
+        }
+    }
+
+    fn job_signed(sk: &ed25519_dalek::SigningKey, receipt: &JobReceipt) -> ReceiptAnswer {
+        let receipt = serde_json::to_value(receipt).unwrap();
+        ReceiptAnswer {
+            signature: hex::encode(sk.sign(&job_receipt_message(&receipt)).to_bytes()),
+            receipt,
+            node: 4,
+        }
+    }
+
+    #[test]
+    fn a_job_receipt_verifies_under_its_key_and_only_under_its_domain() {
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
+        let key = sk.verifying_key().to_bytes();
+        let answer = job_signed(&sk, &job_receipt());
+        assert_eq!(
+            verify_signed_job_receipt(&answer, &key).unwrap(),
+            job_receipt()
+        );
+        assert!(
+            verify_signed_job_receipt(&answer, &[9; 32]).is_err(),
+            "another key"
+        );
+        // A pipeline receipt's signature over the same JSON is not a job receipt's.
+        let mut cross = answer.clone();
+        cross.signature = hex::encode(sk.sign(&receipt_message(&answer.receipt)).to_bytes());
+        assert!(
+            verify_signed_job_receipt(&cross, &key).is_err(),
+            "another domain"
+        );
+        for (field, value) in [
+            ("app", json!("app-2")),
+            ("job", json!("j9-9-9")),
+            ("state", json!("failed")),
+            ("release", json!("com.test.app@9.9.9")),
+        ] {
+            let mut forged = answer.clone();
+            forged.receipt[field] = value;
+            assert!(verify_signed_job_receipt(&forged, &key).is_err(), "{field}");
+        }
+        let mut forged = answer.clone();
+        forged.receipt["deliveries"][0]["file"]["sha256"] = json!("00".repeat(32));
+        assert!(
+            verify_signed_job_receipt(&forged, &key).is_err(),
+            "a delivered file"
+        );
+        let mut forged = answer;
+        forged.receipt["modules"]["self"] = json!("00".repeat(32));
+        assert!(
+            verify_signed_job_receipt(&forged, &key).is_err(),
+            "a module hash"
+        );
+    }
+
+    #[test]
+    fn a_job_receipts_runs_verify_and_name_each_key_and_node() {
+        let keys = verify_job_runs(&job_receipt()).unwrap();
+        let key = |seed: u8| {
+            hex::encode(
+                ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
+                    .verifying_key()
+                    .to_bytes(),
+            )
+        };
+        assert_eq!(keys, BTreeMap::from([(key(7), 4), (key(8), 5)]));
+    }
+
+    #[test]
+    fn a_job_receipts_runs_are_the_jobs_own_each_listed_once_in_start_order() {
+        type Edit = fn(&mut JobReceipt);
+        let edits: [(&str, Edit); 9] = [
+            ("another job's run", |r| r.job = "j2-3-0".into()),
+            ("a run out of order", |r| r.runs.swap(0, 2)),
+            ("a run listed twice", |r| r.runs[2] = r.runs[0].clone()),
+            ("an id that is no run's", |r| {
+                r.runs[1].run = "j1-3-0:x0".into()
+            }),
+            ("a leading zero, signed", |r| {
+                r.runs[1] = signed_proof("j1-3-0:s00.0", 8, 5, None)
+            }),
+            ("a signed id that is no run's", |r| {
+                r.runs[1] = signed_proof("j1-3-0:s0", 8, 5, None)
+            }),
+            ("a plain id", |r| r.runs[1].run = "j1-3-0".into()),
+            ("a pipeline run's id", |r| {
+                r.runs[1].run = "j1-3-0.s0.0".into()
+            }),
+            ("version 1", |r| r.version = RECEIPT_VERSION_SIGNED),
+        ];
+        for (what, edit) in edits {
+            let mut r = job_receipt();
+            edit(&mut r);
+            assert!(verify_job_runs(&r).is_err(), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_job_run_proof_is_held_to_what_its_job_node_signed() {
+        for (what, edit) in [
+            (
+                "signature",
+                (|p: &mut StepRunProof| p.signature = Some("06".repeat(64)))
+                    as fn(&mut StepRunProof),
+            ),
+            ("usage", |p| p.usage.fuel = "34".into()),
+            ("attempt", |p| p.attempt = 2),
+            ("output", |p| p.outputs[0].size += 1),
+            ("evidence", |p| p.job = None),
+        ] {
+            let mut r = job_receipt();
+            edit(&mut r.runs[1]);
+            assert!(verify_job_runs(&r).is_err(), "{what}");
+        }
+        // The run a report names is the run the receipt lists: a report moved to another id fails.
+        let mut r = job_receipt();
+        let moved = r.runs[1].clone();
+        r.runs[2] = StepRunProof {
+            run: "j1-3-0:t1".into(),
+            ..moved
+        };
+        assert!(
+            verify_job_runs(&r).is_err(),
+            "a report moved to another run"
+        );
+    }
+
+    #[test]
+    fn one_job_key_on_two_nodes_is_refused() {
+        let mut r = job_receipt();
+        r.runs[2] = signed_proof("j1-3-0:t1", 7, 9, None);
+        assert!(verify_job_runs(&r).is_err());
+    }
+
+    #[test]
+    fn a_run_the_leader_ended_names_no_report_in_a_job_receipt() {
+        let mut r = job_receipt();
+        let leader = StepRunProof {
+            outcome: "failed:lost".into(),
+            signature: None,
+            report_sha256: None,
+            job: None,
+            outputs: vec![],
+            usage: ProofUsage {
+                cpu_micros: "0".into(),
+                gib_micros: "0".into(),
+                fuel: "0".into(),
+            },
+            ..r.runs[1].clone()
+        };
+        r.runs[1] = leader.clone();
+        assert_eq!(verify_job_runs(&r).unwrap().len(), 1);
+        r.runs[1].usage.fuel = "5".into();
+        assert!(verify_job_runs(&r).is_err(), "usage without a report");
+    }
+
+    #[test]
+    fn a_job_receipts_attestation_must_name_its_key_node_cluster_and_identity() {
+        let key = "aa".repeat(32);
+        let doc = AttestationDoc {
+            quote: String::new(),
+            transport_key: "00".repeat(32),
+            app_hash: "00".repeat(32),
+            nonce: "01".repeat(32),
+            release: crate::attest::Release {
+                version: "1.0.0".into(),
+                profile: "mock".into(),
+            },
+            cluster: "eu-1".into(),
+            node: 4,
+            mock: true,
+            receipt_key: None,
+            governance: None,
+            kms: None,
+            job_key: Some(key.clone()),
+            cluster_identity: Some("ab".repeat(32)),
+            interval: None,
+            scratch: None,
+        };
+        let mut r = job_receipt();
+        let _prev = r.job_attestations.insert(key.clone(), doc);
+        assert!(job_run_attestation(&r, "eu-1", &key, 4).is_ok());
+        assert!(
+            job_run_attestation(&r, "eu-1", &"bb".repeat(32), 4).is_err(),
+            "no attestation"
+        );
+        assert!(
+            job_run_attestation(&r, "eu-1", &key, 5).is_err(),
+            "another node"
+        );
+        assert!(
+            job_run_attestation(&r, "eu-2", &key, 4).is_err(),
+            "another cluster"
+        );
+        let mut other = r.clone();
+        other.cluster = "cd".repeat(32);
+        assert!(
+            job_run_attestation(&other, "eu-1", &key, 4).is_err(),
+            "another identity"
+        );
+        let mut stolen = r;
+        stolen.job_attestations.get_mut(&key).unwrap().job_key = Some("bb".repeat(32));
+        assert!(
+            job_run_attestation(&stolen, "eu-1", &key, 4).is_err(),
+            "another key's"
         );
     }
 }

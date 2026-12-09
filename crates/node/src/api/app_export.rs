@@ -30,7 +30,10 @@ use super::{
 };
 use crate::app::{rows, AppMachine};
 use crate::component::blobs::{BlobRecord, EgressState, FileSeal};
-use crate::component::tables::{JobDeliveries, JobFiles, JobPins, JobRuns, JobSteps, Jobs};
+use crate::component::tables::{
+    JobDeliveries, JobFiles, JobPins, JobReceiptFiles, JobReceiptKeys, JobReceiptProofs, JobRuns,
+    JobSteps, Jobs,
+};
 use crate::error::ApiError;
 use crate::node::{off_workers, require_caught_up, Node, SHARED_HTTP_TIMEOUT};
 use crate::recovery_disk::write_row;
@@ -550,7 +553,7 @@ pub(crate) fn classify(row: &PortableRow) -> eyre::Result<Row> {
     })
 }
 
-/// Whether a table row is a job's record, pin, delivery, run or file: the runner writes their steps,
+/// Whether a table row is a job's record, pin, delivery, run, file or receipt record: the runner writes their steps,
 /// names, reasons and results.
 fn jobs_row(key: &[u8]) -> bool {
     let parts = key::decode(key).unwrap_or_default();
@@ -559,8 +562,11 @@ fn jobs_row(key: &[u8]) -> bool {
         JobPins::NAME,
         JobSteps::NAME,
         JobDeliveries::NAME,
-        JobRuns::NAME,
         JobFiles::NAME,
+        JobReceiptFiles::NAME,
+        JobReceiptProofs::NAME,
+        JobReceiptKeys::NAME,
+        JobRuns::NAME,
     ];
     matches!(parts.first(), Some(KeyPart::Str(table)) if tables.contains(&table.as_str()))
 }

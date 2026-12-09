@@ -118,6 +118,9 @@ holds a record type by its key, with the indexes it reads by:
 | `jobPins` | (job, package, version) | none: a job's pins are a range of the key |
 | `jobSteps` | (job, tick, index) | none: a tick's steps are a range of the key, in start order |
 | `jobDeliveries` | (job, delivery index) | `queued` (when it was queued): the deliveries not yet ended, oldest first; a row goes when its delivery ends |
+| `jobReceiptProofs` | (job, run id) | the run's `StepRunProof`, with its evidence and failure message: sealed when the run ends, for the job receipt; an export leaves it out; dropped with the job's slimmed row |
+| `jobReceiptKeys` | (job, job key) | the attestation of a job node key that ran one of the job's runs, for the job receipt; dropped with the job's slimmed row |
+| `jobReceiptFiles` | (job, kind, index) | the content id and name of the job's yaml, each input and each delivered file, sealed at submit and at delivery, for the job receipt; dropped with the job's slimmed row |
 | `jobRuns` | run id | `active` (whether it has not ended): the runs the leader drives, ticks and steps, never in the app's `runs` or its head; `job`: each job's, for dropping those of ticks before its last ended one |
 
 Since hidden keys have no order on disk, the group's table keys are held in memory (read
