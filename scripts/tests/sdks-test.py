@@ -216,6 +216,31 @@ def test_repository() -> None:
         check("every SDK states VERSION", not wrong, "\n".join(wrong))
 
 
+def test_dist_tag() -> None:
+    for version, ref, want in [
+        ("1.0.0-rc.44", "refs/heads/master", "next"),
+        ("2.0.0-rc.1", "refs/heads/master", "next"),
+        ("1.0.0-rc.44", "refs/heads/release/1.0", "next-1.0"),
+        ("1.0.1-rc.45", "refs/heads/release/1.0", "next-1.0"),
+    ]:
+        try:
+            got = sdks.dist_tag(version, ref)
+        except ValueError as e:
+            got = f"raised {e}"
+        check(f"dist_tag {version} {ref}", got == want, got)
+    for version, ref, word in [
+        ("1.0.0", "refs/heads/master", "promotion"),
+        ("1.0.0-rc.44", "refs/heads/feat/x", ""),
+        ("1.1.0-rc.44", "refs/heads/release/1.0", ""),
+        ("1.0.0+rc.41", "refs/heads/master", ""),
+    ]:
+        try:
+            got = sdks.dist_tag(version, ref)
+            check(f"dist_tag {version} {ref} raises", False, f"returned {got}")
+        except ValueError as e:
+            check(f"dist_tag {version} {ref} message", word in str(e), str(e))
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -223,6 +248,7 @@ def main() -> int:
         test_scope(root)
         test_versions(root)
         test_manifest_errors(root)
+    test_dist_tag()
     test_generate_container()
     test_repository()
     for failure in FAILURES:
