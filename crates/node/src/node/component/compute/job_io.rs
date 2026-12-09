@@ -82,6 +82,35 @@ pub enum Sent {
     Impossible,
 }
 
+fn app_file_key(cluster_key: &[u8; 32], app_id: &str) -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(crate::backup::file_key(cluster_key, app_id))
+}
+
+/// The noise seed of run `(app, run, attempt)` wrapped to the job node's transport key, and the
+/// attempt's run token as hex: both derived from the cluster key alone, and neither covered by
+/// the assignment digest.
+fn run_secrets(
+    cluster_key: &[u8; 32],
+    (app_id, run_id, attempt): (&str, &str, u32),
+    transport_key: &[u8; 32],
+) -> eyre::Result<(Vec<u8>, String)> {
+    let file_key = app_file_key(cluster_key, app_id);
+    let wrap = JobWrap {
+        app_id,
+        run_id,
+        attempt,
+        kind: WrapKind::NoiseSeed,
+        index: 0,
+    };
+    let seed = wrap_for_job_derived(
+        &file_key,
+        transport_key,
+        &wrap,
+        &noise_seed(&file_key, run_id),
+    )?;
+    Ok((seed, hex::encode(run_token(&file_key, run_id, attempt))))
+}
+
 impl Node {
     /// Each job node not in `skip` that attests and answers its load, with its running count and
     /// capacity. Holds no lock: a node that never answers costs only its own timeout.
@@ -115,14 +144,6 @@ impl Node {
         peer: &JobPeer,
         blobs: &Blobs,
     ) -> eyre::Result<Assignment> {
-        let file_key = Zeroizing::new(crate::backup::file_key(&self.cluster_key, &app.app_id));
-        let wrap = |kind, index| JobWrap {
-            app_id: &app.app_id,
-            run_id: &rec.run,
-            attempt,
-            kind,
-            index,
-        };
         let mut inputs = Vec::with_capacity(rec.inputs.len());
         for input in &rec.inputs {
             let seal = <[u8; 32]>::try_from(hex::decode(&input.id)?)
@@ -142,6 +163,11 @@ impl Node {
             .compute_bundle
             .clone()
             .ok_or_else(|| eyre::eyre!("the run has no compute component"))?;
+        let (seed, token) = run_secrets(
+            &self.cluster_key,
+            (&app.app_id, &rec.run, attempt),
+            &peer.transport_key,
+        )?;
         let mut assignment = Assignment {
             app: app.app_id.clone(),
             run: rec.run.clone(),
@@ -158,13 +184,8 @@ impl Node {
                 wall_secs: rec.caps.wall_secs,
             },
             inputs,
-            seed: wrap_for_job_derived(
-                &file_key,
-                &peer.transport_key,
-                &wrap(WrapKind::NoiseSeed, 0),
-                &noise_seed(&file_key, &rec.run),
-            )?,
-            token: hex::encode(run_token(&file_key, &rec.run, attempt)),
+            seed,
+            token,
             signature: String::new(),
         };
         assignment.signature = self.sign_assignment(&assignment)?;
@@ -174,11 +195,12 @@ impl Node {
 
 impl Drive<'_> {
     fn token(&self, attempt: u32) -> String {
-        let file_key = Zeroizing::new(crate::backup::file_key(
-            &self.node.cluster_key,
-            &self.app.app_id,
-        ));
-        hex::encode(run_token(&file_key, &self.rec.run, attempt))
+        let at = (self.app.app_id.as_str(), self.rec.run.as_str(), attempt);
+        hex::encode(run_token(
+            &app_file_key(&self.node.cluster_key, at.0),
+            at.1,
+            at.2,
+        ))
     }
 
     fn path(&self, attempt: u32) -> String {
@@ -505,6 +527,36 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+
+    const CLUSTER: [u8; 32] = [7; 32];
+    const RUN: (&str, &str, u32) = ("app-1", "j0-1-0:t0", 2);
+
+    #[test]
+    fn the_token_and_the_wrapped_seed_derive_from_the_cluster_key_the_run_and_the_attempt() {
+        let (seed, token) = run_secrets(&CLUSTER, RUN, &[9; 32]).unwrap();
+        assert_eq!(
+            token,
+            "1a19111faab353719333dcee048619a1a7c2bb46da3588b03b5a1a025109bcfa"
+        );
+        assert_eq!(
+            hex::encode(&seed),
+            "93e494690d790d9b73a8d7de8f327d0b44abd6e881c7be40e8f37245d1eaee5a578be3e6404909e82da36a91e3ef9b30bf02e26cf28cb261e107fd9bb81df0e6d02980642836717a17c4257e511666bad2c45bd466f69d6fd0dc6a08"
+        );
+        assert_eq!(
+            run_secrets(&CLUSTER, RUN, &[9; 32]).unwrap(),
+            (seed.clone(), token.clone())
+        );
+        let others = [
+            run_secrets(&[8; 32], RUN, &[9; 32]).unwrap(),
+            run_secrets(&CLUSTER, ("app-2", RUN.1, RUN.2), &[9; 32]).unwrap(),
+            run_secrets(&CLUSTER, (RUN.0, "j0-1-0:t1", RUN.2), &[9; 32]).unwrap(),
+            run_secrets(&CLUSTER, (RUN.0, RUN.1, 3), &[9; 32]).unwrap(),
+        ];
+        for (other_seed, other_token) in &others {
+            assert_ne!(other_token, &token);
+            assert_ne!(other_seed, &seed);
+        }
+    }
 
     fn peer(id: NodeId) -> JobPeer {
         let url = format!("http://127.0.0.1:{}", 1000 + id);
