@@ -267,6 +267,8 @@ jobs:
           # Pins deliberately left unmoved, with a reason for each. Surfaced in
           # the run summary and pull request body, not just the log.
           UNCLAIMED_OUT: ${{ runner.temp }}/unclaimed.txt
+          # Pins moved across a major: the pull request is flagged breaking.
+          MAJORS_OUT: ${{ runner.temp }}/majors.txt
         run: |
           set +e
           case "$MODE" in
@@ -304,6 +306,12 @@ jobs:
             promoted=true
           fi
           echo "promoted=$promoted" >> "$GITHUB_OUTPUT"
+          # A major is crossed, never skipped: the pull request says so instead.
+          breaking=false
+          if [ "$code" = 0 ] && [ -s "$MAJORS_OUT" ]; then
+            breaking=true
+          fi
+          echo "breaking=$breaking" >> "$GITHUB_OUTPUT"
           case "$code" in
             0) echo "::notice::${{ matrix.repo }}: rewritten" ;;
             3) echo "::notice::${{ matrix.repo }}: nothing here to bump for this surface — skipped" ;;
@@ -348,6 +356,7 @@ jobs:
           SURFACE: ${{ matrix.surface }}
           STAGED: ${{ steps.bump.outputs.staged }}
           PROMOTED: ${{ steps.bump.outputs.promoted }}
+          BREAKING: ${{ steps.bump.outputs.breaking }}
         run: |
           set -euo pipefail
 
@@ -377,6 +386,18 @@ jobs:
             title="chore(pins): promote core $VERSION: main takes the staged pins and lockfiles"
           fi
 
+          # Across a major: `!` in the title (the consumer's release notes and its
+          # semantic-release read it as breaking) and the `breaking` label.
+          flag_breaking() {
+            gh label create breaking --repo "$REPO" --color B60205 \
+              --description "Moves a dependency across a major version" >/dev/null 2>&1 || true
+            gh pr edit "$branch" --repo "$REPO" --title "$title" --add-label breaking \
+              || echo "::warning::could not flag $branch as breaking in $REPO; do it by hand"
+          }
+          if [ "$BREAKING" = "true" ]; then
+            title="${title/): /)!: }"
+          fi
+
           git config user.name "${SLUG}[bot]"
           git config user.email "${APP_UID}+${SLUG}[bot]@users.noreply.github.com"
 
@@ -401,6 +422,9 @@ jobs:
 
           if gh pr view "$branch" --repo "$REPO" >/dev/null 2>&1; then
             echo "::notice::refreshed the existing pull request for $branch"
+            if [ "$BREAKING" = "true" ]; then
+              flag_breaking
+            fi
             gh pr view "$branch" --repo "$REPO" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -612,10 +636,25 @@ jobs:
             } >> "$RUNNER_TEMP/pr-body.md"
           fi
 
+          # Which pins crossed a major, above everything else in the body.
+          if [ "$BREAKING" = "true" ]; then
+            {
+              printf '> [!WARNING]\n> **Breaking: this moves core across a major version.** '
+              printf 'Expect the build or the tests to need changes here; read the release notes of %s.\n>\n' "$VERSION"
+              sed 's/^/> - /' "$RUNNER_TEMP/majors.txt"
+              printf '\n'
+              cat "$RUNNER_TEMP/pr-body.md"
+            } > "$RUNNER_TEMP/pr-body.breaking.md"
+            mv "$RUNNER_TEMP/pr-body.breaking.md" "$RUNNER_TEMP/pr-body.md"
+          fi
+
           gh pr create \
             --repo "$REPO" \
             --head "$branch" \
             --title "$title" \
             --body-file "$RUNNER_TEMP/pr-body.md"
+          if [ "$BREAKING" = "true" ]; then
+            flag_breaking
+          fi
 
           gh pr view "$branch" --repo "$REPO" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"

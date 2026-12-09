@@ -58,6 +58,25 @@ die() { printf '::error::%s\n' "$*" >&2; exit 1; }
 note() { printf '  %s\n' "$*" >&2; }
 head_note() { printf '%s\n' "$*" >&2; }
 
+# Every pin this run moves across a major (`1.4.0 -> 2.0.0-rc.60`), one line each,
+# written to $MAJORS_OUT for fleet-bump.yml, which flags the pull request as
+# breaking. A major is crossed, never skipped, on every surface: the pull request
+# says so instead (RELEASING.md, "How consumers are bumped").
+MAJORS=""
+record_major() {
+  local what="$1" old="$2" new="${3:-$VERSION}" om nm
+  om=$(printf '%s' "$old" | sed 's/^[^0-9]*//')
+  nm=$(printf '%s' "$new" | sed 's/^[^0-9]*//')
+  om="${om%%.*}"
+  nm="${nm%%.*}"
+  case "$om" in ''|*[!0-9]*) return 0 ;; esac
+  case "$nm" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$om" != "$nm" ] || return 0
+  MAJORS="${MAJORS}${what}: ${old} -> ${new}
+"
+  note "$what: $old -> $new crosses a major: the pull request is flagged breaking"
+}
+
 # Not `git add -A`: package managers write files of their own as side effects
 # (e.g. pnpm's minimum-release-age workspace file), and those must not ride a bump.
 CHANGED=""
@@ -250,6 +269,7 @@ bump_cargo_workspace() {
     note "already pinned to $VERSION"
     exit 4
   fi
+  record_major "Cargo.toml (calimero-network/core)" "$current"
 
   # ── the workspace root: dependency tags, the floor, and the node image ────
   NEW="$VERSION" perl -i -pe '
@@ -1126,6 +1146,9 @@ bump_cargo_nested() {
     note "already pinned to $VERSION in every manifest"
     exit 4
   fi
+  for m in $manifests; do
+    record_major "${m#"$DIR"/} (calimero-network/core)" "$(core_tag_in "$m")"
+  done
 
   local roots="" touched=0
   for m in $manifests; do
@@ -1216,6 +1239,7 @@ bump_cargo_app() {
     note "already pinned to $VERSION"
     exit 4
   fi
+  record_major "logic/Cargo.toml (calimero-network/core)" "$current"
 
   NEW="$VERSION" perl -i -pe '
     if (m{git\s*=\s*"https://github\.com/calimero-network/core(?:\.git)?"}
@@ -1322,6 +1346,7 @@ bump_tee() {
     note "already bundling $VERSION"
     exit 4
   fi
+  record_major "mero-tee/versions.json merodVersion" "$current"
 
   write_json_key "$cfg" merodVersion "$VERSION"
   [ "$(read_json_key "$cfg" merodVersion)" = "$VERSION" ] \
@@ -1667,7 +1692,8 @@ bump_npm() {
             touched=$((touched + 1))
             catalog_changed=1
             record_change "pnpm-workspace.yaml"
-            note "pnpm-workspace.yaml ($label): $name $current_cat -> $ver" ;;
+            note "pnpm-workspace.yaml ($label): $name $current_cat -> $ver"
+            record_major "pnpm-workspace.yaml ($label) $name" "$current_cat" "$ver" ;;
           same)
             applicable=1
             note "pnpm-workspace.yaml ($label): $name already $ver" ;;
@@ -1732,6 +1758,7 @@ EOF
 
       manifest_rewrite "$name" "$current" "$prefix$ver" "$m"
       note "$rel: $name $current -> $prefix$ver"
+      record_major "$rel $name" "$current" "$ver"
       record_change "$rel"
       touched=$((touched + 1))
       case " $changed_manifests " in
@@ -1991,6 +2018,8 @@ bump_mobile() {
           fi
         elif [ "$cur" != "$VERSION" ] || [ "$kind" = resolved ]; then
           moving=1
+          # A lockfile follows its manifest, already recorded.
+          [ "$kind" = resolved ] || record_major "$f:$line" "$cur"
         fi
       done <<EOF
 $rows
@@ -2080,6 +2109,17 @@ release_line() {
   while IFS= read -r p; do
     [ -n "$p" ] && record_change "$p"
   done < "$TMPDIR_RUN/fleet-pins.changed"
+  # The staged pins fleet-pins.py moved: each value it took out of
+  # pins/staging/pins.toml, against the release it moved to.
+  local moved key old
+  moved=$(cd "$DIR" && git diff -U0 -- pins/staging/pins.toml 2>/dev/null \
+    | perl -ne 'print "$1\t$2\n" if /^-\s*([^#=\s][^=]*?)\s*=\s*"([^"]+)"/' || true)
+  while IFS="$(printf '\t')" read -r key old; do
+    [ -n "${key:-}" ] || continue
+    record_major "pins/staging/pins.toml $key" "$old"
+  done <<MOVED
+$moved
+MOVED
 
   if [ "$MODE" = promotion ] && [ "$DRY_RUN" -eq 0 ]; then
     promote_regenerate
@@ -2155,6 +2195,11 @@ case "$SURFACE" in
     ;;
   *) die "--surface must be cargo, npm, tee or mobile (got '$SURFACE')" ;;
 esac
+
+# The majors crossed, for the pull request's title and label.
+if [ -n "${MAJORS_OUT:-}" ]; then
+  printf '%s' "$MAJORS" > "$MAJORS_OUT"
+fi
 
 # Hand the caller exactly the paths to stage; anything else the tooling left
 # behind is reported, not committed.
