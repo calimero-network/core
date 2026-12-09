@@ -23,6 +23,8 @@
     "sdks/abi/kv.abi.json",
     "scripts/app-codegen.sh",
     "crates/app-abi/src",
+    "crates/bundle",
+    "crates/bundle-wasm",
     "crates/app-build/src/codegen.rs",
     "crates/app-build/src/abi_tools.rs",
     "crates/app-build/examples/codegen.rs"
