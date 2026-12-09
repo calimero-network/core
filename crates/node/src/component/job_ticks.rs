@@ -823,9 +823,25 @@ impl AppMachine {
             job.open_steps = job.open_steps.saturating_sub(1);
         }
         if job.state == JobState::Running && job.open_steps == 0 {
+            if self.runner_revoked(&job, &entry.pins) {
+                return self.end_job(job, JobState::Failed, Some(host::MODULE_NOT_ALLOWED));
+            }
             return self.start_tick(tx, entry.ts_ms, job);
         }
         let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
+    }
+
+    /// Whether the leader's `pins` refuse `job`'s runner, a package only the submitter's
+    /// organization allowed: its next tick must not start.
+    fn runner_revoked(&self, job: &Job, pins: &[JobPin]) -> bool {
+        let held = self.job_pins(&job.id);
+        pins.iter().any(|p| {
+            p.refused
+                && job.runs_module(&p.package, &p.version)
+                && held
+                    .iter()
+                    .any(|h| h.by_org && h.names(&p.package, &p.version))
+        })
     }
 
     /// Flags for the leader to cancel each step of `job`'s tick `tick` in fail-fast `group` that has

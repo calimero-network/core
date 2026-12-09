@@ -1545,6 +1545,44 @@ fn a_runner_the_org_alone_allowed_stops_the_job_when_the_submitter_leaves() {
 }
 
 #[test]
+fn a_runner_tick_that_follows_the_last_step_is_judged_before_it_starts() {
+    let runner = "other@2.0.0:drive";
+    let held = [by_org(other(0xcc))];
+    let mut w = world();
+    submit_pinned(&mut w, runner, held.to_vec());
+    end_pinned(&mut w, T0, &starting(runner), Vec::new());
+    let step = "j0-1-0:s0.0";
+    let mut ended = tick_final(&mut w, step, b"\"ok\"", Vec::new(), None);
+    ended.pins = vec![refused(other(0))];
+    let a = w.finish(ended);
+    assert!(a.status == Status::Ok, "{a:?}");
+    let j = job(&w);
+    assert_eq!(
+        (j.state, j.reason.as_deref()),
+        (JobState::Failed, Some(MODULE_NOT_ALLOWED))
+    );
+    assert!(w
+        .r
+        .machine
+        .state
+        .component
+        .tables
+        .runs()
+        .get("j0-1-0:t1")
+        .is_none());
+}
+
+#[test]
+fn a_leader_judges_the_runner_when_a_step_ends() {
+    let (mut s, app) = private_to_o2();
+    let held = [by_org(other(0xcc))];
+    let named = named_packages(b"", "other@2.0.0:drive");
+    s.orgs.records.get_mut("o2").unwrap().members.clear();
+    let pins = leader_pins(&s, &app, Some("dave"), &Default::default(), &held, &named);
+    assert_eq!(pins, [refused(other(0))]);
+}
+
+#[test]
 fn an_org_read_from_its_own_shard_overrides_the_roots_copy_of_its_members() {
     let (s, app) = private_to_o2();
     let shard: std::collections::BTreeMap<_, _> =
