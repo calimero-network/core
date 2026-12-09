@@ -19,6 +19,6 @@ help: the trait `AbiType` is not implemented for `Totals`
              ComputeStatus
              ComputeUsage
              JobDelivery
+             JobEnd
              Mark
-             RunId
            and $N others

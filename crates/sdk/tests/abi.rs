@@ -270,6 +270,17 @@ fn abi_types_carry_the_shapes_methods_answer_and_the_json_matches() {
                     ["name", "string"],
                     ["submitter", "string"],
                     ["via", "option<string>"],
+                    ["end", "option<JobEnd>", { "optional": true }],
+                ],
+            },
+            "JobEnd": {
+                "kind": "record",
+                "fields": [
+                    ["state", "string"],
+                    ["reason", "option<string>"],
+                    ["delivered", "u32"],
+                    ["dropped", "u32"],
+                    ["droppedCodes", "list<string>"],
                 ],
             },
             "Meter": { "kind": "record", "fields": [["readings", "list<Reading>"]] },

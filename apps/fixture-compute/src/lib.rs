@@ -493,9 +493,22 @@ impl Compute {
         compute::cancel(&run)
     }
 
-    /// Keeps a job's delivered file and records what its delivery said.
+    /// Keeps a job's delivered file and records what its delivery said; a job's end is recorded
+    /// under `<job>:end`.
     #[app::job_delivery]
     pub fn on_delivered(&mut self, delivery: compute::JobDelivery) -> app::Result<()> {
+        if let Some(end) = &delivery.end {
+            let text = serde_json::json!({
+                "state": end.state,
+                "reason": end.reason,
+                "delivered": end.delivered,
+                "dropped": end.dropped,
+                "droppedCodes": end.dropped_codes,
+            });
+            self.deliveries
+                .insert(&format!("{}:end", delivery.job), &text.to_string())?;
+            return Ok(());
+        }
         let files = calimero_sdk::files::received();
         for id in &files {
             self.kept.insert(&id.to_string(), id)?;

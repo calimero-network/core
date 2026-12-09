@@ -21,6 +21,9 @@ impl Compute {
     /// Keeps a job's delivered file and records what its delivery said, and that `onFiles` got it.
     #[app::job_delivery]
     pub fn on_files(&mut self, delivery: compute::JobDelivery) -> app::Result<()> {
+        if delivery.end.is_some() {
+            return Ok(());
+        }
         let files = calimero_sdk::files::received();
         for id in &files {
             self.kept.insert(&id.to_string(), id)?;
