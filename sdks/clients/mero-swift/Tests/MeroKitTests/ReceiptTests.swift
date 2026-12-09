@@ -925,7 +925,7 @@ final class ReceiptTests: XCTestCase {
             }
             if stage == "signature" {
                 let message = said { _ = try verifyJobReceiptSignature(answer, key: keyOf(1), expect: held) }
-                XCTAssertTrue(message.contains(reason ?? ""), "\(what): \(message)")
+                if let reason { XCTAssertTrue(message.contains(reason), "\(what): \(message)") }
                 continue
             }
             XCTAssertEqual(stage, "runs", what)
