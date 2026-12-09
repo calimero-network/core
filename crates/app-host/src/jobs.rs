@@ -36,6 +36,7 @@ pub const JOB_ENDED: &str = "JOB_ENDED";
 pub const JOB_NOT_RETRYABLE: &str = "JOB_NOT_RETRYABLE"; // `jobs.retry` of a job that is running or finished
 pub const INPUTS_RELEASED: &str = "INPUTS_RELEASED"; // `jobs.retry` of a job whose files were released
 pub const RECEIPT_VIEW_ONLY: &str = "RECEIPT_VIEW_ONLY"; // `jobs.receipt` outside a view
+pub const REASON_VIEW_ONLY: &str = "REASON_VIEW_ONLY"; // `jobs.reason` outside a view
 pub const RECEIPT_TOO_LARGE: &str = "RECEIPT_TOO_LARGE"; // more runs or bytes than one receipt carries
 pub const MAX_RECEIPT_BYTES: usize = 4 << 20; // size of a receipt's JSON; a refusal is charged for it
 pub const JOB_RECORDS_UNREADABLE: &str = "job records are unreadable";

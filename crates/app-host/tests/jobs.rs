@@ -17,8 +17,8 @@ use calimero_app_host::{
     MAX_MODULE_REF_BYTES, MAX_OPEN_JOBS, MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RECEIPT_BYTES,
     MAX_USAGE_REQUIRED, MODULE_NOT_ALLOWED, MODULE_UNAVAILABLE, NOT_A_COMPUTE_METHOD,
     NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER, NO_COMPUTE_COMPONENT, NO_SUCH_JOB, ONE_JOB_PER_CALL,
-    RECEIPT_TOO_LARGE, RECEIPT_VIEW_ONLY, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS,
-    TOO_MANY_JOB_INPUTS,
+    REASON_VIEW_ONLY, RECEIPT_TOO_LARGE, RECEIPT_VIEW_ONLY, TOO_MANY_COMPUTE_METHODS,
+    TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
 };
 use serde_json::json;
 
@@ -603,9 +603,21 @@ fn a_refused_oversize_receipt_is_charged_for_the_cap_it_scanned() {
 }
 
 #[test]
-fn any_run_reads_why_a_job_ended_and_the_read_is_charged() {
-    for kind in [InvocationKind::Call, InvocationKind::View] {
-        let mut h = host(kind, person(), Ok(0));
+fn a_view_reads_why_a_job_ended_and_the_read_is_charged() {
+    {
+        let mut h = host(InvocationKind::Call, person(), Ok(0));
+        assert_eq!(
+            h.job_reason("expired").unwrap().unwrap_err(),
+            REASON_VIEW_ONLY,
+            "a logged run never reads a runner's text"
+        );
+        assert!(
+            h.take_host_fuel() >= FUEL_STATE_ACCESS,
+            "the refusal is charged"
+        );
+    }
+    {
+        let mut h = host(InvocationKind::View, person(), Ok(0));
         assert_eq!(
             h.job_reason("expired").unwrap(),
             Ok(Some("EXPIRED".to_owned()))

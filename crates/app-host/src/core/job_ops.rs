@@ -12,8 +12,8 @@ use crate::jobs::{
     JOB_INPUT_TWICE, JOB_NOT_RETRYABLE, JOB_RECORDS_UNREADABLE, JOB_SUBMITTER_UNKNOWN,
     MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_OPEN_JOBS, MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RECEIPT_BYTES,
     MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER, NO_SUCH_JOB, ONE_JOB_PER_CALL,
-    RECEIPT_TOO_LARGE, RECEIPT_VIEW_ONLY, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS,
-    TOO_MANY_JOB_INPUTS,
+    REASON_VIEW_ONLY, RECEIPT_TOO_LARGE, RECEIPT_VIEW_ONLY, TOO_MANY_COMPUTE_METHODS,
+    TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
 };
 use crate::runs::{NOT_A_COMPUTE_METHOD, NO_COMPUTE_COMPONENT};
 use crate::types::{Caller, HostDenied, InvocationKind};
@@ -195,8 +195,13 @@ impl HostCore {
         Ok(answer)
     }
 
-    /// Why job `id` failed or was cancelled: none while it runs or when it finished.
+    /// Why job `id` failed or was cancelled, only in a view: a runner's reason is its own text, which
+    /// no logged run may read. None while it runs or when it finished.
     pub fn job_reason(&mut self, id: &str) -> Result<Result<Option<String>, String>, HostDenied> {
+        if self.inv.kind != InvocationKind::View {
+            self.burn_call(FUEL_STATE_ACCESS, id.len());
+            return Ok(Err(REASON_VIEW_ONLY.to_owned()));
+        }
         Ok(self.job_status(id)?.map(|s| s.reason))
     }
 

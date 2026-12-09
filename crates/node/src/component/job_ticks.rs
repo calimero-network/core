@@ -656,7 +656,13 @@ impl AppMachine {
         match commands.end {
             Some(Ok(())) => self.end_job(job, JobState::Finished, None),
             Some(Err(reason)) => {
-                job.reason = Some(reason);
+                // A run whose origins were closed leaks no text of its own, only the node's code.
+                let closed = entry.origins.closed;
+                job.reason = Some(if closed {
+                    RUNNER_FAILED.to_owned()
+                } else {
+                    reason
+                });
                 self.end_job(job, JobState::Failed, None);
             }
             None if commands.starts.is_empty() => self.start_tick(tx, entry.ts_ms, job),
