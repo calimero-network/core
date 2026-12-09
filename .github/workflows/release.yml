@@ -407,6 +407,12 @@ jobs:
     if: github.ref == 'refs/heads/master' && needs.prepare.outputs.crate_release == 'true'
     runs-on: ubuntu-latest
     needs: [prepare, build-binaries]
+    # crates.io trusted publishing: the job's OIDC token buys a 30-minute
+    # publish token for the crates whose trusted publisher names this repository
+    # and release.yml. No static registry token exists.
+    permissions:
+      contents: read
+      id-token: write
 
     steps:
       - name: Free Disk Space
@@ -428,15 +434,23 @@ jobs:
       - name: Verify Rust installation
         run: rustc --version
 
-      - name: Publish calimero-workspaces on crates.io
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      - name: Install cargo-workspaces and set the release version
         run: |
           set -x
-
           cargo install --git https://github.com/calimero-network/cargo-workspaces --rev 9b079f98de701b7d4c30d86ca5bf555a9a2a3928 cargo-workspaces # v0.3.0
-
           cargo ws version --yes --force '*' --no-git-tag --no-git-commit --no-git-push
+
+      # Minted right before the publish: the token lives 30 minutes (a cut's
+      # publish takes under 10), and the action revokes it when the job ends.
+      - name: Authenticate to crates.io (trusted publishing)
+        id: crates-io-auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish calimero-workspaces on crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
+        run: |
+          set -x
 
           # Versions are set once: a publish that versions again finds nothing to bump and publishes nothing.
           # --from-git publishes the tree as it is and skips crates already on crates.io, so a retry resumes.
@@ -863,6 +877,9 @@ jobs:
     with:
       publish: true
       dry-run: ${{ needs.prepare.outputs.binary_release != 'true' }}
+      # A pre-release (and a dry run) uploads through the `pypi-candidate`
+      # trusted publisher; only a final version goes through the reviewed `pypi`.
+      candidate: ${{ needs.prepare.outputs.prerelease == 'true' || needs.prepare.outputs.binary_release != 'true' }}
 
   sdk-mero-kotlin:
     name: Publish mero-kotlin

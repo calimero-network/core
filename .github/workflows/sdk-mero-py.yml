@@ -10,9 +10,12 @@ name: SDK mero-py
 # The publish job declares no `permissions:` and so takes the caller's: a
 # called workflow can only narrow what its caller grants, and a job here that
 # asked for `id-token: write` would fail sdks.yml, which grants `contents: read`,
-# before anything ran. release.yml's calling job grants `id-token: write`, and
-# PyPI's trusted publisher for `mero-py` names release.yml and the `pypi`
-# environment, whose reviewers are the gate.
+# before anything ran. release.yml's calling job grants `id-token: write`.
+#
+# PyPI matches its trusted publishers on this called workflow (job_workflow_ref:
+# sdk-mero-py.yml) and the job's environment. `mero-py` has two: a pre-release
+# (a candidate) uploads in `pypi-candidate`, a final version in `pypi`, whose
+# required reviewers (the release owners) are the gate. No API token exists.
 #
 # No caches: this workflow publishes, and a cache restored here could have been
 # written by another branch (zizmor cache-poisoning).
@@ -30,6 +33,11 @@ on:
         type: boolean
         required: false
         default: true
+      candidate:
+        description: "With publish: a pre-release, uploaded through the `pypi-candidate` trusted publisher instead of the reviewed `pypi` one"
+        type: boolean
+        required: false
+        default: false
 
 defaults:
   run:
@@ -331,7 +339,7 @@ jobs:
     needs: [build-source, build-wheels]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: pypi
+    environment: ${{ inputs.candidate && 'pypi-candidate' || 'pypi' }}
     # No `permissions:`: the caller's (release.yml grants id-token: write). See the top.
     defaults:
       run:

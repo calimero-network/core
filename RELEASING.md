@@ -206,6 +206,24 @@ shipped `mero-sign` and `mero-app-build`.
 The image holds `merod` only; `meroctl` and the other tools ship as the archives
 above. No other image tags are pushed: there is no `edge` or per-commit image.
 
+### How the registries authenticate
+
+Trusted publishing (the job's GitHub OIDC token) is the only way to publish;
+no static registry token exists. Each registry trusts this repository, a
+workflow file and, where named, an environment:
+
+| Registry | What | Trusted publisher |
+| --- | --- | --- |
+| crates.io | every publishable crate (`scripts/check-publishable-crates.py` lists them) | `release.yml`, no environment; `Release Crates` mints a 30-minute token with `rust-lang/crates-io-auth-action` |
+| npm | `@calimero-network/mero-js`, `mero-react`, `mero-icons`, `mero-tokens`, `mero-design`, `mero-charts` | `release.yml`, no environment; `npm publish --provenance` on Node 24's npm (11.5.1 or later) |
+| PyPI | `mero-py` | `sdk-mero-py.yml` (PyPI matches the called workflow): environment `pypi-candidate` for a pre-release, `pypi` (required reviewers: the release owners) for a final version |
+| Maven Central | `mero-kotlin` | no OIDC: its token and signing key stay in the reviewed `maven-central` environment |
+
+A new crate or package needs its trusted publisher configured on the registry
+before the release that first publishes it; crates.io only takes a trusted
+publisher for a crate that already exists, so a new crate's first version is
+published by a crate owner by hand.
+
 ### Pre-releases
 
 - Until 1.0 is final, releases are `1.0.0-rc.N`: GitHub pre-releases, the
