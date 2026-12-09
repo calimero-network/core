@@ -125,6 +125,7 @@ from .openapi.api.ops import ops_cluster_owner as _ops_cluster_owner
 from .openapi.api.ops import ops_deployer_grant as _ops_deployer_grant
 from .openapi.api.ops import ops_deployer_revoke_delete as _ops_deployer_revoke_delete
 from .openapi.api.ops import ops_deployer_revoke_post as _ops_deployer_revoke_post
+from .openapi.api.ops import ops_deployment as _ops_deployment
 from .openapi.api.ops import ops_deployments_granted as _ops_deployments_granted
 from .openapi.api.ops import ops_groups as _ops_groups
 from .openapi.api.ops import ops_job_node_attestation as _ops_job_node_attestation
@@ -3532,6 +3533,12 @@ _OPS_DEPLOYER_REVOKE_POST = Operation(
     answer="json",
     operator=True,
 )
+_OPS_DEPLOYMENT = Operation(
+    _ops_deployment,
+    "ops_deployment",
+    body="none",
+    answer="json",
+)
 _OPS_DEPLOYMENTS_GRANTED = Operation(
     _ops_deployments_granted,
     "ops_deployments_granted",
@@ -3948,6 +3955,20 @@ class Ops(Group):
         return self._run(
             _OPS_DEPLOYER_REVOKE_POST, (key,), {}, {}, operator_proof=operator_proof
         )
+
+    def deployment(self, *, id):
+        """Whose deployment it is (`GET /ops/deployments/{id}`, `ops_deployment`).
+
+        The owner usage from the deployment's instances is billed to: an organization's id, or an account's id (`kind: account`).
+
+        **Who:** the ops token.
+
+        Args:
+            id: path
+
+        Returns: OpsDeployment
+        """
+        return self._run(_OPS_DEPLOYMENT, (id,), {}, None)
 
     def deployments_granted(self, *, operator_proof=None):
         """Require deployer grants (`POST /ops/deployments/granted`, `ops_deployments_granted`).

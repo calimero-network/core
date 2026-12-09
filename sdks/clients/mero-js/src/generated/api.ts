@@ -2614,6 +2614,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ops/deployments/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whose deployment it is
+         * @description The owner usage from the deployment's instances is billed to: an organization's id, or an account's id (`kind: account`).
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_deployment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ops/groups": {
         parameters: {
             query?: never;
@@ -5089,6 +5111,15 @@ export interface components {
                 approvedReleases: string[] | null;
             }[];
             next: string | null;
+        };
+        /** @description `GET /ops/deployments/{id}`: a deployment and its owner's id. */
+        OpsDeployment: {
+            id: string;
+            owner: {
+                /** @enum {string} */
+                kind: "account" | "org";
+                id: string;
+            };
         };
         /** @description `GET /ops/groups`: a page of the control-plane groups node `node` hosts, by group id. */
         OpsGroups: {
@@ -19236,6 +19267,64 @@ export interface operations {
             };
             /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_deployment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsDeployment"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

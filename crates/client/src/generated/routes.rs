@@ -2195,6 +2195,17 @@ impl Ops<'_> {
         route::json(self.client.transport(), req, None, operator, false).await
     }
 
+    /// Whose deployment it is.
+    ///
+    /// `GET /ops/deployments/{id}` (`ops_deployment`). Who: the ops token.
+    pub async fn deployment(self, id: &str) -> Result<OpsDeployment> {
+        let req = Request::new(
+            Method::GET,
+            format!("ops/deployments/{}", route::segment(id)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Require deployer grants.
     ///
     /// `POST /ops/deployments/granted` (`ops_deployments_granted`). Who: the ops token.
