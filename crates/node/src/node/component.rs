@@ -485,6 +485,7 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::XcallDone { .. }
         | ComponentCmd::JobDeliveryDone { .. }
         | ComponentCmd::JobCancel { .. }
+        | ComponentCmd::JobsTransferred { .. }
         | ComponentCmd::ActionEnd { .. }
         | ComponentCmd::UnloggedRun { .. } => {}
     }

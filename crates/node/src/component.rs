@@ -899,6 +899,10 @@ pub enum ComponentCmd {
     /// The app's owner cancels its running `job` (the node's own command, from the cancel route).
     #[serde(rename = "componentJobCancel")]
     JobCancel { job: String, ts_ms: u64 },
+    /// The app was handed to `owner`: each running job submitted under another owner ends
+    /// cancelled `APP_TRANSFERRED` (the node's own command, after the transfer).
+    #[serde(rename = "componentJobsTransferred")]
+    JobsTransferred { owner: String, ts_ms: u64 },
     /// The app's state was just restored from a backup into this group (the
     /// seed's first entry after it, `crate::node::restore`): ids continue past
     /// every term the restored state carries ([`ComponentHead::id_term_base`]).
@@ -1898,6 +1902,7 @@ impl AppMachine {
                 | ComponentCmd::XcallDone { ts_ms, .. }
                 | ComponentCmd::JobDeliveryDone { ts_ms, .. }
                 | ComponentCmd::JobCancel { ts_ms, .. }
+                | ComponentCmd::JobsTransferred { ts_ms, .. }
                 | ComponentCmd::ActionEnd { ts_ms, .. }
                 | ComponentCmd::UnloggedRun { ts_ms, .. },
             ) => Some(*ts_ms),
@@ -2225,6 +2230,12 @@ impl AppMachine {
                 head.last_ts_ms = head.last_ts_ms.max(ts_ms);
                 let refused = self.cancel_running(&job).err();
                 host_answer(index, refused.is_none(), refused.unwrap_or_default())
+            }
+            Ok(ComponentCmd::JobsTransferred { owner, ts_ms }) => {
+                let head = &mut self.state.component.head;
+                head.last_ts_ms = head.last_ts_ms.max(ts_ms);
+                self.end_jobs_of_other_owners(&owner);
+                host_answer(index, true, "")
             }
             Ok(ComponentCmd::JobDeliveryDone {
                 job,
