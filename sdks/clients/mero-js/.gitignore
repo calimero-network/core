@@ -48,3 +48,6 @@ data/
 
 # Node compile cache (NODE_COMPILE_CACHE)
 node-compile-cache/
+
+# scripts/build-mpk-wasm.mjs output
+/src/mpk/verify.wasm
