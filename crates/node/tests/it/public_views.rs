@@ -270,19 +270,14 @@ async fn only_a_marked_view_answers_and_every_refusal_says_the_same() {
     }
 }
 
-/// No declaration, or a declaration with the switch off, is the same `404` as an unknown method;
+/// A declaration with the switch off is the same `404` as an unknown method;
 /// turning the switch on opens it and off closes it at once, on every node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_undeclared_or_switched_off_egress_answers_not_found() {
-    let w = open(false).await;
-    let unknown = get(&w, 0, "nope", &[]).await;
-    let echo = args(&json!({ "text": "x" }));
-    let got = get(&w, 0, "publicEcho", &echo).await;
-    assert_eq!((got.status, &got.body), (404, &unknown.body), "undeclared");
-    guarded(&got, "no-store");
-
+async fn a_switched_off_egress_answers_not_found() {
     let mut w = open(true).await;
     let unknown = get(&w, 0, "nope", &[]).await;
+    let echo = args(&json!({ "text": "x" }));
+    guarded(&get(&w, 0, "publicEcho", &echo).await, "no-store");
     for node in 0..3 {
         let got = get(&w, node, "publicEcho", &echo).await;
         assert_eq!(
@@ -499,6 +494,42 @@ async fn the_public_file_routes_are_gone() {
     assert!(!(200..300).contains(&plain.status), "{}", plain.status);
 }
 
+/// A public view is served only under `bytes.egress`, a value as much as a stream, so a release
+/// marking one without declaring it is refused at upload; one marking none, or declaring it, is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_release_with_a_public_view_must_declare_egress() {
+    let w = open(true).await;
+    let wasm = common::component("fixture-files");
+    let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
+    let marked_only = |keep: &str| {
+        let mut abi = calimero_app_build::abi_of(&wasm).unwrap().unwrap();
+        for (name, m) in abi["methods"].as_object_mut().unwrap() {
+            m["publicView"] = json!(name == keep);
+        }
+        calimero_app_build::with_abi(&wasm, &abi).unwrap()
+    };
+    let upload = |mpk: Vec<u8>| w.alice.packages().upload(mpk, Some(&w.org));
+    let undeclared =
+        |wasm: &[u8], v: &str| common::mpk_parts(PACKAGE, v, Some(wasm), None, "0.1.0", &key);
+    for (what, wasm) in [
+        ("a stream and values", wasm.clone()),
+        ("a value", marked_only("publicEcho")),
+    ] {
+        let e = upload(undeclared(&wasm, "3.0.0")).await;
+        assert!(
+            matches!(&e, Err(calimero_client::Error::Api { status: 400, code, .. }) if code == "PUBLIC_VIEW_NEEDS_EGRESS"),
+            "{what}: {e:?}"
+        );
+    }
+    let none = marked_only("");
+    assert!(
+        upload(undeclared(&none, "3.0.0")).await.is_ok(),
+        "no public view"
+    );
+    let declared = common::mpk_with_bytes_egress(PACKAGE, "3.1.0", &wasm, &key);
+    assert!(upload(declared).await.is_ok(), "declared");
+}
+
 /// A release that declares a node-reserved name, public view or not, is refused at upload, so
 /// no route can serve the node's own data (`__secrets`, run records) from it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -604,13 +635,6 @@ async fn nothing_before_the_mark_tells_an_installed_app_from_a_missing_one() {
         get(&w, 0, "publicEcho", &bad).await.status,
         400,
         "marked, on"
-    );
-
-    let undeclared = open(false).await;
-    same(
-        &get(&undeclared, 0, "publicEcho", &bad).await,
-        &missing,
-        "undeclared",
     );
 }
 

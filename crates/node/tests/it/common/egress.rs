@@ -139,10 +139,11 @@ pub async fn open_in(c: Cluster, declared: bool) -> World {
     let _s = bob.sign_in(&mut bob_pk).await;
     let bob_id = s(&bob.auth().me().await.map(wire).unwrap()["accountId"]);
     let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
-    let wasm = common::component("fixture-files");
     let mpk = if declared {
+        let wasm = common::component("fixture-files");
         common::mpk_with_bytes_egress(PACKAGE, "1.0.0", &wasm, &key)
     } else {
+        let wasm = common::component_without_public_views("fixture-files");
         common::mpk_parts(PACKAGE, "1.0.0", Some(&wasm), None, "0.1.0", &key)
     };
     let _ok = alice.packages().upload(mpk, Some(&org)).await.unwrap();

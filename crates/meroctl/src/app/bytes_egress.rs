@@ -1,4 +1,4 @@
-//! `meroctl app egress`: read an app's bytes egress switch, or set it.
+//! `meroctl app egress`: read an app's "Allow public file links" switch, or set it.
 
 use std::path::Path;
 

@@ -122,7 +122,7 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// An app's bytes egress switch.
+    /// Whether an app allows public file links.
     ///
     /// `GET /apps/{app}/egress/bytes` (`bytes_egress_read`). Who: an account holder (a passkey session not bound to an app's frontend).
     pub async fn bytes_egress_read(self, app: &str) -> Result<BytesEgress> {
@@ -133,7 +133,7 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// Turn an app's bytes egress on or off.
+    /// Allow or stop public file links for an app.
     ///
     /// `POST /apps/{app}/egress/bytes` (`bytes_egress_set`). Who: an account holder (a passkey session not bound to an app's frontend).
     ///

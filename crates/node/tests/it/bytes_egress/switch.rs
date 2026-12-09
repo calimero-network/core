@@ -290,7 +290,7 @@ async fn a_release_that_drops_the_declaration_reads_as_off() {
     set(&mut w, true).await;
     assert_eq!(read(&w, &w.bob).await["on"], true);
     let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
-    let wasm = common::component("fixture-files");
+    let wasm = common::component_without_public_views("fixture-files");
     let plain = common::mpk_parts(PACKAGE, "1.1.0", Some(&wasm), None, "0.1.0", &key);
     let _ok = w
         .alice
