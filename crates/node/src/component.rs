@@ -2462,8 +2462,16 @@ impl host::Directory for SysDirectory {
         })
     }
 
-    fn job_module(&self, package: &str, version: &str) -> Result<host::JobModule, &'static str> {
-        let pin = self.with(|s, a| jobs::pin_for(s, a, package, version));
+    fn job_module(
+        &self,
+        submitter: Option<&str>,
+        package: &str,
+        version: &str,
+    ) -> Result<host::JobModule, &'static str> {
+        let orgs = (self.node.upgrade())
+            .map(|node| node.release_org_view(package))
+            .unwrap_or_default();
+        let pin = self.with(|s, a| jobs::pin_for(s, a, submitter, &orgs, package, version));
         match pin {
             None => Err(host::MODULE_UNAVAILABLE),
             Some(p) if p.refused => Err(host::MODULE_NOT_ALLOWED),
@@ -2471,6 +2479,7 @@ impl host::Directory for SysDirectory {
                 package: p.package,
                 version: p.version,
                 compute: p.compute,
+                by_org: p.by_org,
                 methods: (p.methods.into_iter())
                     .map(|(name, c)| {
                         let caps = host::ComputeCaps {

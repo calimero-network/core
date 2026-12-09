@@ -161,14 +161,20 @@ pub struct Tick {
     pub pins: Vec<JobPin>,
 }
 
-/// The packages `result`'s starts name, as `(package, version)`, each once and in order: what the
-/// leader pins for a tick before its final, read with apply's own parser.
+/// The packages `result`'s starts and the job's `runner` name, as `(package, version)`, each once
+/// and in order: what the leader pins for a tick before its final, read with apply's own parser.
 #[must_use]
-pub fn named_packages(result: &[u8]) -> Vec<(String, String)> {
-    let Ok(list) = serde_json::from_slice::<CommandList>(result) else {
-        return Vec::new();
-    };
+pub fn named_packages(result: &[u8], runner: &str) -> Vec<(String, String)> {
     let mut named = Vec::new();
+    if let Some(host::ModuleRef::Package {
+        package, version, ..
+    }) = host::module_ref(runner)
+    {
+        named.push((package.to_owned(), version.to_owned()));
+    }
+    let Ok(list) = serde_json::from_slice::<CommandList>(result) else {
+        return named;
+    };
     for command in &list.commands {
         if let Command::Start(s) = command {
             if let Some(host::ModuleRef::Package {
@@ -185,13 +191,21 @@ pub fn named_packages(result: &[u8]) -> Vec<(String, String)> {
     named
 }
 
-/// The leader's new `pins` for a tick, if apply takes them: each fits, is new to `held` and named
-/// by one of `named`, within `MAX_JOB_MODULES` in all. Apply takes none of a list that breaks one.
+/// The leader's `pins` for a tick, if apply takes them: each fits, is named by one of `named` and
+/// is either new to `held` or a refusal of a held pin only an organization allowed, within
+/// `MAX_JOB_MODULES` in all. Apply takes none of a list that breaks one.
 fn new_pins(held: &[JobPin], pins: &[JobPin], named: &[(String, String)]) -> Vec<JobPin> {
     let mut seen: Vec<&JobPin> = held.iter().collect();
-    let fits = held.len() + pins.len() <= host::MAX_JOB_MODULES
+    let revokes = |pin: &JobPin| {
+        pin.refused
+            && held
+                .iter()
+                .any(|h| h.by_org && h.names(&pin.package, &pin.version))
+    };
+    let added = pins.iter().filter(|p| !revokes(p)).count();
+    let fits = held.len() + added <= host::MAX_JOB_MODULES
         && pins.iter().all(|pin| {
-            let new = !seen.iter().any(|p| p.names(&pin.package, &pin.version));
+            let new = revokes(pin) || !seen.iter().any(|p| p.names(&pin.package, &pin.version));
             seen.push(pin);
             new && pin.fits() && named.iter().any(|(p, v)| pin.names(p, v))
         });
@@ -378,8 +392,14 @@ pub fn judge_commands(
     if list.v != 1 {
         return Err(BAD_COMMANDS);
     }
-    let pins = new_pins(held, pins, &named_packages(result));
-    let known: Vec<JobPin> = held.iter().chain(&pins).cloned().collect();
+    let pins = new_pins(held, pins, &named_packages(result, &job.runner));
+    if pins
+        .iter()
+        .any(|p| p.refused && job.runs_module(&p.package, &p.version))
+    {
+        return Err(host::MODULE_NOT_ALLOWED);
+    }
+    let known: Vec<JobPin> = pins.iter().chain(held).cloned().collect();
     let mut lookups = 0;
     let mut look = |cid: &str| {
         lookups += 1;
