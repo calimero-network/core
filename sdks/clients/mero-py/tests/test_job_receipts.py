@@ -97,3 +97,17 @@ def test_a_receipt_whose_runs_fail_is_taken_only_when_the_caller_skips_them():
         verify(answer, expect=runs.get("expect", JOB["expect"]), skip_runs=True)["keys"]
         == {}
     )
+
+
+def test_a_receipt_of_an_app_handed_on_since_the_submit_verifies():
+    verified = verify(JOB["handedOnAnswer"])
+    assert verified["receipt"]["owner"] == "former-owner-account"
+    assert verified["keys"]
+
+
+@pytest.mark.parametrize(
+    "name", ["loneSurrogateAnswerText", "loneSurrogateNodeAnswerText"]
+)
+def test_an_answer_with_a_lone_surrogate_is_refused(name):
+    with pytest.raises(ValueError, match="^malformed: "):
+        verify_job_receipt(VECTORS[name], KEY, "app-1", "j7-3-0")

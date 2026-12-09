@@ -48,12 +48,13 @@ interface Vectors {
   floatAnswerText: string;
   bigNumberAnswerText: string;
   loneSurrogateAnswerText: string;
+  loneSurrogateNodeAnswerText: string;
   reportMessages: (ReportFields & { messageHex: string; sha256: string })[];
   assignmentMessages: { app: string; run: string; attempt: number; assignment: JobAssignment; messageHex: string; sha256: string }[];
   jobKeyBindings: { transportKey: string; jobKey: string; release: string; cluster: string; node: number; clusterIdentity: string | null; binding: string }[];
   jobScratchBindings: { inner: string; scratch: string; kms: Record<string, unknown> | null; binding: string }[];
   jobReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer };
-  jobRunReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer; expect: JobExpect; refused: { what: string; stage: 'signature' | 'runs'; error?: string; expect?: JobExpect; ops: [string, unknown?][] }[] };
+  jobRunReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer; handedOnAnswer: ReceiptAnswer; expect: JobExpect; refused: { what: string; stage: 'signature' | 'runs'; error?: string; expect?: JobExpect; ops: [string, unknown?][] }[] };
 }
 const v = JSON.parse(
   readFileSync(fileURLToPath(new URL('../../../../../crates/client/tests/fixtures/receipt-vectors.json', import.meta.url)), 'utf8'),
@@ -958,11 +959,30 @@ describe('a job receipt (core receipt_vectors jobRunReceipt)', () => {
     expect(skipped.keys.size).toBe(0);
   });
 
-  it('refuses an answer holding a lone surrogate before the signature is looked at', async () => {
-    const text = JSON.parse(v.loneSurrogateAnswerText) as ReceiptAnswer;
-    await expect(verifyReceiptSignature(text, keyOf('1'))).rejects.toThrow('lone surrogate');
-    await expect(verifyJobReceipt(text, keyOf('1'), held)).rejects.toThrow('lone surrogate');
-    const inKey = { ...answer, receipt: { ...(answer.receipt as object), ['k\ud800']: 1 } } as ReceiptAnswer;
-    await expect(verifyJobReceipt(inKey, keyOf('1'), held)).rejects.toThrow('lone surrogate');
+  it('verifies an answer whose owner is the app\'s former owner, naming the same job key', async () => {
+    const handed = v.jobRunReceipt.handedOnAnswer;
+    const receipt = await verifyJobReceiptSignature(handed, keyOf('1'), held);
+    expect((receipt as { owner?: string }).owner).toBe('former-owner-account');
+    const keys = await verifyJobRuns(receipt);
+    expect([...keys.keys()]).toEqual([...(await verifyJobRuns(await verifyJobReceiptSignature(answer, keyOf('1'), held))).keys()]);
+    expect((await verifyJobReceipt(handed, keyOf('1'), held)).keys).toEqual(keys);
+  });
+
+  describe('a lone surrogate anywhere in the answer', () => {
+    const inReceipt = () => JSON.parse(v.loneSurrogateAnswerText) as ReceiptAnswer;
+    const inNode = () => JSON.parse(v.loneSurrogateNodeAnswerText) as ReceiptAnswer;
+    const inKey = () => ({ ...answer, receipt: { ...(answer.receipt as object), ['k\ud800']: 1 } }) as ReceiptAnswer;
+    const inUnknownField = () => ({ ...answer, node: 1, extra: ['\udc00'] }) as unknown as ReceiptAnswer;
+    for (const [what, make] of Object.entries({ inReceipt, inNode, inKey, inUnknownField })) {
+      it(`is refused before the signature or schema: ${what}`, async () => {
+        await expect(verifyReceiptSignature(make(), keyOf('1'))).rejects.toThrow('lone surrogate');
+        await expect(verifyJobReceiptSignature(make(), keyOf('1'), held)).rejects.toThrow('lone surrogate');
+        await expect(verifyJobReceipt(make(), keyOf('1'), held)).rejects.toThrow('lone surrogate');
+      });
+    }
+
+    it('is refused by the one-call pipeline verifier before the node is looked at', async () => {
+      await expect(verifyPipelineReceipt(cluster([{ node: 1 }]), APP, RUN, inNode(), MOCK)).rejects.toThrow('lone surrogate');
+    });
   });
 });
