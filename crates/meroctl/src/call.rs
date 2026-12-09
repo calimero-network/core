@@ -4,7 +4,7 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use calimero_client::types::ViewsRequestConsistency;
+use calimero_client::types::{IntentsRequestMaxUsage, ViewsRequestConsistency};
 use clap::Args;
 use serde_json::{json, Value};
 
@@ -51,6 +51,9 @@ pub struct CallArgs {
     /// bytes when a check fails, which the exit status reports.
     #[arg(long, short, value_name = "FILE", requires = "view", conflicts_with_all = ["watch", "min_index"])]
     output: Option<PathBuf>,
+    /// The budget of the job the call submits: `<fuel>,<wallMs>`.
+    #[arg(long, value_name = "FUEL,WALL_MS", value_parser = max_usage, conflicts_with_all = ["view", "body"])]
+    max_usage: Option<IntentsRequestMaxUsage>,
 }
 
 /// Runs the call; answers its JSON, or null where it wrote its own output.
@@ -96,12 +99,29 @@ pub async fn run(a: CallArgs, env: &Env) -> eyre::Result<Value> {
             &a.method,
             args,
             a.idempotency_key.as_deref(),
-            None,
+            a.max_usage,
             pk.get(),
         )
         .await;
     pk.save()?;
     to_json(&out?)
+}
+
+/// `--max-usage <fuel>,<wallMs>`, each an unsigned 64-bit integer.
+fn max_usage(s: &str) -> Result<IntentsRequestMaxUsage, String> {
+    let parts: Vec<&str> = s.split(',').collect();
+    let [fuel, wall_ms] = parts[..] else {
+        return Err("expected <fuel>,<wallMs>".into());
+    };
+    let int = |v: &str| {
+        v.parse::<u64>()
+            .map(|n| n.to_string())
+            .map_err(|e| format!("{v}: {e}"))
+    };
+    Ok(IntentsRequestMaxUsage {
+        fuel: int(fuel)?,
+        wall_ms: int(wall_ms)?,
+    })
 }
 
 /// The body file's bytes, or stdin's for `-`.
@@ -193,4 +213,39 @@ async fn watch_view(
         reads += 1;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        call: CallArgs,
+    }
+
+    fn parse(extra: &[&str]) -> Result<CallArgs, clap::Error> {
+        let args = ["meroctl", "-i", "app", "submit"].iter().chain(extra);
+        Cli::try_parse_from(args).map(|c| c.call)
+    }
+
+    #[test]
+    fn a_call_states_its_jobs_max_usage_as_fuel_and_wall_ms() {
+        let stated = parse(&["--max-usage", "5000000,60000"]).unwrap().max_usage;
+        let want = IntentsRequestMaxUsage {
+            fuel: "5000000".into(),
+            wall_ms: "60000".into(),
+        };
+        assert_eq!(stated, Some(want));
+        for bad in ["5000000", "a,60000", "5,6,7", "-1,5"] {
+            assert!(parse(&["--max-usage", bad]).is_err(), "{bad}");
+        }
+        assert!(
+            parse(&["--max-usage", "5,6", "--view"]).is_err(),
+            "a view submits nothing"
+        );
+    }
 }

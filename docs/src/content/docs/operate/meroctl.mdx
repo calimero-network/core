@@ -259,6 +259,7 @@ App instances (v1's contexts).
 ```bash
 meroctl call -i INSTANCE METHOD [--args JSON] [--view [--min-index N | --watch [--limit N]]]
              [--idempotency-key KEY] [--dev-passkey FILE] [--body FILE] [-o FILE]
+             [--max-usage FUEL,WALL_MS]
 ```
 
 | Flag | Default | Meaning |
@@ -271,6 +272,7 @@ meroctl call -i INSTANCE METHOD [--args JSON] [--view [--min-index N | --watch [
 | `--watch` | off | With `--view`, for a view the app marks `#[app::view(subscribable)]`: print `{"index","result"}` now, then a line each time its answer changes (`{"index","error"}` for an app error; `{"notice","index","result"}`, read again, for an answer too large to push); `{"ended":true,"reason"}` when the node drops the watch. Not with `--min-index`. |
 | `--limit N` | none | With `--watch`: stop after `N` updates. |
 | `--idempotency-key KEY` | none | Retries with the same key are answered once. |
+| `--max-usage FUEL,WALL_MS` | none | The `maxUsage` of a call that submits a job (`POST /apps/{app}/intents`): its fuel and wall-clock ms, which may only lower the app's budget ([Jobs](/protocol/compute-actions/)). Not with `--view` or `--body`. |
 | `--dev-passkey FILE` | none | For a method that needs a passkey confirmation per call (development clusters). |
 | `--body FILE` | none | Send the file (`-`: stdin) as the call's byte body, up to 16 MiB (`POST /apps/{app}/methods/{method}`, `--args` in the `X-Calimero-Args` header); the method reads it as a file. A write only: not with `--view` or `--dev-passkey`. A file that cannot be read is refused before anything is sent. |
 | `-o, --output FILE` | none | With `--view`, for a view that answers a stream (`app::stream`): write its bytes to `FILE` (`-`: stdout) as they arrive, without holding them in memory, and print `{"size","sha256","path"}` (on stderr for stdout). `FILE` appears only once every check passed, so a failed check leaves no partial file and an existing `FILE` as it was; stdout may already hold bytes when a check fails, which the exit status reports. A view that answers a value is refused. Not with `--watch` or `--min-index`. |
