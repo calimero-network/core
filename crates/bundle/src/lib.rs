@@ -36,7 +36,7 @@ mod test_support;
 pub use approval::{merge_approval, Approval, MAX_OUTBOUND_APPROVALS};
 pub use archive::{
     extract_bundle_manifest, is_bundle_blob, validate_artifact_path, validate_path_component,
-    VerifiedBundle, VerifiedContents, VerifiedWasm, MAX_ARCHIVE_BYTES,
+    verify_package, VerifiedBundle, VerifiedContents, VerifiedWasm, MAX_ARCHIVE_BYTES,
 };
 pub use frontend::{
     is_connect_origin, mime_type, verify_frontend_file, BundleFrontend, FrontendError,
