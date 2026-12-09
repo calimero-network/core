@@ -267,6 +267,12 @@ pub fn due_slot(install_ms: u64, every: Duration, now_ms: u64) -> Option<u64> {
     (k >= 1).then(|| install_ms + k * every)
 }
 
+/// The stored action keeps no session, so every action is judged with origins, as a page is.
+const ACTION_REACH: Reach = Reach {
+    site: None,
+    page: true,
+};
+
 /// The wall clock `method` declares as an action, `None` if the release has no such action.
 fn action_wall_secs(prepared: &Prepared, method: &str) -> Option<u32> {
     match prepared.abi.methods.get(method)?.kind {
@@ -4133,7 +4139,7 @@ impl calimero_app_host::ActionHost for NodeAction {
         // The files it opened are logged for the action's caller before the action sees them.
         let ran = self.wait(async move {
             let a = node.view(&req).await?;
-            node.egress_reads(&app_id, &caller, &Reach::default(), &a.opened, true)
+            node.egress_reads(&app_id, &caller, &ACTION_REACH, &a.opened, true)
                 .await?;
             Ok::<_, ApiError>(a)
         });
@@ -4163,7 +4169,7 @@ impl calimero_app_host::ActionHost for NodeAction {
         let ran = self.wait(async move {
             let (a, opened) = node.call_component_reading(&req).await?;
             if a.status.carries_app_data() {
-                node.egress_recheck(&app_id, &caller, &Reach::default(), &opened)
+                node.egress_recheck(&app_id, &caller, &ACTION_REACH, &opened)
                     .await?;
             }
             Ok::<_, ApiError>(a)

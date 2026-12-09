@@ -7,7 +7,7 @@ use super::*;
 
 use crate::common::egress::{hold_mirrors, join, on_page_of, BIG_LEN, BIG_PARTS};
 use crate::component_cluster::{mpk_bound, mpk_bound_for};
-use crate::harness::poll::{found, until, EVENTUALLY};
+use crate::harness::poll::{eventually, found, until, EVENTUALLY};
 use calimero_node::component::xcall::{XcallFrom, UNRESOLVED_REF};
 use calimero_node::component::CallBody;
 
@@ -838,6 +838,85 @@ async fn a_member_on_the_receivers_own_page_streams_a_received_ref_only_once_its
     assert_eq!(w.stream_by(&page, &peer, &id).await.unwrap(), w.bytes);
 }
 
+/// An action a member on the receiver's own page starts is bound by the origins of a received
+/// ref as the page is: its nested call is withheld when the origin closes after the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_action_a_member_on_the_receivers_page_starts_is_withheld_when_a_received_refs_origin_closes(
+) {
+    let w = world_with(true, true, |cfg| {
+        more_fuel(cfg);
+        cfg.apps_domain = Some("localhost".into());
+    })
+    .await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    w.egress(&peer, true).await;
+    w.egress(&sender, true).await;
+    let (dave, mut dave_pk) = signed_up(&w.c, 0, "dave").await;
+    join(
+        &w.alice,
+        &mut *w.alice_pk.lock().await,
+        &w.org,
+        "member",
+        &dave,
+    )
+    .await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    let page = on_page_of(&w.c, 0, &dave_pk, PEER_PACKAGE).await;
+    let noted = || async {
+        let strong = Some(ViewsRequestConsistency::Strong);
+        let got = (w.alice.apps())
+            .view(&peer, "lastNoted", None, strong, None)
+            .await
+            .unwrap();
+        got.result.as_str().map(str::to_owned)
+    };
+    let start = |id: String| {
+        let (page, peer) = (&page, &peer);
+        async move {
+            let args = json!({ "id": id, "method": "call" });
+            let _ok = (page.apps())
+                .call(peer, "startReadNoted", Some(args), None, None)
+                .await
+                .unwrap();
+        }
+    };
+    let own_bytes = stream(LEN, 9);
+    let own = w.own(own_bytes.clone()).await;
+    start(own).await;
+    let digest = sha256_hex(&own_bytes);
+    let seen = eventually(EVENTUALLY, "the action runs", || async {
+        noted().await.ok_or("not yet")
+    })
+    .await;
+    assert_eq!(seen, digest, "the receiver's own file");
+
+    let hold = |on| {
+        for cfg in &w.c.configs {
+            calimero_node::testing::hold_call_answers(&cfg.data_dir, on);
+        }
+    };
+    hold(true);
+    let parked = || {
+        let n =
+            |c: &calimero_node::Config| calimero_node::testing::parked_call_answers(&c.data_dir);
+        w.c.configs.iter().map(n).sum::<u32>()
+    };
+    let close_after_the_run = async {
+        // The starting call's answer and the nested call's.
+        until(EVENTUALLY, "both answers are parked", || parked() >= 2).await;
+        w.egress(&sender, false).await;
+        hold(false);
+    };
+    tokio::join!(start(id), close_after_the_run);
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert_eq!(
+        noted().await,
+        Some(digest),
+        "the origin closed after the run"
+    );
+}
+
 /// A guest taken off a unit parent's list is outside the child at once, before root's mirror of
 /// the parent has it: the child's guest list is the parent's, read from the tenant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -903,7 +982,11 @@ async fn a_guest_removed_from_a_units_parent_is_outside_its_child_before_the_mir
 /// ref, as it ends an outside caller's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn turning_the_origin_off_cuts_a_running_inside_stream_of_a_received_ref() {
-    let w = world(true, true).await;
+    let w = world_with(true, true, |cfg| {
+        more_fuel(cfg);
+        calimero_node::testing::egress_starts_per_minute(&cfg.data_dir, 1);
+    })
+    .await;
     for cfg in &w.c.configs {
         calimero_node::testing::grants_inside(&cfg.data_dir, true);
     }
@@ -917,6 +1000,11 @@ async fn turning_the_origin_off_cuts_a_running_inside_stream_of_a_received_ref()
     w.until_held(&sender, &big).await;
     w.hand_over(&peer, &big).await;
     w.egress(&sender, true).await;
+    for _ in 0..3 {
+        assert!(w.stream_by(&w.carol, &peer, &big).await.is_ok(), "inside");
+    }
+    let rows = w.alice.apps().bytes_egress_log(&peer).await.unwrap().rows;
+    assert!(rows.is_empty(), "an inside caller is not logged: {rows:?}");
 
     let parts = vec![json!({ "id": big }); BIG_PARTS];
     let req = calimero_client::Request::new(reqwest::Method::POST, format!("apps/{peer}/views"))
