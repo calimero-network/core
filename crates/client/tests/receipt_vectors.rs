@@ -619,7 +619,7 @@ fn job_run_receipt() -> Value {
         "deliveries": [
             {"index": 0, "name": "report.csv", "file": {"id": hx([7; 32]), "size": 11, "sha256": hx([8; 32])}},
             {"index": 1, "name": "caf\u{e9}.txt", "file": {"id": hx([9; 32]), "size": 1, "sha256": hx([10; 32])}},
-            {"index": 2, "name": "\u{1}\"\\\u{7f} \u{1f600}", "file": {"id": hx([11; 32]), "size": 2, "sha256": hx([12; 32])}},
+            {"index": 2, "name": "\u{1}\"\\\u{7f}\u{2028}\u{8}\u{c}\n\r\t\u{1f600}", "file": {"id": hx([11; 32]), "size": 2, "sha256": hx([12; 32])}},
         ],
         "runs": [
             job_proof("j7-3-0:t0", "", 0, 0x41, node, "t0"),
@@ -663,7 +663,12 @@ fn job_run_refusals(receipt: &Value, answer: &ReceiptAnswer) -> Vec<Value> {
     );
     let mut cross = answer.clone();
     cross.signature = hx(key(NODE_1_SEED).sign(&receipt_message(receipt)).to_bytes());
-    vec![
+    let spelled = |text: &str| {
+        let what = format!("a run id spelled {text:?}");
+        let text = format!("j7-3-0:{text}");
+        resigned(&what, &move |r| r["runs"][0]["run"] = json!(text))
+    };
+    let mut refused = vec![
         forged("the end state", &|r| r["state"] = json!("failed")),
         forged("the release", &|r| {
             r["release"] = json!("com.test.etl@9.9.9")
@@ -722,8 +727,53 @@ fn job_run_refusals(receipt: &Value, answer: &ReceiptAnswer) -> Vec<Value> {
             r["runs"][1].as_object_mut().unwrap().remove("job");
         }),
         json!({"what": "version 1", "stage": "runs", "expect": {"app": "app-1", "job": "j7-3-0", "minVersion": 1}, "answer": v1}),
-    ]
+        spelled("t00"),
+        spelled("t+1"),
+        spelled("s0.01"),
+        spelled("t0\n"),
+        spelled("t4294967296"),
+    ];
+    for r in &mut refused {
+        let what = r["what"].as_str().unwrap_or_default().to_owned();
+        if let Some((_, fragment)) = ERROR_FRAGMENTS.iter().find(|(w, _)| what.starts_with(w)) {
+            r["error"] = json!(fragment);
+        }
+    }
+    refused
 }
+
+/// A refusal's wording that mero-js, mero-kotlin and mero-swift share, by the start of its `what`.
+const ERROR_FRAGMENTS: &[(&str, &str)] = &[
+    ("the end state", "not signed by that key"),
+    ("the release", "not signed by that key"),
+    ("a delivered file", "not signed by that key"),
+    ("a module hash", "not signed by that key"),
+    ("an input", "not signed by that key"),
+    ("a pipeline receipt's signature", "not signed by that key"),
+    ("an unknown top-level field", "is not a known field"),
+    ("version 3", "is not a job receipt version"),
+    ("another job", "not job"),
+    ("another app", "not job"),
+    ("a receipt of another job", "not job"),
+    ("version 1 held", "below the"),
+    ("a tick with", "wrong step or index"),
+    ("a step with", "wrong step or index"),
+    ("a tick that names", "wrong step or index"),
+    ("runs out of order", "out of start order or twice"),
+    ("a run id spelled", "is no run of job"),
+    (
+        "usage the job did not sign",
+        "is not that of what the proof says",
+    ),
+    (
+        "an output the job did not sign",
+        "is not that of what the proof says",
+    ),
+    ("a leader-ended run", "by the leader, yet names a report"),
+    ("a job key on two nodes", "is named on two nodes"),
+    ("a run without its evidence", "has no job evidence"),
+    ("version 1", "only version 2"),
+];
 
 /// What the accepted job receipt is held to.
 fn job_run_expect() -> Value {

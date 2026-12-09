@@ -406,6 +406,7 @@ export interface JobExpect {
  * a known version (1 or 2), at least `expect.minVersion`, of `expect.app` and `expect.job`.
  */
 export async function verifyJobReceipt(answer: ReceiptAnswer, key: Uint8Array, expect: JobExpect): Promise<JobReceipt> {
+  if (!Number.isInteger(expect.minVersion) || expect.minVersion < 1) throw new Error('minVersion is not a positive integer');
   const receipt = await verifiedReceipt(answer, key, JOB_RECEIPT_DOMAIN);
   jobReceipt(receipt, 'receipt');
   const r = receipt as JobReceipt;

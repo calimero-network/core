@@ -233,18 +233,6 @@ class ReceiptsTest {
         block: suspend () -> Unit,
     ) = refuses(Regex(Regex.escape(message)), block)
 
-    private fun assertThrows(
-        what: String,
-        block: () -> Unit,
-    ) {
-        try {
-            block()
-        } catch (_: ReceiptVerificationException) {
-            return
-        }
-        fail("$what was not refused")
-    }
-
     private fun check(
         answer: JsonElement,
         appId: String = app,
@@ -842,17 +830,19 @@ class ReceiptsTest {
     }
 
     @Test
-    fun `refuses each refused job receipt at the stage it names, and not before`() {
+    fun `refuses each refused job receipt at the stage it names, and not before, for the reason it names`() {
         assertTrue(jobRunRefused.isNotEmpty())
         for (r in jobRunRefused) {
             val what = s(r, "what")
             val answer = r.getValue("answer")
+            val reason = Regex(Regex.escape(r["error"]?.jsonPrimitive?.content.orEmpty()))
             if (s(r, "stage") == "signature") {
-                assertThrows(what) { verifySignedJobReceipt(answer, keyOf("1"), expectOf(r)) }
+                refuses(reason) { verifySignedJobReceipt(answer, keyOf("1"), expectOf(r)) }
             } else {
                 val receipt = verifySignedJobReceipt(answer, keyOf("1"), expectOf(r))
-                assertThrows(what) { verifyJobRuns(receipt) }
+                refuses(reason) { verifyJobRuns(receipt) }
             }
+            assertTrue("$what has no stated reason", r.containsKey("error"))
         }
     }
 
