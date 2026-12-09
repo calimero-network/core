@@ -20,6 +20,7 @@ use super::jobs::{
 };
 use super::pipelines::BUDGET_EXHAUSTED;
 use super::runs::{ComputeStart, FailedReason, FinalOutcome, RunInputRef, RunRecord, RunState};
+use super::tables::AppTables;
 use super::{parse_hex32, FileMark, FinalEntry};
 use crate::app::AppMachine;
 
@@ -176,12 +177,12 @@ fn new_pins(held: &[JobPin], pins: &[JobPin], named: &[(String, String)]) -> Vec
 }
 
 /// A start's input ids in the order written, selectors expanded against `steps`, the rows of the
-/// tick before `tick`; each id once, and `true` for one the runner wrote itself. Every id an
+/// ticks before `tick`; each id once, and `true` for one the runner wrote itself. Every id an
 /// expansion yields, overlaps included, is charged against `left`, the tick's bound. `Err` is the
 /// code the job fails with.
 fn start_inputs(
     inputs: Vec<Input>,
-    steps: &[StepRow],
+    steps: &dyn Steps,
     tick: u32,
     left: &mut usize,
 ) -> Result<Vec<(String, bool)>, &'static str> {
@@ -213,32 +214,84 @@ fn start_inputs(
     Ok(ids)
 }
 
-/// The content ids of the outputs `of` names among `steps`, tick `tick - 1`'s rows; a step that
+/// The content ids of the outputs `of` names among `steps`, the ticks before `tick`; a step that
 /// did not end done made none.
-fn selected(of: &OutputsOf, steps: &[StepRow], tick: u32) -> Result<Vec<String>, &'static str> {
-    let made = |row: &StepRow| {
-        row.end
-            .iter()
-            .flat_map(|e| e.outputs.clone())
-            .collect::<Vec<_>>()
+fn selected(of: &OutputsOf, steps: &dyn Steps, tick: u32) -> Result<Vec<String>, &'static str> {
+    let found = match of {
+        OutputsOf::Step(name) => steps.of_step(name, tick),
+        OutputsOf::Tick(n) => steps.of_tick(*n, tick),
     };
-    match of {
-        OutputsOf::Step(name) => {
-            let row = steps.iter().find(|r| &r.step == name);
-            Ok(made(row.ok_or(BAD_COMMANDS)?))
-        }
-        OutputsOf::Tick(n) if tick.checked_sub(1) == Some(*n) => {
-            Ok(steps.iter().flat_map(made).collect())
-        }
-        OutputsOf::Tick(_) => Err(BAD_COMMANDS),
+    found.ok_or(BAD_COMMANDS)
+}
+
+/// A job's step rows as selectors read them: the content ids of done steps, by step name or tick,
+/// among the ticks before `before`, in start order; none when no such step or tick exists.
+pub trait Steps {
+    fn of_step(&self, name: &str, before: u32) -> Option<Vec<String>>;
+    fn of_tick(&self, n: u32, before: u32) -> Option<Vec<String>>;
+}
+
+/// No rows: every selector fails.
+struct NoSteps;
+
+impl Steps for NoSteps {
+    fn of_step(&self, _: &str, _: u32) -> Option<Vec<String>> {
+        None
+    }
+    fn of_tick(&self, _: u32, _: u32) -> Option<Vec<String>> {
+        None
     }
 }
 
-/// What a tick was handed: its own `outputs`, and the rows of the `steps` the tick before it started.
-#[derive(Clone, Copy, Default)]
+/// What the rows of `job` among `tables` made, by step name through the table's `step` index and by
+/// tick through the key's range, so a selector reads the rows it names alone.
+pub(super) struct StepRows<'a> {
+    pub(super) tables: &'a AppTables,
+    pub(super) job: &'a str,
+}
+
+fn made(row: &StepRow) -> impl Iterator<Item = String> + '_ {
+    row.end.iter().flat_map(|e| e.outputs.iter().cloned())
+}
+
+impl Steps for StepRows<'_> {
+    fn of_step(&self, name: &str, before: u32) -> Option<Vec<String>> {
+        let at = [
+            KeyPart::Str(self.job.to_owned()),
+            KeyPart::Str(name.to_owned()),
+        ];
+        let mut rows = self.tables.job_steps().find("step", &at, None, None);
+        rows.retain(|((_, tick, _), _)| *tick < before);
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        (!rows.is_empty()).then(|| rows.iter().flat_map(|(_, r)| made(r)).collect())
+    }
+
+    fn of_tick(&self, n: u32, before: u32) -> Option<Vec<String>> {
+        let at = [
+            KeyPart::Str(self.job.to_owned()),
+            KeyPart::Int(i128::from(n)),
+        ];
+        (n < before).then(|| {
+            let rows = self.tables.job_steps().under(&at);
+            rows.iter().flat_map(|(_, r)| made(r)).collect()
+        })
+    }
+}
+
+/// What a tick was handed: its own `outputs`, and the `steps` its job's earlier ticks started.
+#[derive(Clone, Copy)]
 pub struct Received<'a> {
     pub outputs: &'a [FileMark],
-    pub steps: &'a [StepRow],
+    pub steps: &'a dyn Steps,
+}
+
+impl Default for Received<'_> {
+    fn default() -> Self {
+        Self {
+            outputs: &[],
+            steps: &NoSteps,
+        }
+    }
 }
 
 /// Judges tick `tick`'s `result` for `job`, which pinned `held`: `received` is what the tick was
@@ -512,7 +565,10 @@ impl AppMachine {
         let result = entry.report.as_ref().map_or(&[][..], |r| &r.result[..]);
         let tick = job.ticks.saturating_sub(1);
         let held = self.job_pins(id);
-        let steps = self.job_steps(id, tick.saturating_sub(1));
+        let steps = StepRows {
+            tables: &self.state.component.tables,
+            job: id,
+        };
         let judged = judge_commands(
             result,
             &job,
@@ -613,6 +669,7 @@ impl AppMachine {
                 }),
             };
             let row = StepRow {
+                job: job.id.clone(),
                 step: s.step,
                 run: s.run,
                 end,
@@ -646,8 +703,8 @@ impl AppMachine {
     }
 
     /// How tick `tick - 1`'s steps of `job` ended, in start order, as tick `tick`'s args name
-    /// them, and the job files they forward; their rows stay for tick `tick`'s selectors, and
-    /// those of tick `tick - 2` go. A done step that would pass
+    /// them, and the job files they forward; their rows stay until the job is released, for later
+    /// ticks' selectors. A done step that would pass
     /// `MAX_TICK_STEP_OUTPUTS` forwarded outputs, counted in start order, ends `tooManyOutputs`.
     fn last_steps(&mut self, job: &str, tick: u32) -> (Vec<Value>, Vec<RunInputRef>) {
         let Some(last) = tick.checked_sub(1) else {
@@ -655,7 +712,6 @@ impl AppMachine {
         };
         let prefix = [KeyPart::Str(job.to_owned()), KeyPart::Int(i128::from(last))];
         let rows = self.state.component.tables.job_steps().under(&prefix);
-        self.drop_steps(job, last.checked_sub(1));
         let (mut steps, mut files, mut forwarded) = (Vec::new(), Vec::new(), 0);
         for (_, row) in rows {
             let mut end = row.end.unwrap_or(StepEnd {
@@ -677,15 +733,6 @@ impl AppMachine {
             );
         }
         (steps, files)
-    }
-
-    /// Deletes the rows of tick `tick`'s steps of `job`, if any.
-    fn drop_steps(&mut self, job: &str, tick: Option<u32>) {
-        let Some(tick) = tick else { return };
-        let prefix = [KeyPart::Str(job.to_owned()), KeyPart::Int(i128::from(tick))];
-        for (key, _) in self.state.component.tables.job_steps().under(&prefix) {
-            let _gone = self.state.component.tables.job_steps().remove(&key);
-        }
     }
 
     /// Deletes `job`'s run records of ticks before `tick - 1`: each ended before the last tick

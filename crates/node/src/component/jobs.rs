@@ -206,6 +206,8 @@ pub struct JobStep {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StepRow {
+    /// The job it belongs to, which the table's `step` index reads.
+    pub job: String,
     pub step: String,
     /// Its run's id; a step that never started names the run it would have been.
     pub run: String,
