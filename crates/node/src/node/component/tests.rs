@@ -25,6 +25,8 @@ fn egressing_call(args: Value) -> ComponentCmd {
         opened: None,
         page_key: false,
         judged: false,
+        via: None,
+        max_usage: None,
     }))
 }
 
