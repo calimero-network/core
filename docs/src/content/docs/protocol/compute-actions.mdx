@@ -339,9 +339,15 @@ A tick's result is its command list, which apply judges from the result, the job
 
 `v` is 1 and no field is unknown; `state`, when given, is one of the tick's own outputs, kept for the next tick.
 A tick starts at most 256 steps and delivers at most 256 files, and a job delivers at most `MAX_JOB_DELIVERIES` (4,096).
-A step's name is 1 to 128 bytes with no `.` or `/`, once per tick; its method is a module reference, as `runner` is, to a compute method of the app's own component or of a pinned package; its arguments at most 64 KiB as the node writes them; its inputs at most 64, each named once.
+A step's name is 1 to 128 bytes with no `.` or `/`, once per tick; its method is a module reference, as `runner` is, to a compute method of the app's own component or of a pinned package; its arguments at most 64 KiB as the node writes them; its inputs at most 64 content ids, each named once, and any number of selectors (below).
 A delivered file's name is 1 to 255 bytes with no `/` or NUL.
 Every file named is a file of the job by its content id, and a tick looks up at most `MAX_TICK_LOOKUPS` (4,096) in all.
+
+A start names a large collect with a selector among its `inputs`, `{ "outputsOf": { "step": "<step name>" } }` or `{ "outputsOf": { "tick": <n> } }`, which apply expands into the content ids of the outputs of a done step of the tick before this one, or of all its done steps in start order, as the job's files (`n` is that tick's number; a step that did not end done made none).
+The selector reads the job's own rows alone, so it never names another job's step, and a name no step of that tick has, any other tick, a field it does not know or an object that is not a selector fails the job `BAD_COMMANDS`.
+It also names the outputs a step's `tooManyOutputs` kept out of the next tick's arguments.
+A start's inputs, written and expanded, are each kept once and at most `MAX_START_INPUTS` (10,000, the limit of a pipeline run's inputs), and a tick's starts name at most `MAX_TICK_START_INPUTS` (40,000) in all; past either the job fails `TOO_MANY_START_INPUTS` and starts nothing.
+Expanded ids count toward neither the 64 written ones nor `MAX_TICK_LOOKUPS`.
 `finish` or `fail { reason }` comes last, at most once, and never in a tick that starts a step; a reason is 1 to 128 bytes of printable ASCII.
 A list that breaks a rule fails the job with `BAD_COMMANDS` and starts nothing; a tick that does not end done fails it with `RUNNER_FAILED`.
 The leader pins the packages a tick's starts name for the first time when it builds the tick's final, from its own system state, and the final carries them; apply reads no installed package, so every replica judges the same.
@@ -613,6 +619,7 @@ A job node exposes no usage series.
 | Arguments of a start | 64 KiB | `MAX_COMPUTE_ARGS_BYTES` |
 | Inputs of a run | 64 files, 2 GiB in all | `MAX_RUN_INPUTS`, `MAX_RUN_INPUT_BYTES` |
 | Inputs of a run a pipeline builds | 10,000 files, 2 GiB in all | `MAX_PIPELINE_RUN_INPUTS`, `MAX_RUN_INPUT_BYTES` |
+| Inputs of a job's step | 10,000 files by selector, 64 written; 40,000 in a tick | `MAX_START_INPUTS`, `MAX_TICK_START_INPUTS` |
 | One file (input or output) | 2 GiB | `MAX_FILE_BYTES` |
 | All files written by one compute run | 2 GiB | `MAX_COMPUTE_FILE_BYTES` |
 | All files written by one call | 64 MiB | `MAX_RUN_FILE_BYTES` |
