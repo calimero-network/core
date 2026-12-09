@@ -852,14 +852,22 @@ final class ReceiptTests: XCTestCase {
             let (what, stage, answer) = (
                 entry["what"]?.stringValue ?? "", entry["stage"]?.stringValue, entry["answer"] ?? .null
             )
+            let reason = entry["error"]?.stringValue
+            XCTAssertNotNil(reason, "\(what) has no stated reason")
+            func said(_ run: () throws -> Void) -> String {
+                do { try run() } catch { return "\(error)" }
+                XCTFail("\(what) was not refused")
+                return ""
+            }
             if stage == "signature" {
-                XCTAssertThrowsError(
-                    try verifyJobReceiptSignature(answer, key: keyOf(1), expect: expectOf(entry)), what)
+                let message = said { _ = try verifyJobReceiptSignature(answer, key: keyOf(1), expect: expectOf(entry)) }
+                XCTAssertTrue(message.contains(reason ?? "?"), "\(what): \(message)")
                 continue
             }
             XCTAssertEqual(stage, "runs", what)
             let receipt = try verifyJobReceiptSignature(answer, key: keyOf(1), expect: expectOf(entry))
-            XCTAssertThrowsError(try verifyJobRuns(receipt), what)
+            let message = said { _ = try verifyJobRuns(receipt) }
+            XCTAssertTrue(message.contains(reason ?? "?"), "\(what): \(message)")
         }
     }
 
