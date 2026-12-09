@@ -945,7 +945,8 @@ final class ReceiptTests: XCTestCase {
             }
         }
         refused({ $0.runs.swapAt(1, 2) }, "out of start order or twice", "steps swapped")
-        refused({ $0.runs.swapAt(0, 1) }, "out of start order or twice", "a step before its tick")
+        // The step is checked first and reads its tick's output, which no earlier run made.
+        refused({ $0.runs.swapAt(0, 1) }, "which is no input of the job", "a step before its tick")
         refused({ $0.runs.insert($0.runs[1], at: 2) }, "out of start order or twice", "a run twice")
         for spelled in [
             "j7-3-0:t00", "j7-3-0:t+1", "j7-3-0:t", "j7-3-0:s0.00", "j7-3-0:s+0.1", "j7-3-0:s0", "j7-3-0:x1",
