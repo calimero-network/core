@@ -304,6 +304,12 @@ Apply judges a submit again from the entry and drops one that breaks a rule, so 
 Its `used` updates as each of the job's runs ends, so it tells app code how many steps ran and when each ended: an app should show it only to the job's submitter.
 `jobs.cancel(id)`, in a logged write, cancels a running job its caller's account submitted (`NOT_THE_SUBMITTER`, `JOB_ENDED`, `NO_SUCH_JOB`); apply judges it again, the job ends `cancelled`, and its pending deliveries still go out.
 The app's owner, in a passkey session, cancels any running job of the app through `POST /apps/{app}/jobs/{job}/cancel` ([Admin API](/operate/admin-api/)); a member, an API key and a visitor are refused.
+`jobs.retry(id, maxUsage)`, in a logged write, resubmits a failed or cancelled job its caller's account submitted as a new job (`NOT_THE_SUBMITTER`, `NO_SUCH_JOB`, `JOB_NOT_RETRYABLE` for one running or finished, `INPUTS_RELEASED` for one whose files were released), and answers the new job's id.
+The new job keeps the old one's runner, its module pins, the compute component and release it pinned, its yaml and its inputs, each copied as a file of its own, and starts at tick 0 with a fresh life.
+Its budget is what the call's caller stated, lowered by `maxUsage` as for a submit, and the same call rules hold: `MAX_USAGE_REQUIRED`, `BAD_MAX_USAGE`, `TOO_MANY_JOBS`, `JOB_SUBMITTER_UNKNOWN`, `NOT_IN_RESULT_METHOD`, and a call submits or retries at most one job (`ONE_JOB_PER_CALL`).
+The old job keeps its record, its deliveries and its receipt, and the new job keeps its submitter: only that account retries it, so no one else, the app's owner included, receives its outputs.
+The copies are charged to the file quota as a submit's are.
+There is no HTTP route to retry.
 However a job ends, each of its runs still active is told to stop, as a cancelled run is.
 A job lives at most 24 hours (`MAX_JOB_LIFE_MS`) from its submit: the first sweep at or past that time ends one still running `failed` with reason `EXPIRED`.
 Once a job has ended and each of its deliveries has gone out or been dead-lettered, sweeps release it, `JOB_RELEASE_STEP` (1,000) rows at most each, a sweep falling due a minute after the last (`RELEASE_EVERY_MS`) while any job is left to release: its ended runs, then the files it copied or made, each let go by the job; its record, slimmed to its state, `used` and deliveries, answers `jobs.status` for the app's result days, then goes, and `jobs.status` answers `NO_SUCH_JOB`.

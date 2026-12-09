@@ -77,6 +77,10 @@ mod backend {
     pub fn job_receipt(_id: &str, _evidence: bool) -> Result<String, String> {
         core::arch::wasm32::unreachable()
     }
+
+    pub fn retry_job(_id: &str, _max_usage: Option<(u64, u64)>) -> Result<String, String> {
+        core::arch::wasm32::unreachable()
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", not(calimero_compute)))]
@@ -133,6 +137,12 @@ mod backend {
     pub fn job_receipt(id: &str, evidence: bool) -> Result<String, String> {
         crate::bindings::calimero::app::jobs::receipt(id, evidence)
     }
+
+    pub fn retry_job(id: &str, max_usage: Option<(u64, u64)>) -> Result<String, String> {
+        use crate::bindings::calimero::app::jobs;
+        let max_usage = max_usage.map(|(fuel, wall_ms)| jobs::Units { fuel, wall_ms });
+        jobs::retry(id, max_usage)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -168,6 +178,10 @@ mod backend {
     }
 
     pub fn job_receipt(_id: &str, _evidence: bool) -> Result<String, String> {
+        Err("jobs need a node".to_owned())
+    }
+
+    pub fn retry_job(_id: &str, _max_usage: Option<(u64, u64)>) -> Result<String, String> {
         Err("jobs need a node".to_owned())
     }
 }
@@ -246,6 +260,13 @@ pub fn job_status(id: &str) -> std::result::Result<JobStatus, String> {
 /// deliveries still go out. The node's refusal code otherwise.
 pub fn cancel_job(id: &str) -> std::result::Result<(), String> {
     backend::cancel_job(id)
+}
+
+/// Resubmits job `id`, which the call's caller submitted and which failed or was cancelled, as a
+/// new job with the same runner, pins and files; its budget is the one the call's caller stated,
+/// lowered by `max_usage` (fuel, wall milliseconds). Answers the new id, or the node's refusal code.
+pub fn retry_job(id: &str, max_usage: Option<(u64, u64)>) -> std::result::Result<String, String> {
+    backend::retry_job(id, max_usage)
 }
 
 /// The signed receipt of an ended job as JSON, or the node's refusal code; in a view only.

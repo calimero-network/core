@@ -536,7 +536,7 @@ fn new_file_bytes(cmd: &ComponentCmd) -> Option<u64> {
     };
     let held = entry_held(cmd).into_iter().map(|m| m.size);
     let copies = (outcome.job_changes.iter()).map(|c| match c {
-        JobChange::Submit { charged, .. } => *charged,
+        JobChange::Submit { charged, .. } | JobChange::Retry { charged, .. } => *charged,
         JobChange::Cancel { .. } => 0,
     });
     (outcome
@@ -5014,6 +5014,42 @@ mod tests {
         );
         let attempt = ComponentCmd::Barrier;
         assert_eq!(new_file_bytes(&attempt), Some(0));
+    }
+
+    #[test]
+    fn a_retrys_copies_are_charged_as_a_submits_are() {
+        let retry = JobChange::Retry {
+            job: "j1-1-0".into(),
+            of: "j0-1-0".into(),
+            max_usage: None,
+            charged: 7,
+        };
+        let cmd = ComponentCmd::Call(Box::new(crate::component::CallEntry {
+            base_digest: None,
+            body: None,
+            received: Vec::new(),
+            body_hash: None,
+            via: None,
+            max_usage: None,
+            method: "m".into(),
+            args: serde_json::Value::Null,
+            caller: Caller::Account {
+                account: "a".into(),
+            },
+            idempotency_key: None,
+            consent: None,
+            ts_ms: 1,
+            base_index: 0,
+            id_term: 1,
+            id_seq: 1,
+            outcome: Outcome {
+                job_changes: vec![retry],
+                ..Outcome::default()
+            },
+            xcall: None,
+            delivery: None,
+        }));
+        assert_eq!(new_file_bytes(&cmd), Some(7));
     }
 
     fn big_final(result_bytes: usize, outputs: usize) -> ComponentCmd {

@@ -7,12 +7,13 @@ use super::HostCore;
 use crate::abi::{ComputeCaps, MethodKind};
 use crate::fuel::FUEL_STATE_ACCESS;
 use crate::jobs::{
-    module_ref, JobChange, JobModule, JobState, JobStatus, ModuleRef, Submission, BAD_MAX_USAGE,
-    BAD_RUNNER, JOB_ENDED, JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE,
-    JOB_RECORDS_UNREADABLE, JOB_SUBMITTER_UNKNOWN, MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_OPEN_JOBS,
-    MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RECEIPT_BYTES, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD,
-    NOT_THE_SUBMITTER, NO_SUCH_JOB, ONE_JOB_PER_CALL, RECEIPT_TOO_LARGE, RECEIPT_VIEW_ONLY,
-    TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
+    module_ref, JobChange, JobModule, JobState, JobStatus, ModuleRef, Submission, Units,
+    BAD_MAX_USAGE, BAD_RUNNER, INPUTS_RELEASED, JOB_ENDED, JOB_FILE_MISSING, JOB_FILE_SCOPED,
+    JOB_INPUT_TWICE, JOB_NOT_RETRYABLE, JOB_RECORDS_UNREADABLE, JOB_SUBMITTER_UNKNOWN,
+    MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_OPEN_JOBS, MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RECEIPT_BYTES,
+    MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER, NO_SUCH_JOB, ONE_JOB_PER_CALL,
+    RECEIPT_TOO_LARGE, RECEIPT_VIEW_ONLY, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS,
+    TOO_MANY_JOB_INPUTS,
 };
 use crate::runs::{NOT_A_COMPUTE_METHOD, NO_COMPUTE_COMPONENT};
 use crate::types::{Caller, HostDenied, InvocationKind};
@@ -71,6 +72,75 @@ impl HostCore {
             self.job_changes.push(cancel);
         }
         Ok(Ok(()))
+    }
+
+    /// Resubmits the caller's failed or cancelled job `id` as a new job with the same runner,
+    /// pins and files, under the budget the call's caller stated, which `max_usage` may only
+    /// lower. A call submits or retries at most one job. Logged writes only; the record read is
+    /// charged.
+    pub fn job_retry(
+        &mut self,
+        id: &str,
+        max_usage: Option<Units>,
+    ) -> Result<Result<String, String>, HostDenied> {
+        self.burn_call(FUEL_STATE_ACCESS, id.len());
+        if !self.is_logged_write() {
+            return Err(self.denied("jobs.retry"));
+        }
+        let status = (self.runs.job(id)).map_err(|_| HostDenied::new(JOB_RECORDS_UNREADABLE))?;
+        let Some(status) = status else {
+            return Ok(Err(NO_SUCH_JOB.to_owned()));
+        };
+        if let Some(refused) = self.unfit_retry(max_usage, &status)? {
+            return Ok(Err(refused.to_owned()));
+        }
+        let job = format!("j{}", self.unique_id()?.replace('.', "-"));
+        self.job_changes.push(JobChange::Retry {
+            job: job.clone(),
+            of: id.to_owned(),
+            max_usage,
+            charged: status.copy_bytes,
+        });
+        Ok(Ok(job))
+    }
+
+    /// Why the caller cannot retry the job `status` describes, in a fixed order.
+    fn unfit_retry(
+        &self,
+        max_usage: Option<Units>,
+        status: &JobStatus,
+    ) -> Result<Option<&'static str>, HostDenied> {
+        if self.inv.kind == InvocationKind::Call && self.inv.caller == Caller::System {
+            return Ok(Some(NOT_IN_RESULT_METHOD));
+        }
+        if (self.job_changes.iter()).any(|c| !matches!(c, JobChange::Cancel { .. })) {
+            return Ok(Some(ONE_JOB_PER_CALL));
+        }
+        let account = self.inv.caller.account();
+        if account.is_none() {
+            return Ok(Some(JOB_SUBMITTER_UNKNOWN));
+        }
+        if status.submitter.as_deref() != account {
+            return Ok(Some(NOT_THE_SUBMITTER));
+        }
+        if self.max_usage.is_none() {
+            return Ok(Some(MAX_USAGE_REQUIRED));
+        }
+        if max_usage.is_some_and(|u| u.fuel == 0 || u.wall_ms == 0) {
+            return Ok(Some(BAD_MAX_USAGE));
+        }
+        if matches!(status.state, JobState::Running | JobState::Finished) {
+            return Ok(Some(JOB_NOT_RETRYABLE));
+        }
+        if status.released {
+            return Ok(Some(INPUTS_RELEASED));
+        }
+        let open = (self.runs.open_jobs(&self.inv.caller))
+            .map_err(|_| HostDenied::new(JOB_RECORDS_UNREADABLE))?;
+        if open.all >= MAX_OPEN_JOBS || open.by_account >= MAX_OPEN_JOBS_PER_ACCOUNT {
+            return Ok(Some(TOO_MANY_JOBS));
+        }
+        Ok(None)
     }
 
     /// The pin of the package `runner` names, resolved now so the job keeps it for its life; none
@@ -141,7 +211,7 @@ impl HostCore {
         if self.inv.kind == InvocationKind::Call && self.inv.caller == Caller::System {
             return Ok(Some(NOT_IN_RESULT_METHOD));
         }
-        if (self.job_changes.iter()).any(|c| matches!(c, JobChange::Submit { .. })) {
+        if (self.job_changes.iter()).any(|c| !matches!(c, JobChange::Cancel { .. })) {
             return Ok(Some(ONE_JOB_PER_CALL));
         }
         if self.inv.caller.account().is_none() {

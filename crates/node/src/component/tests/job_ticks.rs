@@ -5,7 +5,7 @@ use calimero_app_host::{MODULE_NOT_ALLOWED, MODULE_UNAVAILABLE};
 use serde_json::json;
 
 use super::jobs::{
-    call_with, charging, person, seal_of, submission, submit_of, world, RUNNER_CAPS,
+    call_stating, call_with, charging, person, seal_of, submission, submit_of, world, RUNNER_CAPS,
 };
 use super::pipelines::{begin, start_step};
 use super::runs::{job_key, leader, report, reported_as, signed_timeout, World, DIGEST, INPUT};
@@ -2632,4 +2632,210 @@ fn a_released_jobs_files_give_back_what_its_submit_and_its_ticks_charged_and_no_
         output,
         "a copy its submit did not charge gives back nothing"
     );
+}
+
+const RETRY: &str = "j0-9-0";
+
+type Build = Box<dyn Fn() -> World>; // a world a retry case starts from
+
+fn retry_of(of: &str, max_usage: Option<Units>) -> JobChange {
+    JobChange::Retry {
+        job: RETRY.into(),
+        of: of.into(),
+        max_usage,
+        charged: 0,
+    }
+}
+
+fn failed_job() -> World {
+    let mut w = submitted(None);
+    let list = json!({ "v": 1, "commands": [{ "fail": { "reason": "boom" } }] });
+    end_tick(&mut w, T0, &list, vec![file_mark(4)]);
+    assert_eq!(job(&w).state, JobState::Failed);
+    w
+}
+
+fn retried(w: &World) -> Option<Job> {
+    w.r.machine.job(RETRY)
+}
+
+#[test]
+fn a_retry_resubmits_an_ended_job_with_its_runner_and_files_under_a_new_budget() {
+    let lower = Units {
+        fuel: 400,
+        wall_ms: 30_000,
+    };
+    for ended in [failed_job as fn() -> World, || {
+        let mut w = submitted(None);
+        cancel(&mut w, person());
+        w
+    }] {
+        let mut w = ended();
+        let old = job(&w);
+        call_with(
+            &mut w,
+            person(),
+            None,
+            vec![retry_of("j0-1-0", Some(lower))],
+        );
+        let new = retried(&w).expect("no retried job");
+        assert_eq!(new.state, JobState::Running);
+        assert_eq!(
+            (new.runner.as_str(), &new.methods),
+            (old.runner.as_str(), &old.methods)
+        );
+        assert_eq!(new.release, old.release);
+        assert_eq!(new.principal, old.principal, "the original submitter's");
+        assert_eq!(new.via, old.via);
+        assert_eq!(new.budget.max, lower, "the caller's stated budget, lowered");
+        let cid = |j: &str, f: &crate::component::runs::RunInputRef| {
+            (j.to_owned(), f.size, f.sha256.clone())
+        };
+        assert_eq!(cid(RETRY, &new.yaml).1, old.yaml.size);
+        assert_eq!(new.yaml.sha256, old.yaml.sha256);
+        assert_ne!(
+            new.yaml.id, old.yaml.id,
+            "a copy of its own, keyed by the new job"
+        );
+        assert_eq!(new.inputs.len(), old.inputs.len());
+        assert_eq!(
+            w.record("j0-9-0:t0").inputs,
+            std::slice::from_ref(&new.yaml)
+        );
+        assert_eq!((new.ticks, new.runs), (1, 1));
+        assert_eq!(job(&w).state, old.state, "the old job is untouched");
+        let head = &w.r.machine.state.component.head;
+        assert!(head.open_jobs.contains(RETRY));
+    }
+}
+
+#[test]
+fn a_retry_keeps_the_pins_of_the_job_it_repeats() {
+    let mut w = world();
+    submit_pinned(&mut w, PKG, vec![pin(0xaa)]);
+    cancel(&mut w, person());
+    call_with(&mut w, person(), None, vec![retry_of("j0-1-0", None)]);
+    assert_eq!(w.r.machine.job_pins(RETRY), [pin(0xaa)]);
+    let tick = w.record("j0-9-0:t0");
+    assert_eq!(tick.method, "drive");
+    assert_eq!(tick.compute_bundle, Some("aa".repeat(32)));
+    assert_eq!(retried(&w).unwrap().pin_count, 1);
+}
+
+#[test]
+fn a_retry_is_dropped_unless_the_submitter_retries_its_failed_or_cancelled_job_with_its_files() {
+    let released = || {
+        let mut w = failed_job();
+        let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+        sweep_at(&mut w, at);
+        assert!(job_files(&w).is_empty());
+        w
+    };
+    let finished = || {
+        let mut w = submitted(None);
+        finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+        w
+    };
+    let cases: [(&str, Caller, Build); 9] = [
+        ("running", person(), Box::new(|| submitted(None))),
+        (
+            "the app's owner, who did not submit it",
+            Caller::Account {
+                account: "root".into(),
+            },
+            Box::new(failed_job),
+        ),
+        ("finished", person(), Box::new(finished)),
+        ("released", person(), Box::new(released)),
+        (
+            "another account",
+            Caller::Account {
+                account: "bob".into(),
+            },
+            Box::new(failed_job),
+        ),
+        ("public", Caller::Public, Box::new(failed_job)),
+        (
+            "visitor",
+            Caller::Visitor {
+                link: "l".into(),
+                key: "v".into(),
+            },
+            Box::new(failed_job),
+        ),
+        (
+            "an app",
+            Caller::App {
+                app: "other".into(),
+            },
+            Box::new(failed_job),
+        ),
+        ("the system", Caller::System, Box::new(failed_job)),
+    ];
+    for (case, caller, world) in cases {
+        let mut w = world();
+        call_with(&mut w, caller, None, vec![retry_of("j0-1-0", None)]);
+        assert!(retried(&w).is_none(), "{case}");
+        assert!(w.r.machine.run_record("j0-9-0:t0").is_none(), "{case}");
+    }
+}
+
+#[test]
+fn a_retry_keeps_only_the_copies_its_call_charged_as_charged() {
+    let uncharged = |charged: u64| {
+        let mut w = failed_job();
+        let old = job(&w);
+        let JobChange::Retry { job, of, .. } = retry_of("j0-1-0", None) else {
+            unreachable!()
+        };
+        let change = JobChange::Retry {
+            job,
+            of,
+            max_usage: None,
+            charged,
+        };
+        call_with(&mut w, person(), None, vec![change]);
+        let new = retried(&w).expect("no retried job");
+        let records = &w.r.machine.state.component.blobs.records;
+        let raw = crate::component::parse_hex32(&new.yaml.id).expect("a hex id");
+        assert_eq!(new.yaml.size, old.yaml.size);
+        records.get(&raw).expect("no copy").uncharged
+    };
+    let yaml = job(&failed_job()).yaml.size;
+    assert!(!uncharged(yaml), "its call paid for the copy");
+    assert!(uncharged(0), "a copy its call did not pay for");
+}
+
+#[test]
+fn a_call_that_retries_submits_no_second_job_and_a_retry_needs_the_stated_budget() {
+    let mut w = failed_job();
+    let again = JobChange::Retry {
+        job: "j0-9-1".into(),
+        of: "j0-1-0".into(),
+        max_usage: None,
+        charged: 0,
+    };
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![retry_of("j0-1-0", None), again],
+    );
+    assert!(retried(&w).is_some());
+    assert!(w.r.machine.job("j0-9-1").is_none(), "one job per call");
+
+    let mut w = failed_job();
+    call_stating(&mut w, person(), None, None, vec![retry_of("j0-1-0", None)]);
+    assert!(retried(&w).is_none(), "no budget stated, no job");
+}
+
+#[test]
+fn an_account_over_its_open_jobs_retries_none() {
+    let mut w = failed_job();
+    for n in 0..calimero_app_host::MAX_OPEN_JOBS_PER_ACCOUNT {
+        let id = format!("j0-{}-0", 20 + n);
+        call_with(&mut w, person(), None, vec![submit_of(&id, submission())]);
+    }
+    call_with(&mut w, person(), None, vec![retry_of("j0-1-0", None)]);
+    assert!(retried(&w).is_none());
 }

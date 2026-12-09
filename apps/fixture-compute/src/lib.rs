@@ -458,6 +458,11 @@ impl Compute {
         Ok(compute::cancel_job(&job).map_or_else(|code| code, |()| "ok".to_owned()))
     }
 
+    /// Retries job `job` as its submitter: the new job's id, or the refusal's code.
+    pub fn retry_job(&mut self, job: String) -> app::Result<String> {
+        Ok(compute::retry_job(&job, None).unwrap_or_else(|code| code))
+    }
+
     /// Job `job`'s signed receipt JSON, or `refused:<code>`.
     #[app::view]
     pub fn job_receipt(&self, job: String, evidence: bool) -> app::Result<String> {

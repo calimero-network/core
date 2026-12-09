@@ -13,6 +13,7 @@ use calimero_collections::encoding::key::KeyPart;
 use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
+use super::blobs::BlobRecord;
 use super::budget::{Budget, Units};
 use super::job_ticks::{BAD_COMMANDS, EXPIRED, JOB_RELEASE_STEP, MAX_JOB_LIFE_MS};
 use super::runs::{RunCaps, RunInputRef};
@@ -93,6 +94,9 @@ pub struct Job {
     /// Output ids its step rows keep, at most `MAX_JOB_KEPT_OUTPUTS`.
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub kept_outputs: u32,
+    /// Its files were released: it can no longer be retried.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub released: bool,
 }
 
 /// A package release pinned for a job, as the leader resolved it; a refused one names only the
@@ -147,6 +151,18 @@ pub struct Resolved {
 }
 
 impl Job {
+    /// The bytes of its copies of files, each once: what a retry's copies are charged.
+    #[must_use]
+    pub fn copy_bytes(&self) -> u64 {
+        let files: BTreeMap<&String, u64> = std::iter::once(&self.yaml)
+            .chain(&self.inputs)
+            .map(|f| (&f.id, f.size))
+            .collect();
+        files
+            .values()
+            .fold(0, |sum, size| sum.saturating_add(*size))
+    }
+
     /// What another attempt of its run `run` may hold: a step's leaves the next tick's reserve.
     #[must_use]
     pub fn retry_room(&self, run: &str) -> Units {
@@ -278,6 +294,16 @@ pub enum JobChange {
         #[serde(default, skip_serializing_if = "super::is_zero")]
         charged: u64,
     },
+    /// The submitter retries its ended job `of` as the new job `job`, under the budget the caller
+    /// stated lowered by `max_usage`; `charged` is the bytes of the new job's copies.
+    Retry {
+        job: String,
+        of: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_usage: Option<Units>,
+        #[serde(default, skip_serializing_if = "super::is_zero")]
+        charged: u64,
+    },
     /// The submitter cancels its running job.
     Cancel { job: String },
 }
@@ -313,6 +339,20 @@ impl From<host::JobChange> for JobChange {
                         wall_ms: u.wall_ms,
                     }),
                 },
+            },
+            host::JobChange::Retry {
+                job,
+                of,
+                max_usage,
+                charged,
+            } => Self::Retry {
+                job,
+                of,
+                max_usage: max_usage.map(|u| Units {
+                    fuel: u.fuel,
+                    wall_ms: u.wall_ms,
+                }),
+                charged,
             },
             host::JobChange::Cancel { job } => Self::Cancel { job },
         }
@@ -443,6 +483,22 @@ impl AppMachine {
                         *charged,
                     );
                 }
+                JobChange::Retry { job, charged, .. } if submitted => {
+                    self.refund_submit(job, *charged);
+                }
+                JobChange::Retry {
+                    job,
+                    of,
+                    max_usage,
+                    charged,
+                } => {
+                    submitted = true;
+                    let retried =
+                        self.retry_job(tx, ts_ms, acting, (job, of), (*max_usage, *charged));
+                    if retried.is_err() {
+                        self.refund_submit(job, *charged);
+                    }
+                }
                 JobChange::Cancel { job } => self.cancel_job(job, acting.caller),
             }
         }
@@ -509,6 +565,7 @@ impl AppMachine {
             dead_deliveries: 0,
             kept_outputs: 0,
             reason: None,
+            released: false,
         };
         self.add_job_pins(&mut record, modules.clone());
         let _new = self.state.component.head.open_jobs.insert(job.to_owned());
@@ -532,6 +589,76 @@ impl AppMachine {
         if submitter.is_some() && submitter == caller.account() {
             let _ended = self.cancel_running(job);
         }
+    }
+
+    /// Resubmits the ended job `of` as the new job `job`: its runner, module pins and files, a new
+    /// budget and a fresh life, still its submitter's. Only that submitter retries it. Err is the code
+    /// the retry is refused with.
+    pub(super) fn retry_job(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        ts_ms: u64,
+        acting: Acting<'_>,
+        (job, of): (&str, &str),
+        (max_usage, charged): (Option<Units>, u64),
+    ) -> Result<(), &'static str> {
+        let tables = &self.state.component.tables;
+        let old = tables.jobs().get(of).ok_or(host::NO_SUCH_JOB)?;
+        let submitter = old.principal.account();
+        if submitter.is_none() || submitter != acting.caller.account() {
+            return Err(host::NOT_THE_SUBMITTER);
+        }
+        if !matches!(old.state, JobState::Failed | JobState::Cancelled) {
+            return Err(host::JOB_NOT_RETRYABLE);
+        }
+        let files: Vec<RunInputRef> = std::iter::once(&old.yaml)
+            .chain(&old.inputs)
+            .cloned()
+            .collect();
+        if old.released || !self.holds_job_files(of, &files) {
+            return Err(host::INPUTS_RELEASED);
+        }
+        let asked = Submission {
+            max_usage,
+            ..Submission::default()
+        };
+        let open = &self.state.component.head.open_jobs;
+        let max = submit_budget(tables, open, acting, job, &asked).ok_or(host::TOO_MANY_JOBS)?;
+        let mut left = charged;
+        let mut copies = files
+            .into_iter()
+            .map(|f| self.retry_copy(tx, job, f, ts_ms, &mut left));
+        let (yaml, inputs) = (copies.next(), copies.collect::<Vec<_>>());
+        let yaml = yaml.ok_or(BAD_COMMANDS)?;
+        self.refund_submit(job, left);
+        self.seal_inputs(job, &yaml, &inputs);
+        let pins = self.job_pins(of);
+        let mut record = Job {
+            id: job.to_owned(),
+            created_ts_ms: ts_ms,
+            expires_ms: ts_ms.saturating_add(MAX_JOB_LIFE_MS),
+            state: JobState::Running,
+            budget: Budget::new(max),
+            yaml,
+            inputs,
+            ticks: 0,
+            runs: 0,
+            state_file: None,
+            open_steps: 0,
+            reserve: Units::default(),
+            delivered: 0,
+            delivery_count: 0,
+            dead_deliveries: 0,
+            pin_count: 0,
+            reason: None,
+            released: false,
+            kept_outputs: 0,
+            ..old
+        };
+        self.add_job_pins(&mut record, pins);
+        let _new = self.state.component.head.open_jobs.insert(job.to_owned());
+        self.start_tick(tx, ts_ms, record);
+        Ok(())
     }
 
     /// Whether an open job's life ended by `now_ms`, which makes a sweep due.
@@ -660,6 +787,7 @@ impl AppMachine {
             record.methods.clear();
             record.inputs.clear();
             record.state_file = None;
+            record.released = true;
             let _new = c.tables.jobs().insert(job.to_owned(), record);
         }
         let until = now_ms.saturating_add(u64::from(self.result_days()) * super::DAY_MS);
@@ -710,9 +838,44 @@ impl AppMachine {
         ts_ms: u64,
         charged: &mut u64,
     ) -> RunInputRef {
-        let id = job_file_id(job, &input.id);
-        let blobs = &mut self.state.component.blobs;
+        let blobs = &self.state.component.blobs;
         let file = (super::parse_hex32(&input.id)).and_then(|raw| blobs.records.get(&raw).cloned());
+        let id = self.copy_file(tx, job, &input.id, file, ts_ms, charged);
+        RunInputRef { id, ..input }
+    }
+
+    /// The new job's copy of `from`, an ended job's own copy: the same content under the new
+    /// job's key.
+    fn retry_copy(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        job: &str,
+        from: RunInputRef,
+        ts_ms: u64,
+        charged: &mut u64,
+    ) -> RunInputRef {
+        let blobs = &self.state.component.blobs;
+        let file = (super::parse_hex32(&from.id)).and_then(|raw| blobs.records.get(&raw).cloned());
+        let cid = file.as_ref().and_then(|f| f.file.content_id());
+        let id = cid.map(|cid| self.copy_file(tx, job, &cid, file, ts_ms, charged));
+        RunInputRef {
+            id: id.unwrap_or(from.id),
+            ..from
+        }
+    }
+
+    /// Records `file` as the job's file of content `cid` and pins it; the job file's id.
+    fn copy_file(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        job: &str,
+        cid: &str,
+        file: Option<BlobRecord>,
+        ts_ms: u64,
+        charged: &mut u64,
+    ) -> String {
+        let id = job_file_id(job, cid);
+        let blobs = &mut self.state.component.blobs;
         let added = match (file, super::parse_hex32(&id)) {
             (Some(mut file), Some(key)) => {
                 let paid = *charged >= file.size;
@@ -729,7 +892,7 @@ impl AppMachine {
             self.pin_files(tx, [&id], 1, ts_ms);
             let _new = (self.state.component.tables.job_files()).insert(id.clone(), job.to_owned());
         }
-        RunInputRef { id, ..input }
+        id
     }
 }
 

@@ -582,6 +582,18 @@ impl jobs::Host for StoreData {
     ) -> Result<std::result::Result<String, String>> {
         self.host.job_receipt(&id, evidence).map_err(denied)
     }
+
+    fn retry(
+        &mut self,
+        id: String,
+        max_usage: Option<jobs::Units>,
+    ) -> Result<std::result::Result<String, String>> {
+        let units = |u: jobs::Units| host::Units {
+            fuel: u.fuel,
+            wall_ms: u.wall_ms,
+        };
+        (self.host.job_retry(&id, max_usage.map(units))).map_err(denied)
+    }
 }
 
 impl xcall::Host for StoreData {
