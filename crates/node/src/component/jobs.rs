@@ -14,8 +14,10 @@ use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
 use super::budget::{Budget, Units};
+use super::job_receipts::drop_some;
 use super::job_ticks::{
-    APP_TRANSFERRED, BAD_COMMANDS, EXPIRED, JOB_KEEP_MS, JOB_RELEASE_STEP, MAX_JOB_LIFE_MS,
+    APP_TRANSFERRED, BAD_COMMANDS, EXPIRED, JOB_KEEP_MS, JOB_RELEASE_STEP, JOB_SLIM_ROWS,
+    MAX_JOB_LIFE_MS,
 };
 use super::runs::{RunCaps, RunInputRef};
 use super::tables::AppTables;
@@ -441,6 +443,7 @@ impl AppMachine {
         changes: &[JobChange],
     ) {
         let mut submitted = false;
+        let mut endings: Vec<&JobChange> = Vec::new();
         for change in changes {
             match change {
                 // A call submits at most one job; any further submit in the outcome is dropped.
@@ -466,8 +469,19 @@ impl AppMachine {
                         *charged,
                     );
                 }
-                JobChange::Cancel { job } => self.cancel_job(job, acting.caller),
-                JobChange::Release { job } => self.release_job(job, acting.caller),
+                // The host core records each ending once and at most `MAX_JOB_ENDINGS_PER_CALL`;
+                // an entry beyond that is dropped here in the same order.
+                JobChange::Cancel { .. } | JobChange::Release { .. }
+                    if endings.contains(&change)
+                        || endings.len() >= host::MAX_JOB_ENDINGS_PER_CALL => {}
+                JobChange::Cancel { job } => {
+                    endings.push(change);
+                    self.cancel_job(job, acting.caller);
+                }
+                JobChange::Release { job } => {
+                    endings.push(change);
+                    self.release_job(job, acting.caller);
+                }
             }
         }
     }
@@ -487,12 +501,13 @@ impl AppMachine {
         ),
         charged: u64,
     ) {
-        let pinned =
-            methods.len() <= host::MAX_JOB_METHODS && runner_pinned(submission, methods, modules);
+        let pinned = !owner.is_empty()
+            && methods.len() <= host::MAX_JOB_METHODS
+            && runner_pinned(submission, methods, modules);
         let component = &self.state.component;
         let max = submit_budget(
             &component.tables,
-            (&component.head.open_jobs, component.head.kept_jobs),
+            &component.head.open_jobs,
             acting,
             job,
             submission,
@@ -607,42 +622,73 @@ impl AppMachine {
     pub(super) fn release_when_done(&mut self, job: &Job) {
         let ended = job.delivered + job.dead_deliveries >= job.delivery_count;
         if job.state != JobState::Running && ended {
-            let _new = self.state.component.head.releasing.insert(job.id.clone());
+            let _new = (self.state.component.tables.job_releasing()).insert(job.id.clone(), 0);
         }
     }
 
-    /// Releases the queued jobs' rows, [`JOB_RELEASE_STEP`] at most: each job's ended runs,
-    /// then (none left) its files, each unpinned, then its row slimmed to keep `JOB_KEEP_MS`.
-    /// Slimmed rows whose time came go too.
+    /// Whether an ended job is queued for release.
+    pub(super) fn has_releasing(&self) -> bool {
+        let mut any = false;
+        self.state
+            .component
+            .tables
+            .job_releasing()
+            .under_while(&[], |_, _| {
+                any = true;
+                false
+            });
+        any
+    }
+
+    /// Releases the queued jobs' rows, [`JOB_RELEASE_STEP`] at most, each slimmed job counted as
+    /// [`JOB_SLIM_ROWS`] more: each job's ended runs, then (none left) its files, each unpinned, then its steps and
+    /// pins, then its row slimmed to keep `JOB_KEEP_MS`. Slimmed rows whose time came go too.
     pub(super) fn release_jobs(&mut self, tx: &mut StateTx<'_>, now_ms: u64) {
         let mut left = JOB_RELEASE_STEP;
-        let queued: Vec<String> = self
-            .state
+        // A job that does not finish takes what is left, one that does takes `JOB_SLIM_ROWS`.
+        let most = left / JOB_SLIM_ROWS + 1;
+        let mut queued = Vec::new();
+        self.state
             .component
-            .head
-            .releasing
-            .iter()
-            .cloned()
-            .collect();
+            .tables
+            .job_releasing()
+            .under_while(&[], |id, _| {
+                queued.push(id);
+                queued.len() < most
+            });
         for job in queued {
             if left == 0 {
                 break;
             }
-            if self.release_some(tx, &job, &mut left, now_ms) {
+            if self.release_some(tx, &job, &mut left, now_ms) && self.slim_some(&job, &mut left) {
                 self.slim_job(&job, now_ms);
+                left = left.saturating_sub(JOB_SLIM_ROWS);
             }
         }
         while left > 0 {
             let due = self.state.component.tables.jobs().first("slim", &[]);
-            let Some((id, _)) = due.filter(|(_, j)| j.slim_due(now_ms)) else {
+            let Some((id, job)) = due.filter(|(_, j)| j.slim_due(now_ms)) else {
                 break;
             };
             if self.drop_receipt_rows(&id, &mut left) {
                 let _gone = self.state.component.tables.jobs().remove(&id);
-                let head = &mut self.state.component.head;
-                head.kept_jobs = head.kept_jobs.saturating_sub(1);
+                self.count_kept(&job, false);
             }
         }
+    }
+
+    /// Counts `job` among its submitter's kept jobs, or off them.
+    fn count_kept(&mut self, job: &Job, kept: bool) {
+        let Some(account) = job.principal.account() else {
+            return;
+        };
+        let mut rows = self.state.component.tables.kept_jobs();
+        let n = rows.get(account).unwrap_or(0);
+        match (kept, n) {
+            (true, _) => drop(rows.insert(account.to_owned(), n.saturating_add(1))),
+            (false, 0 | 1) => drop(rows.remove(account)),
+            (false, _) => drop(rows.insert(account.to_owned(), n - 1)),
+        };
     }
 
     /// Releases up to `left` of `job`'s rows, counting them off: whether none is left.
@@ -677,18 +723,32 @@ impl AppMachine {
         *left > 0
     }
 
-    /// Drops what released `job`'s row no longer needs and keeps it `JOB_KEEP_MS`.
+    /// Drops up to `left` of `job`'s steps and clears its pins' methods, counting each row off:
+    /// whether none is left, so the row may be slimmed.
+    fn slim_some(&mut self, job: &str, left: &mut usize) -> bool {
+        let tables = &self.state.component.tables;
+        let at = [KeyPart::Str(job.to_owned())];
+        if !drop_some(&mut tables.job_steps(), &at, left) {
+            return false;
+        }
+        let mut pins = tables.job_pins();
+        let todo: Vec<_> = (pins.under(&at).into_iter())
+            .filter(|(_, pin)| !pin.methods.is_empty())
+            .collect();
+        let n = todo.len().min(*left);
+        for (key, mut pin) in todo.iter().take(n).cloned() {
+            pin.methods.clear();
+            let _new = pins.insert(key, pin);
+        }
+        *left -= n;
+        n == todo.len()
+    }
+
+    /// Slims `job`'s row, its steps and pins gone: it keeps `JOB_KEEP_MS`, counted among its
+    /// submitter's kept jobs.
     fn slim_job(&mut self, job: &str, now_ms: u64) {
         let c = &mut self.state.component;
-        let _was = c.head.releasing.remove(job);
-        let at = [KeyPart::Str(job.to_owned())];
-        for (key, _) in c.tables.job_steps().under(&at) {
-            let _gone = c.tables.job_steps().remove(&key);
-        }
-        for (key, mut pin) in c.tables.job_pins().under(&at) {
-            pin.methods.clear();
-            let _new = c.tables.job_pins().insert(key, pin);
-        }
+        let _was = c.tables.job_releasing().remove(job);
         let Some(mut record) = c.tables.jobs().get(job) else {
             return;
         };
@@ -696,8 +756,8 @@ impl AppMachine {
         record.inputs.clear();
         record.state_file = None;
         record.slim_until_ms = now_ms.saturating_add(JOB_KEEP_MS).max(1);
-        let _new = c.tables.jobs().insert(job.to_owned(), record);
-        c.head.kept_jobs = c.head.kept_jobs.saturating_add(1);
+        let _new = c.tables.jobs().insert(job.to_owned(), record.clone());
+        self.count_kept(&record, true);
     }
 
     /// Ends running `job` cancelled; the cancel route's owner check is the API's. Refused with
@@ -724,13 +784,12 @@ impl AppMachine {
     }
 
     /// Whether `job` took its submit's owner, `named` by an attempt of one of its runs; if it did
-    /// not, the app changed hands since and the job ends `APP_TRANSFERRED`.
+    /// not (an attempt naming no owner included), the job ends `APP_TRANSFERRED`.
     pub(super) fn job_keeps_owner(&mut self, job: &str, named: &str) -> bool {
-        let record = self.state.component.tables.jobs().get(job);
-        let Some(record) = record.filter(|j| !j.owner.is_empty() && !named.is_empty()) else {
+        let Some(record) = self.state.component.tables.jobs().get(job) else {
             return true;
         };
-        if record.owner == named {
+        if !named.is_empty() && record.owner == named {
             return true;
         }
         if record.state == JobState::Running {
@@ -795,11 +854,16 @@ impl AppMachine {
     }
 }
 
+/// How many ended jobs `account` keeps rows of.
+pub(super) fn kept_by(tables: &AppTables, account: &str) -> usize {
+    tables.kept_jobs().get(account).map_or(0, |n| n as usize)
+}
+
 /// The budget a submit gets: what its caller stated, lowered by the submission. None when it
 /// breaks a host core rule, judged again on the entry and the app's records.
 fn submit_budget(
     tables: &AppTables,
-    (open, kept): (&BTreeSet<String>, u32),
+    open: &BTreeSet<String>,
     acting: Acting<'_>,
     job: &str,
     s: &Submission,
@@ -813,7 +877,7 @@ fn submit_budget(
         && job_id_fits(job)
         && acting.drawn.is_some_and(|at| drawn_at(job, at))
         && open.len() < host::MAX_OPEN_JOBS
-        && (kept as usize) < host::MAX_KEPT_JOBS
+        && kept_by(tables, account) < host::MAX_KEPT_JOBS_PER_SUBMITTER
         && submitted_by(tables, open, account)? < host::MAX_OPEN_JOBS_PER_ACCOUNT
         && !tables.jobs().contains_key(job);
     fits.then_some(max)

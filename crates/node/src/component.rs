@@ -1218,13 +1218,6 @@ pub struct ComponentHead {
     /// The ids of the jobs that are open (at most `MAX_OPEN_JOBS`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub open_jobs: BTreeSet<String>,
-    /// Ended jobs whose runs and files sweeps are releasing, `JOB_RELEASE_STEP` rows at a time.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub releasing: BTreeSet<String>,
-    /// How many ended jobs keep their row and receipt rows until `Job::slim_until_ms`, at most
-    /// `MAX_KEPT_JOBS` (a submit past it is dropped).
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub kept_jobs: u32,
     /// The ids of the pipeline runs that are running (at most `MAX_ACTIVE_PIPELINE_RUNS`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub active_pipelines: BTreeSet<String>,

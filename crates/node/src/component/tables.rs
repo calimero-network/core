@@ -98,6 +98,15 @@ impl Collection for Jobs {
     }
 }
 table!(
+    /// How many ended jobs each submitting account keeps their rows and receipt rows of, by
+    /// account; a row is gone at zero.
+    KeptJobs, "keptJobs", String, u32
+);
+table!(
+    /// The ended jobs whose rows sweeps are releasing, by job id, with when each was queued.
+    JobReleasing, "jobReleasing", String, u64
+);
+table!(
     /// The packages each job pinned, by `(job, package, version)`.
     JobPins, "jobPins", (String, String, String), JobPin
 );
@@ -234,6 +243,8 @@ pub const VERSIONS: &[(&str, u32)] = &[
     (JobAttestations::NAME, JobAttestations::VERSION),
     (StepCache::NAME, StepCache::VERSION),
     (Jobs::NAME, Jobs::VERSION),
+    (KeptJobs::NAME, KeptJobs::VERSION),
+    (JobReleasing::NAME, JobReleasing::VERSION),
     (JobPins::NAME, JobPins::VERSION),
     (JobSteps::NAME, JobSteps::VERSION),
     (JobDeliveries::NAME, JobDeliveries::VERSION),
@@ -338,6 +349,14 @@ impl AppTables {
     }
 
     pub fn jobs(&self) -> Rows<Jobs> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn kept_jobs(&self) -> Rows<KeptJobs> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_releasing(&self) -> Rows<JobReleasing> {
         Rows::over(self.store.clone())
     }
 

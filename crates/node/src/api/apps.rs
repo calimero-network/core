@@ -1536,7 +1536,7 @@ async fn app_transfer(
         })
         .await?;
     if app.executor == crate::types::Executor::Component {
-        node.end_transferred_jobs(&app_id, &body.to).await;
+        node.end_transferred_jobs(&app_id).await;
     }
     Ok(Json(done))
 }

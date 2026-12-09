@@ -1322,12 +1322,21 @@ impl Node {
         Ok(a)
     }
 
-    /// Logs the app's hand-over to `owner` on its leader: each running job of another owner ends.
-    pub(crate) async fn end_transferred_jobs(&self, app: &str, owner: &str) {
+    /// Logs a hand-over of the app on its leader: each running job of an owner other than the one
+    /// the leader reads then ends, so a late command ends nothing the current owner submitted.
+    pub(crate) async fn end_transferred_jobs(&self, app: &str) {
+        #[cfg(feature = "testing")]
+        if self
+            .probes
+            .hand_over_lost
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
         let req = crate::node::CallRequest::host(
             app.to_owned(),
             "__jobs_transferred",
-            serde_json::json!({ "owner": owner }),
+            serde_json::json!({}),
             Caller::System,
         );
         if self.call(&req).await.is_ok() {
@@ -1370,9 +1379,9 @@ impl Node {
                     "__job_cancel" => serde_json::from_value(req.args["job"].clone())
                         .map(|job| ComponentCmd::JobCancel { job, ts_ms })
                         .ok(),
-                    "__jobs_transferred" => serde_json::from_value(req.args["owner"].clone())
-                        .map(|owner| ComponentCmd::JobsTransferred { owner, ts_ms })
-                        .ok(),
+                    "__jobs_transferred" => self
+                        .sys(|s| s.apps.records.get(&req.app_id).map(|a| a.owner.clone()))
+                        .map(|owner| ComponentCmd::JobsTransferred { owner, ts_ms }),
                     _ => serde_json::from_value::<PipelineCancelEntry>(req.args.clone())
                         .map(|e| {
                             ComponentCmd::PipelineCancel(Box::new(PipelineCancelEntry {
