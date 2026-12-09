@@ -787,10 +787,68 @@ fn a_command_list_that_breaks_a_rule_is_refused_with_its_code() {
             "non-ascii reason",
             json!({ "v": 1, "commands": [fail("caf\u{e9}")] }),
         ),
+        ("zero fuel limit", limited(json!({ "fuel": 0 }))),
+        ("zero memory limit", limited(json!({ "memoryMib": 0 }))),
+        (
+            "wall limit under a second",
+            limited(json!({ "wallMs": 999 })),
+        ),
+        ("unknown limit", limited(json!({ "cpu": 1 }))),
     ];
     for (case, list) in cases {
         assert_eq!(judge(&j, &list, &[]), Err(BAD_COMMANDS), "{case}");
     }
+}
+
+/// A command list of one start of `step` limited by `limits`.
+fn limited(limits: Value) -> Value {
+    json!({ "v": 1, "commands": [{ "start": { "step": "a", "method": "step", "limits": limits } }] })
+}
+
+#[test]
+fn a_starts_limits_cut_its_steps_caps_and_what_the_budget_grants_it() {
+    let mut w = submitted(None);
+    let list = json!({ "v": 1, "commands": [
+        { "start": { "step": "a", "method": "step",
+            "limits": { "fuel": 7, "wallMs": 2_500, "memoryMib": 16 } } },
+        { "start": { "step": "b", "method": "step",
+            "limits": { "fuel": u64::MAX, "wallMs": u64::MAX, "memoryMib": u32::MAX } } },
+        { "start": { "step": "c", "method": "step", "limits": { "fuel": 9 } } },
+    ] });
+    end_tick(&mut w, T0, &list, vec![]);
+    let cut = RunCaps {
+        fuel: 7,
+        memory_mib: 16,
+        wall_secs: 2,
+    };
+    assert_eq!(
+        w.record("j0-1-0:s0.0").caps,
+        cut,
+        "a wall limit rounds down to whole seconds"
+    );
+    assert_eq!(
+        w.record("j0-1-0:s0.1").caps,
+        RUNNER_CAPS,
+        "limits above the method's caps change nothing"
+    );
+    assert_eq!(
+        w.record("j0-1-0:s0.2").caps,
+        RunCaps {
+            fuel: 9,
+            ..RUNNER_CAPS
+        }
+    );
+    let held = Units::of(cut)
+        .plus(Units::of(RUNNER_CAPS))
+        .plus(Units::of(RunCaps {
+            fuel: 9,
+            ..RUNNER_CAPS
+        }));
+    assert_eq!(
+        job(&w).budget.held,
+        held,
+        "the steps' grants, cut to their limits"
+    );
 }
 
 fn files(n: usize) -> Vec<String> {
