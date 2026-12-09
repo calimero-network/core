@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use super::job_ticks::{end_tick, file_mark, job, submitted, T0};
+use super::job_ticks::{file_mark, job, submitted, tick, T0};
 use super::runs::World;
 use super::*;
 use crate::component::job_deliveries::{
@@ -16,30 +16,40 @@ use crate::error::ApiError;
 
 const METHOD: &str = "onDelivered";
 
+/// Applies `cmd`, which must be accepted.
+fn pushed(w: &mut World, cmd: &ComponentCmd) -> Applied {
+    let a = w.push(cmd);
+    assert!(a.status == Status::Ok, "{a:?}");
+    a
+}
+
+/// An upgrade to `bundle` whose release marks `job_delivery` as its job delivery method.
+fn upgrade(w: &mut World, bundle: &str, job_delivery: Option<&str>) {
+    let cmd = ComponentCmd::Upgrade {
+        bundle: bundle.into(),
+        compute_bundle: None,
+        job_delivery: job_delivery.map(str::to_owned),
+        base_index: w.last,
+    };
+    pushed(w, &cmd);
+}
+
 /// A world whose running release marks `onDelivered` as its job delivery method.
 fn delivering() -> World {
     let mut w = World::new();
-    let a = w.push(&ComponentCmd::Upgrade {
-        bundle: "b2".into(),
-        compute_bundle: None,
-        job_delivery: Some(METHOD.into()),
-        base_index: w.last,
-    });
-    assert!(a.status == Status::Ok, "{a:?}");
+    upgrade(&mut w, "b2", Some(METHOD));
     w
 }
 
 /// A call of `method` by `caller` writing key `k`.
 fn calling(w: &World, method: &str, caller: Caller) -> CallEntry {
-    let ComponentCmd::Call(c) = crate::component::decode_entry(&super::call(
-        w.last,
-        None,
-        vec![Write {
-            key: Bytes(b"k".to_vec()),
-            value: Some(Bytes(b"v".to_vec())),
-        }],
-    ))
-    .unwrap() else {
+    let writes = vec![Write {
+        key: Bytes(b"k".to_vec()),
+        value: Some(Bytes(b"v".to_vec())),
+    }];
+    let ComponentCmd::Call(c) =
+        crate::component::decode_entry(&super::call(w.last, None, writes)).unwrap()
+    else {
         unreachable!()
     };
     CallEntry {
@@ -49,18 +59,24 @@ fn calling(w: &World, method: &str, caller: Caller) -> CallEntry {
     }
 }
 
+/// Applies `call` at the world's current index, expecting it to change nothing.
+fn push_call(w: &mut World, call: CallEntry) -> Applied {
+    w.push(&ComponentCmd::Call(Box::new(CallEntry {
+        base_index: w.last,
+        ..call
+    })))
+}
+
+fn wrote(w: &World) -> bool {
+    w.r.machine.state.component.kv.contains_key(&b"k"[..])
+}
+
 #[test]
 fn the_running_releases_job_delivery_method_is_in_the_head() {
     let mut w = delivering();
     let head = |w: &World| w.r.machine.state.component.head.job_delivery.clone();
     assert_eq!(head(&w), Some(METHOD.to_owned()));
-    let a = w.push(&ComponentCmd::Upgrade {
-        bundle: "b3".into(),
-        compute_bundle: None,
-        job_delivery: None,
-        base_index: w.last,
-    });
-    assert!(a.status == Status::Ok, "{a:?}");
+    upgrade(&mut w, "b3", None);
     assert_eq!(head(&w), None, "a release without one leaves none");
 }
 
@@ -103,22 +119,16 @@ fn a_call_of_the_job_delivery_method_that_is_no_delivery_is_refused() {
         ("the system's call", calling(&w, METHOD, Caller::System)),
     ];
     for (what, call) in cases {
-        let call = CallEntry {
-            base_index: w.last,
-            ..call
-        };
-        let a = w.push(&ComponentCmd::Call(Box::new(call)));
+        let a = push_call(&mut w, call);
         assert_eq!(
             (a.status, a.error),
             (Status::AppError, json!("WrongKind")),
             "{what}"
         );
+        assert!(!wrote(&w), "{what} wrote");
+        let blobs = &w.r.machine.state.component.blobs.records;
         assert!(
-            !w.r.machine.state.component.kv.contains_key(&b"k"[..]),
-            "{what} wrote"
-        );
-        assert!(
-            !(w.r.machine.state.component.blobs.records).contains_key(&FileMark::fixture_id(7)),
+            !blobs.contains_key(&FileMark::fixture_id(7)),
             "{what} kept its body"
         );
     }
@@ -128,31 +138,21 @@ fn a_call_of_the_job_delivery_method_that_is_no_delivery_is_refused() {
 fn a_delivery_runs_no_other_method() {
     let mut w = delivering();
     let call = CallEntry {
-        delivery: Some(DeliveryFrom {
-            job: "j0-1-0".into(),
-            index: 0,
-        }),
+        delivery: Some(from(0)),
         ..calling(&w, "plain", Caller::System)
     };
-    let a = w.push(&ComponentCmd::Call(Box::new(call)));
+    let a = push_call(&mut w, call);
     assert!(a.conflict, "{a:?}");
-    assert!(!w.r.machine.state.component.kv.contains_key(&b"k"[..]));
+    assert!(!wrote(&w));
 }
 
 /// Job `j1`, on a release marking [`METHOD`], whose first tick delivered file 4 as `report.csv`.
 fn queued() -> (World, FileMark) {
     let mut w = submitted(None);
-    let a = w.push(&ComponentCmd::Upgrade {
-        bundle: "b2".into(),
-        compute_bundle: None,
-        job_delivery: Some(METHOD.into()),
-        base_index: w.last,
-    });
-    assert!(a.status == Status::Ok, "{a:?}");
+    upgrade(&mut w, "b2", Some(METHOD));
     let f = file_mark(4);
-    let list =
-        json!({ "v": 1, "commands": [{ "deliver": { "file": f.id, "name": "report.csv" } }] });
-    end_tick(&mut w, T0, &list, vec![f.clone()]);
+    let deliver = json!({ "deliver": { "file": f.id, "name": "report.csv" } });
+    tick(&mut w, T0, vec![deliver], vec![f.clone()]);
     (w, f)
 }
 
@@ -177,6 +177,26 @@ fn delivery(w: &World, index: u32) -> CallEntry {
     }
 }
 
+/// The leader's ending of job `j1`'s delivery 0 with `code`.
+fn done(code: &str) -> ComponentCmd {
+    ComponentCmd::JobDeliveryDone {
+        job: "j0-1-0".into(),
+        index: 0,
+        code: code.into(),
+        ts_ms: 9,
+    }
+}
+
+/// Applies the node's call of delivery `index` at the world's current index.
+fn deliver(w: &mut World, index: u32) -> Applied {
+    let call = delivery(w, index);
+    push_call(w, call)
+}
+
+fn pending(w: &World) -> usize {
+    w.r.machine.job_deliveries("j0-1-0").len()
+}
+
 fn letters(w: &World) -> Vec<DeadLetter> {
     let rows = w.r.machine.state.component.tables.dead_letters();
     rows.under(&[]).into_iter().map(|(_, l)| l).collect()
@@ -197,8 +217,7 @@ fn a_delivery_names_its_job_and_gives_the_app_its_own_copy() {
         (copy.mark.id.as_str(), copy.uploader.as_str(), copy.known),
         (f.id.as_str(), "job:j0-1-0", false)
     );
-    let a = w.push(&ComponentCmd::Call(Box::new(call)));
-    assert!(a.status == Status::Ok, "{a:?}");
+    pushed(&mut w, &ComponentCmd::Call(Box::new(call)));
     let blobs = &w.r.machine.state.component.blobs.records;
     let own = &blobs[&FileMark::fixture_id(4)];
     assert_eq!(
@@ -208,10 +227,7 @@ fn a_delivery_names_its_job_and_gives_the_app_its_own_copy() {
     );
     let kept = parse_hex32(&job_file_id("j0-1-0", &f.id)).unwrap();
     assert!(blobs.contains_key(&kept), "the job keeps its own file");
-    assert!(
-        w.r.machine.job_deliveries("j0-1-0").is_empty(),
-        "the row goes"
-    );
+    assert_eq!(pending(&w), 0, "the row goes");
     assert_eq!(job(&w).delivered, 1);
     assert!(letters(&w).is_empty());
 }
@@ -229,7 +245,7 @@ fn a_delivery_its_app_refused_is_dead_lettered_and_its_row_goes() {
     };
     let a = w.push(&ComponentCmd::Call(Box::new(call)));
     assert!(!a.conflict, "{a:?}");
-    assert!(w.r.machine.job_deliveries("j0-1-0").is_empty());
+    assert_eq!(pending(&w), 0);
     assert_eq!(job(&w).delivered, 0);
     let letter = DeadLetter {
         seq: 0,
@@ -251,51 +267,26 @@ fn a_delivery_call_that_is_not_its_rows_applies_nothing() {
     renamed["name"] = json!("other.csv");
     let mut resent = call.received[0].clone();
     resent.uploader = "app:com.other".into();
+    let with = |edit: &dyn Fn(&mut CallEntry)| {
+        let mut c = call.clone();
+        edit(&mut c);
+        c
+    };
     let cases = [
-        (
-            "other args",
-            CallEntry {
-                args: renamed,
-                ..call.clone()
-            },
-        ),
+        ("other args", with(&|c| c.args = renamed.clone())),
         (
             "another uploader",
-            CallEntry {
-                received: vec![resent],
-                ..call.clone()
-            },
+            with(&|c| c.received = vec![resent.clone()]),
         ),
-        (
-            "no copy",
-            CallEntry {
-                received: Vec::new(),
-                ..call.clone()
-            },
-        ),
-        (
-            "a body",
-            CallEntry {
-                body: Some(call.received[0].clone()),
-                ..call.clone()
-            },
-        ),
-        (
-            "no such delivery",
-            CallEntry {
-                delivery: Some(from(7)),
-                ..call.clone()
-            },
-        ),
+        ("no copy", with(&|c| c.received = Vec::new())),
+        ("a body", with(&|c| c.body = Some(call.received[0].clone()))),
+        ("no such delivery", with(&|c| c.delivery = Some(from(7)))),
     ];
     for (what, bad) in cases {
         let a = w.push(&ComponentCmd::Call(Box::new(bad)));
         assert!(a.conflict || a.status != Status::Ok, "{what}: {a:?}");
-        assert!(
-            !w.r.machine.state.component.kv.contains_key(&b"k"[..]),
-            "{what} wrote"
-        );
-        assert_eq!(w.r.machine.job_deliveries("j0-1-0").len(), 1, "{what}");
+        assert!(!wrote(&w), "{what} wrote");
+        assert_eq!(pending(&w), 1, "{what}");
         assert_eq!(job(&w).delivered, 0, "{what}");
     }
     let _a = w.push(&ComponentCmd::Call(Box::new(delivery(&w, 0))));
@@ -308,20 +299,20 @@ fn a_delivery_call_that_is_not_its_rows_applies_nothing() {
 }
 
 #[test]
-fn a_delivery_the_node_ended_is_dead_lettered_once_with_its_code() {
+fn a_delivery_the_node_ended_is_dead_lettered_once_with_its_code_and_the_leader_never_ends_one_as_the_apps_refusal(
+) {
     let (mut w, _) = queued();
-    let done = |code: &str| ComponentCmd::JobDeliveryDone {
-        job: "j0-1-0".into(),
-        index: 0,
-        code: code.into(),
-        ts_ms: 9,
-    };
-    let a = w.push(&done("whatever the leader says"));
-    assert!(a.status != Status::Ok, "a free-text code: {a:?}");
-    assert_eq!(w.r.machine.job_deliveries("j0-1-0").len(), 1);
-    let a = w.push(&done(FILE_GONE));
-    assert!(a.status == Status::Ok, "{a:?}");
-    assert!(w.r.machine.job_deliveries("j0-1-0").is_empty());
+    for code in ["whatever the leader says", APP_REFUSED] {
+        let a = w.push(&done(code));
+        assert!(
+            a.status != Status::Ok,
+            "{code}: only the logged call's answer is the app's: {a:?}"
+        );
+        assert_eq!(pending(&w), 1, "{code}");
+        assert!(letters(&w).is_empty(), "{code}");
+    }
+    pushed(&mut w, &done(FILE_GONE));
+    assert_eq!(pending(&w), 0);
     let a = w.push(&done(FILE_GONE));
     assert!(a.status != Status::Ok, "a repeat: {a:?}");
     let reasons: Vec<String> = letters(&w).into_iter().map(|l| l.reason).collect();
@@ -331,65 +322,43 @@ fn a_delivery_the_node_ended_is_dead_lettered_once_with_its_code() {
 #[test]
 fn a_failed_delivery_is_retried_within_its_window_then_ends_with_a_fixed_code() {
     let queued = 1_000;
-    let unavailable = ApiError::unavailable("no leader");
-    let quota = ApiError::new(429, "QUOTA_EXCEEDED", "full");
-    let refused = ApiError::forbidden("WrongKind");
-    assert_eq!(
-        settle(&Err(unavailable.clone()), queued, queued + 1),
-        Settled::Retry
-    );
-    assert_eq!(
-        settle(&Err(unavailable), queued, queued + XCALL_WINDOW_MS),
-        Settled::Dead(TIMEOUT)
-    );
-    assert_eq!(
-        settle(&Ok(true), queued, queued + 1),
-        Settled::Retry,
-        "timed out"
-    );
-    assert_eq!(
-        settle(&Ok(true), queued, queued + XCALL_WINDOW_MS),
-        Settled::Dead(TIMEOUT)
-    );
-    assert_eq!(settle(&Ok(false), queued, queued + 1), Settled::Logged);
-    assert_eq!(
-        settle(&Err(quota), queued, queued + 1),
-        Settled::Dead(QUOTA_EXCEEDED)
-    );
+    let (soon, late) = (queued + 1, queued + XCALL_WINDOW_MS);
     // A refusal before the log is the node's, never the app's method answering.
-    assert_eq!(
-        settle(&Err(refused.clone()), queued, queued + 1),
-        Settled::Retry
-    );
-    assert_eq!(
-        settle(&Err(refused), queued, queued + XCALL_WINDOW_MS),
-        Settled::Dead(TIMEOUT)
-    );
-}
-
-#[test]
-fn the_leader_never_ends_a_delivery_as_the_apps_refusal() {
-    let (mut w, _) = queued();
-    let a = w.push(&ComponentCmd::JobDeliveryDone {
-        job: "j0-1-0".into(),
-        index: 0,
-        code: APP_REFUSED.into(),
-        ts_ms: 9,
-    });
-    assert!(
-        a.status != Status::Ok,
-        "only the logged call's answer is the app's: {a:?}"
-    );
-    assert_eq!(w.r.machine.job_deliveries("j0-1-0").len(), 1);
-    assert!(letters(&w).is_empty());
+    let unavailable: Result<bool, ApiError> = Err(ApiError::unavailable("no leader"));
+    let refused: Result<bool, ApiError> = Err(ApiError::forbidden("WrongKind"));
+    let quota: Result<bool, ApiError> = Err(ApiError::new(429, "QUOTA_EXCEEDED", "full"));
+    let cases = [
+        ("no leader", &unavailable, soon, Settled::Retry),
+        (
+            "no leader past the window",
+            &unavailable,
+            late,
+            Settled::Dead(TIMEOUT),
+        ),
+        ("timed out", &Ok(true), soon, Settled::Retry),
+        (
+            "timed out past the window",
+            &Ok(true),
+            late,
+            Settled::Dead(TIMEOUT),
+        ),
+        ("logged", &Ok(false), soon, Settled::Logged),
+        ("over quota", &quota, soon, Settled::Dead(QUOTA_EXCEEDED)),
+        ("refused before the log", &refused, soon, Settled::Retry),
+        (
+            "refused past the window",
+            &refused,
+            late,
+            Settled::Dead(TIMEOUT),
+        ),
+    ];
+    for (case, result, now, want) in cases {
+        assert_eq!(settle(result, queued, now), want, "{case}");
+    }
 }
 
 #[test]
 fn the_leader_proposes_only_the_endings_apply_takes() {
-    let from = DeliveryFrom {
-        job: "j0-1-0".into(),
-        index: 0,
-    };
     let codes = [
         APP_REFUSED,
         NO_DELIVERY_METHOD,
@@ -402,15 +371,10 @@ fn the_leader_proposes_only_the_endings_apply_takes() {
         for code in codes {
             let (mut w, _) = queued();
             if !marked {
-                upgrade(&mut w, None);
+                upgrade(&mut w, "b3", None);
             }
-            let would = w.r.machine.may_end_delivery(&from, code);
-            let a = w.push(&ComponentCmd::JobDeliveryDone {
-                job: "j0-1-0".into(),
-                index: 0,
-                code: code.into(),
-                ts_ms: 9,
-            });
+            let would = w.r.machine.may_end_delivery(&from(0), code);
+            let a = w.push(&done(code));
             assert_eq!(
                 would,
                 a.status == Status::Ok,
@@ -419,31 +383,22 @@ fn the_leader_proposes_only_the_endings_apply_takes() {
         }
     }
     let (w, _) = queued();
-    assert!(!w.r.machine.may_end_delivery(&from, APP_REFUSED));
-    assert!(
-        !w.r.machine.may_end_delivery(&from, NO_DELIVERY_METHOD),
-        "a method is marked"
-    );
-    assert!(w.r.machine.may_end_delivery(&from, FILE_GONE));
-    let gone = DeliveryFrom {
-        job: "j0-1-0".into(),
-        index: 7,
-    };
-    assert!(
-        !w.r.machine.may_end_delivery(&gone, FILE_GONE),
-        "not pending"
-    );
+    let may = |index, code| w.r.machine.may_end_delivery(&from(index), code);
+    assert!(!may(0, APP_REFUSED));
+    assert!(!may(0, NO_DELIVERY_METHOD), "a method is marked");
+    assert!(may(0, FILE_GONE));
+    assert!(!may(7, FILE_GONE), "not pending");
 }
 
 #[test]
 fn the_leader_delivers_the_oldest_pending_file_first() {
     let mut w = submitted(None);
     let (f, g) = (file_mark(4), file_mark(5));
-    let list = json!({ "v": 1, "commands": [
-        { "deliver": { "file": f.id, "name": "a" } },
-        { "deliver": { "file": g.id, "name": "b" } },
-    ] });
-    end_tick(&mut w, T0, &list, vec![f, g]);
+    let list = vec![
+        json!({ "deliver": { "file": f.id, "name": "a" } }),
+        json!({ "deliver": { "file": g.id, "name": "b" } }),
+    ];
+    tick(&mut w, T0, list, vec![f, g]);
     let next = |w: &World| {
         w.r.machine
             .next_delivery()
@@ -471,28 +426,17 @@ fn queued_two() -> World {
     w
 }
 
-fn upgrade(w: &mut World, job_delivery: Option<&str>) {
-    let a = w.push(&ComponentCmd::Upgrade {
-        bundle: "b3".into(),
-        compute_bundle: None,
-        job_delivery: job_delivery.map(str::to_owned),
-        base_index: w.last,
-    });
-    assert!(a.status == Status::Ok, "{a:?}");
-}
-
 #[test]
-fn a_logged_delivery_the_head_does_not_pair_still_ends_it() {
+fn a_logged_delivery_the_head_does_not_pair_still_ends_it_and_later_ones_reach_the_app() {
     // The head lost its method (an Upgrade entry from a leader that predates the field), while
     // the bundle's ABI still marks it: the leader's ABI gate admits the delivery.
     let mut w = queued_two();
-    upgrade(&mut w, None);
+    upgrade(&mut w, "b3", None);
     let call = CallEntry {
-        base_index: w.last,
         idempotency_key: Some("node:job-deliver-j0-1-0-0".into()),
         ..delivery(&w, 0)
     };
-    let a = w.push(&ComponentCmd::Call(Box::new(call)));
+    let a = push_call(&mut w, call);
     assert!(!a.conflict && !a.timeout, "{a:?}");
     assert_eq!(
         settle(&Ok(a.timeout), 0, 1),
@@ -501,64 +445,33 @@ fn a_logged_delivery_the_head_does_not_pair_still_ends_it() {
     );
     let reasons: Vec<String> = letters(&w).into_iter().map(|l| l.reason).collect();
     assert_eq!(reasons, [NO_DELIVERY_METHOD], "it ends dead-lettered");
-    assert_eq!(
-        w.r.machine.next_delivery().map(|(from, _)| from.index),
-        Some(1),
-        "the next delivery is not blocked"
-    );
-}
+    let next = |w: &World| w.r.machine.next_delivery().map(|(from, _)| from.index);
+    assert_eq!(next(&w), Some(1), "the next delivery is not blocked");
 
-#[test]
-fn deliveries_after_an_unpaired_one_still_reach_the_app() {
-    let mut w = queued_two();
-    upgrade(&mut w, None);
-    let call = CallEntry {
-        base_index: w.last,
-        ..delivery(&w, 0)
-    };
-    let _a = w.push(&ComponentCmd::Call(Box::new(call)));
-    upgrade(&mut w, Some(METHOD));
-    let call = CallEntry {
-        base_index: w.last,
-        ..delivery(&w, 1)
-    };
-    let a = w.push(&ComponentCmd::Call(Box::new(call)));
+    upgrade(&mut w, "b4", Some(METHOD));
+    let a = deliver(&mut w, 1);
     assert!(a.status == Status::Ok, "{a:?}");
     assert_eq!(job(&w).delivered, 1);
-    assert!(w.r.machine.next_delivery().is_none());
+    assert!(next(&w).is_none());
 }
 
 #[test]
 fn a_delivery_to_a_method_the_head_no_longer_marks_is_retried() {
     let (mut w, _) = queued();
-    upgrade(&mut w, Some("onFiles"));
-    let call = CallEntry {
-        base_index: w.last,
-        ..delivery(&w, 0)
-    };
-    let a = w.push(&ComponentCmd::Call(Box::new(call)));
+    upgrade(&mut w, "b3", Some("onFiles"));
+    let a = deliver(&mut w, 0);
     assert!(
         a.conflict,
         "the leader retries with the running release: {a:?}"
     );
-    assert_eq!(
-        w.r.machine.job_deliveries("j0-1-0").len(),
-        1,
-        "still pending"
-    );
+    assert_eq!(pending(&w), 1, "still pending");
     assert!(letters(&w).is_empty());
 }
 
 #[test]
 fn a_delivery_dead_letter_names_its_job_and_index_and_no_runner_text() {
     let (mut w, _) = queued();
-    let a = w.push(&ComponentCmd::JobDeliveryDone {
-        job: "j0-1-0".into(),
-        index: 0,
-        code: FILE_GONE.into(),
-        ts_ms: 9,
-    });
-    assert!(a.status == Status::Ok, "{a:?}");
+    pushed(&mut w, &done(FILE_GONE));
     let [letter] = &letters(&w)[..] else {
         panic!("{:?}", letters(&w))
     };
@@ -574,32 +487,17 @@ fn a_delivery_dead_letter_names_its_job_and_index_and_no_runner_text() {
 #[test]
 fn no_delivery_method_ends_a_delivery_only_while_the_head_has_none() {
     let (mut w, _) = queued();
-    let done = ComponentCmd::JobDeliveryDone {
-        job: "j0-1-0".into(),
-        index: 0,
-        code: NO_DELIVERY_METHOD.into(),
-        ts_ms: 9,
-    };
     // The leader decided before an upgrade that marks the method landed.
-    let a = w.push(&done);
+    let a = w.push(&done(NO_DELIVERY_METHOD));
     assert!(a.status != Status::Ok, "{a:?}");
-    assert_eq!(
-        w.r.machine.job_deliveries("j0-1-0").len(),
-        1,
-        "left to retry"
-    );
-    upgrade(&mut w, None);
-    let a = w.push(&done);
-    assert!(a.status == Status::Ok, "{a:?}");
-    assert!(w.r.machine.job_deliveries("j0-1-0").is_empty());
+    assert_eq!(pending(&w), 1, "left to retry");
+    upgrade(&mut w, "b3", None);
+    pushed(&mut w, &done(NO_DELIVERY_METHOD));
+    assert_eq!(pending(&w), 0);
 }
 
 #[test]
 fn a_backoff_holds_only_for_the_delivery_it_was_made_for() {
-    let from = |index| DeliveryFrom {
-        job: "j0-1-0".into(),
-        index,
-    };
     let held = Backoff {
         from: from(0),
         attempts: 3,

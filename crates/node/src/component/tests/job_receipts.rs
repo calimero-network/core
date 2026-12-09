@@ -3,30 +3,28 @@
 
 use serde_json::json;
 
-use super::job_ticks::{end_done, end_tick, file_mark, job, list_failing, submitted, T0};
+use super::job_ticks::{
+    end_done, end_tick, file_mark, finishing, job, list_failing, ok, submitted, tick, T0,
+};
 use super::jobs::RELEASE;
 use super::runs::{leader, World, INPUT};
 use super::*;
-use crate::component::job_receipts::{JobReceiptSource, Unready};
+use crate::component::job_receipts::{receipt_source_within, JobReceiptSource, Unready};
 use crate::component::jobs::{JobPin, JobState};
 use calimero_client::receipt::{
     job_receipt_message, verify_job_runs, verify_signed_job_receipt, JobExpect, ReceiptAnswer,
 };
 use ed25519_dalek::Signer;
 
-const FINISH: &str = r#"{"v":1,"commands":[{"finish":{}}]}"#;
-
 fn source(w: &World, evidence: bool) -> Result<JobReceiptSource, Unready> {
     w.r.machine.job_receipt_source("j0-1-0", evidence)
 }
 
-/// The content id of the app file `n`, as its record spells it.
+/// The content id of the app file `key`, as its record spells it.
 fn content_id(w: &World, key: &str) -> String {
     let blobs = &w.r.machine.state.component.blobs.records;
-    blobs[&crate::component::parse_hex32(key).unwrap()]
-        .file
-        .content_id()
-        .unwrap()
+    let record = &blobs[&crate::component::parse_hex32(key).unwrap()];
+    record.file.content_id().unwrap()
 }
 
 /// Job `j0-1-0`: tick 0 starts step `a` over file 4 and delivers it, the step ends done with file 5,
@@ -34,20 +32,22 @@ fn content_id(w: &World, key: &str) -> String {
 fn finished() -> World {
     let mut w = submitted(None);
     let f = file_mark(4);
-    let list = json!({ "v": 1, "commands": [
-        { "start": { "step": "a", "method": "step", "inputs": [f.id] } },
-        { "deliver": { "file": f.id, "name": "report.csv" } },
-        { "deliver": { "file": f.id, "name": "caf\u{e9}.csv" } },
-    ] });
-    end_tick(&mut w, T0, &list, vec![f]);
+    let list = vec![
+        json!({ "start": { "step": "a", "method": "step", "inputs": [f.id] } }),
+        json!({ "deliver": { "file": f.id, "name": "report.csv" } }),
+        json!({ "deliver": { "file": f.id, "name": "caf\u{e9}.csv" } }),
+    ];
+    tick(&mut w, T0, list, vec![f]);
     let _done = end_done(&mut w, "j0-1-0:s0.0", b"\"ok\"", vec![file_mark(5)]);
-    end_tick(
-        &mut w,
-        "j0-1-0:t1",
-        &serde_json::from_str(FINISH).unwrap(),
-        Vec::new(),
-    );
+    end_tick(&mut w, "j0-1-0:t1", &finishing(), Vec::new());
     w
+}
+
+/// Rewrites job `j0-1-0`'s state, as no entry could while a run of it is going.
+fn set_state(w: &World, state: JobState) {
+    let mut j = job(w);
+    j.state = state;
+    let _old = (w.r.machine.state.component.tables.jobs()).insert(j.id.clone(), j);
 }
 
 #[test]
@@ -94,15 +94,8 @@ fn an_ended_jobs_receipt_names_its_files_by_content_id_and_each_run_in_start_ord
 #[test]
 fn a_job_whose_receipt_would_pass_the_cap_has_none() {
     let w = finished();
-    let read = |runs, bytes| {
-        crate::component::job_receipts::receipt_source_within(
-            &w.r.machine.state.component.tables,
-            "j0-1-0",
-            true,
-            runs,
-            bytes,
-        )
-    };
+    let tables = &w.r.machine.state.component.tables;
+    let read = |runs, bytes| receipt_source_within(tables, "j0-1-0", true, runs, bytes);
     assert!(read(3, 1 << 20).is_ok());
     assert_eq!(read(2, 1 << 20), Err(Unready::TooLarge), "by runs");
     assert_eq!(read(3, 100), Err(Unready::TooLarge), "by bytes");
@@ -114,8 +107,7 @@ fn a_job_over_the_run_cap_is_refused_before_any_of_its_run_rows_are_read() {
     let w = submitted(None);
     let tables = &w.r.machine.state.component.tables;
     let before = tables.store().reads();
-    let got =
-        crate::component::job_receipts::receipt_source_within(tables, "j0-1-0", true, 0, 1 << 20);
+    let got = receipt_source_within(tables, "j0-1-0", true, 0, 1 << 20);
     assert_eq!(got, Err(Unready::TooLarge));
     assert!(tables.store().reads() - before <= 2, "the job row only");
 }
@@ -133,19 +125,10 @@ fn reading_proofs_stops_once_they_pass_the_byte_cap() {
             .insert(("j0-1-0".to_owned(), proof.run.clone()), proof.clone());
     }
     let before = tables.store().reads();
-    let got = crate::component::job_receipts::receipt_source_within(
-        tables,
-        "j0-1-0",
-        true,
-        1_000,
-        1 << 20,
-    );
+    let got = receipt_source_within(tables, "j0-1-0", true, 1_000, 1 << 20);
     assert_eq!(got, Err(Unready::TooLarge));
-    assert!(
-        tables.store().reads() - before < 40,
-        "read {} rows",
-        tables.store().reads() - before
-    );
+    let read = tables.store().reads() - before;
+    assert!(read < 40, "read {read} rows");
 }
 
 #[test]
@@ -196,16 +179,15 @@ fn a_job_has_no_receipt_while_it_or_any_run_of_it_is_running() {
         Err(Unready::NotEnded),
         "its tick is running"
     );
-    let list = json!({ "v": 1, "commands": [{ "start": { "step": "a", "method": "step" } }] });
-    end_tick(&mut w, T0, &list, Vec::new());
+    let list = vec![json!({ "start": { "step": "a", "method": "step" } })];
+    tick(&mut w, T0, list, Vec::new());
     assert_eq!(
         source(&w, true),
         Err(Unready::NotEnded),
         "its step is running"
     );
     // The job fails while its step still runs: it has no receipt until the step ends too.
-    end_tick_failing(&mut w);
-    assert_eq!(job(&w).state, JobState::Failed);
+    set_state(&w, JobState::Failed);
     assert_eq!(
         source(&w, true),
         Err(Unready::NotEnded),
@@ -213,13 +195,23 @@ fn a_job_has_no_receipt_while_it_or_any_run_of_it_is_running() {
     );
     let _done = end_done(&mut w, "j0-1-0:s0.0", b"\"ok\"", Vec::new());
     assert!(source(&w, true).is_ok());
+    set_state(&w, JobState::Running);
+    assert_eq!(
+        source(&w, true),
+        Err(Unready::NotEnded),
+        "recorded running, no run going"
+    );
 }
 
 #[test]
 fn a_job_the_runner_failed_states_its_reason_and_a_run_the_leader_ended_has_no_report() {
     let mut w = submitted(None);
-    let list = json!({ "v": 1, "commands": [{ "fail": { "reason": "bad input" } }] });
-    end_tick(&mut w, T0, &list, Vec::new());
+    tick(
+        &mut w,
+        T0,
+        vec![json!({ "fail": { "reason": "bad input" } })],
+        Vec::new(),
+    );
     let got = source(&w, true).unwrap();
     assert_eq!(
         (got.job.state, got.job.reason.as_deref()),
@@ -227,25 +219,15 @@ fn a_job_the_runner_failed_states_its_reason_and_a_run_the_leader_ended_has_no_r
     );
 
     let mut w = submitted(None);
-    let list = json!({ "v": 1, "commands": [{ "start": { "step": "a", "method": "step" } }] });
-    end_tick(&mut w, T0, &list, Vec::new());
-    let refused = leader(
-        &w,
-        "j0-1-0:s0.0",
-        FinalOutcome::Failed {
-            reason: FailedReason::Refused,
-        },
-    );
-    let a = w.finish(refused);
-    assert!(a.status == Status::Ok, "{a:?}");
-    end_tick(
-        &mut w,
-        "j0-1-0:t1",
-        &serde_json::from_str(FINISH).unwrap(),
-        Vec::new(),
-    );
-    let got = source(&w, true).unwrap();
-    let step = &got.runs[1];
+    let list = vec![json!({ "start": { "step": "a", "method": "step" } })];
+    tick(&mut w, T0, list, Vec::new());
+    let refused = FinalOutcome::Failed {
+        reason: FailedReason::Refused,
+    };
+    let entry = leader(&w, "j0-1-0:s0.0", refused);
+    ok(&mut w, entry);
+    end_tick(&mut w, "j0-1-0:t1", &finishing(), Vec::new());
+    let step = &source(&w, true).unwrap().runs[1];
     assert_eq!(step.outcome, "failed:refused");
     assert_eq!((step.signature.as_ref(), step.job.as_ref()), (None, None));
     assert_eq!(step.node, None, "it was never assigned");
@@ -254,33 +236,18 @@ fn a_job_the_runner_failed_states_its_reason_and_a_run_the_leader_ended_has_no_r
 #[test]
 fn a_job_whose_kept_yaml_or_deliveries_are_missing_has_none() {
     use calimero_collections::encoding::key::KeyPart;
-    let held = |w: &World, kind: u32, index: u32| {
-        let mut files = w.r.machine.state.component.tables.job_receipt_files();
-        files.remove(&("j0-1-0".to_owned(), kind, index)).is_some()
-    };
     for (what, kind, index) in [("yaml", 0, 0), ("a delivery", 2, 1)] {
         let w = finished();
-        assert!(held(&w, kind, index), "{what} was kept");
+        let mut files = w.r.machine.state.component.tables.job_receipt_files();
+        assert!(
+            files.remove(&("j0-1-0".to_owned(), kind, index)).is_some(),
+            "{what} was kept"
+        );
         assert_eq!(source(&w, true), Err(Unready::NoRecord), "{what}");
     }
     let w = finished();
     let files = w.r.machine.state.component.tables.job_receipt_files();
     assert_eq!(files.under(&[KeyPart::Str("j0-1-0".into())]).len(), 4);
-}
-
-#[test]
-fn a_job_still_recorded_running_has_no_receipt_even_with_no_run_going() {
-    let w = finished();
-    let mut j = job(&w);
-    j.state = JobState::Running;
-    let _old =
-        w.r.machine
-            .state
-            .component
-            .tables
-            .jobs()
-            .insert(j.id.clone(), j);
-    assert_eq!(source(&w, true), Err(Unready::NotEnded));
 }
 
 /// The receipt of job `j0-1-0` as the node builds it and a node's receipt key signs it, version 2.
@@ -299,17 +266,17 @@ fn signed(w: &World, key: &ed25519_dalek::SigningKey) -> ReceiptAnswer {
 #[test]
 fn the_receipt_the_node_builds_verifies_offline_under_the_clients_checks() {
     let key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
-    let w = finished();
-    let receipt = verify_signed_job_receipt(
-        &signed(&w, &key),
-        &key.verifying_key().to_bytes(),
-        &JobExpect {
+    let verify = |w: &World| {
+        let expect = JobExpect {
             app: "app",
             job: "j0-1-0",
             min_version: 2,
-        },
-    )
-    .unwrap();
+        };
+        verify_signed_job_receipt(&signed(w, &key), &key.verifying_key().to_bytes(), &expect)
+            .unwrap()
+    };
+    let w = finished();
+    let receipt = verify(&w);
     let keys = verify_job_runs(&receipt).unwrap();
     assert_eq!(keys.len(), 1, "one job key signed every run: {keys:?}");
     assert_eq!(receipt.runs.len(), 3);
@@ -322,18 +289,8 @@ fn the_receipt_the_node_builds_verifies_offline_under_the_clients_checks() {
 
     let mut w = submitted(None);
     let failed = list_failing(&mut w, T0, "the input was empty");
-    let a = w.finish(failed);
-    assert!(a.status == Status::Ok, "{a:?}");
-    let receipt = verify_signed_job_receipt(
-        &signed(&w, &key),
-        &key.verifying_key().to_bytes(),
-        &JobExpect {
-            app: "app",
-            job: "j0-1-0",
-            min_version: 2,
-        },
-    )
-    .unwrap();
+    ok(&mut w, failed);
+    let receipt = verify(&w);
     verify_job_runs(&receipt).unwrap();
     assert_eq!(receipt.state, "failed");
     assert_eq!(
@@ -342,30 +299,13 @@ fn the_receipt_the_node_builds_verifies_offline_under_the_clients_checks() {
     );
 }
 
-/// Ends tick 0 failing its job while the step it started still runs: the runner's `fail` comes
-/// with tick 1, so here the job is ended as the budget would end it.
-fn end_tick_failing(w: &mut World) {
-    let mut j = job(w);
-    j.state = JobState::Failed;
-    let _old =
-        w.r.machine
-            .state
-            .component
-            .tables
-            .jobs()
-            .insert(j.id.clone(), j);
-}
-
 #[test]
 fn a_receipt_lists_the_steps_a_fail_fast_failure_cancelled() {
     let mut w = submitted(None);
-    let list = json!({ "v": 1, "commands": [
-        { "start": { "step": "a", "method": "step", "failFast": "g" } },
-        { "start": { "step": "b", "method": "step", "failFast": "g" } },
-    ] });
-    end_tick(&mut w, T0, &list, vec![]);
+    let step = |name: &str| json!({ "start": { "step": name, "method": "step", "failFast": "g" } });
+    tick(&mut w, T0, vec![step("a"), step("b")], vec![]);
     let failed = list_failing(&mut w, "j0-1-0:s0.0", "");
-    assert!(w.finish(failed).status == Status::Ok);
+    ok(&mut w, failed);
     assert!(
         w.r.machine
             .run_record("j0-1-0:s0.1")
@@ -373,17 +313,16 @@ fn a_receipt_lists_the_steps_a_fail_fast_failure_cancelled() {
             .cancel_requested
     );
     let stopped = leader(&w, "j0-1-0:s0.1", FinalOutcome::Cancelled);
-    assert!(w.finish(stopped).status == Status::Ok);
-    end_tick(
-        &mut w,
-        "j0-1-0:t1",
-        &json!({ "v": 1, "commands": [{ "finish": {} }] }),
-        vec![],
-    );
+    ok(&mut w, stopped);
+    end_tick(&mut w, "j0-1-0:t1", &finishing(), vec![]);
     let got = source(&w, false).unwrap();
     let outcome = |step: &str| {
-        let run = got.runs.iter().find(|r| r.step == step).expect("listed");
-        run.outcome.clone()
+        got.runs
+            .iter()
+            .find(|r| r.step == step)
+            .expect("listed")
+            .outcome
+            .clone()
     };
     assert_eq!(outcome("b"), "cancelled");
     assert!(outcome("a").starts_with("failed"));

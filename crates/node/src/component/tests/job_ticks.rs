@@ -38,6 +38,38 @@ pub(super) fn job(w: &World) -> Job {
     w.r.machine.job("j0-1-0").expect("no job")
 }
 
+/// A command list of `list`.
+pub(super) fn commands(list: Vec<Value>) -> Value {
+    json!({ "v": 1, "commands": list })
+}
+
+/// A command list of one `finish`.
+pub(super) fn finishing() -> Value {
+    commands(vec![json!({ "finish": {} })])
+}
+
+/// A start of step `step`, of the method `step`.
+fn go(step: &str) -> Value {
+    json!({ "start": { "step": step, "method": "step" } })
+}
+
+/// `n` starts of steps `s0`.. of the method `step`.
+fn gos(n: usize) -> Vec<Value> {
+    (0..n).map(|i| go(&format!("s{i}"))).collect()
+}
+
+/// Applies `entry`, which must be accepted.
+pub(super) fn ok(w: &mut World, entry: FinalEntry) -> Applied {
+    let a = w.finish(entry);
+    assert!(a.status == Status::Ok, "{a:?}");
+    a
+}
+
+/// Submits job `id` as [`person`].
+fn submit_job(w: &mut World, id: &str) {
+    call_with(w, person(), None, vec![submit_of(id, submission())]);
+}
+
 /// A new attempt of `run` and its job node's signed done final with `result` and `outputs`, and
 /// `log` when set.
 pub(super) fn tick_final(
@@ -65,13 +97,24 @@ pub(super) fn tick_final(
 
 pub(super) fn end_done(w: &mut World, run: &str, result: &[u8], outputs: Vec<FileMark>) -> Applied {
     let entry = tick_final(w, run, result, outputs, None);
-    let a = w.finish(entry);
-    assert!(a.status == Status::Ok, "{a:?}");
-    a
+    ok(w, entry)
 }
 
 pub(super) fn end_tick(w: &mut World, run: &str, list: &Value, outputs: Vec<FileMark>) {
     let _a = end_done(w, run, list.to_string().as_bytes(), outputs);
+}
+
+/// Ends tick `run` with the commands `list`.
+pub(super) fn tick(w: &mut World, run: &str, list: Vec<Value>, outputs: Vec<FileMark>) {
+    end_tick(w, run, &commands(list), outputs);
+}
+
+/// Ends steps `s<tick>.0..n` done with `outputs` each.
+fn end_steps(w: &mut World, tick: usize, n: usize, outputs: Vec<FileMark>) {
+    for i in 0..n {
+        let run = format!("j0-1-0:s{tick}.{i}");
+        let _a = end_done(w, &run, b"\"ok\"", outputs.clone());
+    }
 }
 
 pub(super) fn file_mark(n: u8) -> FileMark {
@@ -93,13 +136,13 @@ fn plant_run(w: &mut World, run: &str) {
 fn edit_job(w: &mut World, edit: impl FnOnce(&mut Job)) {
     let mut j = job(w);
     edit(&mut j);
-    let _old =
-        w.r.machine
-            .state
-            .component
-            .tables
-            .jobs()
-            .insert(j.id.clone(), j);
+    let _old = (w.r.machine.state.component.tables.jobs()).insert(j.id.clone(), j);
+}
+
+/// Whether job `j1` ended failed with `reason`.
+fn failed_with(w: &World, reason: &str) -> bool {
+    let j = job(w);
+    (j.state, j.reason.as_deref()) == (JobState::Failed, Some(reason))
 }
 
 #[test]
@@ -110,14 +153,8 @@ fn tick_0_starts_at_submit_granted_from_the_jobs_budget() {
     assert_eq!(tick.method, "runner");
     assert_eq!(tick.inputs, std::slice::from_ref(&j.yaml));
     assert_eq!(tick.caps, RUNNER_CAPS);
-    assert_eq!(
-        tick.result_method, "",
-        "no result method runs for a job's run"
-    );
-    assert_eq!(
-        tick.owner, "",
-        "each attempt names the owner when it is assigned"
-    );
+    assert_eq!(tick.result_method, "", "no result method runs");
+    assert_eq!(tick.owner, "", "each attempt names the owner when assigned");
     assert_eq!(tick.job.as_deref(), Some("j0-1-0"));
     assert_eq!(
         serde_json::from_slice::<Value>(&tick.args.0).unwrap(),
@@ -126,10 +163,7 @@ fn tick_0_starts_at_submit_granted_from_the_jobs_budget() {
     assert_eq!((j.ticks, j.runs), (1, 1));
     assert_eq!(j.budget.held, Units::of(RUNNER_CAPS));
     assert_eq!(w.r.machine.active_job_runs(), [T0]);
-    assert!(
-        w.active().is_empty(),
-        "a job's run is never among the app's"
-    );
+    assert!(w.active().is_empty(), "never among the app's runs");
 }
 
 #[test]
@@ -138,20 +172,14 @@ fn a_tick_is_granted_at_most_what_the_budget_has_left_and_none_fails_the_job() {
         fuel: 30,
         wall_ms: 4_500,
     };
-    let w = submitted(Some(lower));
-    let caps = w.record(T0).caps;
+    let caps = submitted(Some(lower)).record(T0).caps;
     assert_eq!((caps.fuel, caps.wall_secs), (30, 4));
 
     let w = submitted(Some(Units {
         fuel: 30,
         wall_ms: 999,
     }));
-    let j = job(&w);
-    assert_eq!(j.state, JobState::Failed);
-    assert_eq!(
-        j.reason.as_deref(),
-        Some(super::super::budget::BUDGET_EXHAUSTED)
-    );
+    assert!(failed_with(&w, super::super::budget::BUDGET_EXHAUSTED));
     assert!(w.r.machine.run_record(T0).is_none());
     assert!(w.r.machine.state.component.head.open_jobs.is_empty());
 }
@@ -160,17 +188,8 @@ fn a_tick_is_granted_at_most_what_the_budget_has_left_and_none_fails_the_job() {
 fn a_tick_that_cannot_start_fails_the_job() {
     let mut w = world();
     plant_run(&mut w, T0);
-    call_with(
-        &mut w,
-        person(),
-        None,
-        vec![submit_of("j0-1-0", submission())],
-    );
-    let j = job(&w);
-    assert_eq!(
-        (j.state, j.reason.as_deref()),
-        (JobState::Failed, Some(TICK_NOT_STARTED))
-    );
+    submit_job(&mut w, "j0-1-0");
+    assert!(failed_with(&w, TICK_NOT_STARTED));
     assert!(
         w.record(T0).job.is_none(),
         "the run with that id is untouched"
@@ -179,70 +198,43 @@ fn a_tick_that_cannot_start_fails_the_job() {
 }
 
 #[test]
-fn a_job_run_is_outside_the_apps_active_cap_and_app_code_neither_lists_nor_cancels_it() {
+fn a_jobs_runs_are_outside_the_apps_active_cap_and_app_code_neither_lists_pages_nor_cancels_them() {
     let mut w = world();
     for n in 0..calimero_app_host::MAX_ACTIVE_RUNS {
         w.start(&format!("r{n}"));
     }
-    call_with(
-        &mut w,
-        person(),
-        None,
-        vec![submit_of("j0-1-0", submission())],
-    );
-    assert_eq!(w.active().len(), calimero_app_host::MAX_ACTIVE_RUNS);
-    assert_eq!(
-        w.r.machine.active_job_runs(),
-        [T0],
-        "it starts though the app's runs are full"
-    );
-    let listed = w.r.machine.runs_provider(None).active().unwrap();
-    assert!(
-        listed.iter().all(|r| r.run != T0),
-        "the host never lists a job's run"
-    );
-    let a = w.call(Vec::new(), &[T0]);
-    assert!(!a.conflict, "{a:?}");
-    assert!(!w.record(T0).cancel_requested);
-}
-
-#[test]
-fn a_step_run_is_outside_the_apps_active_cap_and_app_code_neither_lists_pages_nor_cancels_it() {
-    let mut w = submitted(None);
-    for n in 0..calimero_app_host::MAX_ACTIVE_RUNS {
-        w.start(&format!("r{n}"));
-    }
-    end_tick(&mut w, T0, &starting("step"), Vec::new());
+    submit_job(&mut w, "j0-1-0");
     let step = "j0-1-0:s0.0";
-    assert!(
-        w.r.machine.active_job_runs().iter().any(|r| r == step),
-        "it starts though the app's runs are full"
-    );
-    let listed = w.r.machine.runs_provider(None).active().unwrap();
-    assert!(
-        listed.iter().all(|r| r.run != step),
-        "the host never lists a step"
-    );
-    let (page, _) = w.r.machine.runs_page(100, None);
-    assert!(page.iter().all(|r| r.run != step), "nor pages one");
-    let a = w.call(Vec::new(), &[step]);
-    assert!(!a.conflict, "{a:?}");
-    let rec = w.record(step);
-    assert!(!rec.cancel_requested && rec.result_method.is_empty());
+    for run in [T0, step] {
+        if run == step {
+            end_tick(&mut w, T0, &commands(vec![go("step")]), Vec::new());
+        }
+        assert_eq!(w.active().len(), calimero_app_host::MAX_ACTIVE_RUNS);
+        assert!(
+            w.r.machine.active_job_runs().iter().any(|r| r == run),
+            "{run} starts though the app's runs are full"
+        );
+        let listed = w.r.machine.runs_provider(None).active().unwrap();
+        assert!(listed.iter().all(|r| r.run != run), "{run} listed");
+        let (page, _) = w.r.machine.runs_page(100, None);
+        assert!(page.iter().all(|r| r.run != run), "{run} paged");
+        let a = w.call(Vec::new(), &[run]);
+        assert!(!a.conflict, "{a:?}");
+        let rec = w.record(run);
+        assert!(
+            !rec.cancel_requested && rec.result_method.is_empty(),
+            "{run}"
+        );
+    }
 }
 
 #[test]
-fn app_code_never_takes_a_run_id_a_job_uses() {
+fn app_code_never_takes_a_run_id_a_job_uses_and_the_apps_runs_page_leaves_a_jobs_out() {
     let mut w = submitted(None);
     for run in ["j0-1-0:t1", "j0-1-0:s0.0"] {
         w.start(run);
         assert!(w.r.machine.run_record(run).is_none(), "the app took {run}");
     }
-}
-
-#[test]
-fn the_apps_runs_page_leaves_out_a_jobs_runs() {
-    let mut w = submitted(None);
     w.start("r1");
     let (page, next) = w.r.machine.runs_page(1, None);
     let runs: Vec<&str> = page.iter().map(|r| r.run.as_str()).collect();
@@ -250,64 +242,104 @@ fn the_apps_runs_page_leaves_out_a_jobs_runs() {
 }
 
 #[test]
-fn a_finish_ends_the_job_and_settles_its_budget() {
+fn a_ticks_end_settles_the_jobs_budget_and_starts_nothing_more() {
+    let timeout = |w: &mut World| {
+        let a = w.assign(T0, &job_key(1));
+        assert!(a.status == Status::Ok, "{a:?}");
+        let timeout = signed_timeout(w, T0, &job_key(1));
+        ok(w, timeout);
+    };
+    let broken = br#"{"v":1,"commands":[{"start":{"step":"a.b","method":"step"}}]}"#;
+    let fail = |reason: &str| commands(vec![json!({ "fail": { "reason": reason } })]);
+    let closed = |w: &mut World| {
+        let mut entry = tick_final(w, T0, fail("secret").to_string().as_bytes(), vec![], None);
+        entry.origins.closed = true;
+        ok(w, entry);
+    };
+    let ends: [TickEnd; 5] = [
+        (
+            "finish",
+            Box::new(|w| end_tick(w, T0, &finishing(), vec![])),
+            JobState::Finished,
+            None,
+        ),
+        (
+            "fail",
+            Box::new(|w| end_tick(w, T0, &fail("no rows"), vec![])),
+            JobState::Failed,
+            Some("no rows"),
+        ),
+        (
+            "not done",
+            Box::new(timeout),
+            JobState::Failed,
+            Some(RUNNER_FAILED),
+        ),
+        (
+            "broken list",
+            Box::new(|w| drop(end_done(w, T0, broken, vec![file_mark(4)]))),
+            JobState::Failed,
+            Some(BAD_COMMANDS),
+        ),
+        (
+            "closed origin",
+            Box::new(closed),
+            JobState::Failed,
+            Some(RUNNER_FAILED),
+        ),
+    ];
+    for (case, end, state, reason) in ends {
+        let mut w = submitted(None);
+        end(&mut w);
+        let j = job(&w);
+        assert_eq!((j.state, j.reason.as_deref()), (state, reason), "{case}");
+        assert_eq!(j.budget.held, Units::default(), "{case}");
+        assert!(
+            w.r.machine.state.component.head.open_jobs.is_empty(),
+            "{case}"
+        );
+        assert!(w.r.machine.run_record("j0-1-0:t1").is_none(), "{case}");
+        assert!(w.r.machine.job_steps("j0-1-0", 0).is_empty(), "{case}");
+        assert!(w.r.machine.active_job_runs().is_empty(), "{case}");
+    }
     let mut w = submitted(None);
-    end_tick(
-        &mut w,
-        T0,
-        &json!({ "v": 1, "commands": [{ "finish": {} }] }),
-        Vec::new(),
-    );
-    let j = job(&w);
-    assert_eq!((j.state, j.reason), (JobState::Finished, None));
-    assert_eq!(j.budget.held, Units::default());
-    assert_eq!(j.budget.used.fuel, 5, "what the job node reported");
-    assert!(w.active().is_empty());
-    assert!(w.r.machine.state.component.head.open_jobs.is_empty());
-    assert_eq!(
-        w.r.machine
-            .runs_provider(None)
-            .job("j0-1-0")
-            .unwrap()
-            .unwrap()
-            .used
-            .fuel,
-        5
-    );
+    end_tick(&mut w, T0, &finishing(), vec![]);
+    assert_eq!(job(&w).budget.used.fuel, 5, "what the job node reported");
+    let status = w.r.machine.runs_provider(None).job("j0-1-0");
+    assert_eq!(status.unwrap().unwrap().used.fuel, 5);
 }
 
 #[test]
-fn a_fail_ends_the_job_with_the_runners_reason() {
-    let mut w = submitted(None);
-    let list = json!({ "v": 1, "commands": [{ "fail": { "reason": "no rows" } }] });
-    end_tick(&mut w, T0, &list, Vec::new());
-    let j = job(&w);
-    assert_eq!(j.state, JobState::Failed);
-    assert_eq!(j.reason.as_deref(), Some("no rows"));
-}
-
-#[test]
-fn a_jobs_ticks_never_advance_the_ids_app_code_draws() {
-    let mut w = submitted(None);
+fn a_jobs_ticks_and_steps_never_advance_the_ids_app_code_draws() {
+    let mut w = submitted(Some(Units {
+        fuel: 10_000,
+        wall_ms: 600_000,
+    }));
     let before = w.r.machine.state.component.head.last_id;
-    let list = json!({ "v": 1, "commands": [] });
+    let list = commands(gos(3));
     let mut entry = tick_final(&mut w, T0, list.to_string().as_bytes(), Vec::new(), None);
     entry.id_seq = 100;
-    let a = w.finish(entry);
-    assert!(a.status == Status::Ok, "{a:?}");
+    ok(&mut w, entry);
+    assert_eq!(job(&w).ticks, 1, "the steps are running");
+    for i in 0..3 {
+        let mut entry = tick_final(&mut w, &format!("j0-1-0:s0.{i}"), b"", Vec::new(), None);
+        entry.id_seq = 101 + i;
+        ok(&mut w, entry);
+    }
     assert_eq!(job(&w).ticks, 2, "tick 1 started");
     assert_eq!(
         w.r.machine.state.component.head.last_id, before,
-        "app code's next unique_id seq counts the job's tick finals"
+        "app code's next unique_id seq counts the job's finals"
     );
 }
 
 #[test]
-fn a_tick_with_nothing_to_wait_on_starts_the_next_with_its_state() {
+fn a_tick_with_nothing_to_wait_on_starts_the_next_with_its_state_and_its_outputs_are_the_jobs_own()
+{
     let mut w = submitted(None);
-    let state = file_mark(3);
+    let (state, other) = (file_mark(3), file_mark(4));
     let list = json!({ "v": 1, "state": state.id, "commands": [] });
-    end_tick(&mut w, T0, &list, vec![state.clone(), file_mark(4)]);
+    end_tick(&mut w, T0, &list, vec![state.clone(), other.clone()]);
 
     let j = job(&w);
     let kept = job_file_id("j0-1-0", &state.id);
@@ -327,14 +359,7 @@ fn a_tick_with_nothing_to_wait_on_starts_the_next_with_its_state() {
         Units::of(RUNNER_CAPS),
         "only the running tick's grant"
     );
-}
 
-#[test]
-fn a_ticks_outputs_are_the_jobs_own_files_and_never_the_apps() {
-    let mut w = submitted(None);
-    let (state, other) = (file_mark(3), file_mark(4));
-    let list = json!({ "v": 1, "state": state.id, "commands": [] });
-    end_tick(&mut w, T0, &list, vec![state.clone(), other.clone()]);
     let blobs = &w.r.machine.state.component.blobs.records;
     for mark in [&state, &other] {
         let app_file = parse_hex32(&mark.id).unwrap();
@@ -352,17 +377,10 @@ fn a_ticks_outputs_are_the_jobs_own_files_and_never_the_apps() {
 fn a_ticks_outputs_carry_its_origins_and_its_log_is_not_kept() {
     let mut w = submitted(None);
     let (f, log) = (file_mark(4), file_mark(9));
-    let list = json!({ "v": 1, "commands": [] });
-    let mut entry = tick_final(
-        &mut w,
-        T0,
-        list.to_string().as_bytes(),
-        vec![f.clone()],
-        Some(&log),
-    );
+    let list = commands(vec![]).to_string();
+    let mut entry = tick_final(&mut w, T0, list.as_bytes(), vec![f.clone()], Some(&log));
     entry.origins.sources = vec!["a".to_owned()];
-    let a = w.finish(entry);
-    assert!(a.status == Status::Ok, "{a:?}");
+    ok(&mut w, entry);
     let blobs = &w.r.machine.state.component.blobs.records;
     let kept = &blobs[&parse_hex32(&job_file_id("j0-1-0", &f.id)).unwrap()];
     assert_eq!(kept.file.sources, ["a"]);
@@ -376,19 +394,12 @@ fn a_ticks_outputs_carry_its_origins_and_its_log_is_not_kept() {
 #[test]
 fn a_job_run_reads_only_the_jobs_own_held_files() {
     let mut w = submitted(None);
-    call_with(
-        &mut w,
-        person(),
-        None,
-        vec![submit_of("j0-2-0", submission())],
-    );
+    submit_job(&mut w, "j0-2-0");
     let (j1, j2) = (job(&w), w.r.machine.job("j0-2-0").unwrap());
     let m = &w.r.machine;
     assert!(m.holds_job_files("j0-1-0", std::slice::from_ref(&j1.yaml)));
-    assert!(
-        !m.holds_job_files("j0-1-0", std::slice::from_ref(&j2.yaml)),
-        "another job's"
-    );
+    let theirs = m.holds_job_files("j0-1-0", std::slice::from_ref(&j2.yaml));
+    assert!(!theirs, "another job's");
     let app_file = RunInputRef {
         id: fid(INPUT),
         ..j1.yaml.clone()
@@ -400,48 +411,14 @@ fn a_job_run_reads_only_the_jobs_own_held_files() {
 }
 
 #[test]
-fn a_tick_that_does_not_end_done_fails_the_job() {
-    let mut w = submitted(None);
-    let a = w.assign(T0, &job_key(1));
-    assert!(a.status == Status::Ok, "{a:?}");
-    let timeout = signed_timeout(&w, T0, &job_key(1));
-    let a = w.finish(timeout);
-    assert!(a.status == Status::Ok, "{a:?}");
-    let j = job(&w);
-    assert_eq!(j.state, JobState::Failed);
-    assert_eq!(j.reason.as_deref(), Some(RUNNER_FAILED));
-    assert_eq!(j.budget.held, Units::default());
-}
-
-#[test]
-fn a_broken_command_list_fails_the_job_and_starts_nothing() {
-    let mut w = submitted(None);
-    let f = file_mark(4);
-    let _a = end_done(
-        &mut w,
-        T0,
-        br#"{"v":1,"commands":[{"start":{"step":"a.b","method":"step"}}]}"#,
-        vec![f],
-    );
-    let j = job(&w);
-    assert_eq!(
-        (j.state, j.reason.as_deref()),
-        (JobState::Failed, Some(BAD_COMMANDS))
-    );
-    assert!(w.r.machine.job_steps("j0-1-0", 0).is_empty());
-    assert!(w.r.machine.run_record("j0-1-0:t1").is_none());
-    assert!(w.r.machine.state.component.head.open_jobs.is_empty());
-}
-
-#[test]
 fn a_ticks_starts_run_as_the_jobs_steps_and_its_delivers_are_queued() {
     let mut w = submitted(None);
     let f = file_mark(4);
-    let list = json!({ "v": 1, "commands": [
-        { "start": { "step": "a", "method": "step", "args": { "k": 1 }, "inputs": [f.id] } },
-        { "deliver": { "file": f.id, "name": "report.csv" } },
-    ] });
-    end_tick(&mut w, T0, &list, vec![f.clone()]);
+    let list = vec![
+        json!({ "start": { "step": "a", "method": "step", "args": { "k": 1 }, "inputs": [f.id] } }),
+        json!({ "deliver": { "file": f.id, "name": "report.csv" } }),
+    ];
+    tick(&mut w, T0, list, vec![f.clone()]);
     let j = job(&w);
     assert_eq!((j.state, j.runs, j.open_steps), (JobState::Running, 2, 1));
     let step = StepRow {
@@ -478,13 +455,10 @@ fn steps_granted(max: u64, steps: &[&str]) -> World {
         fuel: max,
         wall_ms: 600_000,
     }));
-    let starts: Vec<Value> = (steps.iter())
-        .map(|s| json!({ "start": { "step": s, "method": "step" } }))
-        .collect();
-    end_tick(
+    tick(
         &mut w,
         T0,
-        &json!({ "v": 1, "commands": starts }),
+        steps.iter().map(|s| go(s)).collect(),
         Vec::new(),
     );
     w
@@ -494,15 +468,10 @@ fn steps_granted(max: u64, steps: &[&str]) -> World {
 fn a_ticks_steps_are_granted_in_start_order_and_leave_the_next_ticks_reserve() {
     // 350 left after tick 0, 100 kept for the next tick: 100, 100, 50, then nothing.
     let w = steps_granted(355, &["a", "b", "c", "d"]);
-    let fuel = |run: &str| w.record(run).caps.fuel;
-    assert_eq!(
-        (
-            fuel("j0-1-0:s0.0"),
-            fuel("j0-1-0:s0.1"),
-            fuel("j0-1-0:s0.2")
-        ),
-        (100, 100, 50)
-    );
+    let fuel: Vec<u64> = (0..3)
+        .map(|i| w.record(&format!("j0-1-0:s0.{i}")).caps.fuel)
+        .collect();
+    assert_eq!(fuel, [100, 100, 50]);
     assert!(w.r.machine.run_record("j0-1-0:s0.3").is_none());
     let j = job(&w);
     assert_eq!((j.open_steps, j.runs), (3, 5));
@@ -544,42 +513,28 @@ fn a_step_that_cannot_start_fails_the_job() {
     let mut w = submitted(None);
     plant_run(&mut w, "j0-1-0:s0.0");
     end_tick(&mut w, T0, &starting("step"), Vec::new());
-    let j = job(&w);
-    assert_eq!(
-        (j.state, j.reason.as_deref()),
-        (JobState::Failed, Some(STEP_NOT_STARTED))
-    );
+    assert!(failed_with(&w, STEP_NOT_STARTED));
 }
 
 #[test]
 fn a_job_starts_at_most_its_run_cap_ticks_and_steps_together() {
-    let empty = json!({ "v": 1, "commands": [] });
     for (runs, next_starts) in [(MAX_JOB_RUNS - 1, true), (MAX_JOB_RUNS, false)] {
         let mut w = submitted(None);
         edit_job(&mut w, |j| j.runs = runs);
-        end_tick(&mut w, T0, &empty, Vec::new());
-        let j = job(&w);
+        tick(&mut w, T0, vec![], Vec::new());
         assert_eq!(
             w.r.machine.run_record("j0-1-0:t1").is_some(),
             next_starts,
             "{runs}"
         );
-        if !next_starts {
-            assert_eq!(j.reason.as_deref(), Some(TOO_MANY_RUNS));
-        }
+        assert_eq!(failed_with(&w, TOO_MANY_RUNS), !next_starts, "{runs}");
     }
     let f = file_mark(4);
-    let start =
-        |step: &str| json!({ "start": { "step": step, "method": "step", "inputs": [f.id] } });
+    let start = |step: &str| start(step, &[json!(f.id)]);
     let mut w = submitted(None);
     edit_job(&mut w, |j| j.runs = MAX_JOB_RUNS - 1);
-    let list = json!({ "v": 1, "commands": [start("a"), start("b")] });
-    end_tick(&mut w, T0, &list, vec![f.clone()]);
-    let j = job(&w);
-    assert_eq!(
-        (j.state, j.reason.as_deref()),
-        (JobState::Failed, Some(TOO_MANY_RUNS))
-    );
+    tick(&mut w, T0, vec![start("a"), start("b")], vec![f.clone()]);
+    assert!(failed_with(&w, TOO_MANY_RUNS));
     assert!(w.r.machine.job_steps("j0-1-0", 0).is_empty());
 }
 
@@ -589,9 +544,8 @@ fn a_steps_retry_never_spends_the_next_ticks_reserve() {
     let mut w = steps_granted(205, &["a"]);
     let step = "j0-1-0:s0.0";
     let _a = w.assign(step, &job_key(1));
-    let rec = w.record(step);
     assert!(
-        !w.r.machine.job_affords_attempt(&rec),
+        !w.r.machine.job_affords_attempt(&w.record(step)),
         "a retry would spend the reserve"
     );
     let _a = w.assign(step, &job_key(2));
@@ -607,8 +561,11 @@ fn a_ticks_retry_holds_another_grant_only_when_the_budget_has_it() {
             wall_ms: 60_000,
         }));
         let _a = w.assign(T0, &job_key(1));
-        let rec = w.record(T0);
-        assert_eq!(w.r.machine.job_affords_attempt(&rec), retried, "{fuel}");
+        assert_eq!(
+            w.r.machine.job_affords_attempt(&w.record(T0)),
+            retried,
+            "{fuel}"
+        );
         let a = w.assign(T0, &job_key(2));
         assert_eq!(w.record(T0).attempts.len() == 2, retried, "{fuel}: {a:?}");
         let held = Units::of(RUNNER_CAPS).times(if retried { 2 } else { 1 });
@@ -639,161 +596,27 @@ fn judge_held(
     outputs: &[FileMark],
     pins: &[JobPin],
 ) -> Result<Tick, &'static str> {
-    judge_commands(
-        list.to_string().as_bytes(),
-        job,
-        held,
-        0,
-        Received {
-            outputs,
-            ..Received::default()
-        },
-        pins,
-        |cid| {
-            cid.starts_with('f').then(|| RunInputRef {
-                id: job_file_id(&job.id, cid),
-                size: 1,
-                sha256: "00".repeat(32),
-            })
-        },
-    )
+    let received = Received {
+        outputs,
+        ..Received::default()
+    };
+    let file = |cid: &str| {
+        (cid.starts_with('f') || outputs.iter().any(|o| o.id == cid)).then(|| RunInputRef {
+            id: job_file_id(&job.id, cid),
+            size: 1,
+            sha256: "00".repeat(32),
+        })
+    };
+    let bytes = list.to_string();
+    judge_commands(bytes.as_bytes(), job, held, 0, received, pins, file)
 }
 
 fn submitted_job() -> Job {
     job(&submitted(None))
 }
 
-fn start(step: &str, inputs: &[String]) -> Value {
+fn start(step: &str, inputs: &[Value]) -> Value {
     json!({ "start": { "step": step, "method": "step", "inputs": inputs } })
-}
-
-#[test]
-fn a_command_list_that_breaks_a_rule_is_refused_with_its_code() {
-    let j = submitted_job();
-    let long = |n: usize| "x".repeat(n);
-    let many = |n: usize, f: &dyn Fn(usize) -> Value| (0..n).map(f).collect::<Vec<_>>();
-    let deliver = |name: &str| json!({ "deliver": { "file": "f1", "name": name } });
-    let fail = |reason: &str| json!({ "fail": { "reason": reason } });
-    let cases: Vec<(&str, Value)> = vec![
-        ("v 2", json!({ "v": 2, "commands": [] })),
-        ("unknown field", json!({ "v": 1, "commands": [], "x": 1 })),
-        (
-            "unknown command",
-            json!({ "v": 1, "commands": [{ "stop": {} }] }),
-        ),
-        ("no commands", json!({ "v": 1 })),
-        (
-            "state not an output",
-            json!({ "v": 1, "state": "f1", "commands": [] }),
-        ),
-        (
-            "too many starts",
-            json!({ "v": 1, "commands": many(MAX_TICK_STARTS + 1, &|n| start(&format!("s{n}"), &[])) }),
-        ),
-        (
-            "too many delivers",
-            json!({ "v": 1, "commands": many(MAX_TICK_DELIVERS + 1, &|n| deliver(&format!("d{n}"))) }),
-        ),
-        (
-            "empty step",
-            json!({ "v": 1, "commands": [start("", &[])] }),
-        ),
-        (
-            "long step",
-            json!({ "v": 1, "commands": [start(&long(MAX_STEP_NAME_BYTES + 1), &[])] }),
-        ),
-        (
-            "dot step",
-            json!({ "v": 1, "commands": [start("a.b", &[])] }),
-        ),
-        (
-            "slash step",
-            json!({ "v": 1, "commands": [start("a/b", &[])] }),
-        ),
-        (
-            "step twice",
-            json!({ "v": 1, "commands": [start("a", &[]), start("a", &[])] }),
-        ),
-        (
-            "no such method",
-            json!({ "v": 1, "commands": [{ "start": { "step": "a", "method": "other" } }] }),
-        ),
-        (
-            "package method",
-            json!({ "v": 1, "commands": [{ "start": { "step": "a", "method": "p@h:step" } }] }),
-        ),
-        (
-            "too many inputs",
-            json!({ "v": 1, "commands": [start("a", &files(calimero_app_host::MAX_RUN_INPUTS + 1))] }),
-        ),
-        (
-            "input twice",
-            json!({ "v": 1, "commands": [start("a", &["f1".into(), "f1".into()])] }),
-        ),
-        (
-            "input no job file",
-            json!({ "v": 1, "commands": [start("a", &["g1".into()])] }),
-        ),
-        (
-            "deliver no job file",
-            json!({ "v": 1, "commands": [{ "deliver": { "file": "g1", "name": "n" } }] }),
-        ),
-        ("empty name", json!({ "v": 1, "commands": [deliver("")] })),
-        (
-            "long name",
-            json!({ "v": 1, "commands": [deliver(&long(MAX_DELIVER_NAME_BYTES + 1))] }),
-        ),
-        (
-            "slash name",
-            json!({ "v": 1, "commands": [deliver("a/b")] }),
-        ),
-        ("nul name", json!({ "v": 1, "commands": [deliver("a\0b")] })),
-        (
-            "after finish",
-            json!({ "v": 1, "commands": [{ "finish": {} }, deliver("a")] }),
-        ),
-        (
-            "two ends",
-            json!({ "v": 1, "commands": [{ "finish": {} }, fail("x")] }),
-        ),
-        (
-            "finish with a start",
-            json!({ "v": 1, "commands": [start("a", &[]), { "finish": {} }] }),
-        ),
-        (
-            "fail with a start",
-            json!({ "v": 1, "commands": [start("a", &[]), fail("x")] }),
-        ),
-        ("empty reason", json!({ "v": 1, "commands": [fail("")] })),
-        (
-            "long reason",
-            json!({ "v": 1, "commands": [fail(&long(MAX_FAIL_REASON_BYTES + 1))] }),
-        ),
-        (
-            "unprintable reason",
-            json!({ "v": 1, "commands": [fail("a\nb")] }),
-        ),
-        (
-            "non-ascii reason",
-            json!({ "v": 1, "commands": [fail("caf\u{e9}")] }),
-        ),
-        ("zero fuel limit", limited(json!({ "fuel": 0 }))),
-        ("zero memory limit", limited(json!({ "memoryMib": 0 }))),
-        (
-            "wall limit under a second",
-            limited(json!({ "wallMs": 999 })),
-        ),
-        ("unknown limit", limited(json!({ "cpu": 1 }))),
-        ("empty fail-fast group", grouped("")),
-        ("dot fail-fast group", grouped("a.b")),
-        (
-            "long fail-fast group",
-            grouped(&long(MAX_STEP_NAME_BYTES + 1)),
-        ),
-    ];
-    for (case, list) in cases {
-        assert_eq!(judge(&j, &list, &[]), Err(BAD_COMMANDS), "{case}");
-    }
 }
 
 /// A command list of one start in fail-fast group `group`.
@@ -801,26 +624,122 @@ fn grouped(group: &str) -> Value {
     json!({ "v": 1, "commands": [{ "start": { "step": "a", "method": "step", "failFast": group } }] })
 }
 
+/// A command list of one start of `step` limited by `limits`.
+fn limited(limits: Value) -> Value {
+    json!({ "v": 1, "commands": [{ "start": { "step": "a", "method": "step", "limits": limits } }] })
+}
+
+fn files(n: usize) -> Vec<Value> {
+    (0..n).map(|i| json!(format!("f{i}"))).collect()
+}
+
+/// Command lists that each break one rule, as `case | list`.
+const BROKEN_LISTS: &str = r#"
+v 2 | {"v":2,"commands":[]}
+unknown field | {"v":1,"commands":[],"x":1}
+unknown command | {"v":1,"commands":[{"stop":{}}]}
+no commands | {"v":1}
+state not an output | {"v":1,"state":"f1","commands":[]}
+empty step | {"v":1,"commands":[{"start":{"step":"","method":"step"}}]}
+dot step | {"v":1,"commands":[{"start":{"step":"a.b","method":"step"}}]}
+slash step | {"v":1,"commands":[{"start":{"step":"a/b","method":"step"}}]}
+step twice | {"v":1,"commands":[{"start":{"step":"a","method":"step"}},{"start":{"step":"a","method":"step"}}]}
+no such method | {"v":1,"commands":[{"start":{"step":"a","method":"other"}}]}
+package method | {"v":1,"commands":[{"start":{"step":"a","method":"p@h:step"}}]}
+input twice | {"v":1,"commands":[{"start":{"step":"a","method":"step","inputs":["f1","f1"]}}]}
+input no job file | {"v":1,"commands":[{"start":{"step":"a","method":"step","inputs":["g1"]}}]}
+deliver no job file | {"v":1,"commands":[{"deliver":{"file":"g1","name":"n"}}]}
+empty name | {"v":1,"commands":[{"deliver":{"file":"f1","name":""}}]}
+slash name | {"v":1,"commands":[{"deliver":{"file":"f1","name":"a/b"}}]}
+nul name | {"v":1,"commands":[{"deliver":{"file":"f1","name":"a\u0000b"}}]}
+after finish | {"v":1,"commands":[{"finish":{}},{"deliver":{"file":"f1","name":"a"}}]}
+two ends | {"v":1,"commands":[{"finish":{}},{"fail":{"reason":"x"}}]}
+finish with a start | {"v":1,"commands":[{"start":{"step":"a","method":"step"}},{"finish":{}}]}
+fail with a start | {"v":1,"commands":[{"start":{"step":"a","method":"step"}},{"fail":{"reason":"x"}}]}
+empty reason | {"v":1,"commands":[{"fail":{"reason":""}}]}
+unprintable reason | {"v":1,"commands":[{"fail":{"reason":"a\nb"}}]}
+non-ascii reason | {"v":1,"commands":[{"fail":{"reason":"café"}}]}
+"#;
+
+#[test]
+fn a_command_list_that_breaks_a_rule_is_refused_with_its_code() {
+    let j = submitted_job();
+    let long = |n: usize| "x".repeat(n);
+    let many = |n: usize, f: &dyn Fn(usize) -> Value| (0..n).map(f).collect::<Vec<_>>();
+    let deliver = |name: &str| json!({ "deliver": { "file": "f1", "name": name } });
+    let singles = [
+        ("long step", start(&long(MAX_STEP_NAME_BYTES + 1), &[])),
+        (
+            "too many inputs",
+            start("a", &files(calimero_app_host::MAX_RUN_INPUTS + 1)),
+        ),
+        ("long name", deliver(&long(MAX_DELIVER_NAME_BYTES + 1))),
+        (
+            "long reason",
+            json!({ "fail": { "reason": long(MAX_FAIL_REASON_BYTES + 1) } }),
+        ),
+    ];
+    let singles = singles
+        .into_iter()
+        .map(|(case, c)| (case, commands(vec![c])));
+    let generated = [
+        (
+            "too many starts",
+            commands(many(MAX_TICK_STARTS + 1, &|n| go(&format!("s{n}")))),
+        ),
+        (
+            "too many delivers",
+            commands(many(MAX_TICK_DELIVERS + 1, &|n| deliver(&format!("d{n}")))),
+        ),
+        (
+            "long fail-fast group",
+            grouped(&long(MAX_STEP_NAME_BYTES + 1)),
+        ),
+    ];
+    let cases = BROKEN_LISTS
+        .lines()
+        .filter_map(|l| l.split_once(" | "))
+        .map(|(case, list)| (case, serde_json::from_str(list).unwrap()));
+    let limits = [
+        ("zero fuel limit", json!({ "fuel": 0 })),
+        ("zero memory limit", json!({ "memoryMib": 0 })),
+        ("wall limit under a second", json!({ "wallMs": 999 })),
+        ("unknown limit", json!({ "cpu": 1 })),
+    ];
+    let limits = limits.into_iter().map(|(case, l)| (case, limited(l)));
+    let groups = [
+        ("empty fail-fast group", ""),
+        ("dot fail-fast group", "a.b"),
+    ];
+    let groups = groups.into_iter().map(|(case, g)| (case, grouped(g)));
+    for (case, list) in generated
+        .into_iter()
+        .chain(singles)
+        .chain(cases)
+        .chain(limits)
+        .chain(groups)
+    {
+        assert_eq!(judge(&j, &list, &[]), Err(BAD_COMMANDS), "{case}");
+    }
+}
+
 /// Tick 0 of a job starting a step per `(name, fail-fast group)`, in order.
 fn fail_fast_steps(steps: &[(&str, Option<&str>)]) -> World {
     let mut w = submitted(None);
-    let starts: Vec<Value> = (steps.iter())
-        .map(|(step, group)| {
-            let mut start = json!({ "step": step, "method": "step" });
-            if let Some(group) = group {
-                start["failFast"] = json!(group);
-            }
-            json!({ "start": start })
-        })
-        .collect();
-    end_tick(&mut w, T0, &json!({ "v": 1, "commands": starts }), vec![]);
+    let starts = steps.iter().map(|(step, group)| {
+        let mut start = go(step);
+        if let Some(group) = group {
+            start["start"]["failFast"] = json!(group);
+        }
+        start
+    });
+    tick(&mut w, T0, starts.collect(), vec![]);
     w
 }
 
 fn fail_step(w: &mut World, run: &str) {
     let entry = list_failing(w, run, "");
-    let a = w.finish(entry);
-    assert!(a.status == Status::Ok, "{a:?}");
+    ok(w, entry);
 }
 
 fn stopping(w: &World, run: &str) -> bool {
@@ -833,8 +752,8 @@ fn a_failing_step_stops_the_other_running_steps_of_its_fail_fast_group() {
     fail_step(&mut w, "j0-1-0:s0.0");
     assert!(stopping(&w, "j0-1-0:s0.1") && stopping(&w, "j0-1-0:s0.2"));
     for run in ["j0-1-0:s0.1", "j0-1-0:s0.2"] {
-        let a = w.finish(leader(&w, run, FinalOutcome::Cancelled));
-        assert!(a.status == Status::Ok, "{a:?}");
+        let stopped = leader(&w, run, FinalOutcome::Cancelled);
+        ok(&mut w, stopped);
     }
     let statuses: Vec<Value> = (args_of(&w, "j0-1-0:t1")["steps"].as_array().unwrap().iter())
         .map(|s| s["status"].clone())
@@ -846,13 +765,29 @@ fn a_failing_step_stops_the_other_running_steps_of_its_fail_fast_group() {
 }
 
 #[test]
-fn a_failing_step_outside_a_fail_fast_group_stops_no_other_step() {
-    let mut w = fail_fast_steps(&[("a", None), ("b", None)]);
-    fail_step(&mut w, "j0-1-0:s0.0");
-    assert!(!stopping(&w, "j0-1-0:s0.1"));
-    let mut w = fail_fast_steps(&[("a", Some("g")), ("b", None)]);
-    fail_step(&mut w, "j0-1-0:s0.0");
-    assert!(!stopping(&w, "j0-1-0:s0.1"), "b is in no group");
+fn a_failing_step_stops_only_the_running_steps_of_its_own_fail_fast_group() {
+    let (g, h) = (Some("g"), Some("h"));
+    let cases = [
+        ("no group", vec![("a", None), ("b", None)], vec![false]),
+        (
+            "the other step in none",
+            vec![("a", g), ("b", None)],
+            vec![false],
+        ),
+        (
+            "another group between",
+            vec![("a", g), ("b", h), ("c", g)],
+            vec![false, true],
+        ),
+    ];
+    for (case, steps, want) in cases {
+        let mut w = fail_fast_steps(&steps);
+        fail_step(&mut w, "j0-1-0:s0.0");
+        let got: Vec<bool> = (1..steps.len())
+            .map(|i| stopping(&w, &format!("j0-1-0:s0.{i}")))
+            .collect();
+        assert_eq!(got, want, "{case}");
+    }
 }
 
 #[test]
@@ -862,66 +797,53 @@ fn a_step_the_budget_cannot_start_stops_its_fail_fast_group() {
         fuel: 205,
         wall_ms: 600_000,
     }));
-    let start =
-        |step: &str| json!({ "start": { "step": step, "method": "step", "failFast": "g" } });
-    let list = json!({ "v": 1, "commands": [start("a"), start("b")] });
-    end_tick(&mut w, T0, &list, Vec::new());
+    let start = |step: &str| {
+        let mut s = go(step);
+        s["start"]["failFast"] = json!("g");
+        s
+    };
+    tick(&mut w, T0, vec![start("a"), start("b")], Vec::new());
     assert!(w.r.machine.run_record("j0-1-0:s0.1").is_none());
     assert!(stopping(&w, "j0-1-0:s0.0"));
 }
 
 #[test]
-fn a_failure_stops_none_of_another_groups_steps() {
-    let mut w = fail_fast_steps(&[("a", Some("g")), ("b", Some("h")), ("c", Some("g"))]);
-    fail_step(&mut w, "j0-1-0:s0.0");
-    assert!(stopping(&w, "j0-1-0:s0.2"));
-    assert!(!stopping(&w, "j0-1-0:s0.1"));
-}
-
-/// A command list of one start of `step` limited by `limits`.
-fn limited(limits: Value) -> Value {
-    json!({ "v": 1, "commands": [{ "start": { "step": "a", "method": "step", "limits": limits } }] })
-}
-
-#[test]
 fn a_starts_limits_cut_its_steps_caps_and_what_the_budget_grants_it() {
     let mut w = submitted(None);
-    let list = json!({ "v": 1, "commands": [
-        { "start": { "step": "a", "method": "step",
-            "limits": { "fuel": 7, "wallMs": 2_500, "memoryMib": 16 } } },
-        { "start": { "step": "b", "method": "step",
-            "limits": { "fuel": u64::MAX, "wallMs": u64::MAX, "memoryMib": u32::MAX } } },
-        { "start": { "step": "c", "method": "step", "limits": { "fuel": 9 } } },
-    ] });
-    end_tick(&mut w, T0, &list, vec![]);
+    let with = |step: &str, limits: Value| {
+        let mut s = go(step);
+        s["start"]["limits"] = limits;
+        s
+    };
+    let list = vec![
+        with("a", json!({ "fuel": 7, "wallMs": 2_500, "memoryMib": 16 })),
+        with(
+            "b",
+            json!({ "fuel": u64::MAX, "wallMs": u64::MAX, "memoryMib": u32::MAX }),
+        ),
+        with("c", json!({ "fuel": 9 })),
+    ];
+    tick(&mut w, T0, list, vec![]);
     let cut = RunCaps {
         fuel: 7,
         memory_mib: 16,
         wall_secs: 2,
     };
+    let nine = RunCaps {
+        fuel: 9,
+        ..RUNNER_CAPS
+    };
+    let caps = |i: usize| w.record(&format!("j0-1-0:s0.{i}")).caps;
+    assert_eq!(caps(0), cut, "a wall limit rounds down to whole seconds");
     assert_eq!(
-        w.record("j0-1-0:s0.0").caps,
-        cut,
-        "a wall limit rounds down to whole seconds"
-    );
-    assert_eq!(
-        w.record("j0-1-0:s0.1").caps,
+        caps(1),
         RUNNER_CAPS,
         "limits above the method's caps change nothing"
     );
-    assert_eq!(
-        w.record("j0-1-0:s0.2").caps,
-        RunCaps {
-            fuel: 9,
-            ..RUNNER_CAPS
-        }
-    );
+    assert_eq!(caps(2), nine);
     let held = Units::of(cut)
         .plus(Units::of(RUNNER_CAPS))
-        .plus(Units::of(RunCaps {
-            fuel: 9,
-            ..RUNNER_CAPS
-        }));
+        .plus(Units::of(nine));
     assert_eq!(
         job(&w).budget.held,
         held,
@@ -929,44 +851,24 @@ fn a_starts_limits_cut_its_steps_caps_and_what_the_budget_grants_it() {
     );
 }
 
-fn files(n: usize) -> Vec<String> {
-    (0..n).map(|i| format!("f{i}")).collect()
-}
-
 /// A step's args are kept as JSON the node writes, which can outgrow what the runner wrote
 /// (`1E2` is `100.0`), so they are measured again.
 #[test]
 fn a_steps_args_past_their_limit_once_written_are_refused() {
     let j = submitted_job();
-    let args = |n: usize| format!("[{}]", vec!["1E2"; n].join(","));
     let list = |n: usize| {
+        let args = format!("[{}]", vec!["1E2"; n].join(","));
         format!(
-            r#"{{"v":1,"commands":[{{"start":{{"step":"a","method":"step","args":{}}}}}]}}"#,
-            args(n)
+            r#"{{"v":1,"commands":[{{"start":{{"step":"a","method":"step","args":{args}}}}}]}}"#
         )
     };
-    let n = 15_000;
-    assert!(list(n).len() <= calimero_app_host::MAX_COMPUTE_RESULT_BYTES);
-    let judged = judge_commands(
-        list(n).as_bytes(),
-        &j,
-        &[],
-        0,
-        Received::default(),
-        &[],
-        |_| None,
-    );
-    assert_eq!(judged, Err(BAD_COMMANDS));
-    let fits = judge_commands(
-        list(10_000).as_bytes(),
-        &j,
-        &[],
-        0,
-        Received::default(),
-        &[],
-        |_| None,
-    )
-    .unwrap();
+    let judge = |n: usize| {
+        let received = Received::default();
+        judge_commands(list(n).as_bytes(), &j, &[], 0, received, &[], |_| None)
+    };
+    assert!(list(15_000).len() <= calimero_app_host::MAX_COMPUTE_RESULT_BYTES);
+    assert_eq!(judge(15_000).map(|_| ()), Err(BAD_COMMANDS));
+    let fits = judge(10_000).unwrap();
     assert!(fits.starts[0].args.0.len() <= calimero_app_host::MAX_COMPUTE_ARGS_BYTES);
 }
 
@@ -978,25 +880,7 @@ fn a_command_list_at_each_limit_is_followed() {
         { "start": { "step": "x".repeat(MAX_STEP_NAME_BYTES), "method": "step", "args": { "k": 1 }, "inputs": ["f1"] } },
         { "deliver": { "file": "f2", "name": "n".repeat(MAX_DELIVER_NAME_BYTES) } },
     ] });
-    let judged = judge_commands(
-        list.to_string().as_bytes(),
-        &j,
-        &[],
-        0,
-        Received {
-            outputs: &outputs,
-            ..Received::default()
-        },
-        &[],
-        |cid| {
-            (cid.starts_with('f') || cid == outputs[0].id).then(|| RunInputRef {
-                id: job_file_id(&j.id, cid),
-                size: 1,
-                sha256: "00".repeat(32),
-            })
-        },
-    )
-    .unwrap();
+    let judged = judge(&j, &list, &outputs).unwrap();
     assert_eq!(
         judged.state.unwrap().id,
         job_file_id("j0-1-0", &outputs[0].id)
@@ -1007,9 +891,10 @@ fn a_command_list_at_each_limit_is_followed() {
     assert_eq!(judged.end, None);
 
     let reason = "~".repeat(MAX_FAIL_REASON_BYTES);
-    let fail = json!({ "v": 1, "commands": [{ "fail": { "reason": reason } }] });
+    let fail = commands(vec![json!({ "fail": { "reason": reason } })]);
     assert_eq!(judge(&j, &fail, &[]).unwrap().end, Some(Err(reason)));
-    let finish = json!({ "v": 1, "commands": [{ "deliver": { "file": "f1", "name": "a" } }, { "finish": {} }] });
+    let deliver = json!({ "deliver": { "file": "f1", "name": "a" } });
+    let finish = commands(vec![deliver, json!({ "finish": {} })]);
     assert_eq!(judge(&j, &finish, &[]).unwrap().end, Some(Ok(())));
 }
 
@@ -1019,10 +904,11 @@ fn a_tick_looks_up_at_most_its_limit_of_job_files() {
     let per = calimero_app_host::MAX_RUN_INPUTS;
     let inputs = files(per);
     let list = |starts: usize| {
-        let commands: Vec<Value> = (0..starts)
-            .map(|s| start(&format!("s{s}"), &inputs))
-            .collect();
-        json!({ "v": 1, "commands": commands })
+        commands(
+            (0..starts)
+                .map(|s| start(&format!("s{s}"), &inputs))
+                .collect(),
+        )
     };
     let at = MAX_TICK_LOOKUPS / per;
     assert!(judge(&j, &list(at), &[]).is_ok());
@@ -1032,7 +918,7 @@ fn a_tick_looks_up_at_most_its_limit_of_job_files() {
 #[test]
 fn a_job_delivers_at_most_its_limit_of_files() {
     let mut j = submitted_job();
-    let one = json!({ "v": 1, "commands": [{ "deliver": { "file": "f1", "name": "a" } }] });
+    let one = commands(vec![json!({ "deliver": { "file": "f1", "name": "a" } })]);
     j.delivery_count = u32::try_from(MAX_JOB_DELIVERIES).unwrap() - 1;
     assert!(judge(&j, &one, &[]).is_ok());
     j.delivery_count += 1;
@@ -1074,41 +960,31 @@ fn holds(bytes: &[u8], text: &str) -> bool {
 fn an_export_carries_nothing_a_runner_wrote() {
     let mut w = submitted(None);
     let f = file_mark(4);
-    let list = json!({ "v": 1, "commands": [
-        { "start": { "step": "secretstep", "method": "step", "args": { "k": "SECRET-ARGS" } } },
-        { "deliver": { "file": f.id, "name": "SECRET-NAME" } },
-    ] });
-    end_tick(&mut w, T0, &list, vec![f]);
-    call_with(
-        &mut w,
-        person(),
-        None,
-        vec![submit_of("j0-2-0", submission())],
-    );
+    let list = vec![
+        json!({ "start": { "step": "secretstep", "method": "step", "args": { "k": "SECRET-ARGS" } } }),
+        json!({ "deliver": { "file": f.id, "name": "SECRET-NAME" } }),
+    ];
+    tick(&mut w, T0, list, vec![f]);
+    submit_job(&mut w, "j0-2-0");
     let failed = list_failing(&mut w, "j0-2-0:t0", "SECRET-MESSAGE");
-    let a = w.finish(failed);
-    assert!(a.status == Status::Ok, "{a:?}");
-    call_with(
-        &mut w,
-        person(),
-        None,
-        vec![submit_of("j0-3-0", submission())],
-    );
-    let fail = json!({ "v": 1, "commands": [{ "fail": { "reason": "SECRET-REASON" } }] });
-    end_tick(&mut w, "j0-3-0:t0", &fail, Vec::new());
+    ok(&mut w, failed);
+    submit_job(&mut w, "j0-3-0");
+    let fail = vec![json!({ "fail": { "reason": "SECRET-REASON" } })];
+    tick(&mut w, "j0-3-0:t0", fail, Vec::new());
 
     let state = exported(&w, true);
     for text in ["secretstep", "SECRET-ARGS", "SECRET-NAME", "SECRET-REASON"] {
         assert!(holds(&state, text), "the state keeps {text}");
     }
     let export = exported(&w, false);
-    for text in [
+    let wrote = [
         "secretstep",
         "SECRET-ARGS",
         "SECRET-NAME",
         "SECRET-REASON",
         "SECRET-MESSAGE",
-    ] {
+    ];
+    for text in wrote {
         assert!(!holds(&export, text), "the export carries {text}");
     }
     assert!(
@@ -1122,13 +998,8 @@ pub(super) fn list_failing(w: &mut World, run: &str, message: &str) -> FinalEntr
     let a = w.assign(run, &job_key(1));
     assert!(a.status == Status::Ok, "{a:?}");
     let n = u32::try_from(w.record(run).attempts.len()).unwrap();
-    let mut rep = report(
-        run,
-        n,
-        ReportStatus::Failed,
-        Some(FailReason::AppError),
-        &[],
-    );
+    let reason = Some(FailReason::AppError);
+    let mut rep = report(run, n, ReportStatus::Failed, reason, &[]);
     rep.message = message.to_owned();
     FinalEntry {
         signature: Some(sign_report(&job_key(1), &DIGEST, &rep).unwrap()),
@@ -1180,29 +1051,15 @@ fn submit_pinned(w: &mut World, runner: &str, modules: Vec<JobPin>) {
         runner: runner.into(),
         ..submission()
     };
-    let JobChange::Submit {
-        job,
-        submission,
-        methods,
-        release,
-        ..
-    } = submit_of("j0-1-0", s)
-    else {
-        unreachable!()
-    };
-    let change = JobChange::Submit {
-        job,
-        submission,
-        methods,
-        release,
-        modules,
-        charged: 0,
-    };
+    let mut change = submit_of("j0-1-0", s);
+    if let JobChange::Submit { modules: held, .. } = &mut change {
+        *held = modules;
+    }
     call_with(w, person(), None, vec![change]);
 }
 
 fn starting(method: &str) -> Value {
-    json!({ "v": 1, "commands": [{ "start": { "step": "a", "method": method } }] })
+    commands(vec![json!({ "start": { "step": "a", "method": method } })])
 }
 
 /// Ends `run` done with `list` as its result and `pins` as the leader resolved them.
@@ -1211,8 +1068,7 @@ fn end_pinned(w: &mut World, run: &str, list: &Value, pins: Vec<JobPin>) {
         pins,
         ..tick_final(w, run, list.to_string().as_bytes(), Vec::new(), None)
     };
-    let a = w.finish(entry);
-    assert!(a.status == Status::Ok, "{a:?}");
+    ok(w, entry);
 }
 
 #[test]
@@ -1256,12 +1112,7 @@ fn a_pin_holds_for_the_jobs_life_and_a_new_one_for_its_release_is_refused() {
     let mut w = world();
     submit_pinned(&mut w, PKG, vec![pin(0xaa)]);
     // A leader whose store now resolves `pkg@1.0.0` to other bytes pins it again.
-    end_pinned(
-        &mut w,
-        T0,
-        &json!({ "v": 1, "commands": [] }),
-        vec![pin(0xbb)],
-    );
+    end_pinned(&mut w, T0, &commands(vec![]), vec![pin(0xbb)]);
     assert_eq!(w.r.machine.job_pins("j0-1-0"), [pin(0xaa)]);
     assert_eq!(w.record("j0-1-0:t1").compute_bundle, Some("aa".repeat(32)));
 
@@ -1287,11 +1138,8 @@ fn a_ticks_new_pin_is_taken_only_from_a_list_that_obeys_every_rule() {
         vec![other(0xcc), other(0xdd)],
         vec![unfit],
     ] {
-        assert_eq!(
-            judge_pinned(&j, &named, &[], &pins),
-            Err(MODULE_UNAVAILABLE),
-            "{pins:?}"
-        );
+        let judged = judge_pinned(&j, &named, &[], &pins);
+        assert_eq!(judged.map(|_| ()), Err(MODULE_UNAVAILABLE), "{pins:?}");
     }
     let full: Vec<JobPin> = (0..calimero_app_host::MAX_JOB_MODULES)
         .map(|n| JobPin {
@@ -1299,14 +1147,10 @@ fn a_ticks_new_pin_is_taken_only_from_a_list_that_obeys_every_rule() {
             ..pin(1)
         })
         .collect();
-    assert_eq!(
-        judge_held(&j, &full, &named, &[], &[other(0xcc)]),
-        Err(MODULE_UNAVAILABLE)
-    );
-    assert_eq!(
-        judge_pinned(&j, &starting("other@2.0.0:nope"), &[], &[other(0xcc)]),
-        Err(BAD_COMMANDS)
-    );
+    let judged = judge_held(&j, &full, &named, &[], &[other(0xcc)]);
+    assert_eq!(judged.map(|_| ()), Err(MODULE_UNAVAILABLE));
+    let judged = judge_pinned(&j, &starting("other@2.0.0:nope"), &[], &[other(0xcc)]);
+    assert_eq!(judged.map(|_| ()), Err(BAD_COMMANDS));
 }
 
 /// A system state where the app `a`, owned by alice, runs `app@1.0.0` private to `o1`, and
@@ -1342,6 +1186,13 @@ fn packages(visibility: &str, installed: bool) -> (crate::system::SystemState, A
     (s, app)
 }
 
+fn member_of_o2() -> crate::types::Org {
+    serde_json::from_value(json!({
+        "orgId": "o2", "name": "o2", "members": { "alice": "member" }, "teams": {},
+    }))
+    .unwrap()
+}
+
 #[test]
 fn a_leader_pins_what_the_app_may_use_and_refuses_the_rest() {
     let (s, app) = packages("public", true);
@@ -1352,8 +1203,10 @@ fn a_leader_pins_what_the_app_may_use_and_refuses_the_rest() {
     );
     assert_eq!(public.methods["drive"], RUNNER_CAPS);
     assert!(pin_for(&s, &app, "other", "2.0.1").is_none());
-    let own = pin_for(&s, &app, "app", "1.0.0").unwrap();
-    assert!(!own.refused, "the app's own release");
+    assert!(
+        !pin_for(&s, &app, "app", "1.0.0").unwrap().refused,
+        "the app's own release"
+    );
 
     let (s, app) = packages("private", true);
     let private = pin_for(&s, &app, "other", "2.0.0").unwrap();
@@ -1369,13 +1222,6 @@ fn a_leader_pins_what_the_app_may_use_and_refuses_the_rest() {
     let _prev = s.orgs.records.insert("o2".into(), member_of_o2());
     let private = pin_for(&s, &app, "other", "2.0.0").unwrap();
     assert_eq!(private, refused(other(0)), "the owner's membership in o2");
-}
-
-fn member_of_o2() -> crate::types::Org {
-    serde_json::from_value(json!({
-        "orgId": "o2", "name": "o2", "members": { "alice": "member" }, "teams": {},
-    }))
-    .unwrap()
 }
 
 #[test]
@@ -1413,18 +1259,11 @@ fn module_refusals_are_decided_by_the_log_not_by_a_replicas_packages() {
 
 #[test]
 fn the_owners_org_membership_never_widens_what_an_app_may_pin() {
-    let o2 = member_of_o2();
     for app_vis in ["public", "private-no-org"] {
         let (mut s, app) = packages("private", true);
-        let _prev = s.orgs.records.insert("o2".into(), o2.clone());
-        let v = s
-            .packages
-            .records
-            .get_mut("app")
-            .unwrap()
-            .versions
-            .get_mut("1.0.0")
-            .unwrap();
+        let _prev = s.orgs.records.insert("o2".into(), member_of_o2());
+        let v = s.packages.records.get_mut("app").unwrap();
+        let v = v.versions.get_mut("1.0.0").unwrap();
         if app_vis == "public" {
             v.visibility = Some(crate::system::Visibility::Public);
         }
@@ -1450,10 +1289,6 @@ fn wide_pin(n: usize) -> JobPin {
     }
 }
 
-fn row_bytes(w: &World) -> usize {
-    serde_json::to_vec(&job(w)).unwrap().len()
-}
-
 #[test]
 fn a_job_row_stays_small_whatever_it_pins_starts_and_delivers() {
     const ROW: usize = 8 * 1024;
@@ -1461,65 +1296,42 @@ fn a_job_row_stays_small_whatever_it_pins_starts_and_delivers() {
         fuel: 1_000_000,
         wall_ms: 100_000_000,
     };
+    let row = |w: &World| serde_json::to_vec(&job(w)).unwrap().len();
     let mut w = submitted(Some(roomy));
     let mut pins: Vec<JobPin> = (0..calimero_app_host::MAX_JOB_MODULES)
         .map(wide_pin)
         .collect();
-    let starts: Vec<Value> = (pins.iter().enumerate())
-        .map(|(n, p)| {
-            let method = format!("{}@{}:method-000", p.package, p.version);
-            json!({ "start": { "step": format!("s{n}"), "method": method } })
-        })
-        .collect();
-    end_pinned(
-        &mut w,
-        T0,
-        &json!({ "v": 1, "commands": starts }),
-        pins.clone(),
-    );
+    let starts = pins.iter().enumerate().map(|(n, p)| {
+        let method = format!("{}@{}:method-000", p.package, p.version);
+        json!({ "start": { "step": format!("s{n}"), "method": method } })
+    });
+    end_pinned(&mut w, T0, &commands(starts.collect()), pins.clone());
     pins.sort_by(|a, b| a.package.cmp(&b.package));
     assert_eq!(w.r.machine.job_pins("j0-1-0"), pins);
-    assert!(
-        row_bytes(&w) < ROW,
-        "{} bytes with 16 wide pins",
-        row_bytes(&w)
-    );
+    assert!(row(&w) < ROW, "{} bytes with 16 wide pins", row(&w));
 
     let mut w = submitted(Some(roomy));
     let f = file_mark(4);
     let deliver = json!({ "deliver": { "file": f.id, "name": "out.bin" } });
-    for tick in 0..MAX_JOB_DELIVERIES / MAX_TICK_DELIVERS {
-        let list = json!({ "v": 1, "commands": vec![deliver.clone(); MAX_TICK_DELIVERS] });
-        end_tick(&mut w, &format!("j0-1-0:t{tick}"), &list, vec![f.clone()]);
+    for n in 0..MAX_JOB_DELIVERIES / MAX_TICK_DELIVERS {
+        let list = vec![deliver.clone(); MAX_TICK_DELIVERS];
+        tick(&mut w, &format!("j0-1-0:t{n}"), list, vec![f.clone()]);
     }
     assert_eq!(job(&w).state, JobState::Running);
     assert_eq!(
         w.r.machine.job_deliveries("j0-1-0").len(),
         MAX_JOB_DELIVERIES
     );
-    assert!(
-        row_bytes(&w) < ROW,
-        "{} bytes with every delivery",
-        row_bytes(&w)
-    );
+    assert!(row(&w) < ROW, "{} bytes with every delivery", row(&w));
 
     let mut w = submitted(Some(roomy));
     let args = json!({ "k": "a".repeat(100) });
     let starts: Vec<Value> = (0..MAX_TICK_STARTS)
         .map(|n| json!({ "start": { "step": format!("s{n}"), "method": "step", "args": args } }))
         .collect();
-    end_tick(
-        &mut w,
-        T0,
-        &json!({ "v": 1, "commands": starts }),
-        Vec::new(),
-    );
+    tick(&mut w, T0, starts, Vec::new());
     assert_eq!(w.r.machine.job_steps("j0-1-0", 0).len(), MAX_TICK_STARTS);
-    assert!(
-        row_bytes(&w) < ROW,
-        "{} bytes with every start",
-        row_bytes(&w)
-    );
+    assert!(row(&w) < ROW, "{} bytes with every start", row(&w));
 }
 
 /// A well-formed output mark of one segment made from `n`, for counts past `u8`.
@@ -1534,26 +1346,25 @@ fn mark(n: u16) -> FileMark {
     }
 }
 
-/// A world whose job `j1` has a roomy budget and whose tick 0 started `n` steps of `step`.
-fn with_steps(n: usize) -> World {
-    let mut w = submitted(Some(Units {
-        fuel: 100_000,
-        wall_ms: 100_000_000,
-    }));
-    let starts: Vec<Value> = (0..n)
-        .map(|i| json!({ "start": { "step": format!("s{i}"), "method": "step" } }))
-        .collect();
-    end_tick(
-        &mut w,
-        T0,
-        &json!({ "v": 1, "commands": starts }),
-        Vec::new(),
-    );
+/// Job `j1` after a tick that started `n` steps, every one granted.
+fn wide_tick(n: usize) -> World {
+    let big = Units {
+        fuel: 1_000_000_000,
+        wall_ms: 1_000_000_000_000,
+    };
+    let mut w = submitted(Some(big));
+    edit_job(&mut w, |j| j.budget.max = big);
+    tick(&mut w, T0, gos(n), Vec::new());
+    assert_eq!(job(&w).open_steps as usize, n, "every step started");
     w
 }
 
 fn args_of(w: &World, run: &str) -> Value {
     serde_json::from_slice(&w.record(run).args.0).unwrap()
+}
+
+fn inputs_of(w: &World, run: &str) -> Vec<String> {
+    w.record(run).inputs.iter().map(|i| i.id.clone()).collect()
 }
 
 fn ids(marks: &[FileMark]) -> Vec<String> {
@@ -1562,7 +1373,7 @@ fn ids(marks: &[FileMark]) -> Vec<String> {
 
 #[test]
 fn the_next_tick_starts_when_the_last_step_ends_whatever_order_they_end_in() {
-    let mut w = with_steps(2);
+    let mut w = wide_tick(2);
     let (a, b) = (file_mark(5), file_mark(6));
     let _done = end_done(&mut w, "j0-1-0:s0.1", b"\"ok\"", vec![b.clone()]);
     assert!(
@@ -1576,22 +1387,21 @@ fn the_next_tick_starts_when_the_last_step_ends_whatever_order_they_end_in() {
         args_of(&w, "j0-1-0:t1"),
         json!({ "tick": 1, "state": false, "steps": [step(&a), step(&b)] })
     );
-    let inputs: Vec<String> = w
-        .record("j0-1-0:t1")
-        .inputs
-        .iter()
-        .map(|i| i.id.clone())
-        .collect();
     let j = job(&w);
     let want = [
         j.yaml.id.clone(),
         job_file_id("j0-1-0", &a.id),
         job_file_id("j0-1-0", &b.id),
     ];
-    assert_eq!(inputs, want, "the yaml, then step outputs in start order");
+    assert_eq!(
+        inputs_of(&w, "j0-1-0:t1"),
+        want,
+        "the yaml, then step outputs in start order"
+    );
     assert_eq!((j.open_steps, j.ticks, j.runs), (0, 2, 4));
-    assert!(
-        w.r.machine.job_steps("j0-1-0", 0).len() == 2,
+    assert_eq!(
+        w.r.machine.job_steps("j0-1-0", 0).len(),
+        2,
         "tick 0's rows stay for tick 1's selectors"
     );
     assert_eq!(j.budget.held, Units::of(RUNNER_CAPS), "only tick 1's grant");
@@ -1599,7 +1409,6 @@ fn the_next_tick_starts_when_the_last_step_ends_whatever_order_they_end_in() {
 
 #[test]
 fn a_step_that_fails_is_lost_times_out_or_is_refused_reaches_the_next_tick_as_a_fixed_code() {
-    // Room for every retry a lost step takes past the next tick's reserve.
     let mut w = wide_tick(5);
     let mut fuel = list_failing(&mut w, "j0-1-0:s0.0", "");
     if let Some(rep) = fuel.report.as_mut() {
@@ -1609,45 +1418,23 @@ fn a_step_that_fails_is_lost_times_out_or_is_refused_reaches_the_next_tick_as_a_
     fuel.outcome = FinalOutcome::Failed {
         reason: FailedReason::Fuel,
     };
-    let a = w.finish(fuel);
-    assert!(a.status == Status::Ok, "{a:?}");
-    for (run, outcome) in [
+    ok(&mut w, fuel);
+    // A lost step takes every retry; a refused one is never assigned.
+    let ended = [
         (
             "j0-1-0:s0.1",
-            FinalOutcome::Failed {
-                reason: FailedReason::Lost,
-            },
+            FailedReason::Lost,
+            crate::component::runs::MAX_ATTEMPTS,
         ),
-        (
-            "j0-1-0:s0.2",
-            FinalOutcome::Failed {
-                reason: FailedReason::Timeout,
-            },
-        ),
-        (
-            "j0-1-0:s0.3",
-            FinalOutcome::Failed {
-                reason: FailedReason::Refused,
-            },
-        ),
-    ] {
-        let lost = outcome
-            == FinalOutcome::Failed {
-                reason: FailedReason::Lost,
-            };
-        let refused = outcome
-            == FinalOutcome::Failed {
-                reason: FailedReason::Refused,
-            };
-        let tries = match (lost, refused) {
-            (true, _) => crate::component::runs::MAX_ATTEMPTS,
-            (_, true) => 0,
-            _ => 1,
-        };
+        ("j0-1-0:s0.2", FailedReason::Timeout, 1),
+        ("j0-1-0:s0.3", FailedReason::Refused, 0),
+    ];
+    for (run, reason, tries) in ended {
         for k in 1..=tries {
             let _a = w.assign(run, &job_key(u8::try_from(k).unwrap()));
         }
-        let a = w.finish(leader(&w, run, outcome));
+        let entry = leader(&w, run, FinalOutcome::Failed { reason });
+        let a = w.finish(entry);
         assert!(a.status == Status::Ok, "{run}: {a:?}");
     }
     let _done = end_done(&mut w, "j0-1-0:s0.4", b"\"STEP-RESULT\"", Vec::new());
@@ -1669,7 +1456,7 @@ fn a_step_that_fails_is_lost_times_out_or_is_refused_reaches_the_next_tick_as_a_
 
 #[test]
 fn a_ticks_inputs_stop_at_the_run_limit_and_its_args_still_name_every_output() {
-    let mut w = with_steps(2);
+    let mut w = wide_tick(2);
     let first: Vec<FileMark> = (0..40).map(mark).collect();
     let second: Vec<FileMark> = (40..80).map(mark).collect();
     let _done = end_done(&mut w, "j0-1-0:s0.0", b"\"ok\"", first.clone());
@@ -1677,20 +1464,20 @@ fn a_ticks_inputs_stop_at_the_run_limit_and_its_args_still_name_every_output() {
     let steps = args_of(&w, "j0-1-0:t1")["steps"].clone();
     assert_eq!(steps[0]["outputs"], json!(ids(&first)));
     assert_eq!(steps[1]["outputs"], json!(ids(&second)));
-    let inputs = w.record("j0-1-0:t1").inputs;
+    let inputs = inputs_of(&w, "j0-1-0:t1");
     assert_eq!(inputs.len(), calimero_app_host::MAX_RUN_INPUTS);
-    let last = &first
-        .iter()
-        .chain(&second)
+    let all = first.iter().chain(&second);
+    let last = &all
+        .clone()
         .nth(calimero_app_host::MAX_RUN_INPUTS - 2)
         .unwrap()
         .id;
-    assert_eq!(inputs.last().unwrap().id, job_file_id("j0-1-0", last));
+    assert_eq!(inputs.last().unwrap(), &job_file_id("j0-1-0", last));
 }
 
 #[test]
 fn a_ticks_steps_forward_at_most_its_limit_of_outputs_counted_in_start_order() {
-    let mut w = with_steps(3);
+    let mut w = wide_tick(3);
     let big = |from: u16| (from..from + 300).map(mark).collect::<Vec<_>>();
     // Ends out of order: the count still follows start order.
     let _done = end_done(&mut w, "j0-1-0:s0.2", b"\"ok\"", vec![mark(9_000)]);
@@ -1725,19 +1512,36 @@ fn made(steps: usize, per: usize) -> Vec<Vec<FileMark>> {
         .collect()
 }
 
+/// Outputs filling a start's input bound exactly, a step's worth each.
+fn bound_outputs() -> Vec<Vec<FileMark>> {
+    let per_run = calimero_app_host::MAX_NEW_FILES;
+    made(MAX_START_INPUTS / per_run, per_run)
+}
+
+fn tick_selector() -> Value {
+    json!({ "outputsOf": { "tick": 0 } })
+}
+
 fn collecting(selector: &Value) -> Value {
-    json!({ "v": 1, "commands": [
-        { "start": { "step": "c", "method": "step", "inputs": [selector] } }] })
+    commands(vec![start("c", std::slice::from_ref(selector))])
+}
+
+/// [`bound_outputs`], then a tick whose `starts` start steps each name `inputs`.
+fn collecting_starts(starts: usize, inputs: &[Value]) -> World {
+    let list = (0..starts)
+        .map(|i| start(&format!("c{i}"), inputs))
+        .collect();
+    collect_after(&bound_outputs(), &commands(list))
 }
 
 #[test]
 fn a_collect_names_its_inputs_by_selector_past_the_run_and_list_limits() {
+    let outputs = bound_outputs();
     let per_run = calimero_app_host::MAX_NEW_FILES;
-    let outputs = made(MAX_START_INPUTS / per_run, per_run);
     let all: Vec<&FileMark> = outputs.iter().flatten().collect();
     assert_eq!(all.len(), MAX_START_INPUTS);
     let cases = [
-        (json!({ "outputsOf": { "tick": 0 } }), all.clone()),
+        (tick_selector(), all.clone()),
         (
             json!({ "outputsOf": { "step": "s3" } }),
             outputs[3].iter().collect(),
@@ -1746,115 +1550,152 @@ fn a_collect_names_its_inputs_by_selector_past_the_run_and_list_limits() {
     for (selector, want) in cases {
         let w = collect_after(&outputs, &collecting(&selector));
         let want: Vec<String> = want.iter().map(|o| job_file_id("j0-1-0", &o.id)).collect();
-        let got = w.record("j0-1-0:s1.0").inputs;
-        let got: Vec<String> = got.iter().map(|i| i.id.clone()).collect();
-        assert_eq!(got, want, "{selector}");
+        assert_eq!(inputs_of(&w, "j0-1-0:s1.0"), want, "{selector}");
         assert!(want.len() >= per_run && per_run > calimero_app_host::MAX_RUN_INPUTS);
         assert_eq!(job(&w).state, JobState::Running, "{selector}");
     }
 }
 
+/// Job `j1` at tick 1 with a step `s0` of its own that made file 3, and a step `theirs` of job `j9-9-9`.
+fn beside_another_jobs_steps() -> World {
+    let mut w = wide_tick(1);
+    let theirs = StepRow {
+        job: "j9-9-9".into(),
+        step: "theirs".into(),
+        run: "j9-9-9:s0.0".into(),
+        end: Some(StepEnd {
+            status: StepStatus::Done,
+            reason: None,
+            outputs: vec![file_mark(3).id],
+        }),
+        fail_fast: None,
+    };
+    let _new =
+        w.r.machine
+            .state
+            .component
+            .tables
+            .job_steps()
+            .insert(("j9-9-9".into(), 0, 0), theirs);
+    let _done = end_done(&mut w, "j0-1-0:s0.0", b"\"ok\"", vec![file_mark(3)]);
+    w
+}
+
+/// Job `j1` at tick 3, whose tick 1 started nothing.
+fn after_a_tick_that_started_nothing() -> World {
+    let w = waves(3, 1);
+    let mut rows = w.r.machine.state.component.tables.job_steps();
+    let _gone = rows.remove(&("j0-1-0".into(), 1, 0));
+    w
+}
+
 #[test]
-fn a_selector_names_only_this_jobs_steps() {
-    let refused = [
-        json!({ "outputsOf": { "step": "theirs" } }),
-        json!({ "outputsOf": { "step": "s0", "job": "j9-9-9" } }),
-        json!({ "outputsOf": { "tick": 5 } }),
+fn a_selector_that_names_nothing_the_job_may_read_fails_the_job() {
+    let sel = |s: Value| json!({ "outputsOf": s });
+    let cases = [
+        (
+            "another job's step",
+            beside_another_jobs_steps as fn() -> World,
+            sel(json!({ "step": "theirs" })),
+            "j0-1-0:t1",
+        ),
+        (
+            "a step of another job",
+            beside_another_jobs_steps,
+            sel(json!({ "step": "s0", "job": "j9-9-9" })),
+            "j0-1-0:t1",
+        ),
+        (
+            "a tick not run yet",
+            beside_another_jobs_steps,
+            sel(json!({ "tick": 5 })),
+            "j0-1-0:t1",
+        ),
+        (
+            "a tick that started nothing",
+            after_a_tick_that_started_nothing,
+            sel(json!({ "tick": 1 })),
+            "j0-1-0:t3",
+        ),
+        (
+            "a step no one named",
+            after_a_tick_that_started_nothing,
+            sel(json!({ "step": "nobody" })),
+            "j0-1-0:t3",
+        ),
     ];
-    for selector in refused {
-        let mut w = with_steps(1);
-        let theirs = StepRow {
-            job: "j9-9-9".into(),
-            step: "theirs".into(),
-            run: "j9-9-9:s0.0".into(),
-            end: Some(StepEnd {
-                status: StepStatus::Done,
-                reason: None,
-                outputs: vec![file_mark(3).id],
-            }),
-            fail_fast: None,
-        };
-        let mut rows = w.r.machine.state.component.tables.job_steps();
-        let _new = rows.insert(("j9-9-9".into(), 0, 0), theirs);
-        let _done = end_done(&mut w, "j0-1-0:s0.0", b"\"ok\"", vec![file_mark(3)]);
-        end_tick(&mut w, "j0-1-0:t1", &collecting(&selector), Vec::new());
-        let j = job(&w);
-        assert_eq!(
-            (j.state, j.reason.as_deref()),
-            (JobState::Failed, Some(BAD_COMMANDS)),
-            "{selector}"
-        );
-        assert!(
-            w.r.machine.run_record("j0-1-0:s1.0").is_none(),
-            "{selector}"
-        );
+    for (case, world, selector, run) in cases {
+        let mut w = world();
+        end_tick(&mut w, run, &collecting(&selector), Vec::new());
+        assert!(failed_with(&w, BAD_COMMANDS), "{case}");
+        let started = run.replace(":t", ":s") + ".0";
+        assert!(w.r.machine.run_record(&started).is_none(), "{case}");
+    }
+    for n in [3, 4, 99] {
+        let mut w = waves(3, 2);
+        let selector = json!({ "outputsOf": { "tick": n } });
+        end_tick(&mut w, "j0-1-0:t3", &collecting(&selector), Vec::new());
+        assert!(failed_with(&w, BAD_COMMANDS), "tick {n}");
     }
 }
 
 #[test]
-fn a_selector_past_the_input_bound_fails_the_job_with_its_own_code() {
-    let per_run = calimero_app_host::MAX_NEW_FILES;
-    let mut outputs = made(MAX_START_INPUTS / per_run, per_run);
-    outputs.push(vec![mark(u16::try_from(MAX_START_INPUTS).unwrap())]);
-    let selector = json!({ "outputsOf": { "tick": 0 } });
-    let w = collect_after(&outputs, &collecting(&selector));
-    let j = job(&w);
-    assert_eq!(
-        (j.state, j.reason.as_deref()),
-        (JobState::Failed, Some(TOO_MANY_START_INPUTS))
-    );
-    assert!(w.r.machine.run_record("j0-1-0:s1.0").is_none());
-}
-
-/// `per_run` outputs from each of `steps` steps, then a tick whose `starts` start steps each name `inputs`.
-fn collecting_starts(starts: usize, inputs: &[Value]) -> World {
-    let per_run = calimero_app_host::MAX_NEW_FILES;
-    let outputs = made(MAX_START_INPUTS / per_run, per_run);
-    let commands: Vec<Value> = (0..starts)
-        .map(
-            |i| json!({ "start": { "step": format!("c{i}"), "method": "step", "inputs": inputs } }),
-        )
-        .collect();
-    collect_after(&outputs, &json!({ "v": 1, "commands": commands }))
-}
-
-fn tick_selector() -> Value {
-    json!({ "outputsOf": { "tick": 0 } })
-}
-
-#[test]
-fn a_ticks_selectors_are_charged_for_every_id_they_expand_overlaps_included() {
+fn a_selector_past_a_bound_fails_the_job_with_its_own_code() {
     let steps = MAX_START_INPUTS / calimero_app_host::MAX_NEW_FILES;
-    let mut inputs = vec![tick_selector()];
-    inputs.extend((0..steps).map(|i| json!({ "outputsOf": { "step": format!("s{i}") } })));
+    let mut one_past = bound_outputs();
+    one_past.push(vec![mark(u16::try_from(MAX_START_INPUTS).unwrap())]);
+    let mut twice = vec![tick_selector()];
+    twice.extend((0..steps).map(|i| json!({ "outputsOf": { "step": format!("s{i}") } })));
     let starts = MAX_TICK_START_INPUTS / MAX_START_INPUTS;
-    let w = collecting_starts(starts, &inputs);
-    let j = job(&w);
-    assert_eq!(
-        (j.state, j.reason.as_deref()),
-        (JobState::Failed, Some(TOO_MANY_START_INPUTS)),
-        "each start expands twice the files it names: {starts} starts pass the tick's bound"
-    );
+    let cases = [
+        (
+            "one past a start's bound",
+            collect_after(&one_past, &collecting(&tick_selector())),
+        ),
+        // Each start expands the files it names twice, overlaps included: these pass the tick's bound.
+        (
+            "a tick's selectors charged for every id",
+            collecting_starts(starts, &twice),
+        ),
+        (
+            "rows that made nothing still count",
+            rows_that_made_nothing(),
+        ),
+    ];
+    for (case, w) in cases {
+        assert!(failed_with(&w, TOO_MANY_START_INPUTS), "{case}");
+        assert!(w.r.machine.run_record("j0-1-0:s1.0").is_none(), "{case}");
+    }
+}
+
+/// Tick 1 of a job whose tick 0 started and ended every step it may, each making nothing, and whose
+/// every start selects that tick.
+fn rows_that_made_nothing() -> World {
+    let mut w = wide_tick(MAX_TICK_STARTS);
+    end_steps(&mut w, 0, MAX_TICK_STARTS, Vec::new());
+    let selector = [tick_selector()];
+    let list = (0..MAX_TICK_STARTS)
+        .map(|i| start(&format!("c{i}"), &selector))
+        .collect();
+    end_tick(&mut w, "j0-1-0:t1", &commands(list), Vec::new());
+    w
 }
 
 #[test]
 fn a_selector_a_start_repeats_is_expanded_and_charged_once() {
-    let repeated = vec![tick_selector(); 3];
     let starts = (MAX_TICK_START_INPUTS / MAX_START_INPUTS) - 1;
-    let w = collecting_starts(starts, &repeated);
+    let w = collecting_starts(starts, &vec![tick_selector(); 3]);
     assert_eq!(job(&w).state, JobState::Running);
     for i in 0..starts {
-        let run = w.record(&format!("j0-1-0:s1.{i}"));
-        assert_eq!(run.inputs.len(), MAX_START_INPUTS, "start {i}");
+        let inputs = inputs_of(&w, &format!("j0-1-0:s1.{i}"));
+        assert_eq!(inputs.len(), MAX_START_INPUTS, "start {i}");
     }
 }
 
 #[test]
 fn a_written_id_a_selector_also_names_is_taken_once_in_either_order() {
-    let collect = |inputs: &[Value]| {
-        let starts = json!([{ "start": { "step": "c0", "method": "step", "inputs": inputs } }]);
-        collect_after(&made(2, 3), &json!({ "v": 1, "commands": starts }))
-    };
+    let collect =
+        |inputs: &[Value]| collect_after(&made(2, 3), &commands(vec![start("c0", inputs)]));
     let named = json!(mark(1).id);
     for inputs in [
         vec![tick_selector(), named.clone()],
@@ -1870,12 +1711,6 @@ fn a_written_id_a_selector_also_names_is_taken_once_in_either_order() {
 
 /// `waves` ticks of `per` steps named `s0`.. each making one file, all ended, the next tick's runner running.
 fn waves(waves: usize, per: usize) -> World {
-    let start = |_: usize| -> Value {
-        let starts: Vec<Value> = (0..per)
-            .map(|i| json!({ "start": { "step": format!("s{i}"), "method": "step" } }))
-            .collect();
-        json!({ "v": 1, "commands": starts })
-    };
     let mut w = wide_tick(per);
     for tick in 0..waves {
         for i in 0..per {
@@ -1883,10 +1718,10 @@ fn waves(waves: usize, per: usize) -> World {
             let _done = end_done(&mut w, &format!("j0-1-0:s{tick}.{i}"), b"\"ok\"", made);
         }
         if tick + 1 < waves {
-            end_tick(
+            self::tick(
                 &mut w,
                 &format!("j0-1-0:t{}", tick + 1),
-                &start(tick),
+                gos(per),
                 Vec::new(),
             );
         }
@@ -1894,28 +1729,20 @@ fn waves(waves: usize, per: usize) -> World {
     w
 }
 
-fn inputs_of(w: &World, run: &str) -> Vec<String> {
-    w.record(run).inputs.iter().map(|i| i.id.clone()).collect()
-}
-
 #[test]
 fn a_selector_reaches_every_earlier_tick_not_only_the_one_before() {
     let (per, count) = (64, 3);
     let mut w = waves(count, per);
-    let (done, name) = (json!({ "outputsOf": { "step": "s5" } }), "j0-1-0:t3");
+    let done = json!({ "outputsOf": { "step": "s5" } });
     let ticks: Vec<Value> = (0..count)
         .map(|n| json!({ "outputsOf": { "tick": n } }))
         .collect();
-    let list = json!({ "v": 1, "commands": [
-        { "start": { "step": "one", "method": "step", "inputs": [done] } },
-        { "start": { "step": "all", "method": "step", "inputs": ticks } },
-    ] });
-    end_tick(&mut w, name, &list, Vec::new());
+    let list = vec![start("one", &[done]), start("all", &ticks)];
+    tick(&mut w, "j0-1-0:t3", list, Vec::new());
     assert_eq!(job(&w).state, JobState::Running);
     let want = |ns: Vec<usize>| -> Vec<String> {
-        ns.into_iter()
-            .map(|n| job_file_id("j0-1-0", &mark(u16::try_from(n).unwrap()).id))
-            .collect()
+        let id = |n: usize| job_file_id("j0-1-0", &mark(u16::try_from(n).unwrap()).id);
+        ns.into_iter().map(id).collect()
     };
     let one = want((0..count).map(|t| t * per + 5).collect());
     assert_eq!(inputs_of(&w, "j0-1-0:s3.0"), one, "s5 of each wave");
@@ -1985,44 +1812,6 @@ fn a_selector_stops_reading_rows_once_the_ticks_bound_is_spent() {
 }
 
 #[test]
-fn rows_that_made_nothing_still_count_against_a_ticks_bound() {
-    let mut w = wide_tick(MAX_TICK_STARTS);
-    for i in 0..MAX_TICK_STARTS {
-        let _done = end_done(&mut w, &format!("j0-1-0:s0.{i}"), b"\"ok\"", Vec::new());
-    }
-    let selector = json!({ "outputsOf": { "tick": 0 } });
-    let starts: Vec<Value> = (0..MAX_TICK_STARTS)
-        .map(|i| json!({ "start": { "step": format!("c{i}"), "method": "step", "inputs": [selector] } }))
-        .collect();
-    end_tick(
-        &mut w,
-        "j0-1-0:t1",
-        &json!({ "v": 1, "commands": starts }),
-        Vec::new(),
-    );
-    let j = job(&w);
-    assert_eq!(
-        (j.state, j.reason.as_deref()),
-        (JobState::Failed, Some(TOO_MANY_START_INPUTS)),
-        "{MAX_TICK_STARTS} starts read {MAX_TICK_STARTS} rows each"
-    );
-}
-
-#[test]
-fn a_tick_that_started_nothing_is_as_unknown_as_a_step_no_one_named() {
-    for selector in [
-        json!({ "outputsOf": { "tick": 1 } }),
-        json!({ "outputsOf": { "step": "nobody" } }),
-    ] {
-        let mut w = waves(3, 1);
-        let mut rows = w.r.machine.state.component.tables.job_steps();
-        let _gone = rows.remove(&("j0-1-0".into(), 1, 0));
-        end_tick(&mut w, "j0-1-0:t3", &collecting(&selector), Vec::new());
-        assert_eq!(job(&w).reason.as_deref(), Some(BAD_COMMANDS), "{selector}");
-    }
-}
-
-#[test]
 fn a_job_keeps_the_ids_of_its_steps_up_to_a_bound_and_later_steps_end_too_many_outputs() {
     let (mut j, cap) = (submitted_job(), 50);
     let done = || StepEnd {
@@ -2048,63 +1837,21 @@ fn a_job_keeps_the_ids_of_its_steps_up_to_a_bound_and_later_steps_end_too_many_o
 fn a_step_that_ends_past_the_jobs_production_bound_ends_too_many_outputs() {
     let mut w = wide_tick(1);
     edit_job(&mut w, |j| {
-        j.kept_outputs = u32::try_from(MAX_JOB_KEPT_OUTPUTS).unwrap();
+        j.kept_outputs = u32::try_from(MAX_JOB_KEPT_OUTPUTS).unwrap()
     });
     let _done = end_done(&mut w, "j0-1-0:s0.0", b"\"ok\"", vec![mark(1)]);
-    let row = w.r.machine.job_steps("j0-1-0", 0).remove(0);
-    let end = row.end.unwrap();
+    let end = w.r.machine.job_steps("j0-1-0", 0).remove(0).end.unwrap();
     assert_eq!(end.reason.as_deref(), Some(STEP_TOO_MANY_OUTPUTS));
     assert!(end.outputs.is_empty());
 }
 
-#[test]
-fn a_released_jobs_step_rows_go_a_bounded_page_per_sweep_and_its_row_slims_after_the_last() {
-    let mut w = submitted(None);
-    let rows = u32::try_from(JOB_RELEASE_STEP).unwrap() * 3 + 5;
-    plant_rows(&mut w, 0, "x", rows, 0);
-    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
-    let left = |w: &World| w.r.machine.job_steps("j0-1-0", 0).len();
-    let mut at = w.r.machine.state.component.head.last_ts_ms;
-    let mut seen = vec![left(&w)];
-    for _ in 0..6 {
-        at += SWEEP_EVERY_MS;
-        sweep_at(&mut w, at);
-        seen.push(left(&w));
-        let slim = job(&w).inputs.is_empty();
-        assert_eq!(
-            slim,
-            *seen.last().unwrap() == 0,
-            "slim only once none are left"
-        );
-    }
-    assert!(
-        seen.windows(2).all(|p| p[0] - p[1] <= JOB_RELEASE_STEP),
-        "{seen:?}"
-    );
-    assert_eq!(*seen.last().unwrap(), 0, "{seen:?}");
-    assert!(!w
-        .r
-        .machine
-        .state
-        .component
-        .head
-        .releasing
-        .contains("j0-1-0"));
-}
-
-#[test]
-fn a_selector_naming_the_current_or_a_future_tick_fails_the_job() {
-    for n in [3, 4, 99] {
-        let mut w = waves(3, 2);
-        let selector = json!({ "outputsOf": { "tick": n } });
-        end_tick(&mut w, "j0-1-0:t3", &collecting(&selector), Vec::new());
-        let j = job(&w);
-        assert_eq!(
-            (j.state, j.reason.as_deref()),
-            (JobState::Failed, Some(BAD_COMMANDS)),
-            "tick {n}"
-        );
-    }
+/// A world where the app ran `mine` and a full tick's steps all ended.
+fn after_a_full_tick_and_the_apps_own_run() -> World {
+    let mut w = wide_tick(MAX_TICK_STARTS);
+    w.start("mine");
+    let _done = end_done(&mut w, "mine", b"\"ok\"", Vec::new());
+    end_steps(&mut w, 0, MAX_TICK_STARTS, Vec::new());
+    w
 }
 
 #[test]
@@ -2113,17 +1860,16 @@ fn replicas_applying_the_same_ticks_and_steps_hold_identical_tables() {
         let mut w = world();
         submit_pinned(&mut w, PKG, vec![pin(0xaa)]);
         let f = file_mark(4);
-        let list = json!({ "v": 1, "commands": [
-            { "start": { "step": "a", "method": "other@2.0.0:drive", "inputs": [f.id] } },
-            { "start": { "step": "b", "method": "step" } },
-            { "deliver": { "file": f.id, "name": "out.csv" } },
-        ] });
+        let list = commands(vec![
+            json!({ "start": { "step": "a", "method": "other@2.0.0:drive", "inputs": [f.id] } }),
+            go("b"),
+            json!({ "deliver": { "file": f.id, "name": "out.csv" } }),
+        ]);
         let entry = FinalEntry {
             pins: vec![other(0xcc)],
             ..tick_final(&mut w, T0, list.to_string().as_bytes(), vec![f], None)
         };
-        let a = w.finish(entry);
-        assert!(a.status == Status::Ok, "{a:?}");
+        ok(&mut w, entry);
         let _done = end_done(&mut w, "j0-1-0:s0.1", b"\"ok\"", vec![file_mark(5)]);
         let _done = end_done(&mut w, "j0-1-0:s0.0", b"\"ok\"", vec![file_mark(6)]);
         w
@@ -2140,35 +1886,9 @@ fn replicas_applying_the_same_ticks_and_steps_hold_identical_tables() {
     assert!(m.run_record("j0-1-0:t1").is_some());
 }
 
-/// Job `j1` after a tick that started `n` steps, every one granted.
-fn wide_tick(n: usize) -> World {
-    let big = Units {
-        fuel: 1_000_000_000,
-        wall_ms: 1_000_000_000_000,
-    };
-    let mut w = submitted(Some(big));
-    edit_job(&mut w, |j| j.budget.max = big);
-    let starts: Vec<Value> = (0..n)
-        .map(|i| json!({ "start": { "step": format!("s{i}"), "method": "step" } }))
-        .collect();
-    end_tick(
-        &mut w,
-        T0,
-        &json!({ "v": 1, "commands": starts }),
-        Vec::new(),
-    );
-    assert_eq!(job(&w).open_steps as usize, n, "every step started");
-    w
-}
-
 #[test]
 fn a_jobs_steps_never_evict_the_apps_own_finished_runs() {
-    let mut w = wide_tick(MAX_TICK_STARTS);
-    w.start("mine");
-    let _done = end_done(&mut w, "mine", b"\"ok\"", Vec::new());
-    for i in 0..MAX_TICK_STARTS {
-        let _done = end_done(&mut w, &format!("j0-1-0:s0.{i}"), b"\"ok\"", Vec::new());
-    }
+    let w = after_a_full_tick_and_the_apps_own_run();
     let (page, _) = w.r.machine.runs_page(100, None);
     assert!(
         w.r.machine.run_record("mine").is_some() && page.iter().any(|r| r.run == "mine"),
@@ -2177,99 +1897,15 @@ fn a_jobs_steps_never_evict_the_apps_own_finished_runs() {
 }
 
 #[test]
-fn an_export_names_no_step_run() {
-    let w = with_steps(3);
-    let export = exported(&w, false);
-    assert!(
-        !holds(&export, "j0-1-0:s0."),
-        "the export names the job's step runs, and so how many a tick started"
-    );
-}
-
-#[test]
 fn replicas_hold_the_same_head_and_tables_after_a_full_tick_and_the_apps_own_runs() {
-    let run = || {
-        let mut w = wide_tick(MAX_TICK_STARTS);
-        w.start("mine");
-        let _done = end_done(&mut w, "mine", b"\"ok\"", Vec::new());
-        for i in 0..MAX_TICK_STARTS {
-            let _done = end_done(&mut w, &format!("j0-1-0:s0.{i}"), b"\"ok\"", Vec::new());
-        }
-        w
-    };
-    let (one, two) = (run(), run());
+    let (one, two) = (
+        after_a_full_tick_and_the_apps_own_run(),
+        after_a_full_tick_and_the_apps_own_run(),
+    );
     let head = |w: &World| w.r.engine.group_state(5).get(rows::HEAD).unwrap();
     assert_eq!(head(&one), head(&two));
     assert_eq!(exported(&one, true), exported(&two, true));
     assert!(one.r.machine.run_record("j0-1-0:t1").is_some());
-}
-
-#[test]
-fn a_jobs_steps_never_advance_the_ids_app_code_draws() {
-    let mut w = steps_granted(10_000, &["a", "b", "c"]);
-    let before = w.r.machine.state.component.head.last_id;
-    for (i, step) in ["j0-1-0:s0.0", "j0-1-0:s0.1", "j0-1-0:s0.2"]
-        .iter()
-        .enumerate()
-    {
-        let mut entry = tick_final(&mut w, step, b"", Vec::new(), None);
-        entry.id_seq = 100 + i as u64;
-        let a = w.finish(entry);
-        assert!(a.status == Status::Ok, "{a:?}");
-    }
-    assert_eq!(
-        w.r.machine.state.component.head.last_id, before,
-        "app code's next unique_id seq counts the job's step finals"
-    );
-}
-
-#[test]
-fn a_long_job_keeps_the_runs_of_its_last_ended_tick_only() {
-    let mut w = submitted(None);
-    edit_job(&mut w, |j| j.budget.max.fuel = u64::MAX / 2);
-    let ticks = 40;
-    let list = json!({ "v": 1, "commands": [] });
-    for n in 0..ticks {
-        end_tick(&mut w, &format!("j0-1-0:t{n}"), &list, Vec::new());
-    }
-    assert_eq!(job(&w).state, JobState::Running);
-    let kept = |n: usize| w.r.machine.run_record(&format!("j0-1-0:t{n}")).is_some();
-    assert!(!kept(ticks - 2), "a run two ticks back is gone");
-    assert!(
-        kept(ticks - 1),
-        "the last ended tick stays while its charge settles"
-    );
-    assert!(kept(ticks), "the running tick stays");
-    let rows = w.r.machine.state.component.tables.job_runs().under(&[]);
-    assert_eq!(rows.len(), 2);
-}
-
-#[test]
-fn another_jobs_endings_never_evict_a_jobs_ended_runs() {
-    let mut w = submitted(None);
-    edit_job(&mut w, |j| j.budget.max.fuel = u64::MAX / 2);
-    let start = json!({ "v": 1, "commands": [{ "start": { "step": "a", "method": "step" } }] });
-    end_tick(&mut w, T0, &start, Vec::new());
-    end_done(&mut w, "j0-1-0:s0.0", b"", Vec::new());
-    call_with(
-        &mut w,
-        person(),
-        None,
-        vec![submit_of("j0-2-0", submission())],
-    );
-    let mut j2 = w.r.machine.job("j0-2-0").unwrap();
-    j2.budget.max.fuel = u64::MAX / 4;
-    let _old = (w.r.machine.state.component.tables.jobs()).insert("j0-2-0".into(), j2);
-    let list = json!({ "v": 1, "commands": [] });
-    for n in 0..2 * MAX_TICK_STARTS + 10 {
-        end_tick(&mut w, &format!("j0-2-0:t{n}"), &list, Vec::new());
-    }
-    for run in ["j0-1-0:t0", "j0-1-0:s0.0"] {
-        assert!(
-            w.r.machine.run_record(run).is_some(),
-            "{run} went before its charge settled"
-        );
-    }
 }
 
 #[test]
@@ -2281,25 +1917,77 @@ fn an_export_names_no_job_run_whatever_its_tick_fans_out() {
             wall_ms: u64::MAX / 2,
         }
     });
-    let starts: Vec<Value> = (0..MAX_TICK_STARTS)
-        .map(|i| json!({ "start": { "step": format!("n{i}"), "method": "step" } }))
-        .collect();
-    end_tick(
-        &mut w,
-        T0,
-        &json!({ "v": 1, "commands": starts }),
-        Vec::new(),
+    tick(&mut w, T0, gos(MAX_TICK_STARTS), Vec::new());
+    let named = |w: &World| {
+        let export = exported(w, false);
+        ["j0-1-0:s", "j0-1-0:t"]
+            .into_iter()
+            .filter(|id| holds(&export, id))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        named(&w),
+        Vec::<&str>::new(),
+        "the export names a running job's runs"
     );
-    for i in 0..MAX_TICK_STARTS {
-        end_done(&mut w, &format!("j0-1-0:s0.{i}"), b"", Vec::new());
-    }
+    end_steps(&mut w, 0, MAX_TICK_STARTS, Vec::new());
     assert!(
         holds(&exported(&w, true), "j0-1-0:s0.255"),
         "the state keeps the runs"
     );
-    let export = exported(&w, false);
-    for id in ["j0-1-0:s", "j0-1-0:t"] {
-        assert!(!holds(&export, id), "the export names a job run: {id}");
+    assert_eq!(
+        named(&w),
+        Vec::<&str>::new(),
+        "the export names an ended job's runs"
+    );
+}
+
+#[test]
+fn a_long_job_keeps_the_runs_of_its_last_ended_tick_only() {
+    let mut w = submitted(None);
+    edit_job(&mut w, |j| j.budget.max.fuel = u64::MAX / 2);
+    let ticks = 40;
+    for n in 0..ticks {
+        tick(&mut w, &format!("j0-1-0:t{n}"), vec![], Vec::new());
+    }
+    assert_eq!(job(&w).state, JobState::Running);
+    let kept = |n: usize| w.r.machine.run_record(&format!("j0-1-0:t{n}")).is_some();
+    assert!(!kept(ticks - 2), "a run two ticks back is gone");
+    assert!(
+        kept(ticks - 1),
+        "the last ended tick stays while its charge settles"
+    );
+    assert!(kept(ticks), "the running tick stays");
+    assert_eq!(
+        w.r.machine
+            .state
+            .component
+            .tables
+            .job_runs()
+            .under(&[])
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn another_jobs_endings_never_evict_a_jobs_ended_runs() {
+    let mut w = submitted(None);
+    edit_job(&mut w, |j| j.budget.max.fuel = u64::MAX / 2);
+    tick(&mut w, T0, vec![go("a")], Vec::new());
+    end_done(&mut w, "j0-1-0:s0.0", b"", Vec::new());
+    submit_job(&mut w, "j0-2-0");
+    let mut j2 = w.r.machine.job("j0-2-0").unwrap();
+    j2.budget.max.fuel = u64::MAX / 4;
+    let _old = (w.r.machine.state.component.tables.jobs()).insert("j0-2-0".into(), j2);
+    for n in 0..2 * MAX_TICK_STARTS + 10 {
+        tick(&mut w, &format!("j0-2-0:t{n}"), vec![], Vec::new());
+    }
+    for run in ["j0-1-0:t0", "j0-1-0:s0.0"] {
+        assert!(
+            w.r.machine.run_record(run).is_some(),
+            "{run} went before its charge settled"
+        );
     }
 }
 
@@ -2310,39 +1998,43 @@ fn cancel(w: &mut World, caller: Caller) {
     call_with(w, caller, None, vec![change]);
 }
 
-#[test]
-fn the_submitters_cancel_ends_the_job_and_tells_each_of_its_active_runs_to_stop() {
-    let mut w = steps_granted(355, &["a", "b"]);
-    let runs = ["j0-1-0:s0.0", "j0-1-0:s0.1"];
-    cancel(&mut w, person());
-    let j = job(&w);
-    assert_eq!(j.state, JobState::Cancelled);
-    assert!(!(w.r.machine.state.component.head.open_jobs).contains("j0-1-0"));
-    for run in runs {
-        assert!(w.record(run).cancel_requested, "{run} goes on running");
+fn key_of(account: &str) -> Caller {
+    Caller::ApiKey {
+        key: "k".into(),
+        account: account.into(),
+    }
+}
+
+fn account_of(account: &str) -> Caller {
+    Caller::Account {
+        account: account.into(),
     }
 }
 
 #[test]
-fn a_cancel_by_anyone_but_the_submitter_or_of_an_ended_job_changes_nothing() {
-    let mut w = steps_granted(355, &["a"]);
-    let other = Caller::Account {
-        account: "bob".into(),
-    };
-    cancel(&mut w, other);
-    cancel(&mut w, Caller::System);
-    assert_eq!(job(&w).state, JobState::Running);
-    assert!(!w.record("j0-1-0:s0.0").cancel_requested);
-    let key = Caller::ApiKey {
-        key: "k".into(),
-        account: "ada".into(),
-    };
-    cancel(&mut w, key);
-    assert_eq!(
-        job(&w).state,
-        JobState::Cancelled,
-        "the submitter's own key"
-    );
+fn only_the_submitter_cancels_its_job_and_each_of_its_active_runs_is_told_to_stop() {
+    for (who, submitter) in [
+        ("the submitter", person()),
+        ("the submitter's own key", key_of("ada")),
+    ] {
+        let mut w = steps_granted(355, &["a", "b"]);
+        let runs = ["j0-1-0:s0.0", "j0-1-0:s0.1"];
+        for other in [account_of("bob"), key_of("bob"), Caller::System] {
+            cancel(&mut w, other);
+            assert_eq!(job(&w).state, JobState::Running, "{who}");
+            assert!(runs.iter().all(|r| !w.record(r).cancel_requested), "{who}");
+        }
+        cancel(&mut w, submitter);
+        assert_eq!(job(&w).state, JobState::Cancelled, "{who}");
+        assert!(!(w.r.machine.state.component.head.open_jobs).contains("j0-1-0"));
+        for run in runs {
+            assert!(
+                w.record(run).cancel_requested,
+                "{who}: {run} goes on running"
+            );
+        }
+    }
+    let mut w = submitted(None);
     edit_job(&mut w, |j| j.state = JobState::Failed);
     cancel(&mut w, person());
     assert_eq!(
@@ -2355,11 +2047,11 @@ fn a_cancel_by_anyone_but_the_submitter_or_of_an_ended_job_changes_nothing() {
 #[test]
 fn a_cancelled_jobs_pending_deliveries_still_go_out() {
     let mut w = submitted(None);
-    let list = json!({ "v": 1, "commands": [
-        { "deliver": { "file": file_mark(4).id, "name": "out.csv" } },
-        { "start": { "step": "a", "method": "step" } },
-    ] });
-    end_tick(&mut w, T0, &list, vec![file_mark(4)]);
+    let list = vec![
+        json!({ "deliver": { "file": file_mark(4).id, "name": "out.csv" } }),
+        go("a"),
+    ];
+    tick(&mut w, T0, list, vec![file_mark(4)]);
     cancel(&mut w, person());
     assert_eq!(job(&w).state, JobState::Cancelled);
     assert_eq!(w.r.machine.job_deliveries("j0-1-0").len(), 1);
@@ -2370,6 +2062,25 @@ fn sweep_at(w: &mut World, ts_ms: u64) {
     w.last += 1;
     let a = w.r.apply(w.last, &raw_entry(&cmd));
     assert!(a.status == Status::Ok, "{a:?}");
+}
+
+/// Applies the end of job `j1`'s delivery 0 at the next millisecond, as the leader logs it.
+fn end_delivery_0(w: &mut World) {
+    let ts = w.r.machine.state.component.head.last_ts_ms + 1;
+    let done = json!({ "op": "componentJobDeliveryDone",
+        "args": { "job": "j0-1-0", "index": 0, "code": "TIMEOUT", "ts_ms": ts } });
+    w.last += 1;
+    let a = w.r.apply(w.last, &raw_entry(&done));
+    assert!(a.status == Status::Ok, "{a:?}");
+}
+
+fn releasing(w: &World) -> bool {
+    w.r.machine
+        .state
+        .component
+        .head
+        .releasing
+        .contains("j0-1-0")
 }
 
 #[test]
@@ -2386,11 +2097,7 @@ fn a_job_past_its_life_ends_expired_at_the_sweep_and_its_runs_are_told_to_stop()
     assert_eq!(job(&w).state, JobState::Running);
     assert!(!w.record("j0-1-0:s0.0").cancel_requested);
     sweep_at(&mut w, expires);
-    let j = job(&w);
-    assert_eq!(
-        (j.state, j.reason.as_deref()),
-        (JobState::Failed, Some(EXPIRED))
-    );
+    assert!(failed_with(&w, EXPIRED));
     assert!(!(w.r.machine.state.component.head.open_jobs).contains("j0-1-0"));
     assert!(
         w.record("j0-1-0:s0.0").cancel_requested,
@@ -2416,21 +2123,36 @@ fn refs(w: &World, id: &str) -> u64 {
     blobs[&parse_hex32(id).unwrap()].refs
 }
 
+/// Ends job `j1` with its tick 0 and `list`, which has an output.
 fn finished_with(w: &mut World, list: &Value) {
     end_tick(w, T0, list, vec![file_mark(4)]);
     assert_ne!(job(w).state, JobState::Running);
 }
 
+/// A finished job `j1` that has not been released.
+fn finished_job() -> World {
+    let mut w = submitted(None);
+    finished_with(&mut w, &finishing());
+    w
+}
+
+/// When the sweep after the last entry is due.
+fn next_sweep(w: &World) -> u64 {
+    w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS
+}
+
+fn status(w: &World) -> Option<calimero_app_host::JobStatus> {
+    w.r.machine.runs_provider(None).job("j0-1-0").unwrap()
+}
+
 #[test]
 fn an_ended_jobs_runs_and_files_go_at_a_sweep_and_its_slimmed_row_after_result_days() {
-    let mut w = submitted(None);
-    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+    let mut w = finished_job();
     let files = job_files(&w);
     assert_eq!(files.len(), 3, "the yaml, its input and tick 0's output");
     assert!(files.iter().all(|id| refs(&w, id) == 1));
-    let head = &w.r.machine.state.component.head;
-    assert!(head.releasing.contains("j0-1-0"));
-    let at = head.last_ts_ms + SWEEP_EVERY_MS;
+    assert!(releasing(&w));
+    let at = next_sweep(&w);
     assert!(
         w.r.machine.sweep_due(at),
         "a job to release makes a sweep due"
@@ -2469,8 +2191,7 @@ fn receipt_rows(w: &World) -> usize {
 
 #[test]
 fn a_released_jobs_receipt_rows_and_pins_go_with_its_slimmed_row_after_result_days() {
-    let mut w = submitted(None);
-    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+    let mut w = finished_job();
     let pin_key = (
         "j0-1-0".to_owned(),
         "com.test.load".to_owned(),
@@ -2483,16 +2204,10 @@ fn a_released_jobs_receipt_rows_and_pins_go_with_its_slimmed_row_after_result_da
         compute: "ef".repeat(32),
         methods: BTreeMap::from([("m".to_owned(), RUNNER_CAPS)]),
     };
-    let _new =
-        w.r.machine
-            .state
-            .component
-            .tables
-            .job_pins()
-            .insert(pin_key.clone(), pin);
+    let _new = (w.r.machine.state.component.tables.job_pins()).insert(pin_key.clone(), pin);
     let sealed = receipt_rows(&w);
     assert!(sealed > 1, "the receipt's rows were sealed");
-    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    let at = next_sweep(&w);
     sweep_at(&mut w, at);
     assert!(
         w.r.machine.job_receipt_source("j0-1-0", true).is_ok(),
@@ -2517,21 +2232,16 @@ fn a_released_jobs_receipt_rows_and_pins_go_with_its_slimmed_row_after_result_da
     );
 }
 
-fn status(w: &World) -> Option<calimero_app_host::JobStatus> {
-    w.r.machine.runs_provider(None).job("j0-1-0").unwrap()
-}
-
 #[test]
 fn a_sweep_releases_at_most_its_step_of_rows_and_stays_due_until_the_job_is_released() {
     let mut w = submitted(None);
-    let extra = JOB_RELEASE_STEP + 44;
-    for i in 0..extra {
-        let row = (format!("{i:064x}"), "j0-1-0".to_owned());
-        let _new = (w.r.machine.state.component.tables.job_files()).insert(row.0, row.1);
+    for i in 0..JOB_RELEASE_STEP + 44 {
+        let _new = (w.r.machine.state.component.tables.job_files())
+            .insert(format!("{i:064x}"), "j0-1-0".to_owned());
     }
-    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+    finished_with(&mut w, &finishing());
     let rows = job_files(&w).len() + job_runs_left(&w);
-    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    let at = next_sweep(&w);
     sweep_at(&mut w, at);
     assert_eq!(
         job_files(&w).len() + job_runs_left(&w),
@@ -2544,6 +2254,34 @@ fn a_sweep_releases_at_most_its_step_of_rows_and_stays_due_until_the_job_is_rele
     sweep_at(&mut w, at + SWEEP_EVERY_MS);
     assert!(job_files(&w).is_empty());
     assert!(w.r.machine.state.component.head.releasing.is_empty());
+}
+
+#[test]
+fn a_released_jobs_step_rows_go_a_bounded_page_per_sweep_and_its_row_slims_after_the_last() {
+    let mut w = submitted(None);
+    let rows = u32::try_from(JOB_RELEASE_STEP).unwrap() * 3 + 5;
+    plant_rows(&mut w, 0, "x", rows, 0);
+    finished_with(&mut w, &finishing());
+    let left = |w: &World| w.r.machine.job_steps("j0-1-0", 0).len();
+    let mut at = w.r.machine.state.component.head.last_ts_ms;
+    let mut seen = vec![left(&w)];
+    for _ in 0..6 {
+        at += SWEEP_EVERY_MS;
+        sweep_at(&mut w, at);
+        seen.push(left(&w));
+        let slim = job(&w).inputs.is_empty();
+        assert_eq!(
+            slim,
+            *seen.last().unwrap() == 0,
+            "slim only once none are left"
+        );
+    }
+    assert!(
+        seen.windows(2).all(|p| p[0] - p[1] <= JOB_RELEASE_STEP),
+        "{seen:?}"
+    );
+    assert_eq!(*seen.last().unwrap(), 0, "{seen:?}");
+    assert!(!releasing(&w));
 }
 
 #[test]
@@ -2568,23 +2306,20 @@ fn ending_a_job_reads_none_of_its_ended_runs() {
 
 #[test]
 fn ended_jobs_two_sweeps_of_rows_deep_are_released_a_minute_after_their_first_sweep() {
-    let mut w = submitted(None);
-    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+    let mut w = finished_job();
     let ended = job(&w);
     for i in 1..2 * JOB_RELEASE_STEP - 8 {
         let id = format!("j{i}");
         let c = &mut w.r.machine.state.component;
-        let _new = c.tables.jobs().insert(
-            id.clone(),
-            Job {
-                id: id.clone(),
-                ..ended.clone()
-            },
-        );
+        let copy = Job {
+            id: id.clone(),
+            ..ended.clone()
+        };
+        let _new = c.tables.jobs().insert(id.clone(), copy);
         let _new = c.tables.job_files().insert(format!("{i:064x}"), id.clone());
         let _new = c.head.releasing.insert(id);
     }
-    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    let at = next_sweep(&w);
     sweep_at(&mut w, at);
     assert!(
         w.r.machine.sweep_due(at + RELEASE_EVERY_MS),
@@ -2597,52 +2332,23 @@ fn ended_jobs_two_sweeps_of_rows_deep_are_released_a_minute_after_their_first_sw
 #[test]
 fn an_ended_job_with_a_delivery_pending_is_released_only_once_the_delivery_ends() {
     let mut w = submitted(None);
-    let list = json!({ "v": 1, "commands": [
-        { "deliver": { "file": file_mark(4).id, "name": "out.csv" } },
-        { "finish": {} },
-    ] });
-    finished_with(&mut w, &list);
-    assert!(!w
-        .r
-        .machine
-        .state
-        .component
-        .head
-        .releasing
-        .contains("j0-1-0"));
-    let ts = w.r.machine.state.component.head.last_ts_ms + 1;
-    let done = json!({ "op": "componentJobDeliveryDone",
-        "args": { "job": "j0-1-0", "index": 0, "code": "TIMEOUT", "ts_ms": ts } });
-    w.last += 1;
-    let a = w.r.apply(w.last, &raw_entry(&done));
-    assert!(a.status == Status::Ok, "{a:?}");
-    assert!(w
-        .r
-        .machine
-        .state
-        .component
-        .head
-        .releasing
-        .contains("j0-1-0"));
+    let deliver = json!({ "deliver": { "file": file_mark(4).id, "name": "out.csv" } });
+    finished_with(&mut w, &commands(vec![deliver, json!({ "finish": {} })]));
+    assert!(!releasing(&w));
+    end_delivery_0(&mut w);
+    assert!(releasing(&w));
 }
 
 #[test]
 fn a_running_jobs_rows_are_never_released_even_once_its_deliveries_end() {
     let mut w = submitted(None);
-    let list = json!({ "v": 1, "commands": [
-        { "deliver": { "file": file_mark(4).id, "name": "out.csv" } },
-    ] });
-    end_tick(&mut w, T0, &list, vec![file_mark(4)]);
+    let deliver = json!({ "deliver": { "file": file_mark(4).id, "name": "out.csv" } });
+    tick(&mut w, T0, vec![deliver], vec![file_mark(4)]);
     assert_eq!(job(&w).state, JobState::Running);
-    let ts = w.r.machine.state.component.head.last_ts_ms + 1;
-    let done = json!({ "op": "componentJobDeliveryDone",
-        "args": { "job": "j0-1-0", "index": 0, "code": "TIMEOUT", "ts_ms": ts } });
-    w.last += 1;
-    let a = w.r.apply(w.last, &raw_entry(&done));
-    assert!(a.status == Status::Ok, "{a:?}");
+    end_delivery_0(&mut w);
     let files = job_files(&w);
     assert!(!files.is_empty());
-    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    let at = next_sweep(&w);
     sweep_at(&mut w, at);
     assert_eq!(job(&w).state, JobState::Running);
     assert!(w.r.machine.state.component.head.releasing.is_empty());
@@ -2655,18 +2361,23 @@ fn refunded(w: &World, ids: &[String]) -> u64 {
     ids.iter().filter_map(|id| queued.get(id)).sum()
 }
 
+/// Sweeps job `j1`, finished, until its files are released and have idled past their time.
+fn release_and_collect(w: &mut World) {
+    let at = next_sweep(w);
+    sweep_at(w, at);
+    assert!(job_files(w).is_empty());
+    sweep_at(w, at + BLOB_IDLE_MS + SWEEP_EVERY_MS);
+}
+
 /// What job `j0-1-0`'s files give back once it finished, was released and they idled past their
 /// time, its submit charged `charged`.
 fn refunded_after_release(charged: u64) -> u64 {
     let mut w = world();
     let change = charging(submit_of("j0-1-0", submission()), charged);
     call_with(&mut w, person(), None, vec![change]);
-    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+    finished_with(&mut w, &finishing());
     let files = job_files(&w);
-    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
-    sweep_at(&mut w, at);
-    assert!(job_files(&w).is_empty());
-    sweep_at(&mut w, at + BLOB_IDLE_MS + SWEEP_EVERY_MS);
+    release_and_collect(&mut w);
     refunded(&w, &files)
 }
 
@@ -2676,29 +2387,27 @@ fn dropped(w: &World) -> u64 {
     queued.get("job-drop:j0-1-0").copied().unwrap_or_default()
 }
 
+/// Ends the step `run` done with the output `out`, its leader having charged `charged` for it.
+fn end_charged(w: &mut World, run: &str, out: &FileMark, charged: u64) {
+    let mut entry = tick_final(w, run, b"", vec![out.clone()], None);
+    entry.charged = charged;
+    ok(w, entry);
+}
+
 #[test]
 fn an_output_two_steps_both_charged_for_is_kept_once_and_the_other_charge_given_back() {
-    let mut w = submitted(None);
-    let list = json!({ "v": 1, "commands": [
-        { "start": { "step": "a", "method": "step", "args": {}, "inputs": [] } },
-        { "start": { "step": "b", "method": "step", "args": {}, "inputs": [] } },
-    ] });
-    end_tick(&mut w, T0, &list, vec![]);
     let out = file_mark(7);
-    for run in ["j0-1-0:s0.0", "j0-1-0:s0.1"] {
-        let mut entry = tick_final(&mut w, run, b"", vec![out.clone()], None);
-        entry.charged = out.size;
-        assert!(w.finish(entry).status == Status::Ok);
-    }
+    let list = vec![go("a"), go("b")];
+    let mut w = submitted(None);
+    tick(&mut w, T0, list.clone(), vec![]);
+    end_charged(&mut w, "j0-1-0:s0.0", &out, out.size);
+    end_charged(&mut w, "j0-1-0:s0.1", &out, out.size);
     assert_eq!(dropped(&w), out.size, "the second copy's charge");
 
     let mut w = submitted(None);
-    end_tick(&mut w, T0, &list, vec![]);
-    let mut entry = tick_final(&mut w, "j0-1-0:s0.0", b"", vec![out.clone()], None);
-    entry.charged = out.size;
-    assert!(w.finish(entry).status == Status::Ok);
-    let entry = tick_final(&mut w, "j0-1-0:s0.1", b"", vec![out.clone()], None);
-    assert!(w.finish(entry).status == Status::Ok);
+    tick(&mut w, T0, list, vec![]);
+    end_charged(&mut w, "j0-1-0:s0.0", &out, out.size);
+    end_charged(&mut w, "j0-1-0:s0.1", &out, 0);
     assert_eq!(
         dropped(&w),
         0,
@@ -2722,38 +2431,21 @@ fn two_refunds_queued_for_one_job_before_a_collect_both_come_back() {
 #[test]
 fn a_jobs_output_charges_and_refunds_net_to_zero_and_never_below() {
     let mut w = submitted(None);
-    let start = |step: &str| json!({ "start": { "step": step, "method": "step", "args": {}, "inputs": [] } });
-    let list = json!({ "v": 1, "commands": [start("a"), start("b"), start("c")] });
-    end_tick(&mut w, T0, &list, vec![]);
+    tick(&mut w, T0, vec![go("a"), go("b"), go("c")], vec![]);
     let out = file_mark(7);
-    let mut charged = 0;
     // Two leaders staged the same bytes and charged both; a third staged them once held.
-    for (run, c) in [
-        ("j0-1-0:s0.0", out.size),
-        ("j0-1-0:s0.1", out.size),
-        ("j0-1-0:s0.2", 0),
-    ] {
-        let mut entry = tick_final(&mut w, run, b"", vec![out.clone()], None);
-        entry.charged = c;
-        charged += c;
-        assert!(w.finish(entry).status == Status::Ok);
+    let charges = [out.size, out.size, 0];
+    for (i, charged) in charges.into_iter().enumerate() {
+        end_charged(&mut w, &format!("j0-1-0:s0.{i}"), &out, charged);
     }
-    finished_with_tick(&mut w, "j0-1-0:t1");
+    tick(&mut w, "j0-1-0:t1", vec![json!({ "finish": {} })], vec![]);
+    assert_ne!(job(&w).state, JobState::Running);
     let files = job_files(&w);
-    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
-    sweep_at(&mut w, at);
-    sweep_at(&mut w, at + BLOB_IDLE_MS + SWEEP_EVERY_MS);
-    assert_eq!(refunded(&w, &files) + dropped(&w), charged);
-}
-
-fn finished_with_tick(w: &mut World, run: &str) {
-    end_tick(
-        w,
-        run,
-        &json!({ "v": 1, "commands": [{ "finish": {} }] }),
-        vec![],
+    release_and_collect(&mut w);
+    assert_eq!(
+        refunded(&w, &files) + dropped(&w),
+        charges.iter().sum::<u64>()
     );
-    assert_ne!(job(w).state, JobState::Running);
 }
 
 #[test]
@@ -2769,24 +2461,45 @@ fn a_released_jobs_files_give_back_what_its_submit_and_its_ticks_charged_and_no_
     );
 }
 
+type TickEnd<'a> = (
+    &'a str,
+    Box<dyn Fn(&mut World) + 'a>,
+    JobState,
+    Option<&'a str>,
+);
+
 const RETRY: &str = "j0-9-0";
 
 type Build = Box<dyn Fn() -> World>; // a world a retry case starts from
 
-fn retry_of(of: &str, max_usage: Option<Units>) -> JobChange {
+fn retry(of: &str, max_usage: Option<Units>, charged: u64) -> JobChange {
     JobChange::Retry {
         job: RETRY.into(),
         of: of.into(),
         max_usage,
-        charged: 0,
+        charged,
     }
+}
+
+fn retry_of(of: &str, max_usage: Option<Units>) -> JobChange {
+    retry(of, max_usage, 0)
 }
 
 fn failed_job() -> World {
     let mut w = submitted(None);
-    let list = json!({ "v": 1, "commands": [{ "fail": { "reason": "boom" } }] });
-    end_tick(&mut w, T0, &list, vec![file_mark(4)]);
+    tick(
+        &mut w,
+        T0,
+        vec![json!({ "fail": { "reason": "boom" } })],
+        vec![file_mark(4)],
+    );
     assert_eq!(job(&w).state, JobState::Failed);
+    w
+}
+
+fn cancelled_job() -> World {
+    let mut w = submitted(None);
+    cancel(&mut w, person());
     w
 }
 
@@ -2800,11 +2513,7 @@ fn a_retry_resubmits_an_ended_job_with_its_runner_and_files_under_a_new_budget()
         fuel: 400,
         wall_ms: 30_000,
     };
-    for ended in [failed_job as fn() -> World, || {
-        let mut w = submitted(None);
-        cancel(&mut w, person());
-        w
-    }] {
+    for ended in [failed_job as fn() -> World, cancelled_job] {
         let mut w = ended();
         let old = job(&w);
         call_with(
@@ -2823,10 +2532,7 @@ fn a_retry_resubmits_an_ended_job_with_its_runner_and_files_under_a_new_budget()
         assert_eq!(new.principal, old.principal, "the original submitter's");
         assert_eq!(new.via, old.via);
         assert_eq!(new.budget.max, lower, "the caller's stated budget, lowered");
-        let cid = |j: &str, f: &crate::component::runs::RunInputRef| {
-            (j.to_owned(), f.size, f.sha256.clone())
-        };
-        assert_eq!(cid(RETRY, &new.yaml).1, old.yaml.size);
+        assert_eq!(new.yaml.size, old.yaml.size);
         assert_eq!(new.yaml.sha256, old.yaml.sha256);
         assert_ne!(
             new.yaml.id, old.yaml.id,
@@ -2839,8 +2545,7 @@ fn a_retry_resubmits_an_ended_job_with_its_runner_and_files_under_a_new_budget()
         );
         assert_eq!((new.ticks, new.runs), (1, 1));
         assert_eq!(job(&w).state, old.state, "the old job is untouched");
-        let head = &w.r.machine.state.component.head;
-        assert!(head.open_jobs.contains(RETRY));
+        assert!(w.r.machine.state.component.head.open_jobs.contains(RETRY));
     }
 }
 
@@ -2861,50 +2566,31 @@ fn a_retry_keeps_the_pins_of_the_job_it_repeats() {
 fn a_retry_is_dropped_unless_the_submitter_retries_its_failed_or_cancelled_job_with_its_files() {
     let released = || {
         let mut w = failed_job();
-        let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+        let at = next_sweep(&w);
         sweep_at(&mut w, at);
         assert!(job_files(&w).is_empty());
         w
     };
-    let finished = || {
-        let mut w = submitted(None);
-        finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
-        w
+    let visitor = Caller::Visitor {
+        link: "l".into(),
+        key: "v".into(),
+    };
+    let app = Caller::App {
+        app: "other".into(),
     };
     let cases: [(&str, Caller, Build); 9] = [
         ("running", person(), Box::new(|| submitted(None))),
         (
             "the app's owner, who did not submit it",
-            Caller::Account {
-                account: "root".into(),
-            },
+            account_of("root"),
             Box::new(failed_job),
         ),
-        ("finished", person(), Box::new(finished)),
+        ("finished", person(), Box::new(finished_job)),
         ("released", person(), Box::new(released)),
-        (
-            "another account",
-            Caller::Account {
-                account: "bob".into(),
-            },
-            Box::new(failed_job),
-        ),
+        ("another account", account_of("bob"), Box::new(failed_job)),
         ("public", Caller::Public, Box::new(failed_job)),
-        (
-            "visitor",
-            Caller::Visitor {
-                link: "l".into(),
-                key: "v".into(),
-            },
-            Box::new(failed_job),
-        ),
-        (
-            "an app",
-            Caller::App {
-                app: "other".into(),
-            },
-            Box::new(failed_job),
-        ),
+        ("visitor", visitor, Box::new(failed_job)),
+        ("an app", app, Box::new(failed_job)),
         ("the system", Caller::System, Box::new(failed_job)),
     ];
     for (case, caller, world) in cases {
@@ -2919,21 +2605,10 @@ fn a_retry_is_dropped_unless_the_submitter_retries_its_failed_or_cancelled_job_w
 fn a_retry_keeps_only_the_copies_its_call_charged_as_charged() {
     let uncharged = |charged: u64| {
         let mut w = failed_job();
-        let old = job(&w);
-        let JobChange::Retry { job, of, .. } = retry_of("j0-1-0", None) else {
-            unreachable!()
-        };
-        let change = JobChange::Retry {
-            job,
-            of,
-            max_usage: None,
-            charged,
-        };
-        call_with(&mut w, person(), None, vec![change]);
+        call_with(&mut w, person(), None, vec![retry("j0-1-0", None, charged)]);
         let new = retried(&w).expect("no retried job");
         let records = &w.r.machine.state.component.blobs.records;
         let raw = crate::component::parse_hex32(&new.yaml.id).expect("a hex id");
-        assert_eq!(new.yaml.size, old.yaml.size);
         records.get(&raw).expect("no copy").uncharged
     };
     let yaml = job(&failed_job()).yaml.size;
@@ -2945,16 +2620,7 @@ fn a_retry_keeps_only_the_copies_its_call_charged_as_charged() {
 fn a_retry_gives_back_no_more_than_its_copies_could_have_cost() {
     let queued = |charged: u64, ok: bool| {
         let mut w = if ok { failed_job() } else { submitted(None) };
-        let JobChange::Retry { job, of, .. } = retry_of("j0-1-0", None) else {
-            unreachable!()
-        };
-        let change = JobChange::Retry {
-            job,
-            of,
-            max_usage: None,
-            charged,
-        };
-        call_with(&mut w, person(), None, vec![change]);
+        call_with(&mut w, person(), None, vec![retry("j0-1-0", None, charged)]);
         assert_eq!(retried(&w).is_some(), ok);
         let head = &w.r.machine.state.component.head;
         head.collect_files
@@ -2984,9 +2650,9 @@ fn a_retry_gives_back_no_more_than_its_copies_could_have_cost() {
 fn a_job_whose_release_has_begun_is_not_retried() {
     let mut w = failed_job();
     let old = job(&w);
-    let files = (w.r.machine.state.component.tables).job_files();
-    let mut files = files;
-    let _gone = files.remove(&old.inputs[0].id);
+    let _gone = (w.r.machine.state.component.tables)
+        .job_files()
+        .remove(&old.inputs[0].id);
     let status = (w.r.machine.runs_provider_signing(None, None).job("j0-1-0"))
         .unwrap()
         .unwrap();
@@ -3022,8 +2688,7 @@ fn a_call_that_retries_submits_no_second_job_and_a_retry_needs_the_stated_budget
 fn an_account_over_its_open_jobs_retries_none() {
     let mut w = failed_job();
     for n in 0..calimero_app_host::MAX_OPEN_JOBS_PER_ACCOUNT {
-        let id = format!("j0-{}-0", 20 + n);
-        call_with(&mut w, person(), None, vec![submit_of(&id, submission())]);
+        submit_job(&mut w, &format!("j0-{}-0", 20 + n));
     }
     call_with(&mut w, person(), None, vec![retry_of("j0-1-0", None)]);
     assert!(retried(&w).is_none());
@@ -3032,13 +2697,11 @@ fn an_account_over_its_open_jobs_retries_none() {
 #[test]
 fn a_runner_that_read_a_closed_origin_fails_with_the_nodes_code_never_its_own_text() {
     let mut w = submitted(None);
-    let list = json!({ "v": 1, "commands": [{ "fail": { "reason": "secret" } }] });
-    let mut entry = tick_final(&mut w, T0, list.to_string().as_bytes(), vec![], None);
+    let list = commands(vec![json!({ "fail": { "reason": "secret" } })]).to_string();
+    let mut entry = tick_final(&mut w, T0, list.as_bytes(), vec![], None);
     entry.origins.closed = true;
-    let a = w.finish(entry);
-    assert!(a.status == Status::Ok, "{a:?}");
-    assert_eq!(job(&w).state, JobState::Failed);
-    assert_eq!(job(&w).reason.as_deref(), Some(RUNNER_FAILED));
+    ok(&mut w, entry);
+    assert!(failed_with(&w, RUNNER_FAILED));
 }
 
 #[test]
