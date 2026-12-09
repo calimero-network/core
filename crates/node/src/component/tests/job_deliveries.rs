@@ -962,3 +962,26 @@ fn a_job_ending_on_a_release_with_no_delivery_method_queues_no_final_delivery() 
         .releasing
         .contains("j0-1-0"));
 }
+
+#[test]
+fn a_final_delivery_is_stamped_at_the_ending_entrys_time_not_the_last_entry_before_it() {
+    use crate::component::tests::job_ticks::tick_final;
+    let mut w = submitted(None);
+    upgrade(&mut w, Some(METHOD));
+    let late = 3 * XCALL_WINDOW_MS;
+    let list = json!({ "v": 1, "commands": [finish()] });
+    let mut entry = tick_final(&mut w, T0, list.to_string().as_bytes(), Vec::new(), None);
+    entry.ts_ms = late;
+    let a = w.finish(entry);
+    assert!(a.status == Status::Ok, "{a:?}");
+    let queued = w.r.machine.job_deliveries("j0-1-0")[0].queued_ms;
+    assert_eq!(
+        queued, late,
+        "queued at the run's end, not at the last entry before it"
+    );
+    assert_eq!(
+        settle(&Ok(true), queued, late + 1),
+        Settled::Retry,
+        "a fresh final is retried, not dead-lettered TIMEOUT on its first failed attempt"
+    );
+}

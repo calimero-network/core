@@ -388,7 +388,8 @@ It carries no file, so `files::received()` is empty, and it counts in none of `j
 It is made, retried and dead-lettered as a file delivery is, and the job is released only once it too has ended.
 A release marking no delivery method queues none.
 Apply rebuilds its arguments from the queued row and applies nothing of a call that differs, so no app, client or xcall forges or replays an end.
-A final delivery that is dead-lettered is not retried: the app's own bound of 26 hours on a job covers that case.
+A final delivery can be dead-lettered like any other (`APP_REFUSED`, `TIMEOUT`, `QUOTA_EXCEEDED`, `NO_DELIVERY_METHOD`) and is not retried after that, so an app that waits for `end` keeps its own deadline for a job.
+It is queued at the time of the entry that ended the job (or resolved its last file delivery), so its retry window starts then.
 
 ## Job receipts
 

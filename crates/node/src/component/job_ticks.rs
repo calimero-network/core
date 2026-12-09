@@ -649,6 +649,8 @@ impl AppMachine {
         let Some(id) = &record.job else {
             return;
         };
+        let head = &mut self.state.component.head;
+        head.last_ts_ms = head.last_ts_ms.max(entry.ts_ms);
         let Some(mut job) = self.state.component.tables.jobs().get(id) else {
             return self.refund_job(id, entry.charged);
         };
@@ -917,6 +919,7 @@ impl AppMachine {
         }
         self.stop_job_runs(&job.id);
         let _was = self.state.component.head.open_jobs.remove(&job.id);
+        // Every path that ends a job has advanced `last_ts_ms` to its entry's time.
         let at = self.state.component.head.last_ts_ms;
         self.queue_final(&mut job, at);
         self.release_when_done(&job);
