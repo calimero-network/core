@@ -355,3 +355,36 @@ fn end_tick_failing(w: &mut World) {
             .jobs()
             .insert(j.id.clone(), j);
 }
+
+#[test]
+fn a_receipt_lists_the_steps_a_fail_fast_failure_cancelled() {
+    let mut w = submitted(None);
+    let list = json!({ "v": 1, "commands": [
+        { "start": { "step": "a", "method": "step", "failFast": "g" } },
+        { "start": { "step": "b", "method": "step", "failFast": "g" } },
+    ] });
+    end_tick(&mut w, T0, &list, vec![]);
+    let failed = list_failing(&mut w, "j0-1-0:s0.0", "");
+    assert!(w.finish(failed).status == Status::Ok);
+    assert!(
+        w.r.machine
+            .run_record("j0-1-0:s0.1")
+            .unwrap()
+            .cancel_requested
+    );
+    let stopped = leader(&w, "j0-1-0:s0.1", FinalOutcome::Cancelled);
+    assert!(w.finish(stopped).status == Status::Ok);
+    end_tick(
+        &mut w,
+        "j0-1-0:t1",
+        &json!({ "v": 1, "commands": [{ "finish": {} }] }),
+        vec![],
+    );
+    let got = source(&w, false).unwrap();
+    let outcome = |step: &str| {
+        let run = got.runs.iter().find(|r| r.step == step).expect("listed");
+        run.outcome.clone()
+    };
+    assert_eq!(outcome("b"), "cancelled");
+    assert!(outcome("a").starts_with("failed"));
+}
