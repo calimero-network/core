@@ -30,6 +30,10 @@ on:
         required: false
         default: "cut"
         type: string
+    secrets:
+      ACTIONS_APP_PRIVATE_KEY:
+        description: "GitHub App private key, used to mint a per-repository installation token"
+        required: true
   workflow_dispatch:
     inputs:
       version:

@@ -45,5 +45,9 @@ jobs:
           online-audits: false
           advanced-security: false
 
+      # A called workflow gets only the secrets it names, never the caller's whole set.
+      - name: No secrets inherit
+        run: "! grep -rn --include='*.yml' --include='*.yaml' 'secrets: inheri[t]' .github/workflows"
+
       - name: Privileged trigger guard
         run: python3 scripts/tests/check-workflow-triggers-test.py
