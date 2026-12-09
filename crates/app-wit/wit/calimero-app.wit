@@ -1,4 +1,4 @@
-package calimero:app@1.0.5;
+package calimero:app@1.0.6;
 
 interface types {
   type account-id = string;
