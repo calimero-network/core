@@ -32,7 +32,6 @@ pub(super) fn submit_of(job: &str, submission: Submission) -> JobChange {
         job: job.into(),
         submission,
         methods: methods(),
-        owner: "alice".into(),
         modules: Vec::new(),
         charged: 0,
     }
@@ -723,10 +722,7 @@ fn a_file_named_as_the_yaml_and_an_input_is_one_copy_pinned_once() {
 #[test]
 fn a_submit_whose_pinned_methods_lack_its_runner_or_pass_their_limit_is_dropped_at_apply() {
     let mut w = world();
-    let JobChange::Submit {
-        submission, owner, ..
-    } = submit("j0-1-0", None)
-    else {
+    let JobChange::Submit { submission, .. } = submit("j0-1-0", None) else {
         unreachable!()
     };
     let mut lacking = methods();
@@ -740,7 +736,6 @@ fn a_submit_whose_pinned_methods_lack_its_runner_or_pass_their_limit_is_dropped_
             job: j.into(),
             submission: submission.clone(),
             methods,
-            owner: owner.clone(),
             modules: Vec::new(),
             charged: 0,
         };

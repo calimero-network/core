@@ -4919,7 +4919,6 @@ mod tests {
                 job: "j1".into(),
                 submission: crate::component::jobs::Submission::default(),
                 methods: std::collections::BTreeMap::new(),
-                owner: String::new(),
                 modules: Vec::new(),
                 charged: 0,
             }],

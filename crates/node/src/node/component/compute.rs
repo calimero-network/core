@@ -1201,7 +1201,10 @@ impl Drive<'_> {
             debug!(app = %self.app.app_id, run = %self.rec.run, node = peer.id, error = %e, "attempt not taken");
             return None;
         }
-        if self.commit_attempt(attempt, peer, &digest).await {
+        if self
+            .commit_attempt(attempt, peer, &digest, &assignment.owner)
+            .await
+        {
             return Some(true);
         }
         self.delete_on(peer, attempt).await;
@@ -1215,6 +1218,7 @@ impl Drive<'_> {
         attempt: u32,
         peer: &crate::node::JobPeer,
         digest: &str,
+        owner: &str,
     ) -> bool {
         let node = self.node;
         let run = &self.rec.run;
@@ -1250,6 +1254,7 @@ impl Drive<'_> {
                         .as_deref()
                         .filter(|r| m.job_attestation(r, &job_key).is_none())
                         .map(|_| peer.doc.clone()),
+                    owner: owner.to_owned(),
                 }));
                 Proposal::Append(entry_bytes(&mut cmd).0)
             })

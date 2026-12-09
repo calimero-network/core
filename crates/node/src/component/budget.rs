@@ -228,6 +228,7 @@ mod tests {
             assignment_digest: String::new(),
             ts_ms,
             job_attestation: None,
+            owner: String::new(),
         }
     }
 

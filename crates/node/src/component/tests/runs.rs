@@ -150,7 +150,43 @@ fn attempt(run: &str, n: u32, signer: &SigningKey, digest: [u8; 32]) -> Componen
         assignment_digest: hex::encode(digest),
         ts_ms: 100 + u64::from(n),
         job_attestation: Some(job_doc(signer, u64::from(n) + 40)),
+        owner: "bob".into(),
     }))
+}
+
+#[test]
+fn an_attempts_assignment_names_the_owner_its_entry_recorded() {
+    let mut w = World::new();
+    w.start("r1");
+    let k = job_key(1);
+    let a = w.push(&attempt("r1", 1, &k, DIGEST));
+    assert!(!a.conflict, "{a:?}");
+    let rec = w.r.machine.run_record("r1").unwrap();
+    assert_eq!(rec.owner, "alice", "the owner when the run started");
+    assert_eq!(rec.attempt(1).unwrap().owner, "bob");
+    assert_eq!(
+        rec.owner_of(1, "carol"),
+        "bob",
+        "a new leader builds the same bytes"
+    );
+    assert_eq!(
+        rec.owner_of(2, "carol"),
+        "carol",
+        "the next attempt reads it again"
+    );
+    w.start("r2");
+    let ComponentCmd::ComputeAttempt(mut before) = attempt("r2", 1, &k, DIGEST) else {
+        unreachable!()
+    };
+    before.owner.clear();
+    let a = w.push(&ComponentCmd::ComputeAttempt(before));
+    assert!(!a.conflict, "{a:?}");
+    let rec = w.r.machine.run_record("r2").unwrap();
+    assert_eq!(
+        rec.owner_of(1, "carol"),
+        "alice",
+        "an entry from before names none"
+    );
 }
 
 /// A job node's attestation of `signer`'s key, as a leader would record it.
@@ -456,6 +492,7 @@ fn an_attempt_needs_an_active_run_without_a_cancel_and_hash_spelled_keys() {
             assignment_digest: digest,
             ts_ms: 1,
             job_attestation: None,
+            owner: String::new(),
         }));
         assert_eq!(
             why(&w.push(&bad)),
@@ -1243,7 +1280,7 @@ fn the_entries_have_a_fixed_wire_shape() {
             "op": "computeAttempt", "args": { "run": "r1", "attempt": 1, "node": 41,
             "jobKey": hex::encode(k.verifying_key().to_bytes()),
             "assignmentDigest": hex::encode(DIGEST), "tsMs": 101,
-            "jobAttestation": serde_json::to_value(job_doc(&k, 41)).unwrap() }
+            "jobAttestation": serde_json::to_value(job_doc(&k, 41)).unwrap(), "owner": "bob" }
         })
     );
     let wire = |o| serde_json::to_value(o).unwrap();

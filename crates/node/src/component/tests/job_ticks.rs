@@ -114,7 +114,10 @@ fn tick_0_starts_at_submit_granted_from_the_jobs_budget() {
         tick.result_method, "",
         "no result method runs for a job's run"
     );
-    assert_eq!(tick.owner, "alice");
+    assert_eq!(
+        tick.owner, "",
+        "each attempt names the owner when it is assigned"
+    );
     assert_eq!(tick.job.as_deref(), Some("j0-1-0"));
     assert_eq!(
         serde_json::from_slice::<Value>(&tick.args.0).unwrap(),
@@ -450,7 +453,7 @@ fn a_ticks_starts_run_as_the_jobs_steps_and_its_delivers_are_queued() {
     let run = w.record("j0-1-0:s0.0");
     assert_eq!(
         (run.method.as_str(), run.job.as_deref(), run.owner.as_str()),
-        ("step", Some("j0-1-0"), "alice")
+        ("step", Some("j0-1-0"), "")
     );
     assert_eq!(run.args.0, br#"{"k":1}"#);
     assert_eq!(run.inputs[0].id, job_file_id("j0-1-0", &f.id));
@@ -1010,7 +1013,6 @@ fn submit_pinned(w: &mut World, runner: &str, modules: Vec<JobPin>) {
         job,
         submission,
         methods,
-        owner,
         ..
     } = submit_of("j0-1-0", s)
     else {
@@ -1020,7 +1022,6 @@ fn submit_pinned(w: &mut World, runner: &str, modules: Vec<JobPin>) {
         job,
         submission,
         methods,
-        owner,
         modules,
         charged: 0,
     };

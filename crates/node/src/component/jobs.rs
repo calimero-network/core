@@ -3,7 +3,7 @@
 //!
 //! A job is submitted by a logged run's outcome (`Outcome::job_changes`). Apply judges every
 //! submit again: the submitter is the caller the entry records, never a field of the change, so a
-//! leader cannot name another; the `owner`, `methods` and module pins the leader records are
+//! leader cannot name another; the `methods` and module pins the leader records are
 //! trusted as its compute starts are, and apply checks only their shape and that a pin is new.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,9 +58,6 @@ pub struct Job {
     pub inputs: Vec<RunInputRef>,
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub delivered: u32,
-    /// The account its runs are billed to: the app's owner when it was submitted.
-    #[serde(default)]
-    pub owner: String,
     /// The compute methods of the app's own component, with their caps.
     pub methods: BTreeMap<String, RunCaps>,
     /// How many packages it pinned, each in `jobPins` at the release first pinned for its life.
@@ -256,8 +253,7 @@ pub struct Submission {
 }
 
 /// A change a logged run made to the app's jobs. `methods` are the app's own component's compute
-/// methods, read off its ABI by the leader; `owner` the app's owner, which the leader names;
-/// `modules` the runner's package pin, when it names one.
+/// methods, read off its ABI by the leader; `modules` the runner's package pin, when it names one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum JobChange {
@@ -266,8 +262,6 @@ pub enum JobChange {
         submission: Submission,
         #[serde(default)]
         methods: BTreeMap<String, RunCaps>,
-        #[serde(default)]
-        owner: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         modules: Vec<JobPin>,
         /// The bytes of the job's copies the leader charged with the entry ([`copy_bytes`]).
@@ -289,7 +283,6 @@ impl From<host::JobChange> for JobChange {
             } => Self::Submit {
                 job,
                 methods: run_caps(methods),
-                owner: String::new(),
                 charged: 0,
                 modules: (modules.into_iter())
                     .map(|m| JobPin {
@@ -425,7 +418,6 @@ impl AppMachine {
                     job,
                     submission,
                     methods,
-                    owner,
                     modules,
                     charged,
                 } => {
@@ -435,7 +427,7 @@ impl AppMachine {
                         ts_ms,
                         acting,
                         job,
-                        (submission, methods, owner, modules),
+                        (submission, methods, modules),
                         *charged,
                     );
                 }
@@ -451,12 +443,7 @@ impl AppMachine {
         ts_ms: u64,
         acting: Acting<'_>,
         job: &str,
-        (submission, methods, owner, modules): (
-            &Submission,
-            &BTreeMap<String, RunCaps>,
-            &String,
-            &Vec<JobPin>,
-        ),
+        (submission, methods, modules): (&Submission, &BTreeMap<String, RunCaps>, &Vec<JobPin>),
         charged: u64,
     ) {
         let pinned =
@@ -492,7 +479,6 @@ impl AppMachine {
             yaml,
             inputs,
             delivered: 0,
-            owner: owner.clone(),
             methods: methods.clone(),
             pin_count: 0,
             ticks: 0,

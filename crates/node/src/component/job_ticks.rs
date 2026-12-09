@@ -350,7 +350,7 @@ impl AppMachine {
             inputs,
             caps: grant,
             result_method: String::new(),
-            owner: job.owner.clone(),
+            owner: String::new(),
         };
         let pin = (Some(job.id.as_str()), runner.bundle);
         let principal = job.principal.clone();
@@ -474,7 +474,7 @@ impl AppMachine {
                         inputs: s.inputs,
                         caps: grant,
                         result_method: String::new(),
-                        owner: job.owner.clone(),
+                        owner: String::new(),
                     };
                     let pin = (Some(job.id.as_str()), s.resolved.bundle);
                     if !self.start_run(tx, ts_ms, &principal, &start, pin) {
