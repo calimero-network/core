@@ -365,8 +365,19 @@ Each run's proof is the one a pipeline step has (`StepRunProof`), and a job-sign
 The delivered-file list, the content ids and a leader-ended run are the signing replica's word: they are sealed at apply into `jobReceiptFiles` and `jobReceiptProofs`, never read from live records, which a job drops as it settles.
 A job's receipt rows and its pins (cut to their hashes when its record is slimmed) go with that record, after the app's result days, so its receipt is read for as long as `jobs.status` answers.
 A job node's failure message is kept only in `jobReceiptProofs`, because the report's signature covers it; it leaves the node only with `?version=2`, and an export never carries it.
-The receipt lists what the runner queued for delivery, not whether the app received it.
 A client checks it with `calimero_client::receipt::verify_signed_job_receipt` and `verify_job_runs`, and every SDK client has the same verifier, checked against the shared `receipt-vectors.json`.
+The signature check takes the app and job the caller asked for and the lowest version it accepts, and refuses a receipt of another job or app, of a lower version, or of a version other than 1 or 2, so a receipt of one job is never taken for another's.
+The runs check refuses a proof whose `index` or `step` is not the one its run id names (a tick's `index` is its tick number and its `step` is empty; a step's `index` is its place in its tick's starts).
+
+**What a receipt proves.**
+A run's outputs, usage, attempt and result hash are signed by the job node that ran it, once the job key's attestation is checked.
+Everything else is the signing replica's word, and a verifier trusts it exactly as far as it trusts the cluster's leader and its TEE:
+- the end state and its reason, the usage in all, and a run the leader ended (its node and key);
+- `deliveries`, which lists the files the runner queued for delivery, not files the app received;
+- `inputs`, `yaml` and `modules`, which are copied from the job's own record, and not proof of what any run read or ran.
+
+A run proves only an assignment digest, not which inputs or module hashes the run used.
+`answer.node` is unsigned: it names the replica that answered, and only the key a client checks the signature under counts.
 
 ## Pipeline runs
 

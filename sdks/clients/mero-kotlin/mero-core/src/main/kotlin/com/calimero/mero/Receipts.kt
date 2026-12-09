@@ -41,6 +41,7 @@ private const val JOB_REPORT_DOMAIN = "calimero.compute.report.v1\u0000"
 private const val JOB_REPORT_LOG_DOMAIN = "calimero.compute.report.log.v1\u0000"
 private const val JOB_KEY_DOMAIN = "calimero.tee-attest.job-key.v1"
 private const val RECEIPT_KEY_DOMAIN = "calimero.tee-attest.receipt-key.v3"
+private const val RECEIPT_VERSION_SIGNED = 1L
 private const val RECEIPT_VERSION_JOBS = 2L
 private val JOB_FAIL_REASONS = setOf("fuel", "memory", "trap", "app-error", "integrity", "cancelled")
 private val LEADER_FAIL_REASONS = setOf("lost", "refused", "timeout", "quota", "not-granted", "too-large")
@@ -727,11 +728,32 @@ fun verifyReceiptSignature(
     key: ByteArray,
 ): PipelineReceipt = pipelineReceiptOf(signedReceipt(answer, key, PIPELINE_RECEIPT_DOMAIN))
 
-/** [verifyReceiptSignature] for a job receipt, under its own domain (core's `verify_signed_job_receipt`). */
+/** What a caller holds a job receipt to besides its signature: the app and job it is of, and the lowest version. */
+data class JobExpect(
+    val app: String,
+    val job: String,
+    val minVersion: Long,
+)
+
+/**
+ * [verifyReceiptSignature] for a job receipt, under its own domain (core's `verify_signed_job_receipt`):
+ * a known version (1 or 2), at least [JobExpect.minVersion], of [JobExpect.app] and [JobExpect.job].
+ */
 fun verifySignedJobReceipt(
     answer: JsonElement,
     key: ByteArray,
-): JobReceipt = jobReceiptOf(signedReceipt(answer, key, JOB_RECEIPT_DOMAIN))
+    expect: JobExpect,
+): JobReceipt {
+    val receipt = jobReceiptOf(signedReceipt(answer, key, JOB_RECEIPT_DOMAIN))
+    if (receipt.version != RECEIPT_VERSION_SIGNED && receipt.version != RECEIPT_VERSION_JOBS) {
+        refuse("version ${receipt.version} is not a job receipt version")
+    }
+    if (receipt.version < expect.minVersion) refuse("the receipt is version ${receipt.version}, below the ${expect.minVersion} expected")
+    if (receipt.app != expect.app || receipt.job != expect.job) {
+        refuse("the receipt is of job ${receipt.job} of app ${receipt.app}, not job ${expect.job} of app ${expect.app}")
+    }
+    return receipt
+}
 
 // ---------------------------------------------------------------- each job's report
 
@@ -1011,6 +1033,11 @@ fun verifyJobRuns(receipt: JobReceipt): Map<String, Long> {
         val at = jobRunPosition(receipt.job, p.run) ?: refuse("${p.run} is no run of job ${receipt.job}")
         if (last != null && compareValuesBy(last, at, { it.first }, { it.second }) >= 0) refuse("${p.run} is listed out of start order or twice")
         last = at
+        // A tick has no step and its tick number for index; a step's index is its own.
+        val isTick = at.second == 0L
+        if (p.index != (if (isTick) at.first else at.second - 1) || (isTick && p.step.isNotEmpty())) {
+            refuse("the proof of ${p.run} names the wrong step or index")
+        }
         checkReport(receipt.app, p)?.let { (key, node) ->
             if ((keys[key] ?: node) != node) refuse("job key $key is named on two nodes")
             keys[key] = node
