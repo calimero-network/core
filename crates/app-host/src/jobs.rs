@@ -70,7 +70,7 @@ pub enum JobChange {
     },
     /// The submitter cancels its running job.
     Cancel { job: String },
-    /// The submitter lets go of its ended job's kept receipt rows.
+    /// The submitter lets go of its ended job's held files and state.
     Release { job: String },
 }
 

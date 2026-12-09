@@ -265,8 +265,8 @@ pub fn job_receipt(id: &str, evidence: bool) -> std::result::Result<String, Stri
     backend::job_receipt(id, evidence)
 }
 
-/// Lets go of the caller's ended job: the node keeps its receipt, state and reason until then, or
-/// 90 days after it ended. Only its submitter, in a logged write.
+/// Lets go of the caller's ended job: the node frees the files and state a resume needs; its
+/// receipt, status and reason stay 90 days. Only its submitter, in a logged write.
 pub fn release_job(id: &str) -> std::result::Result<(), String> {
     backend::release_job(id)
 }
