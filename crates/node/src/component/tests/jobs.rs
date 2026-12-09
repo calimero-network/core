@@ -439,6 +439,17 @@ fn key_of(account: &str, key: &str) -> Caller {
 }
 
 #[test]
+fn a_submit_is_dropped_once_the_app_keeps_its_bound_of_ended_jobs() {
+    let mut w = world();
+    w.r.machine.state.component.head.kept_jobs = calimero_app_host::MAX_KEPT_JOBS as u32 - 1;
+    call_with(&mut w, person(), None, vec![submit("j1-1-0", None)]);
+    assert!(w.r.machine.job("j1-1-0").is_some(), "one below the bound");
+    w.r.machine.state.component.head.kept_jobs = calimero_app_host::MAX_KEPT_JOBS as u32;
+    call_with(&mut w, person(), None, vec![submit("j2-2-0", None)]);
+    assert!(w.r.machine.job("j2-2-0").is_none(), "at the bound");
+}
+
+#[test]
 fn an_accounts_keys_share_its_open_job_limit() {
     let mut w = world();
     let per = calimero_app_host::MAX_OPEN_JOBS_PER_ACCOUNT;

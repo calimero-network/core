@@ -90,6 +90,10 @@ pub struct Job {
     /// Why it failed: a node code, or the runner's own reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// When a sweep drops the slimmed row and its receipt rows: `JOB_KEEP_MS` after it slimmed.
+    /// Zero until it slims.
+    #[serde(default, skip_serializing_if = "super::is_zero")]
+    pub slim_until_ms: u64,
     /// Its submitter released it: the held files and state a resume needs are no longer kept.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub released: bool,
@@ -147,6 +151,11 @@ pub struct Resolved {
 }
 
 impl Job {
+    /// Whether it slimmed and its keep time is over.
+    pub fn slim_due(&self, now_ms: u64) -> bool {
+        self.slim_until_ms != 0 && self.slim_until_ms <= now_ms
+    }
+
     /// What another attempt of its run `run` may hold: a step's leaves the next tick's reserve.
     #[must_use]
     pub fn retry_room(&self, run: &str) -> Units {
@@ -470,7 +479,7 @@ impl AppMachine {
         let component = &self.state.component;
         let max = submit_budget(
             &component.tables,
-            &component.head.open_jobs,
+            (&component.head.open_jobs, component.head.kept_jobs),
             acting,
             job,
             submission,
@@ -511,6 +520,7 @@ impl AppMachine {
             dead_deliveries: 0,
             reason: None,
             released: false,
+            slim_until_ms: 0,
         };
         self.add_job_pins(&mut record, modules.clone());
         let _new = self.state.component.head.open_jobs.insert(job.to_owned());
@@ -609,19 +619,15 @@ impl AppMachine {
             }
         }
         while left > 0 {
-            let head = &mut self.state.component.head;
-            let Some(due) = head
-                .slim_jobs
-                .first()
-                .filter(|(at, _)| *at <= now_ms)
-                .cloned()
-            else {
+            let due = self.state.component.tables.jobs().first("slim", &[]);
+            let Some((id, _)) = due.filter(|(_, j)| j.slim_due(now_ms)) else {
                 break;
             };
-            let _was = head.slim_jobs.remove(&due);
-            let _gone = self.state.component.tables.jobs().remove(&due.1);
-            self.drop_receipt_rows(&due.1);
-            left -= 1;
+            if self.drop_receipt_rows(&id, &mut left) {
+                let _gone = self.state.component.tables.jobs().remove(&id);
+                let head = &mut self.state.component.head;
+                head.kept_jobs = head.kept_jobs.saturating_sub(1);
+            }
         }
     }
 
@@ -675,9 +681,9 @@ impl AppMachine {
         record.methods.clear();
         record.inputs.clear();
         record.state_file = None;
+        record.slim_until_ms = now_ms.saturating_add(JOB_KEEP_MS).max(1);
         let _new = c.tables.jobs().insert(job.to_owned(), record);
-        let until = now_ms.saturating_add(JOB_KEEP_MS);
-        let _new = c.head.slim_jobs.insert((until, job.to_owned()));
+        c.head.kept_jobs = c.head.kept_jobs.saturating_add(1);
     }
 
     /// Ends running `job` cancelled; the cancel route's owner check is the API's. Refused with
@@ -751,7 +757,7 @@ impl AppMachine {
 /// breaks a host core rule, judged again on the entry and the app's records.
 fn submit_budget(
     tables: &AppTables,
-    open: &BTreeSet<String>,
+    (open, kept): (&BTreeSet<String>, u32),
     acting: Acting<'_>,
     job: &str,
     s: &Submission,
@@ -765,6 +771,7 @@ fn submit_budget(
         && job_id_fits(job)
         && acting.drawn.is_some_and(|at| drawn_at(job, at))
         && open.len() < host::MAX_OPEN_JOBS
+        && (kept as usize) < host::MAX_KEPT_JOBS
         && submitted_by(tables, open, account)? < host::MAX_OPEN_JOBS_PER_ACCOUNT
         && !tables.jobs().contains_key(job);
     fits.then_some(max)

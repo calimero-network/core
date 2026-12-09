@@ -2,6 +2,7 @@
 //! broken rule failing the job with a fixed code and starting nothing.
 
 use calimero_app_host::{MODULE_NOT_ALLOWED, MODULE_UNAVAILABLE};
+use calimero_client::receipt::FileRef;
 use serde_json::json;
 
 use super::jobs::{
@@ -13,7 +14,7 @@ use super::*;
 use crate::api::app_export::{classify, Row};
 use crate::app::rows;
 use crate::component::budget::Units;
-use crate::component::job_receipts::Unready;
+use crate::component::job_receipts::{SealedFile, Unready, FILE_DELIVERY};
 use crate::component::job_ticks::*;
 use crate::component::jobs::{
     copy_bytes, job_file_id, pin_for, Job, JobChange, JobPin, JobState, StepEnd, StepRow,
@@ -2040,11 +2041,64 @@ fn a_second_release_changes_nothing() {
     let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
     sweep_at(&mut w, at);
     release(&mut w, person());
-    let (record, slim) = (job(&w), w.r.machine.state.component.head.slim_jobs.clone());
+    let record = job(&w);
     release(&mut w, person());
     assert_eq!(job(&w), record);
-    assert_eq!(w.r.machine.state.component.head.slim_jobs, slim);
-    assert_eq!(slim.len(), 1);
+}
+
+#[test]
+fn a_kept_jobs_drop_time_is_a_row_of_its_own_index_and_the_head_keeps_only_a_count() {
+    let mut w = submitted(None);
+    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+    assert_eq!(job(&w).slim_until_ms, 0, "not slimmed yet");
+    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    sweep_at(&mut w, at);
+    let until = at + JOB_KEEP_MS;
+    assert_eq!(job(&w).slim_until_ms, until);
+    assert_eq!(w.r.machine.state.component.head.kept_jobs, 1);
+    let jobs = w.r.machine.state.component.tables.jobs();
+    let first = jobs.first("slim", &[]).map(|(id, j)| (id, j.slim_until_ms));
+    assert_eq!(first, Some(("j0-1-0".to_owned(), until)));
+    assert!(!w.r.machine.sweep_due(until - 1) || w.r.machine.sweep_due(until));
+    sweep_at(&mut w, until);
+    assert!(jobs.first("slim", &[]).is_none());
+    assert_eq!(w.r.machine.state.component.head.kept_jobs, 0);
+}
+
+#[test]
+fn a_sweep_drops_at_most_its_step_of_a_kept_jobs_receipt_rows_and_its_row_goes_last() {
+    let mut w = submitted(None);
+    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    sweep_at(&mut w, at);
+    let file = |i: usize| SealedFile {
+        name: format!("f{i}"),
+        file: FileRef {
+            id: "ab".repeat(32),
+            size: 1,
+            sha256: "cd".repeat(32),
+        },
+    };
+    let mut rows = w.r.machine.state.component.tables.job_receipt_files();
+    for i in 0..JOB_RELEASE_STEP + 44 {
+        let _new = rows.insert(
+            ("j0-1-0".to_owned(), FILE_DELIVERY, 1_000 + i as u32),
+            file(i),
+        );
+    }
+    let total = receipt_rows(&w);
+    let gone = at + JOB_KEEP_MS;
+    sweep_at(&mut w, gone);
+    assert_eq!(receipt_rows(&w), total - JOB_RELEASE_STEP);
+    assert!(
+        w.r.machine.job("j0-1-0").is_some(),
+        "its row waits for the rest"
+    );
+    assert!(w.r.machine.sweep_due(gone + SWEEP_EVERY_MS), "still due");
+    sweep_at(&mut w, gone + SWEEP_EVERY_MS);
+    assert_eq!(receipt_rows(&w), 0);
+    assert!(w.r.machine.job("j0-1-0").is_none());
+    assert_eq!(w.r.machine.state.component.head.kept_jobs, 0);
 }
 
 fn status(w: &World) -> Option<calimero_app_host::JobStatus> {

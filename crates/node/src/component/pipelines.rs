@@ -1738,10 +1738,7 @@ impl AppMachine {
             || c.blobs.idle_due(now_ms)
             || self.job_expiry_due(now_ms)
             || !c.head.releasing.is_empty()
-            || c.head
-                .slim_jobs
-                .first()
-                .is_some_and(|(at, _)| *at <= now_ms)
+            || (c.tables.jobs().first("slim", &[])).is_some_and(|(_, j)| j.slim_due(now_ms))
             || c.head.finished_pipelines.iter().any(|id| {
                 let Some(run) = self.pipeline_head(id) else {
                     return false;
