@@ -309,6 +309,8 @@ The new job keeps the old one's runner, its module pins, the compute component a
 Its budget is what the call's caller stated, lowered by `maxUsage` as for a submit, and the same call rules hold: `MAX_USAGE_REQUIRED`, `BAD_MAX_USAGE`, `TOO_MANY_JOBS`, `JOB_SUBMITTER_UNKNOWN`, `NOT_IN_RESULT_METHOD`, and a call submits or retries at most one job (`ONE_JOB_PER_CALL`).
 The old job keeps its record, its deliveries and its receipt, and the new job keeps its submitter: only that account retries it, so no one else, the app's owner included, receives its outputs.
 The copies are charged to the file quota as a submit's are.
+A job whose release has begun (any of its copies unlisted) is `INPUTS_RELEASED`, as one whose files were released.
+Two retries of one job, made before either runs, create two jobs: both are the submitter's, each charged for its own copies.
 There is no HTTP route to retry.
 However a job ends, each of its runs still active is told to stop, as a cancelled run is.
 A job lives at most 24 hours (`MAX_JOB_LIFE_MS`) from its submit: the first sweep at or past that time ends one still running `failed` with reason `EXPIRED`.

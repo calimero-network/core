@@ -2807,6 +2807,60 @@ fn a_retry_keeps_only_the_copies_its_call_charged_as_charged() {
 }
 
 #[test]
+fn a_retry_gives_back_no_more_than_its_copies_could_have_cost() {
+    let queued = |charged: u64, ok: bool| {
+        let mut w = if ok { failed_job() } else { submitted(None) };
+        let JobChange::Retry { job, of, .. } = retry_of("j0-1-0", None) else {
+            unreachable!()
+        };
+        let change = JobChange::Retry {
+            job,
+            of,
+            max_usage: None,
+            charged,
+        };
+        call_with(&mut w, person(), None, vec![change]);
+        assert_eq!(retried(&w).is_some(), ok);
+        let head = &w.r.machine.state.component.head;
+        head.collect_files
+            .get(&format!("job-drop:{RETRY}"))
+            .copied()
+    };
+    let cost = job(&failed_job()).copy_bytes();
+    assert_eq!(
+        queued(cost, true),
+        None,
+        "a retry charged what it cost gives back nothing"
+    );
+    assert_eq!(
+        queued(cost + 1_000, true),
+        None,
+        "an inflated charge is clamped"
+    );
+    let running = job(&submitted(None)).copy_bytes();
+    assert_eq!(
+        queued(u64::MAX, false),
+        Some(running),
+        "a dropped retry gives back its copies' cost at most"
+    );
+}
+
+#[test]
+fn a_job_whose_release_has_begun_is_not_retried() {
+    let mut w = failed_job();
+    let old = job(&w);
+    let files = (w.r.machine.state.component.tables).job_files();
+    let mut files = files;
+    let _gone = files.remove(&old.inputs[0].id);
+    let status = (w.r.machine.runs_provider_signing(None, None).job("j0-1-0"))
+        .unwrap()
+        .unwrap();
+    assert!(status.released, "the host sees the release has begun");
+    call_with(&mut w, person(), None, vec![retry_of("j0-1-0", None)]);
+    assert!(retried(&w).is_none(), "apply drops it as well");
+}
+
+#[test]
 fn a_call_that_retries_submits_no_second_job_and_a_retry_needs_the_stated_budget() {
     let mut w = failed_job();
     let again = JobChange::Retry {

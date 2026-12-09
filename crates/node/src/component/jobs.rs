@@ -483,8 +483,11 @@ impl AppMachine {
                         *charged,
                     );
                 }
-                JobChange::Retry { job, charged, .. } if submitted => {
-                    self.refund_submit(job, *charged);
+                JobChange::Retry {
+                    job, of, charged, ..
+                } if submitted => {
+                    let charged = self.retry_charge(of, *charged);
+                    self.refund_submit(job, charged);
                 }
                 JobChange::Retry {
                     job,
@@ -493,10 +496,11 @@ impl AppMachine {
                     charged,
                 } => {
                     submitted = true;
+                    let charged = self.retry_charge(of, *charged);
                     let retried =
-                        self.retry_job(tx, ts_ms, acting, (job, of), (*max_usage, *charged));
+                        self.retry_job(tx, ts_ms, acting, (job, of), (*max_usage, charged));
                     if retried.is_err() {
-                        self.refund_submit(job, *charged);
+                        self.refund_submit(job, charged);
                     }
                 }
                 JobChange::Cancel { job } => self.cancel_job(job, acting.caller),
@@ -591,6 +595,13 @@ impl AppMachine {
         }
     }
 
+    /// What a retry of `of` may refund: the leader states it, so it is never more than the job's
+    /// copies cost.
+    fn retry_charge(&self, of: &str, charged: u64) -> u64 {
+        let old = self.state.component.tables.jobs().get(of);
+        charged.min(old.map_or(0, |j| j.copy_bytes()))
+    }
+
     /// Resubmits the ended job `of` as the new job `job`: its runner, module pins and files, a new
     /// budget and a fresh life, still its submitter's. Only that submitter retries it. Err is the code
     /// the retry is refused with.
@@ -615,7 +626,10 @@ impl AppMachine {
             .chain(&old.inputs)
             .cloned()
             .collect();
-        if old.released || !self.holds_job_files(of, &files) {
+        if old.released
+            || !self.holds_job_files(of, &files)
+            || !copies_listed(&self.state.component.tables, &old)
+        {
             return Err(host::INPUTS_RELEASED);
         }
         let asked = Submission {
@@ -894,6 +908,12 @@ impl AppMachine {
         }
         id
     }
+}
+
+/// Whether every copy of `job` is still listed as its file: a release unlists them as it unpins.
+pub(super) fn copies_listed(tables: &AppTables, job: &Job) -> bool {
+    let files = tables.job_files();
+    (std::iter::once(&job.yaml).chain(&job.inputs)).all(|f| files.get(&f.id).is_some())
 }
 
 /// The budget a submit gets: what its caller stated, lowered by the submission. None when it

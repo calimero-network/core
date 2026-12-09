@@ -529,7 +529,7 @@ impl host::Runs for NodeRuns {
             },
             delivered: job.delivered,
             submitter: job.principal.account().map(str::to_owned),
-            released: job.released,
+            released: job.released || !super::jobs::copies_listed(&self.tables, &job),
             copy_bytes: job.copy_bytes(),
         }))
     }
