@@ -19,7 +19,9 @@ use super::jobs::{
     job_file_id, Delivery, Job, JobPin, JobState, JobStep, StepEnd, StepRow, StepStatus,
 };
 use super::pipelines::BUDGET_EXHAUSTED;
-use super::runs::{ComputeStart, FailedReason, FinalOutcome, RunInputRef, RunRecord, RunState};
+use super::runs::{
+    ComputeStart, FailedReason, FinalOutcome, RunCaps, RunInputRef, RunRecord, RunState,
+};
 use super::tables::AppTables;
 use super::{parse_hex32, FileMark, FinalEntry};
 use crate::app::AppMachine;
@@ -85,6 +87,30 @@ struct StartCommand {
     args: Value,
     #[serde(default)]
     inputs: Vec<Input>,
+    #[serde(default)]
+    limits: Limits,
+}
+
+/// What a start allows its step at most, below its method's caps.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Limits {
+    fuel: Option<u64>,
+    wall_ms: Option<u64>,
+    memory_mib: Option<u32>,
+}
+
+impl Limits {
+    /// `caps` cut to these limits, the wall to whole seconds; none when one leaves nothing to run.
+    fn cut(&self, caps: RunCaps) -> Option<RunCaps> {
+        let secs = (self.wall_ms).map(|ms| u32::try_from(ms / 1000).unwrap_or(u32::MAX));
+        let cut = RunCaps {
+            fuel: self.fuel.map_or(caps.fuel, |f| f.min(caps.fuel)),
+            memory_mib: (self.memory_mib).map_or(caps.memory_mib, |m| m.min(caps.memory_mib)),
+            wall_secs: secs.map_or(caps.wall_secs, |s| s.min(caps.wall_secs)),
+        };
+        (cut.fuel > 0 && cut.memory_mib > 0 && cut.wall_secs > 0).then_some(cut)
+    }
 }
 
 /// One of a start's inputs: a file by content id, or a selector the node expands.
@@ -392,7 +418,8 @@ pub fn judge_commands(
                 if !fits || args.len() > host::MAX_COMPUTE_ARGS_BYTES {
                     return Err(BAD_COMMANDS);
                 }
-                let resolved = job.resolve(&s.method, &known)?;
+                let mut resolved = job.resolve(&s.method, &known)?;
+                resolved.caps = s.limits.cut(resolved.caps).ok_or(BAD_COMMANDS)?;
                 let ids = start_inputs(s.inputs, received.steps, tick, &mut start_inputs_left)?;
                 let inputs = (ids.iter())
                     .map(|(cid, written)| if *written { look(cid) } else { file(cid) })
