@@ -22,7 +22,7 @@ reqwest = { workspace = true, features = ["json", "stream"] }
 ring.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-snow = { workspace = true, features = ["default-resolver", "risky-raw-split"] }
+snow = { workspace = true, features = ["risky-raw-split", "std", "use-aes-gcm", "use-curve25519", "use-getrandom", "use-sha2"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "macros"] }
 tokio-util.workspace = true

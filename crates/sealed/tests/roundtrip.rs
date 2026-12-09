@@ -537,8 +537,11 @@ async fn an_identified_handshake_with_another_nodes_key_is_refused() {
     let other = SealedTransport::generate(&SealedOptions::default());
     let mut noise = snow::Builder::new("Noise_IK_25519_AESGCM_SHA256".parse().unwrap())
         .prologue(b"calimero/sealed-http/v2")
+        .unwrap()
         .local_private_key(&[7; 32])
+        .unwrap()
         .remote_public_key(&transport.public_key())
+        .unwrap()
         .build_initiator()
         .unwrap();
     let mut message_1 = vec![0u8; 96];
@@ -599,8 +602,11 @@ async fn a_flood_of_anonymous_handshakes_leaves_peers_their_own() {
     // One identified handshake, sent once (the client would retry a `503`).
     let mut noise = snow::Builder::new("Noise_IK_25519_AESGCM_SHA256".parse().unwrap())
         .prologue(b"calimero/sealed-http/v2")
+        .unwrap()
         .local_private_key(&[7; 32])
+        .unwrap()
         .remote_public_key(&transport.public_key())
+        .unwrap()
         .build_initiator()
         .unwrap();
     let mut message_1 = vec![0u8; 96];
