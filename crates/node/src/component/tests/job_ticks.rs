@@ -2923,7 +2923,7 @@ fn ending_a_job_reads_none_of_its_ended_runs() {
         }
         let store = w.r.machine.state.component.tables.store().clone();
         let before = store.reads();
-        w.r.machine.cancel_running("j0-1-0", 1).unwrap();
+        w.r.machine.cancel_running("j0-1-0").unwrap();
         let read = store.reads() - before;
         assert!(rows.get(T0).unwrap().cancel_requested);
         read

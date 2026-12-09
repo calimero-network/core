@@ -499,7 +499,7 @@ impl AppMachine {
                         *charged,
                     );
                 }
-                JobChange::Cancel { job } => self.cancel_job(job, acting.caller, ts_ms),
+                JobChange::Cancel { job } => self.cancel_job(job, acting.caller),
                 JobChange::Release { job } => self.release_job(job, acting.caller),
             }
         }
@@ -584,13 +584,13 @@ impl AppMachine {
 
     /// The submitter's cancel of its running `job`: it ends `cancelled`, its runs are told to
     /// stop, and its pending deliveries still go out. Anyone else's, or an ended job's, is dropped.
-    fn cancel_job(&mut self, job: &str, caller: &Caller, ts_ms: u64) {
+    fn cancel_job(&mut self, job: &str, caller: &Caller) {
         let Some(record) = self.state.component.tables.jobs().get(job) else {
             return;
         };
         let submitter = record.principal.account();
         if submitter.is_some() && submitter == caller.account() {
-            let _ended = self.cancel_running(job, ts_ms);
+            let _ended = self.cancel_running(job);
         }
     }
 
@@ -633,7 +633,7 @@ impl AppMachine {
             .filter(|j| j.expires_ms <= now_ms)
             .collect();
         for job in due {
-            self.end_job(job, JobState::Failed, Some(EXPIRED), now_ms);
+            self.end_job(job, JobState::Failed, Some(EXPIRED));
         }
     }
 
@@ -753,12 +753,12 @@ impl AppMachine {
 
     /// Ends running `job` cancelled; the cancel route's owner check is the API's. Refused with
     /// the code a caller is told.
-    pub(super) fn cancel_running(&mut self, job: &str, ts_ms: u64) -> Result<(), &'static str> {
+    pub(super) fn cancel_running(&mut self, job: &str) -> Result<(), &'static str> {
         let record = (self.state.component.tables.jobs().get(job)).ok_or(host::NO_SUCH_JOB)?;
         if record.state != JobState::Running {
             return Err(host::JOB_ENDED);
         }
-        self.end_job(record, JobState::Cancelled, None, ts_ms);
+        self.end_job(record, JobState::Cancelled, None);
         Ok(())
     }
 

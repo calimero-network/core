@@ -749,7 +749,7 @@ fn a_failed_cancelled_and_expired_job_each_get_a_final_delivery_with_its_end() {
 
     let mut cancelled = submitted(None);
     upgrade(&mut cancelled, Some(METHOD));
-    cancelled.r.machine.cancel_running("j0-1-0", 5).unwrap();
+    cancelled.r.machine.cancel_running("j0-1-0").unwrap();
     assert_eq!(
         end_of(&cancelled, 0),
         Some(end_json("cancelled", Value::Null, 0, 0, &[]))
@@ -779,8 +779,8 @@ fn a_final_delivery_that_times_out_stays_queued_and_a_dead_one_is_dead_lettered(
     );
     assert_eq!(w.r.machine.next_delivery().map(|(f, _)| f.index), Some(0));
     assert!(
-        !w.r.machine.may_end_delivery(&from(0), FILE_GONE),
-        "no file to be gone"
+        w.r.machine.may_end_delivery(&from(0), FILE_GONE),
+        "a final whose job row is gone can still be ended"
     );
     let a = w.push(&ComponentCmd::JobDeliveryDone {
         job: "j0-1-0".into(),
@@ -840,7 +840,7 @@ fn a_job_end_or_delivery_applied_twice_queues_one_final_delivery() {
     let mut j = job(&w);
     w.r.machine.queue_final(&mut j, 9);
     assert!(w.r.machine.job_deliveries("j0-1-0").is_empty());
-    w.r.machine.end_job(j, JobState::Failed, None, 9);
+    w.r.machine.end_job(j, JobState::Failed, None);
     assert!(
         w.r.machine.job_deliveries("j0-1-0").is_empty(),
         "an end applied again queues none"

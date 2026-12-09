@@ -224,9 +224,9 @@ impl AppMachine {
     pub fn may_end_delivery(&self, from: &DeliveryFrom, code: &str) -> bool {
         let c = &self.state.component;
         let unmarked = code != NO_DELIVERY_METHOD || c.head.job_delivery.is_none();
-        let row = (c.tables.job_deliveries()).get(&(from.job.clone(), from.index));
-        let has_file = row.as_ref().is_some_and(|r| r.end.is_none());
-        let fits = code != FILE_GONE || has_file;
-        is_delivery_code(code) && unmarked && fits && row.is_some()
+        let pending = (c.tables.job_deliveries())
+            .get(&(from.job.clone(), from.index))
+            .is_some();
+        is_delivery_code(code) && unmarked && pending
     }
 }
