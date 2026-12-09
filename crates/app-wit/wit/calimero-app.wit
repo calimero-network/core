@@ -191,7 +191,7 @@ interface jobs {
   cancel: func(id: string) -> result<_, string>;          // the submitter's running job only
   // 1.0.4: the signed receipt of an ended job, as JSON; view only. `evidence` adds what each job node signed.
   receipt: func(id: string, evidence: bool) -> result<string, string>;
-  // 1.0.5: the submitter lets go of its ended job; until then, or 90 days after it ended, the node keeps its receipt, state and reason. Repeats answer ok.
+  // 1.0.5: the submitter frees its ended job's held files and state; receipt, status and reason stay 90 days. Repeats answer ok.
   release: func(id: string) -> result<_, string>;
 }
 

@@ -73,9 +73,9 @@ impl HostCore {
         Ok(Ok(()))
     }
 
-    /// Lets go of the caller's ended job `id`: the node keeps its receipt rows until then, or until
-    /// their age cap. Only its submitter's account, in a logged write; a repeat, and a job already
-    /// gone, answer ok and record nothing more.
+    /// Lets go of the caller's ended job `id`: the node frees the files and state a resume would
+    /// need; its receipt, status and reason stay until their age cap. Only its submitter's account,
+    /// in a logged write; a repeat, and a job already gone, answer ok and record nothing more.
     pub fn job_release(&mut self, id: &str) -> Result<Result<(), String>, HostDenied> {
         self.burn_call(FUEL_STATE_ACCESS, id.len());
         if !self.is_logged_write() {

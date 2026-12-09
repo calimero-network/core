@@ -1970,13 +1970,12 @@ fn an_ended_jobs_receipt_rows_and_pins_go_with_its_slimmed_row_after_the_keep_wi
     );
 }
 
-/// The submitter's `jobs.release` of `j0-1-0`; the node's last time, which a sweep may follow.
-fn release(w: &mut World, caller: Caller) -> u64 {
+/// The caller's `jobs.release` of `j0-1-0`.
+fn release(w: &mut World, caller: Caller) {
     let change = JobChange::Release {
         job: "j0-1-0".into(),
     };
     call_with(w, caller, None, vec![change]);
-    w.r.machine.state.component.head.last_ts_ms
 }
 
 fn failed_with_reason(w: &mut World) {
@@ -1987,94 +1986,65 @@ fn failed_with_reason(w: &mut World) {
 }
 
 #[test]
-fn a_jobs_receipt_state_and_reason_stay_past_the_result_window_and_answer_until_they_age_out() {
-    let mut w = submitted(None);
-    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
-    failed_with_reason(&mut w);
-    let sealed = receipt_rows(&w);
-    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
-    sweep_at(&mut w, at);
-    let window = u64::from(w.r.machine.result_days()) * DAY_MS;
-    for later in [window + 1, JOB_KEEP_MS - 1] {
-        sweep_at(&mut w, at + later);
-        let kept = status(&w).expect("jobs.status keeps answering");
-        assert_eq!(kept.state, calimero_app_host::JobState::Failed);
-        assert_eq!(job(&w).reason.as_deref(), Some("RUNNER_FAILED"));
-        assert!(w.r.machine.job_receipt_source("j0-1-0", true).is_ok());
-        assert_eq!(receipt_rows(&w), sealed, "{later}");
+fn a_jobs_receipt_state_and_reason_stay_ninety_days_released_or_not() {
+    for release_at in [None, Some(false), Some(true)] {
+        let mut w = submitted(None);
+        finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+        failed_with_reason(&mut w);
+        let sealed = receipt_rows(&w);
+        if release_at == Some(false) {
+            release(&mut w, person());
+        }
+        let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+        sweep_at(&mut w, at);
+        if release_at == Some(true) {
+            release(&mut w, person());
+        }
+        assert_eq!(job(&w).released, release_at.is_some(), "{release_at:?}");
+        let window = u64::from(w.r.machine.result_days()) * DAY_MS;
+        for later in [window + 1, JOB_KEEP_MS - 1] {
+            sweep_at(&mut w, at + later);
+            let kept = status(&w).expect("jobs.status keeps answering");
+            assert_eq!(kept.state, calimero_app_host::JobState::Failed);
+            assert_eq!(job(&w).reason.as_deref(), Some("RUNNER_FAILED"));
+            assert!(w.r.machine.job_receipt_source("j0-1-0", true).is_ok());
+            assert_eq!(receipt_rows(&w), sealed, "{release_at:?} {later}");
+        }
+        sweep_at(&mut w, at + JOB_KEEP_MS);
+        assert!(status(&w).is_none(), "{release_at:?}");
+        assert_eq!(receipt_rows(&w), 0, "{release_at:?}");
     }
-    sweep_at(&mut w, at + JOB_KEEP_MS);
-    assert!(status(&w).is_none());
-    assert_eq!(receipt_rows(&w), 0);
 }
 
 #[test]
-fn the_submitters_release_drops_the_kept_rows_at_the_next_sweep() {
-    let mut w = submitted(None);
-    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
-    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
-    sweep_at(&mut w, at);
-    assert!(receipt_rows(&w) > 0);
-    let released = release(&mut w, person());
-    assert!(
-        w.r.machine.sweep_due(released + SWEEP_EVERY_MS),
-        "a released job makes a sweep due"
-    );
-    sweep_at(&mut w, released);
-    assert!(w.r.machine.job("j0-1-0").is_none());
-    assert_eq!(receipt_rows(&w), 0);
-    let _again = release(&mut w, person());
-    assert!(w.r.machine.job("j0-1-0").is_none(), "a repeat is a no-op");
-}
-
-#[test]
-fn a_release_before_the_jobs_rows_are_slimmed_is_kept_for_the_sweep_that_slims_them() {
-    let mut w = submitted(None);
-    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
-    let released = release(&mut w, person());
-    let at = released + SWEEP_EVERY_MS;
-    sweep_at(&mut w, at);
-    assert!(w.r.machine.job("j0-1-0").is_none());
-    assert_eq!(receipt_rows(&w), 0);
-}
-
-#[test]
-fn a_release_by_anyone_but_the_submitter_or_of_a_running_job_keeps_everything() {
+fn a_release_by_anyone_but_the_submitter_or_of_a_running_job_is_dropped() {
     let mut w = submitted(None);
     release(&mut w, person());
-    assert_eq!(job(&w).kept_until_ms, 0, "a running job is not released");
+    assert!(!job(&w).released, "a running job is not released");
     finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
-    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
-    sweep_at(&mut w, at);
-    let kept = job(&w).kept_until_ms;
-    let sealed = receipt_rows(&w);
     let other = Caller::Account {
         account: "bob".into(),
     };
     for caller in [other, Caller::System, Caller::Public] {
-        let released = release(&mut w, caller);
-        sweep_at(&mut w, released + SWEEP_EVERY_MS);
-        assert_eq!(job(&w).kept_until_ms, kept);
-        assert_eq!(receipt_rows(&w), sealed);
+        release(&mut w, caller);
+        assert!(!job(&w).released);
     }
+    release(&mut w, person());
+    assert!(job(&w).released);
 }
 
 #[test]
-fn a_second_release_does_not_move_the_drop_time() {
+fn a_second_release_changes_nothing() {
     let mut w = submitted(None);
     finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
     let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
     sweep_at(&mut w, at);
-    let _at = release(&mut w, person());
-    let first = job(&w).kept_until_ms;
-    assert!(first != 0 && first < at + JOB_KEEP_MS, "pulled in: {first}");
-    let _second = release(&mut w, person());
-    assert_eq!(job(&w).kept_until_ms, first);
-    let head = &w.r.machine.state.component.head;
-    assert_eq!(
-        head.slim_jobs.iter().collect::<Vec<_>>(),
-        [&(first, "j0-1-0".to_owned())]
-    );
+    release(&mut w, person());
+    let (record, slim) = (job(&w), w.r.machine.state.component.head.slim_jobs.clone());
+    release(&mut w, person());
+    assert_eq!(job(&w), record);
+    assert_eq!(w.r.machine.state.component.head.slim_jobs, slim);
+    assert_eq!(slim.len(), 1);
 }
 
 fn status(w: &World) -> Option<calimero_app_host::JobStatus> {

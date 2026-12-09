@@ -980,38 +980,28 @@ async fn the_owner_reads_the_signed_receipt_of_an_ended_job_and_it_verifies_offl
     );
 }
 
-/// The submitter's `jobs.release` of an ended job, from a logged call: the job's drop time moves
-/// to the entry's, and the receipt answers until a sweep takes it.
+/// The submitter's `jobs.release` of an ended job, from a logged call: the job is marked released
+/// and its receipt still answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_submitter_releases_an_ended_job_and_its_receipt_answers_until_the_sweep() {
+async fn the_submitter_releases_an_ended_job_and_its_receipt_still_answers() {
     let (c, owner, app) = cluster_with_app().await;
     let _job_node = with_job_node(&c).await;
     let (job, node) = ended_job(&c, &owner, &app, "chain", b"two steps").await;
     let _delivered = delivered_to(&owner, node, &app, &job).await;
-    let release = || json!({ "method": "releaseJob", "args": { "job": job } });
-    let before = job_of(node, &app, &job).kept_until_ms;
+    let release = |job: &str| json!({ "method": "releaseJob", "args": { "job": job } });
+    assert!(!job_of(node, &app, &job).released);
     assert_eq!(
-        intent(&owner, &app, release()).await.unwrap()["result"],
+        intent(&owner, &app, release(&job)).await.unwrap()["result"],
         "ok"
     );
-    let after = job_of(node, &app, &job).kept_until_ms;
-    assert!(
-        after != 0 && (before == 0 || after < before),
-        "{before} -> {after}"
-    );
+    assert!(job_of(node, &app, &job).released);
     assert_eq!(
-        intent(&owner, &app, release()).await.unwrap()["result"],
+        intent(&owner, &app, release(&job)).await.unwrap()["result"],
         "ok"
     );
-    assert_eq!(job_of(node, &app, &job).kept_until_ms, after, "a repeat");
     assert!(receipt_as(&owner, &app, &job, None).await.is_ok());
-    let gone = intent(
-        &owner,
-        &app,
-        json!({ "method": "releaseJob", "args": { "job": "j0-1-0" } }),
-    )
-    .await
-    .unwrap();
+    assert_eq!(job_state(&owner, &app, &job).await, "finished");
+    let gone = intent(&owner, &app, release("j0-1-0")).await.unwrap();
     assert_eq!(gone["result"], "ok", "a job that is not there answers ok");
 }
 
