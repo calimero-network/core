@@ -29,8 +29,8 @@ export { StreamError } from '../sealed/stream.js';
 export type { StreamErrorCode } from '../sealed/stream.js';
 export type { StreamedView, ViewStreamOptions } from './view-stream.js';
 export type { WatchConnectionState, WatchEndReason, WatchHandle, WatchHost, WatchViewOptions } from './watches.js';
-export { jobKeyBinding, jobScratchBinding, receiptMessage, reportMessage, verifyAppCluster, verifyJobReports, verifyPipelineReceipt, verifyReceiptKey } from './receipts.js';
-export type { AttestedCluster, CachedRun, FileRef, JobAttestationDoc, JobEvidence, JobOutput, PipelineReceipt, ReportFields, StepReceipt, StepRunProof, ReceiptAnswer, ReceiptKeyDoc } from './receipts.js';
+export { jobKeyBinding, jobRunAttestation, jobScratchBinding, receiptMessage, reportMessage, verifyAppCluster, verifyJobReceipt, verifyJobReports, verifyJobRuns, verifyPipelineReceipt, verifyReceiptKey } from './receipts.js';
+export type { AttestedCluster, CachedRun, Delivered, FileRef, JobAttestationDoc, JobEvidence, JobOutput, JobReceipt, JobUsage, PipelineReceipt, ReportFields, StepReceipt, StepRunProof, ReceiptAnswer, ReceiptKeyDoc } from './receipts.js';
 export { CLOUD_ENVIRONMENTS, DEFAULT_DIRECTORY, DirectoryError, cloudEnvironment } from '../runtime/directory.js';
 export type { CloudEnvironment, CloudEnvironmentInfo, DirectoryFailure } from '../runtime/directory.js';
 export {

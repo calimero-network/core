@@ -574,6 +574,14 @@ impl jobs::Host for StoreData {
     fn cancel(&mut self, id: String) -> Result<std::result::Result<(), String>> {
         self.host.job_cancel(&id).map_err(denied)
     }
+
+    fn receipt(
+        &mut self,
+        id: String,
+        evidence: bool,
+    ) -> Result<std::result::Result<String, String>> {
+        self.host.job_receipt(&id, evidence).map_err(denied)
+    }
 }
 
 impl xcall::Host for StoreData {

@@ -16,6 +16,7 @@ import type { Governance } from './approvals.js';
 import { buf } from './recovery-key.js';
 
 const PIPELINE_RECEIPT_DOMAIN = 'calimero.pipeline.receipt.v1\0';
+const JOB_RECEIPT_DOMAIN = 'calimero.job.receipt.v1\0';
 const utf8 = (s: string) => new TextEncoder().encode(s);
 
 /** A receipt-key attestation: the quote binds the key, the governance, and the cluster and node asked for. */
@@ -106,6 +107,40 @@ export interface PipelineReceipt {
   endTsMs: number;
   steps: Record<string, StepReceipt>;
   costSoFar?: string | null;
+  /** Each job key a proof names, its job node's attestation (version 2 only). */
+  jobAttestations?: Record<string, JobAttestationDoc>;
+}
+
+/** A file a job's runner delivered to its app: the delivery's index, the name the runner gave it and the file. */
+export interface Delivered {
+  index: number;
+  name: string;
+  file: FileRef;
+}
+
+/** What a job used in all, as decimal strings. */
+export interface JobUsage {
+  fuel: string;
+  wallMs: string;
+}
+
+/** What the node states about an ended job (core's `JobReceipt`). `cluster` is the cluster identity key, hex. */
+export interface JobReceipt {
+  version: number;
+  cluster: string;
+  app: string;
+  job: string;
+  release: string;
+  runner: string;
+  state: string;
+  reason?: string | null;
+  createdTsMs: number;
+  yaml: FileRef;
+  inputs: FileRef[];
+  modules: Record<string, string>;
+  deliveries: Delivered[];
+  runs: StepRunProof[];
+  usage: JobUsage;
   /** Each job key a proof names, its job node's attestation (version 2 only). */
   jobAttestations?: Record<string, JobAttestationDoc>;
 }
@@ -230,6 +265,27 @@ const pipelineReceipt = struct(
   { jobAttestations: map(attestationDoc) },
 );
 
+const jobReceipt = struct(
+  {
+    version: u32,
+    cluster: str,
+    app: str,
+    job: str,
+    release: str,
+    runner: str,
+    state: str,
+    createdTsMs: u64,
+    yaml: fileRef,
+    inputs: list(fileRef),
+    modules: map(str),
+    deliveries: list(struct({ index: u32, name: str, file: fileRef })),
+    runs: list(stepRun),
+    usage: struct({ fuel: str, wallMs: str }),
+  },
+  { reason: str },
+  { jobAttestations: map(attestationDoc) },
+);
+
 /** Hex as core's `hex::decode` reads it (either case), of exactly `bytes` bytes: no trimming, nothing else. */
 function strictHex(value: unknown, label: string, bytes: number): Uint8Array {
   if (typeof value !== 'string' || value.length !== bytes * 2 || !/^[0-9a-fA-F]*$/.test(value)) {
@@ -314,23 +370,35 @@ const canonicalReceipt = (receipt: unknown) => jcs(receipt as Parameters<typeof 
 /** The bytes a receipt's signature covers (core's `receipt_message`): the domain, then the canonical JSON. */
 export const receiptMessage = (receipt: unknown): Uint8Array => concat(utf8(PIPELINE_RECEIPT_DOMAIN), utf8(canonicalReceipt(receipt)));
 
-/**
- * Whether `answer` is signed by `key` (core's `verify_pipeline_receipt`). Answers the receipt as parsed
- * from the canonical bytes that were verified, checked against core's receipt schema.
- */
-export async function verifyReceiptSignature(answer: ReceiptAnswer, key: Uint8Array): Promise<PipelineReceipt> {
+/** Checks `answer`'s signature by `key` over `domain` and the receipt's canonical JSON; answers that JSON parsed, as signed. */
+async function verifiedReceipt(answer: ReceiptAnswer, key: Uint8Array, domain: string): Promise<unknown> {
   if (!isObject(answer)) throw new Error('the receipt answer is not an object');
   const unknown = Object.keys(answer).find((k) => !['receipt', 'node', 'signature'].includes(k));
   if (unknown !== undefined) throw new Error(`the receipt answer's ${unknown} is not a known field`);
   const signature = strictHex(answer.signature, 'the signature', 64);
   const canonical = canonicalReceipt(answer.receipt);
   const publicKey = await crypto.subtle.importKey('raw', buf(key), { name: 'Ed25519' }, false, ['verify']);
-  if (!(await crypto.subtle.verify('Ed25519', publicKey, buf(signature), buf(concat(utf8(PIPELINE_RECEIPT_DOMAIN), utf8(canonical)))))) {
+  if (!(await crypto.subtle.verify('Ed25519', publicKey, buf(signature), buf(concat(utf8(domain), utf8(canonical)))))) {
     throw new Error('the receipt is not signed by that key');
   }
-  const receipt: unknown = JSON.parse(canonical);
+  return JSON.parse(canonical);
+}
+
+/**
+ * Whether `answer` is signed by `key` (core's `verify_pipeline_receipt`). Answers the receipt as parsed
+ * from the canonical bytes that were verified, checked against core's receipt schema.
+ */
+export async function verifyReceiptSignature(answer: ReceiptAnswer, key: Uint8Array): Promise<PipelineReceipt> {
+  const receipt = await verifiedReceipt(answer, key, PIPELINE_RECEIPT_DOMAIN);
   pipelineReceipt(receipt, 'receipt');
   return receipt as PipelineReceipt;
+}
+
+/** {@link verifyReceiptSignature} for a job receipt, under its own domain (core's `verify_signed_job_receipt`). */
+export async function verifyJobReceipt(answer: ReceiptAnswer, key: Uint8Array): Promise<JobReceipt> {
+  const receipt = await verifiedReceipt(answer, key, JOB_RECEIPT_DOMAIN);
+  jobReceipt(receipt, 'receipt');
+  return receipt as JobReceipt;
 }
 
 const JOB_REPORT_DOMAIN = 'calimero.compute.report.v1\0';
@@ -466,13 +534,21 @@ function signedReason(outcome: string, reported: boolean): { reason: string | nu
 
 /**
  * Checks one step run's proof (core's `check_proof`): it is the run the receipt's run, step and index
- * name, and either the leader ended it (no report, outputs or usage) or its job node signed a report that
- * says exactly what the proof says (a wall-capped `failed:timeout` may carry its job's signed `timeout`
- * report). Answers the job key and node of a signed one.
+ * name, and what {@link checkReport} says.
  */
-async function checkProof(receipt: PipelineReceipt, step: string, p: StepRunProof): Promise<{ key: string; node: number } | null> {
+function checkProof(receipt: PipelineReceipt, step: string, p: StepRunProof) {
   const expected = `${receipt.run}.${step}.${p.index}`;
   if (p.run !== expected || p.step !== step) throw new Error(`the proof of ${p.run} is listed as ${expected}`);
+  return checkReport(receipt.app, p);
+}
+
+/**
+ * Checks a proof once it is known to be the run's own (core's `check_report`): either the leader ended it
+ * (no report, outputs or usage) or its job node signed a report that says exactly what the proof says (a
+ * wall-capped `failed:timeout` may carry its job's signed `timeout` report). Answers the job key and node
+ * of a signed one.
+ */
+async function checkReport(app: string, p: StepRunProof): Promise<{ key: string; node: number } | null> {
   const reported = p.signature != null;
   const signed = signedReason(p.outcome, reported);
   if (!signed) {
@@ -498,7 +574,7 @@ async function checkProof(receipt: PipelineReceipt, step: string, p: StepRunProo
   try {
     message = reportMessage({
       assignment: p.assignmentDigest,
-      app: receipt.app,
+      app,
       run: p.run,
       attempt: p.attempt,
       reason: signed.reason,
@@ -520,6 +596,12 @@ async function checkProof(receipt: PipelineReceipt, step: string, p: StepRunProo
   return { key: p.jobKey, node: p.node };
 }
 
+function noteKey(keys: Map<string, number>, proved: { key: string; node: number } | null) {
+  if (!proved) return;
+  if ((keys.get(proved.key) ?? proved.node) !== proved.node) throw new Error(`job key ${proved.key} is named on two nodes`);
+  keys.set(proved.key, proved.node);
+}
+
 /**
  * Checks every step run's proof of a version 2 receipt (core's `verify_job_reports`), each step's runs
  * listed once in index order, and answers each job key that signed a report with the node it ran on; a
@@ -539,26 +621,75 @@ export async function verifyJobReports(receipt: PipelineReceipt): Promise<Map<st
         if (!entry.cached) throw new Error(`step ${step} run ${i} is listed as not cached`);
         continue;
       }
-      const proved = await checkProof(receipt, step, entry);
-      if (proved && (keys.get(proved.key) ?? proved.node) !== proved.node) throw new Error(`job key ${proved.key} is named on two nodes`);
-      if (proved) keys.set(proved.key, proved.node);
+      noteKey(keys, await checkProof(receipt, step, entry));
     }
   }
   return keys;
 }
 
+const TICK = /^t(0|[1-9][0-9]*)$/;
+const STEP = /^s(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+
+/** Where `run` falls in `job`'s start order: `[tick, 0]` for `<job>:t<tick>`, `[tick, index + 1]` for `<job>:s<tick>.<index>`; null for any other spelling. */
+function jobRunPosition(job: string, run: string): [number, number] | null {
+  if (!run.startsWith(`${job}:`)) return null;
+  const rest = run.slice(job.length + 1);
+  const m = TICK.exec(rest) ?? STEP.exec(rest);
+  if (!m) return null;
+  const [tick, slot] = m[2] === undefined ? [Number(m[1]), 0] : [Number(m[1]), Number(m[2]) + 1];
+  return tick <= 0xffffffff && slot <= 0xffffffff ? [tick, slot] : null;
+}
+
 /**
- * Checks that `receipt` carries the attestation of job key `key`: a job node's quote, under `policy`,
- * binding that key to node `node` of `cluster` taking work from the cluster identity the receipt names.
+ * Checks every run of a version 2 job receipt (core's `verify_job_runs`): each is one of the job's own
+ * runs, listed once in start order, and carries what its job node signed ({@link checkReport}). Answers
+ * each job key that signed a report with its node; a key named on two nodes is refused. Whose key each
+ * is ({@link jobRunAttestation}) is for the caller to verify.
  */
-async function verifyJobAttestation(receipt: PipelineReceipt, cluster: string, key: string, node: number, policy: NodePolicy): Promise<void> {
-  const doc = receipt.jobAttestations && hasOwn(receipt.jobAttestations, key) ? receipt.jobAttestations[key] : undefined;
+export async function verifyJobRuns(receipt: JobReceipt): Promise<Map<string, number>> {
+  if (receipt.version !== RECEIPT_VERSION_JOBS) {
+    throw new Error(`the receipt is version ${receipt.version}; only version ${RECEIPT_VERSION_JOBS} carries what each job signed`);
+  }
+  const keys = new Map<string, number>();
+  let last: [number, number] | undefined;
+  for (const p of receipt.runs) {
+    const at = jobRunPosition(receipt.job, p.run);
+    if (!at) throw new Error(`${p.run} is no run of job ${receipt.job}`);
+    if (last && (last[0] > at[0] || (last[0] === at[0] && last[1] >= at[1]))) throw new Error(`${p.run} is listed out of start order or twice`);
+    last = at;
+    noteKey(keys, await checkReport(receipt.app, p));
+  }
+  return keys;
+}
+
+/** The attestation `docs` hold for job key `key`, if it names that key, node and cluster and the cluster identity `identity`. */
+function attestationOf(docs: Record<string, JobAttestationDoc> | undefined, identity: string, cluster: string, key: string, node: number) {
+  const doc = docs && hasOwn(docs, key) ? docs[key] : undefined;
   if (!doc) throw new Error('the receipt carries no attestation for it');
   if (doc.jobKey !== key) throw new Error("its attestation is another key's");
   if (doc.node !== node || doc.cluster !== cluster) {
     throw new Error(`it is attested as node ${doc.node} of cluster ${doc.cluster}, not node ${node} of ${cluster}`);
   }
-  if (doc.clusterIdentity !== receipt.cluster) throw new Error('its job node takes work from another cluster identity');
+  if (doc.clusterIdentity !== identity) throw new Error('its job node takes work from another cluster identity');
+  return doc;
+}
+
+/** {@link attestationOf} for a job receipt (core's `job_run_attestation`). */
+export const jobRunAttestation = (receipt: JobReceipt, cluster: string, key: string, node: number) =>
+  attestationOf(receipt.jobAttestations, receipt.cluster, cluster, key, node);
+
+/**
+ * Checks that `receipt` carries the attestation of job key `key`: a job node's quote, under `policy`,
+ * binding that key to node `node` of `cluster` taking work from the cluster identity the receipt names.
+ */
+export async function verifyJobAttestation(
+  receipt: Pick<PipelineReceipt, 'cluster' | 'jobAttestations'>,
+  cluster: string,
+  key: string,
+  node: number,
+  policy: NodePolicy,
+): Promise<void> {
+  const doc = attestationOf(receipt.jobAttestations, receipt.cluster, cluster, key, node);
   let nonce: Uint8Array;
   try {
     nonce = hashBytes(doc.nonce);

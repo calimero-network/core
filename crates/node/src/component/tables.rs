@@ -20,6 +20,7 @@ use calimero_collections::table::FieldSet;
 use calimero_log::{GroupState, StateTx};
 
 use super::action::ActionRecord;
+use super::job_receipts::SealedFile;
 use super::jobs::{Delivery, Job, JobPin, StepRow};
 use super::pipelines::{ItemRow, PipelineRun};
 use super::runs::RunRecord;
@@ -105,6 +106,18 @@ impl Collection for JobDeliveries {
         }
     }
 }
+table!(
+    /// The proof of each run of a job that ended, by `(job, run id)`: a job's are a range of the key.
+    JobReceiptProofs, "jobReceiptProofs", (String, String), StepRunProof
+);
+table!(
+    /// The attestation of each job node a job's runs ran on, by `(job, job key)`.
+    JobReceiptKeys, "jobReceiptKeys", (String, String), AttestationDoc
+);
+table!(
+    /// The files a job's receipt names, by `(job, kind, index)`: its pipeline file, inputs and deliveries.
+    JobReceiptFiles, "jobReceiptFiles", (String, u32, u32), SealedFile
+);
 table!(
     /// The attestation of each job node a pipeline run's steps ran on, by `(pipeline run, job key)`.
     JobAttestations, "jobAttestations", (String, String), AttestationDoc
@@ -208,6 +221,9 @@ pub const VERSIONS: &[(&str, u32)] = &[
     (JobPins::NAME, JobPins::VERSION),
     (JobSteps::NAME, JobSteps::VERSION),
     (JobDeliveries::NAME, JobDeliveries::VERSION),
+    (JobReceiptProofs::NAME, JobReceiptProofs::VERSION),
+    (JobReceiptKeys::NAME, JobReceiptKeys::VERSION),
+    (JobReceiptFiles::NAME, JobReceiptFiles::VERSION),
     (JobRuns::NAME, JobRuns::VERSION),
     (JobFiles::NAME, JobFiles::VERSION),
 ];
@@ -318,6 +334,18 @@ impl AppTables {
     }
 
     pub fn job_deliveries(&self) -> Rows<JobDeliveries> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_receipt_proofs(&self) -> Rows<JobReceiptProofs> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_receipt_keys(&self) -> Rows<JobReceiptKeys> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_receipt_files(&self) -> Rows<JobReceiptFiles> {
         Rows::over(self.store.clone())
     }
 

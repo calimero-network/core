@@ -185,6 +185,14 @@ export function createRoutes(api: RouteClient) {
       inviteRevoke: (args: operations['app_invite_revoke']['parameters']['path'] & Partial<NonNullable<operations['app_invite_revoke']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['app_invite_revoke']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"DELETE","path":"/apps/{app}/invites/{key}","pathParams":["app","key"],"query":[],"body":"fields","optionalBody":true,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_invite_revoke']['responses'][200]['content']['application/json']>,
       /**
+       * A job's receipt.
+       *
+       * `GET /apps/{app}/jobs/{job}/receipt` (`job_receipt_receipt`). **Who:** a passkey session (an API key is refused).
+       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
+       */
+      jobReceiptReceipt: (args: operations['job_receipt_receipt']['parameters']['path'] & NonNullable<operations['job_receipt_receipt']['parameters']['query']>, options?: MethodOptions): Promise<operations['job_receipt_receipt']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/apps/{app}/jobs/{job}/receipt","pathParams":["app","job"],"query":["version"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['job_receipt_receipt']['responses'][200]['content']['application/json']>,
+      /**
        * Cancel a job.
        *
        * `POST /apps/{app}/jobs/{job}/cancel` (`jobs_cancel`). **Who:** a passkey session (an API key is refused).

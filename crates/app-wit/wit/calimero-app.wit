@@ -1,4 +1,4 @@
-package calimero:app@1.0.3;
+package calimero:app@1.0.4;
 
 interface types {
   type account-id = string;
@@ -189,6 +189,8 @@ interface jobs {
   submit: func(s: submission) -> result<string, string>;  // the job id
   status: func(id: string) -> result<job-status, string>;
   cancel: func(id: string) -> result<_, string>;          // the submitter's running job only
+  // 1.0.4: the signed receipt of an ended job, as JSON; view only. `evidence` adds what each job node signed.
+  receipt: func(id: string, evidence: bool) -> result<string, string>;
 }
 
 // What a compute component sees of its run; the app world does not import it.

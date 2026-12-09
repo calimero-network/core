@@ -16,6 +16,7 @@ from ._native import (
     LoginRequired,
     SoftPasskey,
     WrongNode,
+    verify_job_receipt,
 )
 from .client import Client, CloudClient, Visitor, new_visitor_seed
 from .products.calimero import Calimero
@@ -34,4 +35,5 @@ __all__ = [
     "WrongNode",
     "VERSION",
     "new_visitor_seed",
+    "verify_job_receipt",
 ]

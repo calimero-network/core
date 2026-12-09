@@ -71,10 +71,54 @@ pub use component::{
     MAX_ARGS_BYTES, NOT_REACHED, TIMER_POLL, USAGE_REFRESH,
 };
 pub(crate) use component::{key_uploader, may_replay, valid_uploader, UploadOp};
-pub(crate) use component::{secret_params_key, shown_params, PIPELINE_VIEW, RUN_VIEW};
+pub(crate) use component::{
+    secret_params_key, shown_params, JOB_RECEIPT_VIEW, PIPELINE_VIEW, RUN_VIEW,
+};
 /// The run view's types, which the API's OpenAPI registry names (`api::openapi`).
 #[cfg(test)]
 pub(crate) use component::{RunFileView, RunList, RunView};
+
+/// `GET /apps/{app}/jobs/{job}/receipt`: a job's receipt (`calimero_client::receipt::JobReceipt`)
+/// with the signature of the answering node's receipt key over it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SignedJobReceipt {
+    receipt: serde_json::Value,
+    node: u64,
+    signature: String,
+}
+
+/// What signs an app's job receipts as this node.
+pub struct JobReceiptSigner {
+    cluster: String,
+    node: u64,
+    key: ed25519_dalek::SigningKey,
+    app: String,
+}
+
+impl JobReceiptSigner {
+    /// Builds the receipt of `source` at `version` and signs it.
+    ///
+    /// # Errors
+    /// The receipt does not serialize.
+    pub fn sign(
+        &self,
+        version: u32,
+        source: &crate::component::job_receipts::JobReceiptSource,
+    ) -> Result<SignedJobReceipt, ApiError> {
+        use ed25519_dalek::Signer;
+        let receipt =
+            crate::api::job_receipt::build_job_receipt(version, &self.cluster, &self.app, source);
+        let receipt =
+            serde_json::to_value(&receipt).map_err(|e| ApiError::internal(&e.to_string()))?;
+        let message = calimero_client::receipt::job_receipt_message(&receipt);
+        let signature = hex::encode(self.key.sign(&message).to_bytes());
+        Ok(SignedJobReceipt {
+            receipt,
+            node: self.node,
+            signature,
+        })
+    }
+}
 
 /// `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt
 /// (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's
@@ -498,7 +542,11 @@ fn answered_by_node(req: &ViewRequest) -> bool {
     !req.public_view
         && matches!(
             req.method.as_str(),
-            component::RUN_VIEW | component::PIPELINE_VIEW | SECRETS_VIEW | PIPELINE_SETTINGS_VIEW
+            component::RUN_VIEW
+                | component::PIPELINE_VIEW
+                | component::JOB_RECEIPT_VIEW
+                | SECRETS_VIEW
+                | PIPELINE_SETTINGS_VIEW
         )
 }
 
@@ -3502,6 +3550,31 @@ impl Node {
             receipt,
             node: self.config.node_id,
             signature,
+        }
+    }
+
+    /// A job's receipt of `app` built from `source` as `version`, with this node's receipt key's
+    /// signature over it (`calimero_client::receipt::job_receipt_message`).
+    ///
+    /// # Errors
+    /// The receipt does not serialize.
+    pub fn signed_job_receipt(
+        &self,
+        app: &str,
+        version: u32,
+        source: &crate::component::job_receipts::JobReceiptSource,
+    ) -> Result<SignedJobReceipt, ApiError> {
+        self.job_receipt_signer(app).sign(version, source)
+    }
+
+    /// A signer for `app`'s job receipts that outlives this borrow, for a view's host call.
+    #[must_use]
+    pub fn job_receipt_signer(&self, app: &str) -> JobReceiptSigner {
+        JobReceiptSigner {
+            cluster: hex::encode(self.cluster_identity()),
+            node: self.config.node_id,
+            key: self.receipt_key.clone(),
+            app: app.to_owned(),
         }
     }
 
@@ -6612,7 +6685,10 @@ impl Node {
         }
         if !matches!(
             req.method.as_str(),
-            component::RUN_VIEW | component::PIPELINE_VIEW | PIPELINE_SETTINGS_VIEW
+            component::RUN_VIEW
+                | component::PIPELINE_VIEW
+                | component::JOB_RECEIPT_VIEW
+                | PIPELINE_SETTINGS_VIEW
         ) {
             crate::types::require_app_component(&app)?;
         }
@@ -7286,6 +7362,7 @@ mod reserved_view_tests {
         for name in [
             RUN_VIEW,
             PIPELINE_VIEW,
+            JOB_RECEIPT_VIEW,
             SECRETS_VIEW,
             PIPELINE_SETTINGS_VIEW,
         ] {
