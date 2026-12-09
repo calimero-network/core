@@ -109,7 +109,7 @@ psl = "2.1.251"
 quote = "1.0.37"
 rand = "0.10"
 rand_chacha = "0.10.0"
-rcgen = "0.13.2"
+rcgen = "0.14.11"
 reqwest = { version = "0.12.2", default-features = false, features = ["rustls-tls"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 ring = "0.17.8"
