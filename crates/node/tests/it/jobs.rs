@@ -791,3 +791,33 @@ async fn a_submit_charges_its_jobs_copies_though_the_app_holds_the_files() {
     )
     .await;
 }
+
+/// A job's run names the app's owner when each attempt is assigned, not when the job was submitted:
+/// handed on before a job node takes tick 0, its assignment names the new owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_jobs_attempt_names_the_apps_owner_when_it_is_assigned() {
+    let OrgJob {
+        c,
+        owner,
+        mut pk,
+        member,
+        app,
+        job,
+        ..
+    } = org_job().await;
+    let to = member.auth().me().await.map(wire).unwrap()["accountId"].clone();
+    let to = to.as_str().unwrap().to_owned();
+    owner
+        .apps()
+        .transfer(&app, &to, Some(&mut pk))
+        .await
+        .unwrap();
+    let _job_node = with_job_node(&c).await;
+    let tick = format!("{job}:t0");
+    let node: &Node = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
+    crate::harness::poll::until(WAIT, "tick 0 is assigned", || {
+        run_of(node, &app, &tick).attempt(1).is_some()
+    })
+    .await;
+    assert_eq!(run_of(node, &app, &tick).attempt(1).unwrap().owner, to);
+}

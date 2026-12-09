@@ -94,7 +94,7 @@ pub struct Assignment {
     /// Hex SHA-256 of the component.
     pub bundle: String,
     pub caller: Caller,
-    /// The app's owner as it was when the run started.
+    /// The app's owner as it was when the attempt was assigned.
     pub owner: String,
     /// The run's fixed clock.
     pub start_ts_ms: u64,

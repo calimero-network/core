@@ -180,6 +180,7 @@ mod tests {
                 assignment_digest: DIGEST[n as usize].to_owned(),
                 ts_ms: 0,
                 job_attestation: None,
+                owner: String::new(),
             });
         }
         rec

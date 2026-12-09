@@ -175,7 +175,7 @@ The system group grants it while the organization is under `maxConcurrentRunsPer
 Otherwise the run waits, the organization whose oldest waiting run is oldest first.</li>
 <li>**Attempt.** The leader picks the least-loaded job node (fewest runs, then lowest id; a node that lost an attempt of this run is chosen only if no other is free) and attests it.
 It delivers the run's compute component (never the app component), the assignment (each input's id, size, SHA-256 and segment hashes, the wrapped noise seed, a capability token and the budget, signed with the cluster identity) and the inputs' segments over the job node's attested sealed channel; the job node checks each segment against its hash.
-Only after the node accepts them does the leader commit `computeAttempt` (run, attempt, node, job key, assignment digest) in the app's log, so a busy or unreachable node costs no attempt.</li>
+Only after the node accepts them does the leader commit `computeAttempt` (run, attempt, node, job key, assignment digest, and the app's owner the assignment names, read when the attempt is assigned) in the app's log, so a busy or unreachable node costs no attempt.</li>
 <li>**Noise seed wrap.** The run's noise seed (`HMAC-SHA256(file key, "calimero.compute.seed.v1|" || run)`, the file key being `HMAC-SHA256(K_c, "calimero.files.v1|" || app)`) is wrapped to the job node's attested transport key: an ephemeral X25519 key, HKDF-SHA256 over the key pair, the kind, the app, run, attempt and index, then AES-256-GCM.
 The job node opens it only through its sealed transport, never as a raw Diffie-Hellman oracle.
 The wrapped seed travels only in the assignment, never in the log, and the wrap's ephemeral key and nonce derive from the file key and the app, run, attempt, kind, index and job key, so any leader can rebuild the exact assignment an attempt's digest names.</li>
@@ -789,8 +789,9 @@ Code: `component/runs.rs`.
 
 #### `computeAttempt` and `computeFinal`
 
-`computeAttempt { run, attempt, node, jobKey, assignmentDigest, tsMs }` applies to an active run with no cancel requested.
+`computeAttempt { run, attempt, node, jobKey, assignmentDigest, tsMs, owner }` applies to an active run with no cancel requested.
 `attempt` must be the next number and at most `MAX_ATTEMPTS`, and both keys must be 64 lowercase hex; it sets `running`.
+The attempt keeps `owner`, so a new leader rebuilds its assignment the same; a job's later run names whoever owns the app when that run is assigned.
 
 `computeFinal { run, attempt, outcome, report?, signature?, outputs, usage, result, baseIndex, tsMs, idTerm, idSeq }` ends the run.
 The first valid final of the latest attempt (0 before any) wins.
