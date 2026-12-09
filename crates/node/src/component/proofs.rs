@@ -34,11 +34,17 @@ impl AppMachine {
         self.state.component.tables.step_proofs().get(run)
     }
 
-    /// Keeps the proof of a linked run that ended with `entry`, and the attestation of the job
-    /// node it names once per pipeline run; other runs have none.
-    pub(super) fn write_step_proof(tables: &AppTables, record: &RunRecord, entry: &FinalEntry) {
-        let Some(link) = &record.pipeline else {
-            return;
+    /// Keeps the proof of a pipeline's or a job's run that ended with `entry`, and the attestation
+    /// of the job node it names once per pipeline run or job; other runs have none.
+    pub(super) fn write_step_proof(&self, record: &RunRecord, entry: &FinalEntry) {
+        let tables = &self.state.component.tables;
+        let (owner, step, index) = match (&record.pipeline, &record.job) {
+            (Some(link), _) => (link.run.clone(), link.step.clone(), link.index),
+            (None, Some(job)) => {
+                let (name, index) = self.job_step_name(job, &record.run);
+                (job.clone(), name, index)
+            }
+            (None, None) => return,
         };
         let attempt = record.attempts.last();
         if let Some(a) = attempt {
@@ -47,14 +53,17 @@ impl AppMachine {
                 .as_ref()
                 .filter(|d| d.job_key.as_deref() == Some(a.job_key.as_str()))
             {
-                let key = (link.run.clone(), a.job_key.clone());
-                let _new = tables.job_attestations().insert(key, doc.clone());
+                let key = (owner.clone(), a.job_key.clone());
+                let _new = match record.job {
+                    Some(_) => tables.job_receipt_keys().insert(key, doc.clone()),
+                    None => tables.job_attestations().insert(key, doc.clone()),
+                };
             }
         }
-        let proof = StepRunProof {
+        let mut proof = StepRunProof {
             run: record.run.clone(),
-            step: link.step.clone(),
-            index: link.index,
+            step,
+            index,
             outcome: outcome_name(entry.outcome),
             attempt: entry.attempt,
             node: attempt.map(|a| a.node),
@@ -78,16 +87,35 @@ impl AppMachine {
             },
             job: None,
         };
-        if let Some(r) = &entry.report {
-            let evidence = JobEvidence {
-                result_sha256: hex::encode(calimero_identity::sha256(&r.result)),
-                message: r.message.clone(),
-                segments: r.outputs.iter().map(|o| o.segments.clone()).collect(),
-                log: r.log.clone(),
-            };
+        let evidence = entry.report.as_ref().map(|r| JobEvidence {
+            result_sha256: hex::encode(calimero_identity::sha256(&r.result)),
+            message: r.message.clone(),
+            segments: r.outputs.iter().map(|o| o.segments.clone()).collect(),
+            log: r.log.clone(),
+        });
+        if record.job.is_some() {
+            proof.job = evidence;
+            let _new = tables
+                .job_receipt_proofs()
+                .insert((owner, record.run.clone()), proof);
+            return;
+        }
+        if let Some(evidence) = evidence {
             let _new = tables.job_reports().insert(record.run.clone(), evidence);
         }
         let _new = tables.step_proofs().insert(record.run.clone(), proof);
+    }
+
+    /// The runner's name for job `job`'s step run `run` and its place in its tick's starts: a
+    /// tick has none, and its tick number stands for its place.
+    fn job_step_name(&self, job: &str, run: &str) -> (String, u32) {
+        match super::job_ticks::step_of(job, run) {
+            Some((tick, index)) => {
+                let row = self.job_steps(job, tick).into_iter().nth(index as usize);
+                (row.map(|r| r.step).unwrap_or_default(), index)
+            }
+            None => (String::new(), super::job_ticks::tick_number(job, run)),
+        }
     }
 
     /// Drops the proofs of every run `pipeline` started, and the job attestations they name,
@@ -113,6 +141,18 @@ impl AppMachine {
     #[must_use]
     pub fn job_evidence(&self, run: &str) -> Option<JobEvidence> {
         self.state.component.tables.job_reports().get(run)
+    }
+
+    /// Whether the attestation of job key `key` is kept for `owner`, a job's id when `job`, else a
+    /// pipeline run's.
+    #[must_use]
+    pub fn attestation_kept(&self, job: bool, owner: &str, key: &str) -> bool {
+        let tables = &self.state.component.tables;
+        let key = (owner.to_owned(), key.to_owned());
+        match job {
+            true => tables.job_receipt_keys().contains_key(&key),
+            false => tables.job_attestations().contains_key(&key),
+        }
     }
 
     /// The attestation of job key `key` kept for pipeline run `pipeline`.

@@ -738,6 +738,7 @@ from .sign_up_public import SignUpPublic
 from .sign_up_set import SignUpSet
 from .sign_up_set_body import SignUpSetBody
 from .sign_up_state import SignUpState
+from .signed_job_receipt import SignedJobReceipt
 from .signed_pipeline_receipt import SignedPipelineReceipt
 from .step_estimate import StepEstimate
 from .system_recovered import SystemRecovered
@@ -1509,6 +1510,7 @@ __all__ = (
     "SessionsRevoked",
     "SessionThenItem",
     "SessionView",
+    "SignedJobReceipt",
     "SignedPipelineReceipt",
     "SignUp",
     "SignUpInvite",

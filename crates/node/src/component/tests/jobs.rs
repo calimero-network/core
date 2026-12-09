@@ -32,6 +32,7 @@ pub(super) fn submit_of(job: &str, submission: Submission) -> JobChange {
         job: job.into(),
         submission,
         methods: methods(),
+        release: RELEASE.into(),
         modules: Vec::new(),
         charged: 0,
     }
@@ -44,6 +45,9 @@ pub(super) fn charging(mut change: JobChange, bytes: u64) -> JobChange {
     }
     change
 }
+
+/// The release the leader names for the jobs a test submits.
+pub(super) const RELEASE: &str = "com.test.app@1.0.0";
 
 /// The caps of the compute methods the leader read off the pinned component.
 pub(super) const RUNNER_CAPS: RunCaps = RunCaps {
@@ -145,6 +149,13 @@ fn tick_with(w: &mut World, changes: Vec<JobChange>) -> Applied {
 /// The most job `j`'s runs may use, if it was submitted.
 fn max_of(w: &World, j: &str) -> Option<Units> {
     w.r.machine.job(j).map(|j| j.budget.max)
+}
+
+#[test]
+fn a_job_records_the_release_its_submit_names() {
+    let mut w = world();
+    call_with(&mut w, person(), None, vec![submit("j0-1-0", None)]);
+    assert_eq!(w.r.machine.job("j0-1-0").unwrap().release, RELEASE);
 }
 
 #[test]
@@ -722,7 +733,12 @@ fn a_file_named_as_the_yaml_and_an_input_is_one_copy_pinned_once() {
 #[test]
 fn a_submit_whose_pinned_methods_lack_its_runner_or_pass_their_limit_is_dropped_at_apply() {
     let mut w = world();
-    let JobChange::Submit { submission, .. } = submit("j0-1-0", None) else {
+    let JobChange::Submit {
+        submission,
+        release,
+        ..
+    } = submit("j0-1-0", None)
+    else {
         unreachable!()
     };
     let mut lacking = methods();
@@ -736,6 +752,7 @@ fn a_submit_whose_pinned_methods_lack_its_runner_or_pass_their_limit_is_dropped_
             job: j.into(),
             submission: submission.clone(),
             methods,
+            release: release.clone(),
             modules: Vec::new(),
             charged: 0,
         };

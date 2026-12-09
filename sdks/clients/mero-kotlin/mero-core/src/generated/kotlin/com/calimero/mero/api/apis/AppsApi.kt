@@ -102,6 +102,7 @@ import com.calimero.mero.api.models.RunEstimate
 import com.calimero.mero.api.models.RunList
 import com.calimero.mero.api.models.SecretCleared
 import com.calimero.mero.api.models.SecretSet
+import com.calimero.mero.api.models.SignedJobReceipt
 import com.calimero.mero.api.models.SignedPipelineReceipt
 import com.calimero.mero.api.models.UndoDone
 import com.calimero.mero.api.models.UndoView
@@ -4271,6 +4272,90 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
         return RequestConfig(
             method = RequestMethod.POST,
             path = "/apps/{app}/intents".replace("{"+"app"+"}", encodeURIComponent(app.toString())),
+            query = localVariableQuery,
+            headers = localVariableHeaders,
+            requiresAuthentication = true,
+            body = localVariableBody
+        )
+    }
+
+    /**
+     * GET /apps/{app}/jobs/{job}/receipt
+     * A job&#39;s receipt
+     * The app&#39;s owner only, in a passkey session; an API key is refused. For a job that has ended with every run of it: the receipt, the answering node and its signature over it, by the node&#39;s receipt key. &#x60;version&#x3D;2&#x60; adds what each job&#39;s report signs to its proofs (&#x60;job&#x60;) and each job node&#39;s attestation (&#x60;jobAttestations&#x60;); the default, &#x60;1&#x60;, leaves them out. The submitting app reads the same with &#x60;jobs.receipt&#x60;.  **Who:** a passkey session (an API key is refused).
+     * @param app 
+     * @param job 
+     * @param version  (optional)
+     * @return SignedJobReceipt
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     * @throws UnsupportedOperationException If the API returns an informational or redirection response
+     * @throws ClientException If the API returns a client error response
+     * @throws ServerException If the API returns a server error response
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class, UnsupportedOperationException::class, ClientException::class, ServerException::class)
+    suspend fun jobReceiptReceipt(app: kotlin.String, job: kotlin.String, version: kotlin.Long? = null) : SignedJobReceipt = withContext(Dispatchers.IO) {
+        val localVarResponse = jobReceiptReceiptWithHttpInfo(app = app, job = job, version = version)
+
+        return@withContext when (localVarResponse.responseType) {
+            ResponseType.Success -> (localVarResponse as Success<*>).data as SignedJobReceipt
+            ResponseType.Informational -> throw UnsupportedOperationException("Client does not support Informational responses.")
+            ResponseType.Redirection -> throw UnsupportedOperationException("Client does not support Redirection responses.")
+            ResponseType.ClientError -> {
+                val localVarError = localVarResponse as ClientError<*>
+                throw ClientException("Client error : ${localVarError.statusCode} ${localVarError.message.orEmpty()}", localVarError.statusCode, localVarResponse)
+            }
+            ResponseType.ServerError -> {
+                val localVarError = localVarResponse as ServerError<*>
+                throw ServerException("Server error : ${localVarError.statusCode} ${localVarError.message.orEmpty()} ${localVarError.body}", localVarError.statusCode, localVarResponse)
+            }
+        }
+    }
+
+    /**
+     * GET /apps/{app}/jobs/{job}/receipt
+     * A job&#39;s receipt
+     * The app&#39;s owner only, in a passkey session; an API key is refused. For a job that has ended with every run of it: the receipt, the answering node and its signature over it, by the node&#39;s receipt key. &#x60;version&#x3D;2&#x60; adds what each job&#39;s report signs to its proofs (&#x60;job&#x60;) and each job node&#39;s attestation (&#x60;jobAttestations&#x60;); the default, &#x60;1&#x60;, leaves them out. The submitting app reads the same with &#x60;jobs.receipt&#x60;.  **Who:** a passkey session (an API key is refused).
+     * @param app 
+     * @param job 
+     * @param version  (optional)
+     * @return ApiResponse<SignedJobReceipt?>
+     * @throws IllegalStateException If the request is not correctly configured
+     * @throws IOException Rethrows the OkHttp execute method exception
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Throws(IllegalStateException::class, IOException::class)
+    suspend fun jobReceiptReceiptWithHttpInfo(app: kotlin.String, job: kotlin.String, version: kotlin.Long?) : ApiResponse<SignedJobReceipt?> = withContext(Dispatchers.IO) {
+        val localVariableConfig = jobReceiptReceiptRequestConfig(app = app, job = job, version = version)
+
+        return@withContext request<Unit, SignedJobReceipt>(
+            localVariableConfig
+        )
+    }
+
+    /**
+     * To obtain the request config of the operation jobReceiptReceipt
+     *
+     * @param app 
+     * @param job 
+     * @param version  (optional)
+     * @return RequestConfig
+     */
+    fun jobReceiptReceiptRequestConfig(app: kotlin.String, job: kotlin.String, version: kotlin.Long?) : RequestConfig<Unit> {
+        val localVariableBody = null
+        val localVariableQuery: MultiValueMap = mutableMapOf<kotlin.String, kotlin.collections.List<kotlin.String>>()
+            .apply {
+                if (version != null) {
+                    put("version", listOf(version.toString()))
+                }
+            }
+        val localVariableHeaders: MutableMap<String, String> = mutableMapOf()
+        localVariableHeaders["Accept"] = "application/json"
+
+        return RequestConfig(
+            method = RequestMethod.GET,
+            path = "/apps/{app}/jobs/{job}/receipt".replace("{"+"app"+"}", encodeURIComponent(app.toString())).replace("{"+"job"+"}", encodeURIComponent(job.toString())),
             query = localVariableQuery,
             headers = localVariableHeaders,
             requiresAuthentication = true,

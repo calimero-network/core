@@ -101,6 +101,11 @@ pub trait Runs: Send + Sync {
 
     /// Job `id`'s status; none when the app has no such job.
     fn job(&self, id: &str) -> Result<Option<JobStatus>, String>;
+
+    /// Job `id`'s signed receipt as JSON, or the refusal code; the default has no jobs.
+    fn job_receipt(&self, _id: &str, _evidence: bool) -> Result<Result<String, String>, String> {
+        Ok(Err(crate::jobs::NO_SUCH_JOB.to_owned()))
+    }
 }
 
 /// The provider of an app with no run records.

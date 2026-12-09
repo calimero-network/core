@@ -247,12 +247,25 @@ pub fn is_tick(job: &str, run: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('t'))
 }
 
+/// The number of tick run `run` of `job`; zero for any other run.
+pub(super) fn tick_number(job: &str, run: &str) -> u32 {
+    tick_of(job, run).unwrap_or_default()
+}
+
 /// The tick `run` is or belongs to when it is one of `job`'s runs, `<job>:t<tick>` or a step.
 fn tick_of(job: &str, run: &str) -> Option<u32> {
     let rest = run.strip_prefix(job)?.strip_prefix(JOB_RUN_MARK)?;
     match rest.strip_prefix('t') {
         Some(tick) => tick.parse().ok(),
         None => step_of(job, run).map(|(tick, _)| tick),
+    }
+}
+
+/// Where `run` falls in `job`'s start order: `(tick, 0)` for a tick, `(tick, index + 1)` for its steps.
+pub(super) fn run_position(job: &str, run: &str) -> Option<(u32, u32)> {
+    match step_of(job, run) {
+        Some((tick, index)) => Some((tick, index.saturating_add(1))),
+        None => tick_of(job, run).map(|tick| (tick, 0)),
     }
 }
 
@@ -417,6 +430,7 @@ impl AppMachine {
         };
         job.state_file = commands.state;
         for delivery in commands.delivers {
+            self.seal_delivery(&job.id, job.delivery_count, &delivery.name, &delivery.file);
             let key = (job.id.clone(), job.delivery_count);
             let queued = Delivery {
                 queued_ms: entry.ts_ms,

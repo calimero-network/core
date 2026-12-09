@@ -806,6 +806,83 @@ final class ReceiptTests: XCTestCase {
         }
     }
 
+    // MARK: - Job receipts
+
+    private var jobRun: JSONValue { v["jobRunReceipt"] ?? .null }
+
+    private func goodJobReceipt() throws -> JobReceipt {
+        try verifyJobReceiptSignature(jobRun["answer"] ?? .null, key: keyOf(1))
+    }
+
+    func testAJobReceiptVerifiesItsSignatureRunsAndAttestation() async throws {
+        let receipt = try goodJobReceipt()
+        let jobKey = receipt.runs[0].jobKey ?? ""
+        XCTAssertEqual(try verifyJobRuns(receipt), [jobKey: 4])
+        try await verifyJobRunAttestation(
+            receipt, cluster: cluster, key: jobKey, node: 4, policy: mock, session: .shared)
+        await refuses(
+            {
+                try await verifyJobRunAttestation(
+                    receipt, cluster: self.cluster, key: jobKey, node: 5, policy: self.mock, session: .shared)
+            }, "not node 5 of eu-shared-1")
+    }
+
+    func testAJobReceiptIsSignedUnderItsOwnDomain() throws {
+        let answer = jobRun["answer"] ?? .null
+        XCTAssertThrowsError(try verifyReceiptSignature(answer, key: keyOf(1))) {
+            XCTAssertTrue("\($0)".contains("not signed by that key"))
+        }
+        let pipeline = v["receiptAnswer"] ?? .null
+        XCTAssertThrowsError(try verifyJobReceiptSignature(pipeline, key: keyOf(1))) {
+            XCTAssertTrue("\($0)".contains("not signed by that key"))
+        }
+    }
+
+    func testEveryRefusedJobReceiptFailsAtItsStageAndNotBefore() throws {
+        let refused = jobRun["refused"]?.arrayValue ?? []
+        XCTAssertFalse(refused.isEmpty)
+        for entry in refused {
+            let (what, stage, answer) = (
+                entry["what"]?.stringValue ?? "", entry["stage"]?.stringValue, entry["answer"] ?? .null
+            )
+            if stage == "signature" {
+                XCTAssertThrowsError(try verifyJobReceiptSignature(answer, key: keyOf(1)), what)
+                continue
+            }
+            XCTAssertEqual(stage, "runs", what)
+            let receipt = try verifyJobReceiptSignature(answer, key: keyOf(1))
+            XCTAssertThrowsError(try verifyJobRuns(receipt), what)
+        }
+    }
+
+    func testJobRunsAreEachOfTheJobListedOnceInStartOrderSpelledCanonically() throws {
+        let receipt = try goodJobReceipt()
+        func refused(_ edit: (inout JobReceipt) -> Void, _ needle: String, _ what: String) {
+            var r = receipt
+            edit(&r)
+            XCTAssertThrowsError(try verifyJobRuns(r), what) {
+                XCTAssertTrue("\($0)".contains(needle), "\(what): \($0)")
+            }
+        }
+        refused({ $0.runs.swapAt(1, 2) }, "out of start order or twice", "steps swapped")
+        refused({ $0.runs.swapAt(0, 1) }, "out of start order or twice", "a step before its tick")
+        refused({ $0.runs.insert($0.runs[1], at: 2) }, "out of start order or twice", "a run twice")
+        for spelled in [
+            "j7-3-0:t00", "j7-3-0:t+1", "j7-3-0:t", "j7-3-0:s0.00", "j7-3-0:s+0.1", "j7-3-0:s0", "j7-3-0:x1",
+            "j7-3-0:t4294967296", "other:t5",
+        ] {
+            refused({ $0.runs[3].run = spelled }, "is no run of job", spelled)
+        }
+        refused({ $0.version = 1 }, "the receipt is version 1", "version 1")
+    }
+
+    func testAJobKeyOnTwoNodesIsRefusedInAJobReceipt() throws {
+        var receipt = try goodJobReceipt()
+        receipt.runs[1].node = 5
+        receipt.runs[1].jobKey = receipt.runs[0].jobKey
+        XCTAssertThrowsError(try verifyJobRuns(receipt))
+    }
+
     // MARK: - Through the client
 
     func testTheClientVerifiesAgainstTheAttestationRouteUnderItsOwnPolicy() async throws {

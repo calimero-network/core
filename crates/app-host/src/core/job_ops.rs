@@ -11,7 +11,8 @@ use crate::jobs::{
     BAD_RUNNER, JOB_ENDED, JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE,
     JOB_RECORDS_UNREADABLE, JOB_SUBMITTER_UNKNOWN, MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_OPEN_JOBS,
     MAX_OPEN_JOBS_PER_ACCOUNT, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER,
-    NO_SUCH_JOB, ONE_JOB_PER_CALL, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
+    NO_SUCH_JOB, ONE_JOB_PER_CALL, RECEIPT_VIEW_ONLY, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS,
+    TOO_MANY_JOB_INPUTS,
 };
 use crate::runs::{NOT_A_COMPUTE_METHOD, NO_COMPUTE_COMPONENT};
 use crate::types::{Caller, HostDenied, InvocationKind};
@@ -100,6 +101,20 @@ impl HostCore {
         self.burn_call(FUEL_STATE_ACCESS, id.len());
         let status = (self.runs.job(id)).map_err(|_| HostDenied::new(JOB_RECORDS_UNREADABLE))?;
         Ok(status.ok_or_else(|| NO_SUCH_JOB.to_owned()))
+    }
+
+    /// Job `id`'s signed receipt, only in a view: the node signs with a key no logged run may
+    /// reach. The record read is charged.
+    pub fn job_receipt(
+        &mut self,
+        id: &str,
+        evidence: bool,
+    ) -> Result<Result<String, String>, HostDenied> {
+        self.burn_call(FUEL_STATE_ACCESS, id.len());
+        if self.inv.kind != InvocationKind::View {
+            return Ok(Err(RECEIPT_VIEW_ONLY.to_owned()));
+        }
+        (self.runs.job_receipt(id, evidence)).map_err(|_| HostDenied::new(JOB_RECORDS_UNREADABLE))
     }
 
     /// The compute methods of the running component, with their caps.

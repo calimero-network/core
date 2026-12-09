@@ -3500,6 +3500,6 @@
   "x-calimero": {
     "abiVersion": 1,
     "stateVersion": 2,
-    "world": "calimero:app@1.0.3"
+    "world": "calimero:app@1.0.4"
   }
 }

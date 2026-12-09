@@ -1318,6 +1318,12 @@ fn components() -> Vec<Component> {
         )
         .of::<crate::node::SignedPipelineReceipt>(),
         component(
+            "SignedJobReceipt",
+            "`GET /apps/{app}/jobs/{job}/receipt`: a job's receipt (`calimero_client::receipt::JobReceipt`) with the signature of the answering node's receipt key over it, under its own signature domain.",
+            "{ receipt: any, node: uint, signature: string }",
+        )
+        .of::<crate::node::SignedJobReceipt>(),
+        component(
             "StepEstimate",
             "One step's estimate: its runs, fuel and (with a price table) cost, as decimal strings.",
             "{ runs: string, fuel: string, cost?: string }",
@@ -3044,6 +3050,11 @@ fn operations() -> Vec<Op> {
             .query::<super::pipeline_receipt::ReceiptQuery>("{ version?: uint }")
             .ok("#SignedPipelineReceipt")
             .errors(&[(400, "BAD_VERSION"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "RUN_NOT_ENDED")]),
+        get("/apps/{app}/jobs/{job}/receipt", "job_receipt::receipt", Session, "A job's receipt")
+            .about("The app's owner only, in a passkey session; an API key is refused. For a job that has ended with every run of it: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proofs (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out. The submitting app reads the same with `jobs.receipt`.")
+            .query::<super::job_receipt::ReceiptQuery>("{ version?: uint }")
+            .ok("#SignedJobReceipt")
+            .errors(&[(400, "BAD_VERSION"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_JOB"), (409, "JOB_NOT_ENDED"), (409, "NO_RECEIPT")]),
         post("/apps/{app}/pipeline-runs/{run}/cancel", "pipelines::cancel", SignedIn, "Cancel a pipeline run")
             .about("The owner and the organization's members. Its pending steps end cancelled and its running steps' runs stop.")
             .ok("#PipelineCancelled")
@@ -4159,6 +4170,7 @@ mod tests {
         ("jobs::", include_str!("jobs.rs")),
         ("pipeline_events::", include_str!("pipeline_events.rs")),
         ("pipeline_receipt::", include_str!("pipeline_receipt.rs")),
+        ("job_receipt::", include_str!("job_receipt.rs")),
     ];
 
     /// `(method, path, handler)` of every `.route(..)` in `router` and in the

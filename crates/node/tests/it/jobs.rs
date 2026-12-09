@@ -9,6 +9,7 @@
 
 use std::time::Duration;
 
+use calimero_client::receipt::{verify_job_runs, verify_signed_job_receipt, ReceiptAnswer};
 use calimero_client::types::{TeamJoin, ViewsRequestConsistency};
 use calimero_client::visitor::Visitor;
 use calimero_client::{Client, Request};
@@ -820,4 +821,350 @@ async fn a_jobs_attempt_names_the_apps_owner_when_it_is_assigned() {
     })
     .await;
     assert_eq!(run_of(node, &app, &tick).attempt(1).unwrap().owner, to);
+}
+
+/// Whom a job receipt is read by: its status and code, or the receipt.
+async fn receipt_as(
+    who: &Client,
+    app: &str,
+    job: &str,
+    version: Option<u64>,
+) -> Result<ReceiptAnswer, (u16, String)> {
+    who.apps()
+        .job_receipt_receipt(app, job, version)
+        .await
+        .map(|r| serde_json::from_value(wire(r)).unwrap())
+        .map_err(|e| match &e {
+            calimero_client::Error::Api { status, .. } => {
+                (*status, e.code().unwrap_or_default().to_owned())
+            }
+            other => panic!("not an API refusal: {other}"),
+        })
+}
+
+/// The receipt key of node `id`, as the operator reads it.
+async fn receipt_key(c: &Cluster, id: u64) -> [u8; 32] {
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let key = ops
+        .ops()
+        .receipt_key(&id.to_string())
+        .await
+        .map(wire)
+        .unwrap();
+    hex::decode(key["key"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap()
+}
+
+fn refused(code: &str, status: u16) -> Result<ReceiptAnswer, (u16, String)> {
+    Err((status, code.to_owned()))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owner_reads_the_signed_receipt_of_an_ended_job_and_it_verifies_offline() {
+    let (c, owner, app) = cluster_with_app().await;
+    let _job_node = with_job_node(&c).await;
+    let (job, node) = ended_job(&c, &owner, &app, "chain", b"two steps").await;
+    let delivered = delivered_to(&owner, node, &app, &job).await;
+    let record = job_of(node, &app, &job);
+
+    let v1 = receipt_as(&owner, &app, &job, None).await.unwrap();
+    let default_is_one = receipt_as(&owner, &app, &job, Some(1)).await.unwrap();
+    assert_eq!(default_is_one.receipt["version"], 1);
+    let key = receipt_key(&c, v1.node).await;
+    let r1 = verify_signed_job_receipt(&v1, &key).unwrap();
+    assert_eq!(
+        (r1.version, r1.job.as_str(), r1.app.as_str()),
+        (1, job.as_str(), app.as_str())
+    );
+    assert_eq!(
+        (r1.state.as_str(), r1.runner.as_str()),
+        ("finished", "chain")
+    );
+    assert_eq!(r1.release, record.release);
+    assert_eq!(r1.deliveries.len(), 1);
+    assert_eq!(r1.deliveries[0].name, "out.txt");
+    assert_eq!(
+        r1.deliveries[0].file.id,
+        delivered["files"][0].as_str().unwrap()
+    );
+    assert!(
+        r1.runs.iter().any(|r| r.run == format!("{job}:t0")),
+        "tick runs: {:?}",
+        r1.runs
+    );
+    assert_eq!(r1.runs.len(), usize::try_from(record.runs).unwrap());
+    assert!(r1.runs.iter().all(|r| r.job.is_none()) && r1.job_attestations.is_empty());
+
+    let v2 = receipt_as(&owner, &app, &job, Some(2)).await.unwrap();
+    let r2 = verify_signed_job_receipt(&v2, &receipt_key(&c, v2.node).await).unwrap();
+    assert_eq!((r2.version, r2.job.as_str()), (2, job.as_str()));
+    assert_eq!(r2.deliveries, r1.deliveries);
+    assert!(
+        r2.runs.iter().all(|r| r.job.is_some()),
+        "evidence on every run"
+    );
+    assert!(!r2.job_attestations.is_empty());
+    let keys = verify_job_runs(&r2).unwrap();
+    assert_eq!(keys.len(), r2.job_attestations.len());
+
+    let mut changed = v2.clone();
+    changed.receipt["runner"] = json!("chaim");
+    assert!(
+        verify_signed_job_receipt(&changed, &key).is_err(),
+        "a changed receipt"
+    );
+    let mut resigned = v2.clone();
+    let flipped = if resigned.signature.starts_with('0') {
+        "1"
+    } else {
+        "0"
+    };
+    resigned.signature.replace_range(..1, flipped);
+    assert!(
+        verify_signed_job_receipt(&resigned, &key).is_err(),
+        "a changed signature"
+    );
+    assert!(
+        verify_signed_job_receipt(&v2, &[7; 32]).is_err(),
+        "another key"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_receipt_is_refused_without_a_reason_to_read_it() {
+    let c = Cluster::start_with(3, |cfg| cfg.allow_unsigned_bundles = false).await;
+    let (alice, mut a) = signed_up(&c, 0, "alice").await;
+    let (bob, _b) = signed_up(&c, 1, "bob").await;
+    let (carol, _cp) = signed_up(&c, 1, "carol").await;
+    let (dave, _d) = signed_up(&c, 1, "dave").await;
+    let id = |v: Value, k: &str| v[k].as_str().unwrap().to_owned();
+    let org = id(
+        alice
+            .orgs()
+            .create("Jobs", None, None)
+            .await
+            .map(wire)
+            .unwrap(),
+        "orgId",
+    );
+    for member in [&bob, &carol] {
+        let token = id(
+            alice
+                .orgs()
+                .invite_create(&org, typed(json!({ "role": "member" })), Some(&mut a))
+                .await
+                .map(wire)
+                .unwrap(),
+            "token",
+        );
+        let _r = member.orgs().invite_redeem(&token).await.unwrap();
+    }
+    let carol_id = id(carol.auth().me().await.map(wire).unwrap(), "accountId");
+    let team = id(
+        alice
+            .orgs()
+            .team_create(
+                &org,
+                "Team",
+                calimero_client::types::TeamJoin::Everyone,
+                None,
+            )
+            .await
+            .map(wire)
+            .unwrap(),
+        "teamId",
+    );
+    let _ok = alice
+        .orgs()
+        .team_set_member(
+            &org,
+            &team,
+            typed(json!({ "account": carol_id, "role": "readOnly" })),
+            Some(&mut a),
+        )
+        .await
+        .unwrap();
+    let both = common::components("fixture-compute");
+    let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
+    let compute = both.compute.expect("a compute component");
+    let _installed = alice
+        .packages()
+        .upload(
+            mpk_with("com.test.compute", "1.0.0", &both.app, Some(&compute), &key),
+            Some(&org),
+        )
+        .await
+        .unwrap();
+    let created = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "compute", "package": "com.test.compute", "version": "1.0.0", "org": org }),
+        ))
+        .await
+        .map(wire)
+        .unwrap();
+    let app = id(created, "appId");
+    let _job_node = with_job_node(&c).await;
+    let (job, _node) = ended_job(&c, &alice, &app, "chain", b"two steps").await;
+    assert!(receipt_as(&alice, &app, &job, None).await.is_ok());
+
+    let (api_key, secret) = alice
+        .auth()
+        .apikey_create(typed(json!({ "apps": [app] })), Some(&mut a))
+        .await
+        .map(|k| (k.key_id, k.key))
+        .unwrap();
+    let _ = api_key;
+    let agent = c.client(2);
+    agent.use_api_key(&secret).await;
+
+    let made = alice
+        .apps()
+        .public_link_create(&app, Some("Link"), None, Some(5), Some(&mut a))
+        .await
+        .map(wire)
+        .unwrap();
+    let visitor = Visitor::new(made["token"].as_str().unwrap(), [1; 32]);
+    let as_visitor = c.client(2);
+    as_visitor.use_visitor(visitor).await;
+
+    assert_eq!(
+        receipt_as(&bob, &app, &job, None).await,
+        refused("FORBIDDEN", 403),
+        "member"
+    );
+    assert_eq!(
+        receipt_as(&carol, &app, &job, None).await,
+        refused("FORBIDDEN", 403),
+        "read-only"
+    );
+    assert_eq!(
+        receipt_as(&dave, &app, &job, None).await,
+        refused("NOT_FOUND", 404),
+        "outsider"
+    );
+    assert_eq!(
+        receipt_as(&agent, &app, &job, None).await,
+        refused("FORBIDDEN", 403),
+        "API key"
+    );
+    assert_eq!(
+        receipt_as(&as_visitor, &app, &job, None).await,
+        refused("VISITOR_ONLY", 403),
+        "visitor"
+    );
+    assert_eq!(
+        receipt_as(&c.client(2), &app, &job, None).await,
+        refused("UNAUTHENTICATED", 401),
+        "public"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_receipt_is_refused_for_a_running_or_unknown_job_or_an_unknown_version() {
+    let (c, owner, app) = cluster_with_app().await;
+    // No job node is registered, so the job stays running.
+    let yaml = owner
+        .upload_bytes(&app, b"steps: []".to_vec())
+        .await
+        .unwrap();
+    let args = json!({ "runner": "runner", "yaml": yaml["id"], "inputs": [] });
+    let stated = json!({ "fuel": "100000000000", "wallMs": "900000" });
+    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
+    let job = intent(&owner, &app, body).await.unwrap()["result"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for version in [None, Some(2)] {
+        assert_eq!(
+            receipt_as(&owner, &app, &job, version).await,
+            refused("JOB_NOT_ENDED", 409)
+        );
+    }
+    assert_eq!(
+        receipt_as(&owner, &app, "j9-9", None).await,
+        refused("NO_SUCH_JOB", 404)
+    );
+    for version in [0, 3] {
+        assert_eq!(
+            receipt_as(&owner, &app, &job, Some(version)).await,
+            refused("BAD_VERSION", 400)
+        );
+    }
+    drop(c);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_app_reads_its_jobs_signed_receipt_in_a_view_and_never_in_a_call() {
+    let (c, owner, app) = cluster_with_app().await;
+    let _job_node = with_job_node(&c).await;
+    let (job, node) = ended_job(&c, &owner, &app, "chain", b"two steps").await;
+    let _delivered = delivered_to(&owner, node, &app, &job).await;
+    for (evidence, version) in [(false, 1), (true, 2)] {
+        let said = owner
+            .apps()
+            .view(
+                &app,
+                "jobReceipt",
+                Some(json!({ "job": job, "evidence": evidence })),
+                Some(ViewsRequestConsistency::Strong),
+                None,
+            )
+            .await
+            .unwrap();
+        let answer: ReceiptAnswer = serde_json::from_str(said.result.as_str().unwrap()).unwrap();
+        let receipt =
+            verify_signed_job_receipt(&answer, &receipt_key(&c, answer.node).await).unwrap();
+        assert_eq!(
+            (receipt.version, receipt.job.as_str()),
+            (version, job.as_str())
+        );
+        let over_http = receipt_as(&owner, &app, &job, Some(u64::from(version)))
+            .await
+            .unwrap();
+        assert_eq!(
+            over_http.receipt, answer.receipt,
+            "the view and the route agree"
+        );
+    }
+    let unknown = owner
+        .apps()
+        .view(
+            &app,
+            "jobReceipt",
+            Some(json!({ "job": "j9-9", "evidence": false })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(unknown.result, "refused:NO_SUCH_JOB");
+    let logged = owner
+        .apps()
+        .call(
+            &app,
+            "jobReceiptInCall",
+            Some(json!({ "job": job })),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(logged.result, "refused:RECEIPT_VIEW_ONLY");
+    let direct = owner
+        .apps()
+        .view(
+            &app,
+            "__job_receipt",
+            Some(json!({ "job": job, "evidence": false })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(direct.code(), Some("RESERVED_METHOD"), "{direct}");
 }

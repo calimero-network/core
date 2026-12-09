@@ -16,7 +16,8 @@ use calimero_app_host::{
     MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_MODULE_REF_BYTES, MAX_OPEN_JOBS,
     MAX_OPEN_JOBS_PER_ACCOUNT, MAX_USAGE_REQUIRED, MODULE_NOT_ALLOWED, MODULE_UNAVAILABLE,
     NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER, NO_COMPUTE_COMPONENT,
-    NO_SUCH_JOB, ONE_JOB_PER_CALL, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
+    NO_SUCH_JOB, ONE_JOB_PER_CALL, RECEIPT_VIEW_ONLY, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS,
+    TOO_MANY_JOB_INPUTS,
 };
 use serde_json::json;
 
@@ -78,6 +79,15 @@ impl Runs for Jobs {
             "j1" => Some(j1()),
             "j9" => Some(ended),
             _ => None,
+        })
+    }
+
+    fn job_receipt(&self, id: &str, evidence: bool) -> Result<Result<String, String>, String> {
+        let _open = self.0.clone()?;
+        Ok(if id == "j1" {
+            Ok(format!("receipt:{evidence}"))
+        } else {
+            Err(NO_SUCH_JOB.to_owned())
         })
     }
 }
@@ -513,6 +523,36 @@ fn any_run_reads_a_jobs_status_and_the_read_is_charged() {
     }
     let mut broken = host(InvocationKind::View, person(), Err("bad row".to_owned()));
     broken.job_status("j1").unwrap_err();
+}
+
+#[test]
+fn a_jobs_receipt_is_read_in_a_view_only_and_the_read_is_charged() {
+    let mut view = host(InvocationKind::View, person(), Ok(0));
+    assert_eq!(
+        view.job_receipt("j1", true).unwrap(),
+        Ok("receipt:true".to_owned())
+    );
+    assert_eq!(
+        view.job_receipt("j2", false).unwrap().unwrap_err(),
+        NO_SUCH_JOB
+    );
+    assert!(view.take_host_fuel() >= 2 * FUEL_STATE_ACCESS);
+    for kind in [
+        InvocationKind::Call,
+        InvocationKind::Timer,
+        InvocationKind::Action,
+        InvocationKind::Init,
+    ] {
+        let mut h = host(kind, person(), Ok(0));
+        assert_eq!(
+            h.job_receipt("j1", true).unwrap().unwrap_err(),
+            RECEIPT_VIEW_ONLY,
+            "{kind:?}"
+        );
+        assert!(h.take_host_fuel() >= FUEL_STATE_ACCESS);
+    }
+    let mut broken = host(InvocationKind::View, person(), Err("bad row".to_owned()));
+    broken.job_receipt("j1", false).unwrap_err();
 }
 
 #[test]

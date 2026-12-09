@@ -33,6 +33,7 @@ pub mod blobs;
 pub mod budget;
 mod holds;
 pub mod job_deliveries;
+pub mod job_receipts;
 pub(crate) mod job_ticks;
 pub mod jobs;
 mod pipelines;
@@ -74,8 +75,8 @@ pub use pipelines::{
 };
 pub use runs::{
     Attempt, AttemptEntry, ComputeStart, FailedReason, Final, FinalEntry, FinalOutcome,
-    PipelineLink, RunCaps, RunInputRef, RunOrigins, RunRecord, RunState, DEADLINE_GRACE,
-    FINISHED_RUNS_KEPT, MAX_ATTEMPTS,
+    PipelineLink, ReceiptSigner, RunCaps, RunInputRef, RunOrigins, RunRecord, RunState,
+    DEADLINE_GRACE, FINISHED_RUNS_KEPT, MAX_ATTEMPTS,
 };
 pub use step_cache::{
     cache_key, CacheEntry, CachedRun, CACHE_EXPIRY_STEP, CACHE_TTL_MS, MAX_CACHED_PER_DECISION,
@@ -2696,6 +2697,7 @@ mod tests {
     }
 
     mod job_deliveries;
+    mod job_receipts;
     mod job_ticks;
     mod jobs;
     mod pipelines;

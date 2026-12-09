@@ -18,6 +18,7 @@ use calimero_log::{Bytes, StateTx};
 use serde::{Deserialize, Serialize};
 
 use super::blobs::{add_sources, BlobRecord, Blobs};
+use super::job_receipts::{receipt_source, JobReceiptSource, Unready};
 use super::tables::AppTables;
 use super::{host_answer, parse_hex32, Applied, FileMark, Outcome};
 use crate::app::AppMachine;
@@ -473,7 +474,13 @@ struct NodeRuns {
     tables: AppTables,
     ids: Vec<String>,
     open_jobs: Vec<String>,
+    /// Signs a job's receipt; only a view's provider has one.
+    signer: Option<ReceiptSigner>,
 }
+
+/// Builds and signs the receipt of a job source as JSON, or names the refusal.
+pub type ReceiptSigner =
+    Arc<dyn Fn(&JobReceiptSource, bool) -> Result<String, String> + Send + Sync>;
 
 impl host::Runs for NodeRuns {
     fn active(&self) -> Result<Vec<host::ActiveRun>, String> {
@@ -524,13 +531,31 @@ impl host::Runs for NodeRuns {
             submitter: job.principal.account().map(str::to_owned),
         }))
     }
+
+    fn job_receipt(&self, id: &str, evidence: bool) -> Result<Result<String, String>, String> {
+        let source = match receipt_source(&self.tables, id, evidence) {
+            Ok(source) => source,
+            Err(Unready::Unreadable(e)) => return Err(e),
+            Err(why) => return Ok(Err(why.code().to_owned())),
+        };
+        let Some(sign) = &self.signer else {
+            return Ok(Err(host::RECEIPT_VIEW_ONLY.to_owned()));
+        };
+        sign(&source, evidence).map(Ok)
+    }
 }
 
 impl Outcome {
-    /// Names the owner of the app for the runs this outcome starts.
-    pub fn name_owner(&mut self, owner: &str) {
+    /// Names the owner of the app for the runs this outcome starts, and its release for the jobs
+    /// it submits.
+    pub fn name_app(&mut self, owner: &str, release: &str) {
         for start in &mut self.compute_starts {
             owner.clone_into(&mut start.owner);
+        }
+        for change in &mut self.job_changes {
+            if let super::jobs::JobChange::Submit { release: named, .. } = change {
+                release.clone_into(named);
+            }
         }
     }
 
@@ -639,8 +664,19 @@ impl AppMachine {
     /// whose result method this is: it is left out, so its slot is free for what the method starts.
     #[must_use]
     pub fn runs_provider(&self, ending: Option<&str>) -> Arc<dyn host::Runs> {
+        self.runs_provider_signing(ending, None)
+    }
+
+    /// As `runs_provider`, with a signer for job receipts, for a view.
+    #[must_use]
+    pub fn runs_provider_signing(
+        &self,
+        ending: Option<&str>,
+        signer: Option<ReceiptSigner>,
+    ) -> Arc<dyn host::Runs> {
         match self.state.kv.group() {
             Some(_) => Arc::new(NodeRuns {
+                signer,
                 tables: self.state.component.tables.clone(),
                 ids: self
                     .active_runs()
@@ -867,7 +903,7 @@ impl AppMachine {
         }
         let result = entry.report.as_ref().map_or(&[][..], |r| &r.result[..]);
         let result = if entry.origins.closed { &[] } else { result };
-        Self::write_step_proof(&self.state.component.tables, &record, entry);
+        self.write_step_proof(&record, entry);
         let tainted = !taint.is_empty();
         self.settle_step_run(tx, &record, &entry.outputs, (result, tainted), entry.ts_ms);
         self.end_job_run(tx, &record, entry);

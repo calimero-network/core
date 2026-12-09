@@ -472,6 +472,17 @@ impl Compute {
         Ok(compute::cancel_job(&job).map_or_else(|code| code, |()| "ok".to_owned()))
     }
 
+    /// Job `job`'s signed receipt JSON, or `refused:<code>`.
+    #[app::view]
+    pub fn job_receipt(&self, job: String, evidence: bool) -> app::Result<String> {
+        Ok(compute::job_receipt(&job, evidence).unwrap_or_else(|code| format!("refused:{code}")))
+    }
+
+    /// `job_receipt` asked from a logged call, which refuses it.
+    pub fn job_receipt_in_call(&mut self, job: String) -> app::Result<String> {
+        Ok(compute::job_receipt(&job, false).unwrap_or_else(|code| format!("refused:{code}")))
+    }
+
     /// Asks for the active run `run` to end.
     pub fn cancel(&mut self, run: RunId) -> app::Result<()> {
         compute::cancel(&run)
