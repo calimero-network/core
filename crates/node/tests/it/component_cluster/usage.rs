@@ -372,19 +372,25 @@ async fn usage_survives_a_leader_change_and_a_snapshot_install() {
     let lagging_applied = c.applied_on(lagging, &app);
     c.stop(lagging).await;
 
-    // While it is down: a tick, and enough calls that the leader's log no longer
-    // reaches back to it (it keeps 100 entries past a snapshot).
+    // While it is down: a tick and some calls, then the two live nodes snapshot and purge
+    // their logs, so only a snapshot brings the lagging one up.
     c.advance_all(HOUR);
     let cl = c.client(other);
     let _s = cl.sign_in(&mut pk).await.unwrap();
     let _t = beats_reach(&cl, &app, 1, 10).await;
-    for _ in 0..300 {
+    for _ in 0..5 {
         let _id = new_id(&cl, &app).await;
         calls += 1;
     }
-    {
-        let g = c.nodes[leader].as_ref().unwrap().node.hosted(&app).unwrap();
-        g.snapshot_now().await.unwrap();
+    let behind = c.applied_on(leader, &app);
+    for i in [leader, other] {
+        let g = hosted_on(&c, i, &app).await;
+        g.snapshot_through(behind, Duration::from_secs(30))
+            .await
+            .unwrap();
+        g.purge_log_through(behind, Duration::from_secs(30))
+            .await
+            .unwrap();
     }
     c.restart(lagging, |cfg| {
         cfg.raft.snapshot_every = 1_000_000;
