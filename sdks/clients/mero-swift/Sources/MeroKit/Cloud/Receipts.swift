@@ -750,7 +750,6 @@ public func verifyJobRuns(_ receipt: JobReceipt) throws -> [String: UInt64] {
             "the receipt is version \(receipt.version); only version \(receiptVersionJobs) carries what each job signed"
         )
     }
-    if receipt.modules.keys.contains(where: \.isEmpty) { throw ReceiptError("the receipt pins a module named empty") }
     var keys: [String: UInt64] = [:]
     var last: (UInt32, UInt32)?
     var known = Set(([receipt.yaml] + receipt.inputs).map(fileKey))
@@ -773,6 +772,8 @@ public func verifyJobRuns(_ receipt: JobReceipt) throws -> [String: UInt64] {
         }
         keys[proved.key] = proved.node
     }
+    // After the runs, so a run's own refusal is the one reported.
+    if receipt.modules.keys.contains(where: \.isEmpty) { throw ReceiptError("the receipt pins a module named empty") }
     return keys
 }
 
