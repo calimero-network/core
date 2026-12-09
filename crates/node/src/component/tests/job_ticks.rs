@@ -2086,6 +2086,56 @@ fn an_output_two_steps_both_charged_for_is_kept_once_and_the_other_charge_given_
 }
 
 #[test]
+fn two_refunds_queued_for_one_job_before_a_collect_both_come_back() {
+    let mut w = submitted(None);
+    w.r.machine.refund_job("j0-1-0", 5);
+    w.r.machine.refund_job("j0-1-0", 7);
+    assert_eq!(dropped(&w), 12);
+    let queued = &w.r.machine.state.component.head.collect;
+    assert_eq!(
+        queued.iter().filter(|id| *id == "job-drop:j0-1-0").count(),
+        1
+    );
+}
+
+#[test]
+fn a_jobs_output_charges_and_refunds_net_to_zero_and_never_below() {
+    let mut w = submitted(None);
+    let start = |step: &str| json!({ "start": { "step": step, "method": "step", "args": {}, "inputs": [] } });
+    let list = json!({ "v": 1, "commands": [start("a"), start("b"), start("c")] });
+    end_tick(&mut w, T0, &list, vec![]);
+    let out = file_mark(7);
+    let mut charged = 0;
+    // Two leaders staged the same bytes and charged both; a third staged them once held.
+    for (run, c) in [
+        ("j0-1-0:s0.0", out.size),
+        ("j0-1-0:s0.1", out.size),
+        ("j0-1-0:s0.2", 0),
+    ] {
+        let mut entry = tick_final(&mut w, run, b"", vec![out.clone()], None);
+        entry.charged = c;
+        charged += c;
+        assert!(w.finish(entry).status == Status::Ok);
+    }
+    finished_with_tick(&mut w, "j0-1-0:t1");
+    let files = job_files(&w);
+    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    sweep_at(&mut w, at);
+    sweep_at(&mut w, at + BLOB_IDLE_MS + SWEEP_EVERY_MS);
+    assert_eq!(refunded(&w, &files) + dropped(&w), charged);
+}
+
+fn finished_with_tick(w: &mut World, run: &str) {
+    end_tick(
+        w,
+        run,
+        &json!({ "v": 1, "commands": [{ "finish": {} }] }),
+        vec![],
+    );
+    assert_ne!(job(w).state, JobState::Running);
+}
+
+#[test]
 fn a_released_jobs_files_give_back_what_its_submit_and_its_ticks_charged_and_no_more() {
     let w = world();
     let charged = copy_bytes(&w.r.machine.state.component.blobs.records, &submission());

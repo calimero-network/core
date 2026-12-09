@@ -1330,13 +1330,16 @@ impl ComponentState {
         }
     }
 
-    /// Queue the forgotten blob `id` for the leader to collect, with the quota bytes it held;
-    /// a file's segments are left to every node's sweep.
+    /// Queue the forgotten blob `id` for the leader to collect, with the quota bytes it held,
+    /// added to any `id` still queued; a file's segments are left to every node's sweep.
     pub(super) fn queue_collect(&mut self, id: String, charged: Option<u64>) {
         if let Some(size) = charged {
-            let _prev = self.head.collect_files.insert(id.clone(), size);
+            let held = self.head.collect_files.entry(id.clone()).or_default();
+            *held = held.saturating_add(size);
         }
-        self.head.collect.push(id);
+        if !self.head.collect.contains(&id) {
+            self.head.collect.push(id);
+        }
         let over = self.head.collect.len().saturating_sub(MAX_COLLECT_QUEUE);
         for dropped in self.head.collect.drain(..over) {
             let _gone = self.head.collect_files.remove(&dropped);
