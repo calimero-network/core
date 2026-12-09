@@ -116,6 +116,8 @@ pub struct JobStatus {
     pub delivered: u32,
     /// The account that submitted it: the host's alone, never app code's to read.
     pub submitter: Option<String>,
+    /// Why it failed or was cancelled: a node code or the runner's own reason.
+    pub reason: Option<String>,
 }
 
 /// The app's open jobs: all of them, and those the asking caller's account submitted, and its kept ones.
