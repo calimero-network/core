@@ -2723,6 +2723,18 @@ fn a_released_jobs_files_give_back_what_its_submit_and_its_ticks_charged_and_no_
 }
 
 #[test]
+fn a_runner_that_read_a_closed_origin_fails_with_the_nodes_code_never_its_own_text() {
+    let mut w = submitted(None);
+    let list = json!({ "v": 1, "commands": [{ "fail": { "reason": "secret" } }] });
+    let mut entry = tick_final(&mut w, T0, list.to_string().as_bytes(), vec![], None);
+    entry.origins.closed = true;
+    let a = w.finish(entry);
+    assert!(a.status == Status::Ok, "{a:?}");
+    assert_eq!(job(&w).state, JobState::Failed);
+    assert_eq!(job(&w).reason.as_deref(), Some(RUNNER_FAILED));
+}
+
+#[test]
 fn the_host_reads_why_a_job_ended_from_its_record() {
     let mut w = submitted(None);
     assert_eq!(status(&w).unwrap().reason, None);
