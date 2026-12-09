@@ -850,6 +850,98 @@ async fn an_app_transfer_cancels_its_running_job_before_any_run_is_assigned_unde
     verify_job_runs(&receipt).unwrap();
 }
 
+/// A hand-over command that arrives after the app moved on again must not end the job of the
+/// app's current owner: the leader reads the owner itself, so a command naming `member` ends
+/// nothing while the app still belongs to the job's owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_late_hand_over_command_does_not_end_the_current_owners_job() {
+    let OrgJob {
+        c,
+        member,
+        app,
+        job,
+        ..
+    } = org_job().await;
+    let to = member.auth().me().await.map(wire).unwrap()["accountId"].clone();
+    let node: &Node = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
+    assert_eq!(job_of(node, &app, &job).state, JobState::Running);
+    let req = calimero_node::node::CallRequest::host(
+        app.clone(),
+        "__jobs_transferred",
+        json!({ "owner": to }),
+        calimero_node::types::Caller::System,
+    );
+    let _applied = node.call(&req).await.unwrap();
+    assert_eq!(
+        job_of(node, &app, &job).state,
+        JobState::Running,
+        "the app still belongs to the job's owner"
+    );
+}
+
+/// The hand-over command is lost (the app changes hands in the system state alone): the job's
+/// next attempt is named under the new owner, apply refuses it and ends the job, and the receipt
+/// still verifies against the owner it was submitted under.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lost_hand_over_command_leaves_the_apply_guard_to_end_the_job_at_its_next_attempt() {
+    let OrgJob {
+        c,
+        owner,
+        mut pk,
+        member,
+        app,
+        job,
+        ..
+    } = org_job().await;
+    for n in c.nodes.iter().flatten() {
+        n.node.lose_hand_over_commands(true);
+    }
+    let to = member.auth().me().await.map(wire).unwrap()["accountId"].clone();
+    owner
+        .apps()
+        .transfer(&app, to.as_str().unwrap(), Some(&mut pk))
+        .await
+        .unwrap();
+    let node: &Node = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
+    assert_eq!(
+        job_of(node, &app, &job).state,
+        JobState::Running,
+        "no command was sent"
+    );
+    let _job_node = with_job_node(&c).await;
+    crate::harness::poll::until(WAIT, "the next attempt ended the job", || {
+        job_of(node, &app, &job).state != JobState::Running
+    })
+    .await;
+    let record = job_of(node, &app, &job);
+    assert_eq!(
+        (record.state, record.reason.as_deref()),
+        (JobState::Cancelled, Some("APP_TRANSFERRED"))
+    );
+    let deadline = std::time::Instant::now() + WAIT;
+    let answer = loop {
+        match receipt_as(&member, &app, &job, Some(2)).await {
+            Ok(answer) => break answer,
+            Err(e) if std::time::Instant::now() < deadline => {
+                assert_eq!(e.1, "JOB_NOT_ENDED");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(e) => panic!("no receipt: {e:?}"),
+        }
+    };
+    let receipt = verify_signed_job_receipt(
+        &answer,
+        &receipt_key(&c, answer.node).await,
+        &JobExpect {
+            app: &app,
+            job: &job,
+            min_version: 2,
+        },
+    )
+    .unwrap();
+    verify_job_runs(&receipt).unwrap();
+}
+
 /// A receipt names the owner the job was submitted under, so it still verifies once the app is
 /// handed on and its new owner reads it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

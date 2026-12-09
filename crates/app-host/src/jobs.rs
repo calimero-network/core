@@ -8,7 +8,7 @@ use crate::abi::ComputeCaps;
 
 pub const MAX_OPEN_JOBS: usize = 256; // open jobs of one app, a bound on its state
 pub const MAX_OPEN_JOBS_PER_ACCOUNT: usize = 4; // open jobs one account submitted in an app
-pub const MAX_KEPT_JOBS: usize = 50_000; // ended jobs an app keeps for their receipts, a bound on its state
+pub const MAX_KEPT_JOBS_PER_SUBMITTER: usize = 20_000; // ended jobs one account keeps for their receipts, a bound on the app's state
 pub const MAX_JOB_ENDINGS_PER_CALL: usize = 64; // cancels and releases one call records
 pub const MAX_JOB_ID_BYTES: usize = 64; // a job id has no `.` or `/`, which its runs' ids use
 pub const MAX_JOB_INPUTS: usize = 1_024; // files a submit names beside its yaml

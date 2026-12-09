@@ -80,7 +80,11 @@ impl Unready {
 }
 
 /// Removes up to `left` rows of `rows` under `at`, counting them off: whether none is left.
-fn drop_some<C: Collection>(rows: &mut Rows<C>, at: &[KeyPart], left: &mut usize) -> bool {
+pub(super) fn drop_some<C: Collection>(
+    rows: &mut Rows<C>,
+    at: &[KeyPart],
+    left: &mut usize,
+) -> bool {
     if *left == 0 {
         return false;
     }

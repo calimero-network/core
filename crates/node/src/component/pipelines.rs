@@ -1737,7 +1737,7 @@ impl AppMachine {
         cache_due
             || c.blobs.idle_due(now_ms)
             || self.job_expiry_due(now_ms)
-            || !c.head.releasing.is_empty()
+            || self.has_releasing()
             || (c.tables.jobs().first("slim", &[])).is_some_and(|(_, j)| j.slim_due(now_ms))
             || c.head.finished_pipelines.iter().any(|id| {
                 let Some(run) = self.pipeline_head(id) else {
@@ -1754,7 +1754,7 @@ impl AppMachine {
     /// The least time from the last sweep to the next.
     #[must_use]
     pub fn sweep_every_ms(&self) -> u64 {
-        if self.state.component.head.releasing.is_empty() {
+        if !self.has_releasing() {
             SWEEP_EVERY_MS
         } else {
             RELEASE_EVERY_MS

@@ -1885,9 +1885,8 @@ fn an_ended_jobs_runs_and_files_go_at_a_sweep_and_its_slimmed_row_after_the_keep
     let files = job_files(&w);
     assert_eq!(files.len(), 3, "the yaml, its input and tick 0's output");
     assert!(files.iter().all(|id| refs(&w, id) == 1));
-    let head = &w.r.machine.state.component.head;
-    assert!(head.releasing.contains("j0-1-0"));
-    let at = head.last_ts_ms + SWEEP_EVERY_MS;
+    assert!(queued(&w, "j0-1-0"));
+    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
     assert!(
         w.r.machine.sweep_due(at),
         "a job to release makes a sweep due"
@@ -1900,7 +1899,7 @@ fn an_ended_jobs_runs_and_files_go_at_a_sweep_and_its_slimmed_row_after_the_keep
         "each file goes idle"
     );
     assert_eq!(job_runs_left(&w), 0);
-    assert!(w.r.machine.state.component.head.releasing.is_empty());
+    assert!(!w.r.machine.has_releasing());
     let slim = job(&w);
     assert_eq!(slim.state, JobState::Finished);
     assert!(slim.methods.is_empty() && slim.inputs.is_empty());
@@ -2058,14 +2057,14 @@ fn a_kept_jobs_drop_time_is_a_row_of_its_own_index_and_the_head_keeps_only_a_cou
     sweep_at(&mut w, at);
     let until = at + JOB_KEEP_MS;
     assert_eq!(job(&w).slim_until_ms, until);
-    assert_eq!(w.r.machine.state.component.head.kept_jobs, 1);
+    assert_eq!(kept(&w), 1);
     let jobs = w.r.machine.state.component.tables.jobs();
     let first = jobs.first("slim", &[]).map(|(id, j)| (id, j.slim_until_ms));
     assert_eq!(first, Some(("j0-1-0".to_owned(), until)));
     assert!(!w.r.machine.sweep_due(until - 1) || w.r.machine.sweep_due(until));
     sweep_at(&mut w, until);
     assert!(jobs.first("slim", &[]).is_none());
-    assert_eq!(w.r.machine.state.component.head.kept_jobs, 0);
+    assert_eq!(kept(&w), 0);
 }
 
 #[test]
@@ -2101,7 +2100,26 @@ fn a_sweep_drops_at_most_its_step_of_a_kept_jobs_receipt_rows_and_its_row_goes_l
     sweep_at(&mut w, gone + SWEEP_EVERY_MS);
     assert_eq!(receipt_rows(&w), 0);
     assert!(w.r.machine.job("j0-1-0").is_none());
-    assert_eq!(w.r.machine.state.component.head.kept_jobs, 0);
+    assert_eq!(kept(&w), 0);
+}
+
+fn queued(w: &World, job: &str) -> bool {
+    w.r.machine
+        .state
+        .component
+        .tables
+        .job_releasing()
+        .get(job)
+        .is_some()
+}
+
+/// How many ended jobs the person who submits in these tests keeps rows of.
+fn kept(w: &World) -> u32 {
+    let tables = &w.r.machine.state.component.tables;
+    tables
+        .kept_jobs()
+        .get(person().account().unwrap())
+        .unwrap_or(0)
 }
 
 fn status(w: &World) -> Option<calimero_app_host::JobStatus> {
@@ -2130,7 +2148,7 @@ fn a_sweep_releases_at_most_its_step_of_rows_and_stays_due_until_the_job_is_rele
     );
     sweep_at(&mut w, at + SWEEP_EVERY_MS);
     assert!(job_files(&w).is_empty());
-    assert!(w.r.machine.state.component.head.releasing.is_empty());
+    assert!(!w.r.machine.has_releasing());
 }
 
 #[test]
@@ -2158,7 +2176,7 @@ fn ended_jobs_two_sweeps_of_rows_deep_are_released_a_minute_after_their_first_sw
     let mut w = submitted(None);
     finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
     let ended = job(&w);
-    for i in 1..2 * JOB_RELEASE_STEP - 8 {
+    for i in 1..2 * JOB_RELEASE_STEP / (1 + JOB_SLIM_ROWS) - 8 {
         let id = format!("j{i}");
         let c = &mut w.r.machine.state.component;
         let _new = c.tables.jobs().insert(
@@ -2169,7 +2187,7 @@ fn ended_jobs_two_sweeps_of_rows_deep_are_released_a_minute_after_their_first_sw
             },
         );
         let _new = c.tables.job_files().insert(format!("{i:064x}"), id.clone());
-        let _new = c.head.releasing.insert(id);
+        let _new = c.tables.job_releasing().insert(id, 0);
     }
     let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
     sweep_at(&mut w, at);
@@ -2178,7 +2196,7 @@ fn ended_jobs_two_sweeps_of_rows_deep_are_released_a_minute_after_their_first_sw
         "jobs left to release make the next sweep due a minute on"
     );
     sweep_at(&mut w, at + RELEASE_EVERY_MS);
-    assert!(w.r.machine.state.component.head.releasing.is_empty());
+    assert!(!w.r.machine.has_releasing());
 }
 
 #[test]
@@ -2189,28 +2207,14 @@ fn an_ended_job_with_a_delivery_pending_is_released_only_once_the_delivery_ends(
         { "finish": {} },
     ] });
     finished_with(&mut w, &list);
-    assert!(!w
-        .r
-        .machine
-        .state
-        .component
-        .head
-        .releasing
-        .contains("j0-1-0"));
+    assert!(!queued(&w, "j0-1-0"));
     let ts = w.r.machine.state.component.head.last_ts_ms + 1;
     let done = json!({ "op": "componentJobDeliveryDone",
         "args": { "job": "j0-1-0", "index": 0, "code": "TIMEOUT", "ts_ms": ts } });
     w.last += 1;
     let a = w.r.apply(w.last, &raw_entry(&done));
     assert!(a.status == Status::Ok, "{a:?}");
-    assert!(w
-        .r
-        .machine
-        .state
-        .component
-        .head
-        .releasing
-        .contains("j0-1-0"));
+    assert!(queued(&w, "j0-1-0"));
 }
 
 #[test]
@@ -2232,7 +2236,7 @@ fn a_running_jobs_rows_are_never_released_even_once_its_deliveries_end() {
     let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
     sweep_at(&mut w, at);
     assert_eq!(job(&w).state, JobState::Running);
-    assert!(w.r.machine.state.component.head.releasing.is_empty());
+    assert!(!w.r.machine.has_releasing());
     assert_eq!(job_files(&w), files);
 }
 
@@ -2401,4 +2405,207 @@ fn no_run_of_a_job_is_assigned_under_another_owner_than_its_submit() {
         (j.state, j.reason.as_deref()),
         (JobState::Cancelled, Some(APP_TRANSFERRED))
     );
+}
+
+/// An attempt that names no owner is refused like one that names another: the job ends.
+#[test]
+fn an_attempt_of_a_job_run_that_names_no_owner_is_refused_and_ends_the_job() {
+    let mut w = submitted(None);
+    let attempt = serde_json::from_value::<AttemptEntry>(json!({
+        "run": T0, "attempt": 1, "node": 4, "jobKey": "ab".repeat(32),
+        "assignmentDigest": "cd".repeat(32), "tsMs": 1, "owner": "",
+    }))
+    .unwrap();
+    let a = w.push(&ComponentCmd::ComputeAttempt(Box::new(attempt)));
+    assert!(a.status != Status::Ok, "{a:?}");
+    assert!(w.record(T0).attempts.is_empty(), "nothing was assigned");
+    assert_eq!(job(&w).reason.as_deref(), Some(APP_TRANSFERRED));
+}
+
+/// A submit the leader named no owner for is dropped: a job without one cannot be receipted.
+#[test]
+fn a_submit_that_names_no_owner_is_dropped() {
+    let mut w = world();
+    let mut change = submit_of("j0-1-0", submission());
+    if let JobChange::Submit { owner, .. } = &mut change {
+        owner.clear();
+    }
+    call_with(&mut w, person(), None, vec![change]);
+    assert!(w.r.machine.job("j0-1-0").is_none());
+}
+
+fn finish_list() -> Value {
+    json!({ "v": 1, "commands": [{ "finish": {} }] })
+}
+
+/// Ada submits and ends jobs `j0-1-0`..`j0-<n>-0`; each finishes at its first tick.
+fn ada_ends_jobs(w: &mut World, n: usize) {
+    for i in 1..=n {
+        let id = format!("j0-{i}-0");
+        call_with(w, person(), None, vec![submit_of(&id, submission())]);
+        assert!(w.r.machine.job(&id).is_some(), "{id} was not submitted");
+        end_tick(w, &format!("{id}:t0"), &finish_list(), vec![file_mark(4)]);
+        assert_ne!(w.r.machine.job(&id).unwrap().state, JobState::Running);
+    }
+}
+
+fn bob() -> Caller {
+    Caller::Account {
+        account: "bob".into(),
+    }
+}
+
+fn set_kept(w: &World, caller: &Caller, n: u32) {
+    let tables = &w.r.machine.state.component.tables;
+    let _new = tables
+        .kept_jobs()
+        .insert(caller.account().unwrap().to_owned(), n);
+}
+
+#[test]
+fn one_accounts_kept_jobs_do_not_lock_another_account_out_of_the_app() {
+    let mut w = world();
+    let cap = calimero_app_host::MAX_KEPT_JOBS_PER_SUBMITTER as u32;
+    set_kept(&w, &person(), cap - 3);
+    ada_ends_jobs(&mut w, 3);
+    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    sweep_at(&mut w, at);
+    assert_eq!(kept(&w), cap, "ada's three slimmed");
+    call_with(&mut w, bob(), None, vec![submit_of("j0-9-0", submission())]);
+    assert!(
+        w.r.machine.job("j0-9-0").is_some(),
+        "bob keeps none and may submit"
+    );
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![submit_of("j0-8-0", submission())],
+    );
+    assert!(w.r.machine.job("j0-8-0").is_none(), "ada is at her own cap");
+}
+
+#[test]
+fn releasing_a_kept_job_frees_no_slot_of_the_submitters_cap() {
+    let mut w = world();
+    let cap = calimero_app_host::MAX_KEPT_JOBS_PER_SUBMITTER as u32;
+    set_kept(&w, &person(), cap - 1);
+    ada_ends_jobs(&mut w, 1);
+    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    sweep_at(&mut w, at);
+    assert_eq!(kept(&w), cap);
+    release(&mut w, person());
+    sweep_at(&mut w, at + SWEEP_EVERY_MS);
+    assert_eq!(
+        kept(&w),
+        cap,
+        "a released job holds its slot for the full keep window"
+    );
+    sweep_at(&mut w, at + JOB_KEEP_MS);
+    assert_eq!(
+        kept(&w),
+        cap - 1,
+        "the slot comes back when its 90 days pass"
+    );
+}
+
+#[test]
+fn apply_bounds_the_endings_one_entry_records_like_the_host_core() {
+    let per = calimero_app_host::MAX_JOB_ENDINGS_PER_CALL;
+    let mut w = world();
+    ada_ends_jobs(&mut w, per + 1);
+    let changes: Vec<JobChange> = (1..=per + 1)
+        .map(|i| JobChange::Release {
+            job: format!("j0-{i}-0"),
+        })
+        .collect();
+    call_with(&mut w, person(), None, changes);
+    let released = |i: usize| w.r.machine.job(&format!("j0-{i}-0")).unwrap().released;
+    assert_eq!((1..=per + 1).filter(|i| released(*i)).count(), per);
+    assert!(
+        released(per) && !released(per + 1),
+        "the first are kept, the extras dropped"
+    );
+}
+
+#[test]
+fn slimming_jobs_deletes_at_most_the_sweeps_row_step_of_step_rows() {
+    let jobs = 5;
+    let mut w = world();
+    ada_ends_jobs(&mut w, jobs);
+    for i in 1..=jobs {
+        for n in 0..MAX_TICK_STARTS {
+            let key = (format!("j0-{i}-0"), 0u32, u32::try_from(n).unwrap());
+            let row = StepRow {
+                step: format!("s{n}"),
+                method: String::new(),
+                run: format!("j0-{i}-0:s0.{n}"),
+                end: None,
+            };
+            let _new =
+                w.r.machine
+                    .state
+                    .component
+                    .tables
+                    .job_steps()
+                    .insert(key, row);
+        }
+    }
+    let rows = |w: &World| {
+        let t = &w.r.machine.state.component.tables;
+        t.job_steps().under(&[]).len()
+            + t.job_files().under(&[]).len()
+            + t.job_runs().under(&[]).len()
+    };
+    let before = rows(&w);
+    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    sweep_at(&mut w, at);
+    let removed = before - rows(&w);
+    assert!(
+        removed <= JOB_RELEASE_STEP,
+        "one sweep deleted {removed} rows"
+    );
+    for k in 1..=10 {
+        sweep_at(&mut w, at + k * RELEASE_EVERY_MS);
+    }
+    assert_eq!(rows(&w), 0, "later sweeps finish the rest");
+    assert_eq!(kept(&w), u32::try_from(jobs).unwrap());
+}
+
+#[test]
+fn a_sweep_with_a_large_release_backlog_reads_at_most_its_budget() {
+    let mut w = submitted(None);
+    finished_with(&mut w, &finish_list());
+    let ended = job(&w);
+    let backlog = 5 * JOB_RELEASE_STEP;
+    for i in 1..backlog {
+        let id = format!("j{i}");
+        let c = &mut w.r.machine.state.component;
+        let _new = c.tables.jobs().insert(
+            id.clone(),
+            Job {
+                id: id.clone(),
+                ..ended.clone()
+            },
+        );
+        let _new = c.tables.job_releasing().insert(id, 0);
+    }
+    let store = w.r.machine.state.component.tables.store().clone();
+    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    let before = store.reads();
+    sweep_at(&mut w, at);
+    let read = store.reads() - before;
+    let left =
+        w.r.machine
+            .state
+            .component
+            .tables
+            .job_releasing()
+            .under(&[])
+            .len();
+    assert!(
+        read <= JOB_RELEASE_STEP as u64,
+        "one sweep read {read} rows"
+    );
+    assert!(left > backlog - JOB_RELEASE_STEP, "{left} still queued");
 }

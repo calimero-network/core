@@ -31,8 +31,8 @@ use super::{
 use crate::app::{rows, AppMachine};
 use crate::component::blobs::{BlobRecord, EgressState, FileSeal};
 use crate::component::tables::{
-    JobDeliveries, JobFiles, JobPins, JobReceiptFiles, JobReceiptKeys, JobReceiptProofs, JobRuns,
-    JobSteps, Jobs,
+    JobDeliveries, JobFiles, JobPins, JobReceiptFiles, JobReceiptKeys, JobReceiptProofs,
+    JobReleasing, JobRuns, JobSteps, Jobs, KeptJobs,
 };
 use crate::error::ApiError;
 use crate::node::{off_workers, require_caught_up, Node, SHARED_HTTP_TIMEOUT};
@@ -567,6 +567,8 @@ fn jobs_row(key: &[u8]) -> bool {
         JobReceiptProofs::NAME,
         JobReceiptKeys::NAME,
         JobRuns::NAME,
+        JobReleasing::NAME,
+        KeptJobs::NAME,
     ];
     matches!(parts.first(), Some(KeyPart::Str(table)) if tables.contains(&table.as_str()))
 }

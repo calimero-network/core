@@ -36,6 +36,7 @@ pub const JOB_RUN_MARK: char = ':'; // only a job's run ids hold it, so no other
 pub const MAX_JOB_LIFE_MS: u64 = super::DAY_MS; // a job still running past it ends EXPIRED
 pub const JOB_KEEP_MS: u64 = 90 * super::DAY_MS; // how long an ended job's row and receipt rows stay unless released
 pub const JOB_RELEASE_STEP: usize = 1_000; // an ended job's rows one sweep releases, all jobs told
+pub const JOB_SLIM_ROWS: usize = 16; // rows one job counts as in a sweep once its rows are gone, for what slimming it reads
 const _: () = assert!(JOB_RELEASE_STEP <= calimero_collections::table::MAX_LIMIT as usize); // so a short page means none left
 
 /// Why a job failed, besides the runner's own reason.

@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use super::blobs::{add_sources, BlobRecord, Blobs};
 use super::job_receipts::{receipt_source, JobReceiptSource, Unready};
+use super::jobs::kept_by;
 use super::tables::AppTables;
 use super::{host_answer, parse_hex32, Applied, FileMark, Outcome};
 use crate::app::AppMachine;
@@ -475,7 +476,6 @@ struct NodeRuns {
     tables: AppTables,
     ids: Vec<String>,
     open_jobs: Vec<String>,
-    kept_jobs: u32,
     /// Signs a job's receipt; only a view's provider has one.
     signer: Option<ReceiptSigner>,
 }
@@ -517,7 +517,7 @@ impl host::Runs for NodeRuns {
         Ok(host::OpenJobs {
             all: self.open_jobs.len(),
             by_account,
-            kept: self.kept_jobs as usize,
+            kept: caller.account().map_or(0, |a| kept_by(&self.tables, a)),
         })
     }
 
@@ -700,7 +700,6 @@ impl AppMachine {
                     .iter()
                     .cloned()
                     .collect(),
-                kept_jobs: self.state.component.head.kept_jobs,
             }),
             None => Arc::new(host::NoRuns),
         }
