@@ -370,7 +370,9 @@ pub struct ComputeOutcome {
 }
 
 /// What a `#[app::job_delivery]` method takes as its one parameter: which file of which job this
-/// is, and who submitted the job. The file is the one ref `files::received()` lists.
+/// is, and who submitted the job. The file is the one ref `files::received()` lists. A job's
+/// final delivery, queued once after it ended and every file delivery resolved, has no file
+/// and carries `end`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, AbiType)]
 #[serde(rename_all = "camelCase")]
 pub struct JobDelivery {
@@ -379,6 +381,20 @@ pub struct JobDelivery {
     pub name: String,
     pub submitter: String,
     pub via: Option<String>,
+    #[serde(default)]
+    pub end: Option<JobEnd>,
+}
+
+/// How a job ended: `state` is `finished`, `failed` or `cancelled`; `delivered` and `dropped`
+/// count its file deliveries acknowledged and dead-lettered, `dropped_codes` the codes of the latter.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, AbiType)]
+#[serde(rename_all = "camelCase")]
+pub struct JobEnd {
+    pub state: String,
+    pub reason: Option<String>,
+    pub delivered: u32,
+    pub dropped: u32,
+    pub dropped_codes: Vec<String>,
 }
 
 fn fail(message: String) -> AppError {
