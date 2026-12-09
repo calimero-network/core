@@ -519,6 +519,20 @@ impl Outcome {
             }
         }
     }
+
+    /// Charges each submit for the job's copies of the files in `records`, with the entry.
+    pub fn charge_job_copies(&mut self, records: &super::blobs::Blobs) {
+        for change in &mut self.job_changes {
+            if let super::jobs::JobChange::Submit {
+                submission,
+                charged,
+                ..
+            } = change
+            {
+                *charged = super::jobs::copy_bytes(records, submission);
+            }
+        }
+    }
 }
 
 impl AppMachine {
