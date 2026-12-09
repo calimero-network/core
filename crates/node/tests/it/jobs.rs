@@ -200,6 +200,23 @@ async fn a_jobs_ticks_run_on_job_nodes_carrying_the_runners_state_until_it_finis
         "tick 0's state, read by tick 1"
     );
     assert_eq!(delivered["name"], "state.txt");
+    let said = owner
+        .apps()
+        .view(
+            &app,
+            "jobEnd",
+            Some(json!({ "job": job })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .unwrap();
+    let end: Value = serde_json::from_str(said.result.as_str().expect("no end recorded")).unwrap();
+    assert_eq!(
+        end,
+        json!({ "state": "finished", "reason": null, "delivered": 1, "dropped": 0, "droppedCodes": [] }),
+        "the job's final delivery reached the app"
+    );
     assert!(record.state_file.is_none(), "tick 1 kept no state");
     assert_eq!(record.budget.held.fuel, 0);
     assert!(record.budget.used.fuel > 0);
@@ -482,8 +499,9 @@ async fn a_jobs_finals_draw_no_id_app_code_could_count() {
             .read_local(|m, _| m.job_deliveries(&first).is_empty())
     };
     crate::harness::poll::until(WAIT, "its deliveries ended", pending).await;
-    // A delivery runs the app's own method, so it draws an id as any call does.
-    let delivered = u64::from(job_of(node, &app, &first).delivered);
+    // A delivery runs the app's own method, so it draws an id as any call does: each file's and
+    // the job's final one.
+    let delivered = u64::from(job_of(node, &app, &first).delivered) + 1;
     let second = intent(&owner, &app, body).await.unwrap()["result"]
         .as_str()
         .unwrap()

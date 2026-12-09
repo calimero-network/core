@@ -535,6 +535,12 @@ impl Compute {
         Ok(self.deliveries.get(&format!("{job}:{index}"))?)
     }
 
+    /// What job `job`'s final delivery said, once it reached the app.
+    #[app::view]
+    pub fn job_end(&self, job: String) -> app::Result<Option<String>> {
+        Ok(self.deliveries.get(&format!("{job}:end"))?)
+    }
+
     /// Receives the outcome of a run, keeps its outputs and records what it said; an output a
     /// result method does not store is collected.
     #[app::compute_result]
