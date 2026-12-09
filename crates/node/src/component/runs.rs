@@ -529,6 +529,7 @@ impl host::Runs for NodeRuns {
             },
             delivered: job.delivered,
             submitter: job.principal.account().map(str::to_owned),
+            reason: job.reason,
         }))
     }
 

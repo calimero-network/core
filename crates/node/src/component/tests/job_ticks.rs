@@ -2721,3 +2721,12 @@ fn a_released_jobs_files_give_back_what_its_submit_and_its_ticks_charged_and_no_
         "a copy its submit did not charge gives back nothing"
     );
 }
+
+#[test]
+fn the_host_reads_why_a_job_ended_from_its_record() {
+    let mut w = submitted(None);
+    assert_eq!(status(&w).unwrap().reason, None);
+    let expires = job(&w).expires_ms;
+    sweep_at(&mut w, expires);
+    assert_eq!(status(&w).unwrap().reason.as_deref(), Some(EXPIRED));
+}

@@ -131,6 +131,7 @@ Each patch only adds; nothing existing changes.
 | 1.0.3 | `jobs.cancel`: a job's submitter cancels it from a logged write |
 | 1.0.4 | `jobs.receipt`: the signed receipt of an ended job, as JSON; a view only ([Job receipts](https://calimero-network.github.io/core/protocol/compute-actions/#job-receipts)) |
 | 1.0.5 | `jobs.release`: a job's submitter frees its ended job's held files and state; its receipt, status and reason stay 90 days |
+| 1.0.6 | `jobs.reason`: why a job failed or was cancelled (a node code such as `EXPIRED`, or the runner's own reason) |
 
 `context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`
 (`crates/app-host/src/types.rs`), which answers none by default.

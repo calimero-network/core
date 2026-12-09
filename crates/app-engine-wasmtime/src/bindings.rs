@@ -586,6 +586,10 @@ impl jobs::Host for StoreData {
     ) -> Result<std::result::Result<String, String>> {
         self.host.job_receipt(&id, evidence).map_err(denied)
     }
+
+    fn reason(&mut self, id: String) -> Result<std::result::Result<Option<String>, String>> {
+        self.host.job_reason(&id).map_err(denied)
+    }
 }
 
 impl xcall::Host for StoreData {
@@ -812,6 +816,7 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         charged!(i, "receipt", |d, id: String, evidence: bool| {
             jobs::Host::receipt(d, id, evidence)
         });
+        charged!(i, "reason", |d, id: String| jobs::Host::reason(d, id));
     }
     {
         let mut i = calimero(linker, "xcall")?;
