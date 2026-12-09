@@ -150,7 +150,7 @@ impl Node {
             args: rec.args.0.clone(),
             bundle,
             caller: rec.caller.clone(),
-            owner: rec.owner.clone(),
+            owner: rec.owner_of(attempt, &app.owner),
             start_ts_ms: rec.start_ts_ms,
             budget: RunBudget {
                 fuel: rec.caps.fuel,

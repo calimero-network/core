@@ -157,6 +157,9 @@ pub struct Attempt {
     /// The job node's attestation, as its entry carried it; absent in a record from before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_attestation: Option<AttestationDoc>,
+    /// The app's owner its assignment named, read by the leader when it assigned the attempt.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner: String,
 }
 
 /// How a run ended and what it left.
@@ -248,6 +251,17 @@ impl RunRecord {
     #[must_use]
     pub fn attempt(&self, n: u32) -> Option<&Attempt> {
         self.attempts.get(usize::try_from(n.checked_sub(1)?).ok()?)
+    }
+
+    /// The owner attempt `n`'s assignment names: the one recorded with it (the run's, for an
+    /// entry from before), else `current`.
+    #[must_use]
+    pub fn owner_of(&self, n: u32, current: &str) -> String {
+        match self.attempt(n) {
+            Some(a) if a.owner.is_empty() => self.owner.clone(),
+            Some(a) => a.owner.clone(),
+            None => current.to_owned(),
+        }
     }
 }
 
@@ -390,6 +404,8 @@ pub struct AttemptEntry {
     /// only for a pipeline's run and while every replica runs this release, which keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_attestation: Option<AttestationDoc>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner: String,
 }
 
 /// `computeFinal`: the run ended; `result` is what its result method did.
@@ -512,11 +528,6 @@ impl Outcome {
     pub fn name_owner(&mut self, owner: &str) {
         for start in &mut self.compute_starts {
             owner.clone_into(&mut start.owner);
-        }
-        for change in &mut self.job_changes {
-            if let super::jobs::JobChange::Submit { owner: named, .. } = change {
-                owner.clone_into(named);
-            }
         }
     }
 
@@ -776,6 +787,7 @@ impl AppMachine {
             assignment_digest: entry.assignment_digest.clone(),
             ts_ms: entry.ts_ms,
             job_attestation: entry.job_attestation.clone(),
+            owner: entry.owner.clone(),
         });
         self.put_run(record);
         host_answer(index, true, "")
