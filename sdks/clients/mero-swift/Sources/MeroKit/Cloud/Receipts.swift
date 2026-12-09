@@ -713,7 +713,8 @@ private func checkAssignment(_ receipt: JobReceipt, _ known: Set<ReceiptFileRef>
     let (module, method): (String, String)
     if let colon = reference.firstIndex(of: ":") {
         let release = String(reference[..<colon])
-        (module, method) = release.contains("@") ? (release, String(reference[reference.index(after: colon)...])) : ("", "")
+        (module, method) =
+            release.contains("@") ? (release, String(reference[reference.index(after: colon)...])) : ("", "")
     } else {
         (module, method) = (selfModule, reference)
     }
@@ -1072,7 +1073,8 @@ enum ReceiptSchema {
         "memoryMib": u32, "wallSecs": u32, "inputs": list(fileRef),
     ])
     static let jobEvidence = structure(
-        ["resultSha256": str, "segments": list(list(str))], optional: ["log": jobOutput, "assignment": jobAssignment, "reference": str],
+        ["resultSha256": str, "segments": list(list(str))],
+        optional: ["log": jobOutput, "assignment": jobAssignment, "reference": str],
         defaulted: ["message": str])
     static let attestationDoc = structure(
         [

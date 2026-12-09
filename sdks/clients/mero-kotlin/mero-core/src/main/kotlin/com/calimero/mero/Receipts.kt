@@ -771,7 +771,11 @@ private fun String.hasLoneSurrogate(): Boolean {
     var i = 0
     while (i < length) {
         val c = this[i]
-        if (c.isHighSurrogate() && i + 1 < length && this[i + 1].isLowSurrogate()) i++ else if (c.isSurrogate()) return true
+        if (c.isHighSurrogate() && i + 1 < length && this[i + 1].isLowSurrogate()) {
+            i++
+        } else if (c.isSurrogate()) {
+            return true
+        }
         i++
     }
     return false
