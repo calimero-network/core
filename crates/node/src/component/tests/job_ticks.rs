@@ -457,6 +457,7 @@ fn a_ticks_starts_run_as_the_jobs_steps_and_its_delivers_are_queued() {
     let j = job(&w);
     assert_eq!((j.state, j.runs, j.open_steps), (JobState::Running, 2, 1));
     let step = StepRow {
+        job: "j0-1-0".into(),
         step: "a".into(),
         method: "step".into(),
         run: "j0-1-0:s0.0".into(),
@@ -1632,6 +1633,7 @@ fn a_selector_names_only_this_jobs_steps() {
     for selector in refused {
         let mut w = with_steps(1);
         let theirs = StepRow {
+            job: "j9-9-9".into(),
             step: "theirs".into(),
             run: "j9-9-9:s0.0".into(),
             end: Some(StepEnd {
@@ -1729,6 +1731,94 @@ fn a_written_id_a_selector_also_names_is_taken_once_in_either_order() {
     }
     let twice = collecting_starts(1, &[named.clone(), named]);
     assert_eq!(job(&twice).reason.as_deref(), Some(BAD_COMMANDS));
+}
+
+/// `waves` ticks of `per` steps named `s0`.. each making one file, all ended, the next tick's runner running.
+fn waves(waves: usize, per: usize) -> World {
+    let start = |_: usize| -> Value {
+        let starts: Vec<Value> = (0..per)
+            .map(|i| json!({ "start": { "step": format!("s{i}"), "method": "step" } }))
+            .collect();
+        json!({ "v": 1, "commands": starts })
+    };
+    let mut w = wide_tick(per);
+    for tick in 0..waves {
+        for i in 0..per {
+            let made = vec![mark(u16::try_from(tick * per + i).unwrap())];
+            let _done = end_done(&mut w, &format!("j0-1-0:s{tick}.{i}"), b"\"ok\"", made);
+        }
+        if tick + 1 < waves {
+            end_tick(
+                &mut w,
+                &format!("j0-1-0:t{}", tick + 1),
+                &start(tick),
+                Vec::new(),
+            );
+        }
+    }
+    w
+}
+
+fn inputs_of(w: &World, run: &str) -> Vec<String> {
+    w.record(run).inputs.iter().map(|i| i.id.clone()).collect()
+}
+
+#[test]
+fn a_selector_reaches_every_earlier_tick_not_only_the_one_before() {
+    let (per, count) = (64, 3);
+    let mut w = waves(count, per);
+    let (done, name) = (json!({ "outputsOf": { "step": "s5" } }), "j0-1-0:t3");
+    let ticks: Vec<Value> = (0..count)
+        .map(|n| json!({ "outputsOf": { "tick": n } }))
+        .collect();
+    let list = json!({ "v": 1, "commands": [
+        { "start": { "step": "one", "method": "step", "inputs": [done] } },
+        { "start": { "step": "all", "method": "step", "inputs": ticks } },
+    ] });
+    end_tick(&mut w, name, &list, Vec::new());
+    assert_eq!(job(&w).state, JobState::Running);
+    let want = |ns: Vec<usize>| -> Vec<String> {
+        ns.into_iter()
+            .map(|n| job_file_id("j0-1-0", &mark(u16::try_from(n).unwrap()).id))
+            .collect()
+    };
+    let one = want((0..count).map(|t| t * per + 5).collect());
+    assert_eq!(inputs_of(&w, "j0-1-0:s3.0"), one, "s5 of each wave");
+    let all = want((0..count * per).collect());
+    assert!(all.len() > calimero_app_host::MAX_RUN_INPUTS);
+    assert_eq!(inputs_of(&w, "j0-1-0:s3.1"), all, "every wave, in order");
+}
+
+#[test]
+fn a_step_selector_reads_the_rows_of_that_step_alone() {
+    let reads = |per: usize| {
+        let w = waves(3, per);
+        let tables = &w.r.machine.state.component.tables;
+        let before = tables.store().reads();
+        let steps = StepRows {
+            tables,
+            job: "j0-1-0",
+        };
+        let got = steps.of_step("s0", 3).expect("no such step");
+        assert_eq!(got.len(), 3, "s0 of each wave");
+        tables.store().reads() - before
+    };
+    assert_eq!(reads(40), reads(2));
+}
+
+#[test]
+fn a_selector_naming_the_current_or_a_future_tick_fails_the_job() {
+    for n in [3, 4, 99] {
+        let mut w = waves(3, 2);
+        let selector = json!({ "outputsOf": { "tick": n } });
+        end_tick(&mut w, "j0-1-0:t3", &collecting(&selector), Vec::new());
+        let j = job(&w);
+        assert_eq!(
+            (j.state, j.reason.as_deref()),
+            (JobState::Failed, Some(BAD_COMMANDS)),
+            "tick {n}"
+        );
+    }
 }
 
 #[test]

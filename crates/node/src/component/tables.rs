@@ -124,10 +124,24 @@ table!(
     /// The packages each job pinned, by `(job, package, version)`.
     JobPins, "jobPins", (String, String, String), JobPin
 );
-table!(
-    /// The steps of each job's ticks, by `(job, tick, index in start order)`.
-    JobSteps, "jobSteps", (String, u32, u32), StepRow
-);
+/// The steps of each job's ticks, by `(job, tick, index in start order)`, its `step` index each
+/// job's steps of one name, so a selector reads those rows alone.
+pub struct JobSteps;
+
+impl Collection for JobSteps {
+    const NAME: &'static str = "jobSteps";
+    type Key = (String, u32, u32);
+    type Value = StepRow;
+    const INDEXES: &'static [FieldSet] = &[("step", &["job", "step"])];
+
+    fn field(value: &StepRow, field: &str) -> KeyPart {
+        match field {
+            "job" => KeyPart::Str(value.job.clone()),
+            "step" => KeyPart::Str(value.step.clone()),
+            _ => KeyPart::None,
+        }
+    }
+}
 /// The files jobs delivered not yet delivered to the app, by `(job, delivery index)`, its
 /// `queued` index in the order they were queued.
 pub struct JobDeliveries;

@@ -222,6 +222,8 @@ pub struct JobStep {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StepRow {
+    /// The job it belongs to, which the table's `step` index reads.
+    pub job: String,
     pub step: String,
     /// The method as the tick wrote it: `<method>` or `<package>@<version>:<method>`.
     #[serde(default)]
