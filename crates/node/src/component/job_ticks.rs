@@ -28,7 +28,8 @@ pub const MAX_TICK_STARTS: usize = 256; // steps one tick starts
 pub const MAX_TICK_DELIVERS: usize = 256; // files one tick delivers
 pub const MAX_TICK_LOOKUPS: usize = 4_096; // job files one tick's commands name, all told
 pub const MAX_START_INPUTS: usize = 10_000; // files one start's inputs name, selectors expanded
-pub const MAX_TICK_START_INPUTS: usize = 40_000; // inputs one tick's starts name, all told
+pub const MAX_TICK_START_INPUTS: usize = 40_000; // inputs named and selector rows read, one tick's starts all told
+pub const MAX_JOB_KEPT_OUTPUTS: usize = 50_000; // output ids a job's step rows keep, all told
 pub const MAX_STEP_NAME_BYTES: usize = 128; // a step's name
 pub const MAX_DELIVER_NAME_BYTES: usize = 255; // a delivered file's name
 pub const MAX_FAIL_REASON_BYTES: usize = 128; // the runner's own fail reason
@@ -177,8 +178,8 @@ fn new_pins(held: &[JobPin], pins: &[JobPin], named: &[(String, String)]) -> Vec
 }
 
 /// A start's input ids in the order written, selectors expanded against `steps`, the rows of the
-/// ticks before `tick`; each id once, and `true` for one the runner wrote itself. Every id an
-/// expansion yields, overlaps included, is charged against `left`, the tick's bound. `Err` is the
+/// ticks before `tick`; each id once, and `true` for one the runner wrote itself. Each written id,
+/// and each row and id a selector reads, overlaps included, is charged against `left`, the tick's bound. `Err` is the
 /// code the job fails with.
 fn start_inputs(
     inputs: Vec<Input>,
@@ -190,15 +191,17 @@ fn start_inputs(
     let mut ids = Vec::new();
     for input in inputs {
         let (cids, written) = match input {
-            Input::File(cid) => (vec![cid], true),
+            Input::File(cid) => {
+                *left = left.checked_sub(1).ok_or(TOO_MANY_START_INPUTS)?;
+                (vec![cid], true)
+            }
             Input::Select(Selector { outputs_of }) if expanded.contains(&outputs_of) => continue,
             Input::Select(Selector { outputs_of }) => {
-                let cids = selected(&outputs_of, steps, tick)?;
+                let cids = selected(&outputs_of, steps, tick, left)?;
                 expanded.push(outputs_of);
                 (cids, false)
             }
         };
-        *left = left.checked_sub(cids.len()).ok_or(TOO_MANY_START_INPUTS)?;
         for cid in cids {
             if written && !written_seen.insert(cid.clone()) {
                 return Err(BAD_COMMANDS);
@@ -215,31 +218,42 @@ fn start_inputs(
 }
 
 /// The content ids of the outputs `of` names among `steps`, the ticks before `tick`; a step that
-/// did not end done made none.
-fn selected(of: &OutputsOf, steps: &dyn Steps, tick: u32) -> Result<Vec<String>, &'static str> {
-    let found = match of {
-        OutputsOf::Step(name) => steps.of_step(name, tick),
-        OutputsOf::Tick(n) => steps.of_tick(*n, tick),
-    };
-    found.ok_or(BAD_COMMANDS)
+/// did not end done made none. Each row read and id found is charged against `left`.
+fn selected(
+    of: &OutputsOf,
+    steps: &dyn Steps,
+    tick: u32,
+    left: &mut usize,
+) -> Result<Vec<String>, &'static str> {
+    match of {
+        OutputsOf::Step(name) => steps.of_step(name, tick, left),
+        OutputsOf::Tick(n) => steps.of_tick(*n, tick, left),
+    }
 }
 
 /// A job's step rows as selectors read them: the content ids of done steps, by step name or tick,
-/// among the ticks before `before`, in start order; none when no such step or tick exists.
+/// among the ticks before `before`, in start order. Each row read costs one unit of `left` and each
+/// id another; a read that would pass it stops with `TOO_MANY_START_INPUTS`, and a name or tick
+/// with no rows is `BAD_COMMANDS`.
 pub trait Steps {
-    fn of_step(&self, name: &str, before: u32) -> Option<Vec<String>>;
-    fn of_tick(&self, n: u32, before: u32) -> Option<Vec<String>>;
+    fn of_step(
+        &self,
+        name: &str,
+        before: u32,
+        left: &mut usize,
+    ) -> Result<Vec<String>, &'static str>;
+    fn of_tick(&self, n: u32, before: u32, left: &mut usize) -> Result<Vec<String>, &'static str>;
 }
 
 /// No rows: every selector fails.
 struct NoSteps;
 
 impl Steps for NoSteps {
-    fn of_step(&self, _: &str, _: u32) -> Option<Vec<String>> {
-        None
+    fn of_step(&self, _: &str, _: u32, _: &mut usize) -> Result<Vec<String>, &'static str> {
+        Err(BAD_COMMANDS)
     }
-    fn of_tick(&self, _: u32, _: u32) -> Option<Vec<String>> {
-        None
+    fn of_tick(&self, _: u32, _: u32, _: &mut usize) -> Result<Vec<String>, &'static str> {
+        Err(BAD_COMMANDS)
     }
 }
 
@@ -250,31 +264,59 @@ pub(super) struct StepRows<'a> {
     pub(super) job: &'a str,
 }
 
-fn made(row: &StepRow) -> impl Iterator<Item = String> + '_ {
-    row.end.iter().flat_map(|e| e.outputs.iter().cloned())
+/// Charges `left` for `row` and its ids, and adds them to `out`.
+fn take(row: &StepRow, left: &mut usize, out: &mut Vec<String>) -> Result<(), &'static str> {
+    let ids = row.end.iter().flat_map(|e| e.outputs.iter());
+    let cost = 1 + row.end.as_ref().map_or(0, |e| e.outputs.len());
+    *left = left.checked_sub(cost).ok_or(TOO_MANY_START_INPUTS)?;
+    out.extend(ids.cloned());
+    Ok(())
 }
 
 impl Steps for StepRows<'_> {
-    fn of_step(&self, name: &str, before: u32) -> Option<Vec<String>> {
+    fn of_step(
+        &self,
+        name: &str,
+        before: u32,
+        left: &mut usize,
+    ) -> Result<Vec<String>, &'static str> {
         let at = [
             KeyPart::Str(self.job.to_owned()),
             KeyPart::Str(name.to_owned()),
         ];
-        let mut rows = self.tables.job_steps().find("step", &at, None, None);
+        let n = u32::try_from(*left).unwrap_or(u32::MAX).saturating_add(1);
+        let mut rows = self.tables.job_steps().first_n("step", &at, n);
         rows.retain(|((_, tick, _), _)| *tick < before);
         rows.sort_by(|a, b| a.0.cmp(&b.0));
-        (!rows.is_empty()).then(|| rows.iter().flat_map(|(_, r)| made(r)).collect())
+        let mut out = Vec::new();
+        for (_, row) in &rows {
+            take(row, left, &mut out)?;
+        }
+        if rows.is_empty() {
+            return Err(BAD_COMMANDS);
+        }
+        Ok(out)
     }
 
-    fn of_tick(&self, n: u32, before: u32) -> Option<Vec<String>> {
+    fn of_tick(&self, n: u32, before: u32, left: &mut usize) -> Result<Vec<String>, &'static str> {
+        if n >= before {
+            return Err(BAD_COMMANDS);
+        }
         let at = [
             KeyPart::Str(self.job.to_owned()),
             KeyPart::Int(i128::from(n)),
         ];
-        (n < before).then(|| {
-            let rows = self.tables.job_steps().under(&at);
-            rows.iter().flat_map(|(_, r)| made(r)).collect()
-        })
+        let (mut out, mut any, mut failed) = (Vec::new(), false, None);
+        self.tables.job_steps().under_while(&at, |_, row| {
+            any = true;
+            failed = take(&row, left, &mut out).err();
+            failed.is_none()
+        });
+        match (failed, any) {
+            (Some(code), _) => Err(code),
+            (None, false) => Err(BAD_COMMANDS),
+            (None, true) => Ok(out),
+        }
     }
 }
 
@@ -445,6 +487,21 @@ fn step_end(entry: &FinalEntry) -> StepEnd {
         reason: reason.map(str::to_owned),
         outputs,
     }
+}
+
+/// `end`, its output ids counted toward `job`'s kept ones; one that would pass `MAX_JOB_KEPT_OUTPUTS`
+/// keeps none and ends `tooManyOutputs`.
+fn keep_within_bound(job: &mut Job, end: StepEnd) -> StepEnd {
+    let kept = job.kept_outputs as usize + end.outputs.len();
+    if kept > MAX_JOB_KEPT_OUTPUTS {
+        return StepEnd {
+            status: StepStatus::Failed,
+            reason: Some(STEP_TOO_MANY_OUTPUTS.to_owned()),
+            outputs: Vec::new(),
+        };
+    }
+    job.kept_outputs = u32::try_from(kept).unwrap_or(u32::MAX);
+    end
 }
 
 /// A failed run's reason as a step's end names it, the log's own spelling.
@@ -692,7 +749,8 @@ impl AppMachine {
         let key = (job.id.clone(), tick, index);
         let row = self.state.component.tables.job_steps().get(&key);
         if let Some(mut row) = row.filter(|r| r.end.is_none()) {
-            row.end = Some(step_end(entry));
+            let end = step_end(entry);
+            row.end = Some(keep_within_bound(&mut job, end));
             let _new = self.state.component.tables.job_steps().insert(key, row);
             job.open_steps = job.open_steps.saturating_sub(1);
         }
