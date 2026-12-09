@@ -270,6 +270,14 @@ private let leaderFailReasons: Set<String> = ["lost", "refused", "timeout", "quo
 /// Leader reasons whose proof may carry the job's signed report of the same reason (a wall-capped attempt).
 private let signedLeaderReasons: Set<String> = ["timeout"]
 
+/// Equality by code units: Swift's `String ==` folds canonical equivalents (the Kelvin sign equals "K").
+private func same(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
+
+/// A file as a set member by the code units of its fields, which `ReceiptFileRef`'s `Hashable` does not use.
+private func fileKey(_ f: ReceiptFileRef) -> [[UInt8]] {
+    [Array(f.id.utf8), Array(String(f.size).utf8), Array(f.sha256.utf8)]
+}
+
 private func prefixed(_ text: String) -> Data {
     let bytes = Data(text.utf8)
     return BigEndian.u32(UInt32(bytes.count)) + bytes
@@ -535,7 +543,7 @@ public func verifyJobReceiptSignature(_ answer: JSONValue, key: Data, expect: Jo
     guard receipt.version >= expect.minVersion else {
         throw ReceiptError("the receipt is version \(receipt.version), below the \(expect.minVersion) expected")
     }
-    guard receipt.app == expect.app, receipt.job == expect.job else {
+    guard same(receipt.app, expect.app), same(receipt.job, expect.job) else {
         throw ReceiptError(
             "the receipt is of job \(receipt.job) of app \(receipt.app), not job \(expect.job) of app \(expect.app)")
     }
@@ -544,14 +552,14 @@ public func verifyJobReceiptSignature(_ answer: JSONValue, key: Data, expect: Jo
 
 /// The one-call job receipt check (core's client): the signature, the app, job and version it is
 /// held to, then every run (``verifyJobRuns(_:)``), answering the receipt and each job key that
-/// signed a report with its node. `expect.minVersion` is 2 unless given as 1, which accepts a
-/// version 1 receipt with no keys and no run checks; `skipRuns` opts out of the run checks.
+/// signed a report with its node. A version 1 receipt (`expect.minVersion` 1) carries nothing the
+/// run checks can hold, so it is refused unless `skipRuns` opts out of them, which answers no keys.
 /// Whose key each is (``verifyJobRunAttestation``) is for the caller to verify.
 public func verifyJobReceipt(
     _ answer: JSONValue, key: Data, expect: JobExpect, skipRuns: Bool = false
 ) throws -> (receipt: JobReceipt, keys: [String: UInt64]) {
     let receipt = try verifyJobReceiptSignature(answer, key: key, expect: expect)
-    guard !skipRuns, receipt.version == receiptVersionJobs else { return (receipt, [:]) }
+    guard !skipRuns else { return (receipt, [:]) }
     return (receipt, try verifyJobRuns(receipt))
 }
 
@@ -604,7 +612,7 @@ private func checkProof(
     _ receipt: PipelineReceipt, _ step: String, _ p: StepRunProof
 ) throws -> (key: String, node: UInt64)? {
     let expected = "\(receipt.run).\(step).\(p.index)"
-    guard p.run == expected, p.step == step else {
+    guard same(p.run, expected), same(p.step, step) else {
         throw ReceiptError("the proof of \(p.run) is listed as \(expected)")
     }
     return try checkReport(receipt.app, p)
@@ -698,7 +706,7 @@ public func verifyJobReports(_ receipt: PipelineReceipt) throws -> [String: UInt
 /// `check_assignment`): its assignment evidence hashes to the digest the report
 /// names, runs the method and module it was started as for the job's submitter and
 /// owner, and reads only files the receipt names as an input, the yaml or an output of an earlier run (`known`).
-private func checkAssignment(_ receipt: JobReceipt, _ known: Set<ReceiptFileRef>, _ p: StepRunProof) throws {
+private func checkAssignment(_ receipt: JobReceipt, _ known: Set<[[UInt8]]>, _ p: StepRunProof) throws {
     guard let a = p.job?.assignment else { throw ReceiptError("\(p.run) has no assignment evidence") }
     let hashed: Data
     do {
@@ -718,13 +726,14 @@ private func checkAssignment(_ receipt: JobReceipt, _ known: Set<ReceiptFileRef>
     } else {
         (module, method) = (selfModule, reference)
     }
-    guard method == a.method, receipt.modules[module] == a.bundle else {
+    let pinned = receipt.modules.first { same($0.key, module) }?.value
+    guard !method.isEmpty, same(method, a.method), pinned.map({ same($0, a.bundle) }) ?? false else {
         throw ReceiptError("\(p.run) did not run the method and module it was started as")
     }
-    guard a.caller == (receipt.submitter ?? ""), a.owner == (receipt.owner ?? "") else {
+    guard same(a.caller, receipt.submitter ?? ""), same(a.owner, receipt.owner ?? "") else {
         throw ReceiptError("\(p.run) ran for a caller or owner the job does not name")
     }
-    if let input = a.inputs.first(where: { !known.contains($0) }) {
+    if let input = a.inputs.first(where: { !known.contains(fileKey($0)) }) {
         throw ReceiptError("\(p.run) read file \(input.id), which is no input of the job nor output of an earlier run")
     }
 }
@@ -741,9 +750,10 @@ public func verifyJobRuns(_ receipt: JobReceipt) throws -> [String: UInt64] {
             "the receipt is version \(receipt.version); only version \(receiptVersionJobs) carries what each job signed"
         )
     }
+    if receipt.modules.keys.contains(where: \.isEmpty) { throw ReceiptError("the receipt pins a module named empty") }
     var keys: [String: UInt64] = [:]
     var last: (UInt32, UInt32)?
-    var known = Set([receipt.yaml] + receipt.inputs)
+    var known = Set(([receipt.yaml] + receipt.inputs).map(fileKey))
     for p in receipt.runs {
         guard let at = jobRunPosition(receipt.job, p.run) else {
             throw ReceiptError("\(p.run) is no run of job \(receipt.job)")
@@ -755,7 +765,7 @@ public func verifyJobRuns(_ receipt: JobReceipt) throws -> [String: UInt64] {
         guard p.index == (isTick ? at.0 : at.1 - 1), !isTick || p.step.isEmpty else {
             throw ReceiptError("the proof of \(p.run) names the wrong step or index")
         }
-        defer { known.formUnion(p.outputs) }
+        defer { known.formUnion(p.outputs.map(fileKey)) }
         guard let proved = try checkReport(receipt.app, p) else { continue }
         try checkAssignment(receipt, known, p)
         if let other = keys[proved.key], other != proved.node {
@@ -785,7 +795,7 @@ private func jobRunPosition(_ job: String, _ run: String) -> (UInt32, UInt32)? {
         return nil
     }
     let spelled = position.1 == 0 ? "\(job):t\(position.0)" : "\(job):s\(position.0).\(position.1 - 1)"
-    return spelled == run ? position : nil
+    return same(spelled, run) ? position : nil
 }
 
 /// Checks that `receipt` carries the attestation of job key `key`: a job
@@ -1074,8 +1084,8 @@ enum ReceiptSchema {
     ])
     static let jobEvidence = structure(
         ["resultSha256": str, "segments": list(list(str))],
-        optional: ["log": jobOutput, "assignment": jobAssignment, "reference": str],
-        defaulted: ["message": str])
+        optional: ["log": jobOutput, "assignment": jobAssignment],
+        defaulted: ["message": str, "reference": str])
     static let attestationDoc = structure(
         [
             "quote": str, "transportKey": str, "appHash": str, "nonce": str,

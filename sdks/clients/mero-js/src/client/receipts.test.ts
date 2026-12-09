@@ -54,7 +54,7 @@ interface Vectors {
   jobKeyBindings: { transportKey: string; jobKey: string; release: string; cluster: string; node: number; clusterIdentity: string | null; binding: string }[];
   jobScratchBindings: { inner: string; scratch: string; kms: Record<string, unknown> | null; binding: string }[];
   jobReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer };
-  jobRunReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer; handedOnAnswer: ReceiptAnswer; expect: JobExpect; refused: { what: string; stage: 'signature' | 'runs'; error?: string; expect?: JobExpect; ops: [string, unknown?][] }[] };
+  jobRunReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer; handedOnAnswer: ReceiptAnswer; largeFileAnswer: ReceiptAnswer; expect: JobExpect; refused: { what: string; stage: 'signature' | 'runs'; error?: string; expect?: JobExpect; ops: [string, unknown?][] }[] };
 }
 const v = JSON.parse(
   readFileSync(fileURLToPath(new URL('../../../../../crates/client/tests/fixtures/receipt-vectors.json', import.meta.url)), 'utf8'),
@@ -938,17 +938,27 @@ describe('a job receipt (core receipt_vectors jobRunReceipt)', () => {
     expect(ok.keys.size).toBeGreaterThan(0);
     expect(ok.receipt.version).toBe(2);
     for (const r of refused.filter((r) => r.expect?.minVersion !== 1)) {
-      await expect(verifyJobReceipt(patched(answer, r.ops), keyOf('1'), r.expect ?? held), r.what).rejects.toThrow(r.error ?? '');
+      const refusal = expect(verifyJobReceipt(patched(answer, r.ops), keyOf('1'), r.expect ?? held), r.what).rejects;
+      await (r.error ? refusal.toThrow(r.error) : refusal.toThrow());
     }
   });
 
-  it('refuses version 1 by default and accepts it only with an explicit minVersion of 1, with no keys and no run checks', async () => {
+  it('refuses version 1 by default and at minVersion 1, and accepts it only with skipRuns, with no keys', async () => {
     const v1 = refused.find((r) => r.what === 'version 1')!;
     const v1Answer = patched(answer, v1.ops);
     await expect(verifyJobReceipt(v1Answer, keyOf('1'), { app: held.app, job: held.job })).rejects.toThrow('below the 2 expected');
-    const accepted = await verifyJobReceipt(v1Answer, keyOf('1'), v1.expect!);
+    await expect(verifyJobReceipt(v1Answer, keyOf('1'), v1.expect!)).rejects.toThrow('only version 2');
+    expect((await verifyJobReceiptSignature(v1Answer, keyOf('1'), v1.expect!)).version).toBe(1);
+    const accepted = await verifyJobReceipt(v1Answer, keyOf('1'), { ...v1.expect!, skipRuns: true });
     expect(accepted.receipt.version).toBe(1);
     expect(accepted.keys.size).toBe(0);
+  });
+
+  it('verifies a receipt whose delivered file is 2^63 bytes, as the plain answer does', async () => {
+    const receipt = await verifyJobReceiptSignature(v.jobRunReceipt.largeFileAnswer, keyOf('1'), held);
+    expect(receipt.deliveries.some((d) => d.file.size >= 2 ** 63)).toBe(true);
+    expect([...(await verifyJobRuns(receipt)).keys()]).toEqual([...(await verifyJobRuns(await verifyJobReceiptSignature(answer, keyOf('1'), held))).keys()]);
+    expect((await verifyJobReceipt(v.jobRunReceipt.largeFileAnswer, keyOf('1'), held)).keys.size).toBeGreaterThan(0);
   });
 
   it('refuses a receipt whose runs fail, and accepts it with skipRuns', async () => {

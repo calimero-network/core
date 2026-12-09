@@ -105,6 +105,12 @@ def test_a_receipt_of_an_app_handed_on_since_the_submit_verifies():
     assert verified["keys"]
 
 
+def test_a_delivered_file_of_two_to_the_63_bytes_verifies():
+    verified = verify(JOB["largeFileAnswer"])
+    assert verified["receipt"]["deliveries"][0]["file"]["size"] == 1 << 63
+    assert verified["keys"]
+
+
 @pytest.mark.parametrize(
     "name", ["loneSurrogateAnswerText", "loneSurrogateNodeAnswerText"]
 )

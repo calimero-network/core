@@ -59,14 +59,14 @@ private val JOB_RUN_TAIL = Regex("t([0-9]+)|s([0-9]+)\\.([0-9]+)") // the tick o
 /** A file named by id, size and plaintext SHA-256 (hex). */
 data class FileRef(
     val id: String,
-    val size: Long,
+    val size: BigInteger,
     val sha256: String,
 )
 
 /** A file as a job's report signs it: id, plaintext size and SHA-256, and each ciphertext segment's SHA-256 (lowercase hex). */
 data class JobOutput(
     val id: String,
-    val size: Long,
+    val size: BigInteger,
     val sha256: String,
     val segments: List<String>,
 )
@@ -272,8 +272,10 @@ private fun uint(max: BigInteger): Check =
 
 private val u32: Check = uint(BigInteger.valueOf(U32_MAX))
 
-// A u64 is read as a Long here: a value past 2^63-1, which no receipt holds, is refused.
-private val u64: Check = uint(BigInteger.valueOf(Long.MAX_VALUE))
+private val u64: Check = uint(U64_MAX)
+
+// Fields the data classes hold as a Long: a value past 2^63-1, which no receipt holds, is refused.
+private val u63: Check = uint(BigInteger.valueOf(Long.MAX_VALUE))
 
 private fun list(item: Check): Check =
     { v, p ->
@@ -340,7 +342,7 @@ private val attestationDoc =
             "nonce" to str,
             "release" to struct(mapOf("version" to str, "profile" to str), open = true),
             "cluster" to str,
-            "node" to u64,
+            "node" to u63,
             "mock" to bool,
         ),
         mapOf("receiptKey" to str, "governance" to obj, "kms" to obj, "jobKey" to str, "clusterIdentity" to str),
@@ -357,7 +359,7 @@ private val stepRun =
             "outputs" to list(fileRef),
             "usage" to struct(mapOf("cpuMicros" to str, "gibMicros" to str, "fuel" to str)),
         ),
-        mapOf("node" to u64, "jobKey" to str, "assignmentDigest" to str, "reportSha256" to str, "signature" to str, "job" to jobEvidence),
+        mapOf("node" to u63, "jobKey" to str, "assignmentDigest" to str, "reportSha256" to str, "signature" to str, "job" to jobEvidence),
     )
 private val cachedRun = struct(mapOf("index" to u32, "cached" to bool, "cacheKey" to str))
 
@@ -383,8 +385,8 @@ private val pipelineReceiptSchema =
             "inputs" to map(list(fileRef)),
             "params" to map(any),
             "state" to str,
-            "startTsMs" to u64,
-            "endTsMs" to u64,
+            "startTsMs" to u63,
+            "endTsMs" to u63,
             "steps" to map(struct(mapOf("status" to str, "runs" to list(runEntry)), mapOf("reason" to str))),
         ),
         mapOf("costSoFar" to str),
@@ -401,7 +403,7 @@ private val jobReceiptSchema =
             "release" to str,
             "runner" to str,
             "state" to str,
-            "createdTsMs" to u64,
+            "createdTsMs" to u63,
             "yaml" to fileRef,
             "inputs" to list(fileRef),
             "modules" to map(str),
@@ -425,9 +427,9 @@ private fun JsonObject.longOrNull(key: String): Long? = this[key]?.takeIf { it !
 
 private fun JsonElement.strings(): List<String> = (this as JsonArray).map { (it as JsonPrimitive).content }
 
-private fun fileRefOf(o: JsonObject) = FileRef(o.text("id"), o.long("size"), o.text("sha256"))
+private fun fileRefOf(o: JsonObject) = FileRef(o.text("id"), o.getValue("size").integer()!!, o.text("sha256"))
 
-private fun jobOutputOf(o: JsonObject) = JobOutput(o.text("id"), o.long("size"), o.text("sha256"), o.getValue("segments").strings())
+private fun jobOutputOf(o: JsonObject) = JobOutput(o.text("id"), o.getValue("size").integer()!!, o.text("sha256"), o.getValue("segments").strings())
 
 private fun jobAssignmentOf(o: JsonObject) =
     JobAssignment(
@@ -853,9 +855,9 @@ data class VerifiedJobReceipt(
 )
 
 /**
- * The one-call check of a job receipt: [verifySignedJobReceipt], then [verifyJobRuns]. Version 2 is
- * required unless [expect] names a `minVersion` of 1, and a version 1 receipt carries no run
- * proofs to check. [skipRuns] opts out of the run checks.
+ * The one-call check of a job receipt: [verifySignedJobReceipt], then [verifyJobRuns]. A version 1
+ * receipt carries no run proofs, so it is refused at the runs stage unless [skipRuns] opts out of
+ * the run checks (then it is accepted with no keys).
  */
 fun verifyJobReceipt(
     answer: JsonElement,
@@ -864,7 +866,7 @@ fun verifyJobReceipt(
     skipRuns: Boolean = false,
 ): VerifiedJobReceipt {
     val receipt = verifySignedJobReceipt(answer, key, expect)
-    val keys = if (skipRuns || receipt.version == RECEIPT_VERSION_SIGNED) emptyMap() else verifyJobRuns(receipt)
+    val keys = if (skipRuns) emptyMap() else verifyJobRuns(receipt)
     return VerifiedJobReceipt(receipt, keys)
 }
 
@@ -1193,7 +1195,7 @@ private fun checkAssignment(
             '@' in release -> release to reference.substringAfter(':')
             else -> "" to ""
         }
-    if (method != a.method || receipt.modules[module] != a.bundle) {
+    if (method.isEmpty() || method != a.method || receipt.modules[module] != a.bundle) {
         refuse("${p.run} did not run the method and module it was started as")
     }
     if (a.caller != receipt.submitter || a.owner != receipt.owner) refuse("${p.run} ran for a caller or owner the job does not name")
@@ -1238,6 +1240,8 @@ fun verifyJobRuns(receipt: JobReceipt): Map<String, Long> {
         }
         known.addAll(p.outputs)
     }
+    // After the runs, so a run's own refusal is the one reported.
+    if ("" in receipt.modules) refuse("the receipt pins a module named empty")
     return keys
 }
 
