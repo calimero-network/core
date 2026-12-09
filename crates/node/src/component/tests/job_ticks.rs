@@ -462,6 +462,7 @@ fn a_ticks_starts_run_as_the_jobs_steps_and_its_delivers_are_queued() {
         method: "step".into(),
         run: "j0-1-0:s0.0".into(),
         end: None,
+        fail_fast: None,
     };
     assert_eq!(w.r.machine.job_steps("j0-1-0", 0), [step]);
     let run = w.record("j0-1-0:s0.0");
@@ -796,10 +797,83 @@ fn a_command_list_that_breaks_a_rule_is_refused_with_its_code() {
             limited(json!({ "wallMs": 999 })),
         ),
         ("unknown limit", limited(json!({ "cpu": 1 }))),
+        ("empty fail-fast group", grouped("")),
+        ("dot fail-fast group", grouped("a.b")),
+        (
+            "long fail-fast group",
+            grouped(&long(MAX_STEP_NAME_BYTES + 1)),
+        ),
     ];
     for (case, list) in cases {
         assert_eq!(judge(&j, &list, &[]), Err(BAD_COMMANDS), "{case}");
     }
+}
+
+/// A command list of one start in fail-fast group `group`.
+fn grouped(group: &str) -> Value {
+    json!({ "v": 1, "commands": [{ "start": { "step": "a", "method": "step", "failFast": group } }] })
+}
+
+/// Tick 0 of a job starting a step per `(name, fail-fast group)`, in order.
+fn fail_fast_steps(steps: &[(&str, Option<&str>)]) -> World {
+    let mut w = submitted(None);
+    let starts: Vec<Value> = (steps.iter())
+        .map(|(step, group)| {
+            let mut start = json!({ "step": step, "method": "step" });
+            if let Some(group) = group {
+                start["failFast"] = json!(group);
+            }
+            json!({ "start": start })
+        })
+        .collect();
+    end_tick(&mut w, T0, &json!({ "v": 1, "commands": starts }), vec![]);
+    w
+}
+
+fn fail_step(w: &mut World, run: &str) {
+    let entry = list_failing(w, run, "");
+    let a = w.finish(entry);
+    assert!(a.status == Status::Ok, "{a:?}");
+}
+
+fn stopping(w: &World, run: &str) -> bool {
+    w.record(run).cancel_requested
+}
+
+#[test]
+fn a_failing_step_stops_the_other_running_steps_of_its_fail_fast_group() {
+    let mut w = fail_fast_steps(&[("a", Some("g")), ("b", Some("g")), ("c", Some("g"))]);
+    fail_step(&mut w, "j0-1-0:s0.0");
+    assert!(stopping(&w, "j0-1-0:s0.1") && stopping(&w, "j0-1-0:s0.2"));
+    for run in ["j0-1-0:s0.1", "j0-1-0:s0.2"] {
+        let a = w.finish(leader(&w, run, FinalOutcome::Cancelled));
+        assert!(a.status == Status::Ok, "{a:?}");
+    }
+    let statuses: Vec<Value> = (args_of(&w, "j0-1-0:t1")["steps"].as_array().unwrap().iter())
+        .map(|s| s["status"].clone())
+        .collect();
+    assert_eq!(
+        statuses,
+        [json!("failed"), json!("cancelled"), json!("cancelled")]
+    );
+}
+
+#[test]
+fn a_failing_step_outside_a_fail_fast_group_stops_no_other_step() {
+    let mut w = fail_fast_steps(&[("a", None), ("b", None)]);
+    fail_step(&mut w, "j0-1-0:s0.0");
+    assert!(!stopping(&w, "j0-1-0:s0.1"));
+    let mut w = fail_fast_steps(&[("a", Some("g")), ("b", None)]);
+    fail_step(&mut w, "j0-1-0:s0.0");
+    assert!(!stopping(&w, "j0-1-0:s0.1"), "b is in no group");
+}
+
+#[test]
+fn a_failure_stops_none_of_another_groups_steps() {
+    let mut w = fail_fast_steps(&[("a", Some("g")), ("b", Some("h")), ("c", Some("g"))]);
+    fail_step(&mut w, "j0-1-0:s0.0");
+    assert!(stopping(&w, "j0-1-0:s0.2"));
+    assert!(!stopping(&w, "j0-1-0:s0.1"));
 }
 
 /// A command list of one start of `step` limited by `limits`.
@@ -1700,6 +1774,7 @@ fn a_selector_names_only_this_jobs_steps() {
                 reason: None,
                 outputs: vec![file_mark(3).id],
             }),
+            fail_fast: None,
         };
         let mut rows = w.r.machine.state.component.tables.job_steps();
         let _new = rows.insert(("j9-9-9".into(), 0, 0), theirs);
@@ -1882,6 +1957,7 @@ fn plant_rows(w: &mut World, tick: u32, name: &str, n: u32, per: usize) {
                 reason: None,
                 outputs: (0..per).map(|k| format!("{i:08x}{k:056x}")).collect(),
             }),
+            fail_fast: None,
         };
         let _new = rows.insert(("j0-1-0".into(), tick, i), row);
     }
@@ -3019,6 +3095,7 @@ fn slimming_jobs_deletes_at_most_the_sweeps_row_step_of_step_rows() {
                 method: String::new(),
                 run: format!("j0-{i}-0:s0.{n}"),
                 end: None,
+                fail_fast: None,
             };
             let _new =
                 w.r.machine
