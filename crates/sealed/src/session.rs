@@ -99,8 +99,8 @@ pub(crate) fn respond(
         return Err(malformed());
     }
     let handshake = builder()
-        .local_private_key(transport_secret.as_slice())
-        .build_responder()
+        .and_then(|b| b.local_private_key(transport_secret.as_slice()))
+        .and_then(snow::Builder::build_responder)
         .map_err(|_| undecryptable())?;
     respond_with(handshake, message_1, session_id)
 }
@@ -122,8 +122,8 @@ pub(crate) fn respond_identified(
         .expect("valid Noise parameters");
     let mut handshake = snow::Builder::new(params)
         .prologue(PROLOGUE)
-        .local_private_key(transport_secret.as_slice())
-        .build_responder()
+        .and_then(|b| b.local_private_key(transport_secret.as_slice()))
+        .and_then(snow::Builder::build_responder)
         .map_err(|_| undecryptable())?;
     let mut payload = [0u8; IDENTIFIED_MESSAGE_1_LEN];
     let payload_len = handshake
@@ -149,7 +149,7 @@ fn low_order(public: &[u8; 32], secret: &[u8; 32]) -> bool {
     is_zero(&shared)
 }
 
-pub(crate) fn builder() -> snow::Builder<'static> {
+pub(crate) fn builder() -> Result<snow::Builder<'static>, snow::Error> {
     let params: NoiseParams = NOISE_PARAMS
         .parse()
         // SAFETY: a constant naming a pattern and primitives snow supports.
