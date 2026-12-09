@@ -92,6 +92,24 @@ fn an_ended_jobs_receipt_names_its_files_by_content_id_and_each_run_in_start_ord
 }
 
 #[test]
+fn a_job_whose_receipt_would_pass_the_cap_has_none() {
+    let w = finished();
+    let read = |runs, bytes| {
+        crate::component::job_receipts::receipt_source_within(
+            &w.r.machine.state.component.tables,
+            "j0-1-0",
+            true,
+            runs,
+            bytes,
+        )
+    };
+    assert!(read(3, 1 << 20).is_ok());
+    assert_eq!(read(2, 1 << 20), Err(Unready::TooLarge), "by runs");
+    assert_eq!(read(3, 100), Err(Unready::TooLarge), "by bytes");
+    assert_eq!(Unready::TooLarge.code(), "RECEIPT_TOO_LARGE");
+}
+
+#[test]
 fn a_receipt_without_evidence_leaves_out_what_each_job_signed_and_its_attestations() {
     let got = source(&finished(), false).unwrap();
     assert!(got
