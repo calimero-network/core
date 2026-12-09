@@ -1,13 +1,11 @@
-"""Randomized fault test of Rooms on a 3-process merod cluster (acceptance criterion A4).
-
-Adapted from the release-v2 review's tests/raft/jepsen.py (findings/area1-2-raft.md), with
-Rooms (apps/rooms) as the workload instead of the nested-crdt-test app.
+"""Randomized fault test of Rooms (apps/rooms) on a 3-process merod cluster: no acknowledged
+booking is lost or applied twice while leaders and followers are killed and frozen.
 
 Workload, per iteration (room r<iteration>): workers book unique one-slot bookings, each with
 a client idempotency key, retried with the SAME key on an unknown outcome; and read
-`availability` strongly over a 24 h window. Nemesis (as in the review): SIGKILL the app
-leader, SIGKILL a follower, SIGSTOP the leader, SIGSTOP a follower, or kill the leader then
-freeze the new one.
+`availability` strongly over a 24 h window. Nemesis: SIGKILL the app leader,
+SIGKILL a follower, SIGSTOP the leader, SIGSTOP a follower, or kill the leader then freeze
+the new one.
 
 Checks per iteration:
   - every acknowledged booking holds its slot, under its own id, exactly once at the end
@@ -16,7 +14,7 @@ Checks per iteration:
   - held slots are bounded: acked <= held <= acked + unknown, and every held slot was attempted
   - each slot, as a register (free / held), is linearizable over the strong reads (WGL)
   - the same key replayed at another node answers with the same booking id and index
-Across all iterations: every acknowledged booking id is distinct (D52: `b<term>.<seq>.<n>`
+Across all iterations: every acknowledged booking id is distinct (`b<term>.<seq>.<n>`
 must not repeat across leader kills).
 
 Usage: python3 -I rooms_fault.py --iterations 200 --seed 1 [--duration 6] [--wasm PATH]
@@ -332,8 +330,8 @@ class Iteration:
         dup = [h for h in failed if h.get("code") == "Duplicate"]
         if dup:
             # A fresh slot's `book` fails `Duplicate` only when the booking id it minted exists:
-            # `unique_id` reissued an id (D52).
-            problems.append(f"booking id REISSUED (D52, Duplicate on a fresh slot): {len(dup)} books, "
+            # `unique_id` reissued an id.
+            problems.append(f"booking id REISSUED (Duplicate on a fresh slot): {len(dup)} books, "
                             f"first answer: {dup[0]['attempts'][-1][2][:160]}")
         other = [h for h in failed if h.get("code") not in ("Taken", "Duplicate")]
         if other:
@@ -436,7 +434,7 @@ def main():
             for bid, slot, idem in acked:
                 if bid in all_ids:
                     collisions.append({"id": bid, "first": all_ids[bid], "again": (it, slot, idem)})
-                    problems.append(f"booking id {bid} REISSUED (D52): first {all_ids[bid]}, again {(it, slot, idem)}")
+                    problems.append(f"booking id {bid} REISSUED: first {all_ids[bid]}, again {(it, slot, idem)}")
                 else:
                     all_ids[bid] = (it, slot, idem)
             for k in totals:

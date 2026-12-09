@@ -12,6 +12,7 @@ import binding from '../recovery/rust-binding.json';
 import { CalimeroClient } from './calimero-client.js';
 import {
   jobKeyBinding,
+  jobScratchBinding,
   reportMessage,
   verifyAppCluster,
   verifyJobReports,
@@ -26,7 +27,7 @@ import {
 } from './receipts.js';
 
 // fixtures/receipt-vectors.json is core's `receipt_vectors` test output (refresh it with
-// `pnpm refresh:receipt-vectors`); core's e2e `clients` job fails when this copy differs from its own.
+// `pnpm refresh:vectors`); core's e2e `clients` job fails when this copy differs from its own.
 interface Vectors {
   bindings: { receiptKey: string; governance: Governance; governanceCanonical: string; cluster: string; node: number; binding: string }[];
   nonce: string;
@@ -41,6 +42,7 @@ interface Vectors {
   bigNumberAnswerText: string;
   reportMessages: (ReportFields & { messageHex: string; sha256: string })[];
   jobKeyBindings: { transportKey: string; jobKey: string; release: string; cluster: string; node: number; clusterIdentity: string | null; binding: string }[];
+  jobScratchBindings: { inner: string; scratch: string; kms: Record<string, unknown> | null; binding: string }[];
   jobReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer };
 }
 const v = JSON.parse(
@@ -448,6 +450,13 @@ describe("each job's report (core receipt_vectors)", () => {
     }
   });
 
+  it('rebuilds every job scratch binding core computes', async () => {
+    expect(v.jobScratchBindings.length).toBeGreaterThan(0);
+    for (const b of v.jobScratchBindings) {
+      expect(await jobScratchBinding(b.inner, b.scratch, (b.kms ?? undefined) as Parameters<typeof jobScratchBinding>[2])).toBe(b.binding);
+    }
+  });
+
   it('refuses a number or a hash it cannot write', () => {
     const [good] = v.reportMessages;
     expect(() => reportMessage({ ...good, usage: ['18446744073709551616', '0', '0'] })).toThrow('not a decimal integer');
@@ -743,6 +752,37 @@ describe('each job key carries its job node attestation', () => {
     const ok = goodReceipt();
     await rebind(ok, {});
     expect((await check(await signed(ok))).run).toBe(RUN);
+  });
+
+  it('takes a job node that names its scratch only when the quote binds it, with its KMS record', async () => {
+    const quoted = async (r: Doc, scratch: string, kms: Record<string, unknown> | undefined, bindScratch: boolean) => {
+      const d = r.jobAttestations[JOB_KEY];
+      d.scratch = scratch;
+      if (kms) d.kms = kms;
+      const inner = await jobKeyBinding(
+        fromHex(d.transportKey, 'key', 32),
+        fromHex(d.jobKey, 'key', 32),
+        d.release.version,
+        d.cluster,
+        d.node,
+        fromHex(d.clusterIdentity, 'identity', 32),
+      );
+      const suffix = bindScratch ? await jobScratchBinding(inner, scratch, kms as Parameters<typeof jobScratchBinding>[2]) : inner;
+      d.quote = mockQuote(fromHex(d.nonce, 'nonce', 32), suffix);
+      return r;
+    };
+    const kms = v.jobScratchBindings.find((b) => b.kms)?.kms ?? undefined;
+    for (const [scratch, record] of [['memory', undefined], ['sealed', kms]] as const) {
+      expect((await check(await signed(await quoted(goodReceipt(), scratch, record, true)))).run).toBe(RUN);
+      await refusedAs(await quoted(goodReceipt(), scratch, record, false), /^job key .*does not bind/);
+    }
+    // A quote bound to one scratch kind or KMS record is not another's.
+    const other = await quoted(goodReceipt(), 'sealed', kms, true);
+    other.jobAttestations[JOB_KEY].scratch = 'memory';
+    await refusedAs(other, /^job key .*does not bind/);
+    const dropped = await quoted(goodReceipt(), 'sealed', kms, true);
+    delete dropped.jobAttestations[JOB_KEY].kms;
+    await refusedAs(dropped, /^job key .*does not bind/);
   });
 
   it('refuses a mock job quote under a policy that stops allowing mock after the replicas', async () => {

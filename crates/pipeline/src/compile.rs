@@ -12,9 +12,10 @@ pub const MAX_INPUTS: usize = 64; // declared inputs per pipeline
 pub const MAX_PARAMS: usize = 64; // declared params per pipeline
 pub const MAX_STEP_INPUTS: usize = 64; // files bound to one step, the engine's per-run input cap
 pub const MAX_ITEMS: u32 = 10_000; // upper bound for any maxItems
+pub const MAX_RUN_FILES: usize = 1024; // file ids across all inputs of one run, which its log entry carries
 pub const MAX_NAME_BYTES: usize = 64; // pipeline, step, input and param names
 pub const MAX_ARGS_BYTES: usize = 64 * 1024; // one step's args as JSON
-const NOT_IN_V1_FIELDS: [&str; 13] = [
+const NOT_IN_V1_FIELDS: &[&str] = &[
     "when",
     "runIf",
     "uses",
@@ -31,7 +32,7 @@ const NOT_IN_V1_FIELDS: [&str; 13] = [
 ]; // refused, not ignored
 const RESERVED_NAMES: [&str; 3] = ["inputs", "params", "item"]; // would make references ambiguous
 
-const TOP_FIELDS: [&str; 9] = [
+const TOP_FIELDS: &[&str] = &[
     "apiVersion",
     "kind",
     "name",
@@ -42,9 +43,9 @@ const TOP_FIELDS: [&str; 9] = [
     "outputs",
     "failFast",
 ];
-const PARAM_FIELDS: [&str; 5] = ["type", "default", "min", "max", "enum"];
+const PARAM_FIELDS: [&str; 6] = ["type", "default", "min", "max", "enum", "secret"];
 const INPUT_FIELDS: [&str; 3] = ["kind", "maxItems", "default"];
-const STEP_FIELDS: [&str; 14] = [
+const STEP_FIELDS: &[&str] = &[
     "module",
     "method",
     "needs",
@@ -120,7 +121,7 @@ fn lint_shape(root: &Value, errs: &mut Vec<SpecError>) {
     let Some(top) = strict(
         root,
         "",
-        &TOP_FIELDS,
+        TOP_FIELDS,
         &["apiVersion", "kind", "name", "steps"],
         errs,
     ) else {
@@ -129,7 +130,7 @@ fn lint_shape(root: &Value, errs: &mut Vec<SpecError>) {
     let sections: [(&str, &[&str], &[&str]); 3] = [
         ("params", &PARAM_FIELDS, &["type"]),
         ("inputs", &INPUT_FIELDS, &["kind"]),
-        ("steps", &STEP_FIELDS, &["method"]),
+        ("steps", STEP_FIELDS, &["method"]),
     ];
     for (key, allowed, required) in sections {
         let Some(v) = top.get(key) else { continue };
@@ -287,6 +288,13 @@ fn validate_param(name: &str, p: &crate::model::Param, errs: &mut Vec<SpecError>
     }
     if p.values.iter().flatten().any(|v| !fits(v)) {
         bad("enum", "enum value does not match the param type", errs);
+    }
+    if p.secret && (p.default.is_some() || p.values.is_some()) {
+        bad(
+            "secret",
+            "a secret param has no default or enum: the source is public",
+            errs,
+        );
     }
     let Some(d) = &p.default else { return };
     if !fits(d) {

@@ -3,11 +3,14 @@
 //! elsewhere, and ends the run with the job's signed report (or its own outcome) and the result
 //! method's effects in one entry. All of it is judged from the replicated record and the system
 //! state, so a new leader picks every run up where the last one left it; what it keeps in memory
-//! is only when each job node last answered and what it staged of a final.
+//! is only when each job node last answered, what it staged of a final, and what it owes the
+//! meter for the attempts it left behind ([`ledger`]).
 
 mod finish;
 mod job_io;
+mod ledger;
 mod pipelines;
+pub(crate) use pipelines::{secret_params_key, shown_params};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
@@ -23,9 +26,11 @@ use tracing::{debug, warn};
 use super::files::{holds_file, Blob, Stored};
 use super::{entry_bytes, LoggedRun, Node, Ran, RunExtras};
 use crate::app::{AppMachine, Status};
+use crate::component::blobs::{files_overflow, taint_of, Blobs};
+use crate::component::xcall::TOO_MANY_ORIGINS;
 use crate::component::{
     Applied, Attempt, AttemptEntry, ComponentCmd, FailedReason, FileMark, FinalEntry, FinalOutcome,
-    Outcome, RunCaps, RunRecord, RunState, DEADLINE_GRACE, MAX_ATTEMPTS,
+    Outcome, RunCaps, RunOrigins, RunRecord, RunState, Units, DEADLINE_GRACE, MAX_ATTEMPTS,
 };
 use crate::error::ApiError;
 use crate::job_wire::{assignment_digest, FailReason, Report, ReportStatus, ReportUsage};
@@ -41,8 +46,6 @@ pub const JOB_LOST_AFTER: Duration = Duration::from_secs(20);
 pub const CANCEL_DEADLINE: Duration = Duration::from_secs(20);
 /// How many times a final that conflicted is rebuilt and proposed again within one round.
 const FINAL_CONFLICT_TRIES: usize = 5;
-/// Unconfirmed finals remembered per run.
-const MAX_PROPOSED_KEPT: usize = 8;
 /// How long a granted run may wait for a job node that can take it before it ends refused.
 const QUEUED_RUN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How long a run may wait for a pool with no job node before the leader warns about it.
@@ -103,6 +106,9 @@ pub(super) struct Watch {
     polled: Option<Instant>,
     /// A valid report of an attempt (its number first), kept until the run ends.
     held: Option<(u32, Report, String)>,
+    /// The attempt whose job node reported it ran until its wall cap: the run ends `timeout`
+    /// whatever comes of it after (a lost answer, a job node gone quiet), never another attempt.
+    wall_capped: Option<u32>,
     /// A final is built or its outputs are staged and only the leader's own writes are pending.
     leader_wait: bool,
     /// The healthy and wall time at which this leader first saw the cancel.
@@ -116,9 +122,6 @@ pub(super) struct Watch {
     fetched: HashMap<usize, usize>,
     /// The run ended: nothing is kept of it.
     finished: bool,
-    /// The finals this leader proposed whose answer is unknown, by entry ids, and whether a job
-    /// reported: counted when the run is seen ended with one of those entries.
-    proposed: Vec<((u64, u64), bool)>,
     /// A final the state refused for good, with the cancel flag it was built under: not
     /// proposed again until the record changes.
     refused: Option<(u32, FinalOutcome, bool)>,
@@ -144,6 +147,7 @@ impl Watch {
             ticked: None,
             polled: None,
             held: None,
+            wall_capped: None,
             leader_wait: false,
             cancel_seen: None,
             sent: false,
@@ -151,7 +155,6 @@ impl Watch {
             staged: None,
             fetched: HashMap::new(),
             finished: false,
-            proposed: Vec::new(),
             refused: None,
             unplaced_since: None,
             waiting_since: None,
@@ -285,6 +288,9 @@ pub(in crate::node) struct ComputeState {
     reserved: Mutex<HashMap<NodeId, usize>>,
     /// What the pipeline loop is driving and has looked up.
     pipelines: pipelines::PipelineCaches,
+    /// What the meter may owe for each run this node drove, by app and run id; outlives a
+    /// watch, a term and a leadership.
+    ledgers: Mutex<HashMap<(String, String), ledger::Ledger>>,
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -362,6 +368,34 @@ impl ComputeState {
         locked(&self.reserved).clone()
     }
 
+    /// Notes in the run's ledger what `note` does to it.
+    fn ledger(&self, app: &str, run: &str, note: impl FnOnce(&mut ledger::Ledger)) {
+        let mut ledgers = locked(&self.ledgers);
+        note(ledgers.entry((app.to_owned(), run.to_owned())).or_default());
+    }
+
+    fn ledger_keys(&self) -> Vec<(String, String)> {
+        locked(&self.ledgers).keys().cloned().collect()
+    }
+
+    /// Settles the run's ledger against `rec` (none: the record is gone), dropping it once
+    /// nothing is left to settle.
+    fn settle(&self, key: &(String, String), rec: Option<&RunRecord>) -> ledger::Charge {
+        let mut ledgers = locked(&self.ledgers);
+        let mut charge = ledger::Charge::default();
+        let done = match (ledgers.get_mut(key), rec) {
+            (Some(ledger), Some(rec)) => ledger.settle(rec, &mut charge),
+            // Not covered: a record pruned past the finished runs kept, or of an app no longer
+            // hosted here, drops what the ledger held unsettled, neither charged nor counted as
+            // unaccounted (the meter is the run's bundle's, and only the record names it).
+            _ => true,
+        };
+        if done {
+            let _gone = ledgers.remove(key);
+        }
+        charge
+    }
+
     fn progress(&self, app: &str, run: &str, term: u64) -> Option<(u8, String)> {
         locked(&self.watches)
             .get(&(app.to_owned(), run.to_owned()))
@@ -430,6 +464,8 @@ enum Landed {
     Refused,
     /// The final does not fit the log even without its result method.
     TooLarge,
+    /// The outputs would name more origins than a file may.
+    Origins,
 }
 
 /// What ends a run: how, and what the job node reported.
@@ -457,6 +493,22 @@ impl FinalPlan {
 
     fn failed(rec: &RunRecord, reason: FailedReason) -> Self {
         Self::leader(rec, FinalOutcome::Failed { reason })
+    }
+
+    /// The leader's `timeout`, carrying `signed`, the job node's report that the run's latest
+    /// attempt ran to its wall cap, when there is one: its usage is then the final's, so the
+    /// record and the receipt state what the counters charge.
+    fn timeout(rec: &RunRecord, signed: Option<(Report, String)>) -> Self {
+        let plan = Self::failed(rec, FailedReason::Timeout);
+        match signed {
+            Some((report, signature)) if report.attempt == plan.attempt => Self {
+                usage: report.usage,
+                report: Some(report),
+                signature: Some(signature),
+                ..plan
+            },
+            _ => plan,
+        }
     }
 
     /// A job's outcome, as its signed report says.
@@ -553,6 +605,14 @@ fn run_json(
     }
 }
 
+/// `GET /apps/{app}/runs`: a page of the app's compute runs, newest first, and the cursor of
+/// the next page (`null`: none).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RunList {
+    runs: Vec<RunView>,
+    next: Option<String>,
+}
+
 /// A run's record as the API shows it (`#Run`): no arguments, no keys, and the plaintext sizes
 /// and hashes of its files, its progress, queue state and failure text only to those who may
 /// list the app's files.
@@ -620,6 +680,7 @@ impl Node {
     /// previous round for that app is still running. Each run is stepped in a task of its own.
     pub fn drive_runs(self: &Arc<Self>) {
         self.sweep_watches();
+        self.settle_ledgers();
         for (group, g) in self.led_component_groups() {
             if !locked(&self.compute.driving).insert(group) {
                 continue;
@@ -645,7 +706,7 @@ impl Node {
     }
 
     /// For ended runs: undoes outputs staged for a final that did not commit (unless the app holds
-    /// them as blobs) and counts a final this node proposed that did. Active runs are left alone.
+    /// them as blobs). Active runs are left alone.
     fn sweep_watches(&self) {
         for (key, watch) in self.compute.candidates() {
             let (app_id, run) = &key;
@@ -664,21 +725,37 @@ impl Node {
             if let Some(marks) = &watch.staged {
                 self.discard_unowned(&g, app_id, marks);
             }
-            if let Some((usage, reported)) = ended_with_a_proposed(record.as_ref(), &watch.proposed)
-            {
-                let bundle = record
-                    .as_ref()
-                    .map(|r| r.bundle.clone())
-                    .unwrap_or_default();
-                let meter = self.meter(app_id, &bundle);
-                self.usage.computed(&meter, &usage, reported);
+        }
+    }
+
+    /// Counts what each run's record shows this node owes the meter for ([`ledger`]): on every
+    /// node, leader or not, so an entry whose answer its builder lost is counted when it applies.
+    fn settle_ledgers(&self) {
+        for key in self.compute.ledger_keys() {
+            let (app_id, run) = &key;
+            // The step under way may still note a report it gets as the run ends.
+            if self.compute.is_stepping(app_id, run) {
+                continue;
+            }
+            let record = self
+                .hosted(app_id)
+                .and_then(|g| g.read_local(|m, _| m.run_record(run)));
+            let charge = self.compute.settle(&key, record.as_ref());
+            let Some(rec) = record.filter(|_| !charge.is_empty()) else {
+                continue;
+            };
+            let meter = self.meter(app_id, &rec.bundle);
+            self.usage.computed(&meter, &charge.usage, charge.reported);
+            if charge.unaccounted > 0 {
+                warn!(app = %app_id, run, attempts = charge.unaccounted, "compute attempts ended with no signed report: their usage is unknown");
+                self.usage.unaccounted(&meter, charge.unaccounted);
             }
         }
     }
 
     async fn drive_app_runs(self: &Arc<Self>, g: &Arc<Group<AppMachine>>) {
         let app_id = g.read_local(|m, _| m.app_id.clone());
-        let Some(app) = self.sys(|s| s.apps.get(&app_id).cloned()) else {
+        let Some(app) = self.sys(|s| s.apps.records.get(&app_id).cloned()) else {
             return;
         };
         let status = g.status();
@@ -705,6 +782,7 @@ impl Node {
     async fn release_strays(&self, g: &Group<AppMachine>, app_id: &str) {
         let slots: Vec<String> = self.sys(|s| {
             s.compute
+                .runs
                 .get(app_id)
                 .map(|runs| runs.keys().cloned().collect())
                 .unwrap_or_default()
@@ -793,6 +871,8 @@ impl Node {
             }),
             error: Value::Null,
             timeout: false,
+            stream: Vec::new(),
+            opened: Vec::new(),
         })
     }
 
@@ -870,12 +950,14 @@ impl Node {
         Ok(ViewAnswer {
             index: applied,
             status: Status::Ok,
-            result: json!({
-                "runs": runs,
-                "next": next.map(|(ts, run)| format!("{ts}:{run}")),
+            result: json!(RunList {
+                runs,
+                next: next.map(|(ts, run)| format!("{ts}:{run}")),
             }),
             error: Value::Null,
             timeout: false,
+            stream: Vec::new(),
+            opened: Vec::new(),
         })
     }
 }
@@ -893,7 +975,8 @@ impl Drive<'_> {
     async fn place(&self, watch: &mut Watch) {
         let refused = FinalPlan::failed(self.rec, FailedReason::Refused);
         // Only a run recorded before compute components existed lacks one.
-        if self.rec.compute_bundle.is_none() || self.component_is_gone().await {
+        let lost = self.g.read_local(|m, _| m.inputs_lost(self.rec));
+        if lost || self.rec.compute_bundle.is_none() || self.component_is_gone().await {
             self.end(&refused, watch).await;
             return;
         }
@@ -945,7 +1028,7 @@ impl Drive<'_> {
         let Some(hash) = &self.rec.compute_bundle else {
             return false;
         };
-        let known = |node: &Node| node.sys(|s| s.bundles.contains_key(hash));
+        let known = |node: &Node| node.sys(|s| s.packages.bundles.contains_key(hash));
         if known(self.node) {
             return false;
         }
@@ -969,7 +1052,7 @@ impl Drive<'_> {
         let _fresh = self.node.sys_fresh().await;
         let Some(payer) = self
             .node
-            .sys(|s| s.apps.get(app_id).map(crate::usage::payer))
+            .sys(|s| s.apps.records.get(app_id).map(crate::usage::payer))
         else {
             return Acquired::Waiting;
         };
@@ -1028,8 +1111,12 @@ impl Drive<'_> {
                         .unwrap_or_default()
                 });
                 let in_pool = |id: NodeId| {
-                    self.node
-                        .sys(|s| s.nodes.get(&id).is_some_and(|n| s.node_in_pool(n, &pool)))
+                    self.node.sys(|s| {
+                        s.fleet
+                            .nodes
+                            .get(&id)
+                            .is_some_and(|n| s.node_in_pool(n, &pool))
+                    })
                 };
                 let Some(peer) = job_io::pick_job(surveyed, avoid, &reserved, &in_pool) else {
                     return false;
@@ -1099,6 +1186,9 @@ impl Drive<'_> {
             _ => None,
         };
         let job_key = hex::encode(peer.job_key);
+        // Noted first: an attempt that commits while its answer is lost is still this node's.
+        node.compute
+            .ledger(&self.app.app_id, run, |l| l.assigned(attempt, digest));
         let proposed = self
             .g
             .propose_led(|m, _, _| {
@@ -1234,17 +1324,42 @@ impl Drive<'_> {
         self.lost(attempt, watch).await;
     }
 
-    /// The attempt is lost (not charged): another job node takes the next one, or the run ends.
+    /// The attempt is lost: another job node takes the next one, or the run ends `lost`. It
+    /// counts as unaccounted once an entry this node builds leaves it behind, unless a report
+    /// of it that held up was noted (one refused by the state for good). An attempt that ran
+    /// until its wall cap is never lost: the run ends `timeout`, as its report said.
     async fn lost(&self, attempt: &Attempt, watch: &mut Watch) {
+        if watch.wall_capped == Some(attempt.attempt) {
+            self.end_timeout(watch).await;
+            return;
+        }
         self.node.forget_job(attempt.node);
         if self.rec.cancel_requested {
             self.end_cancelled(watch).await;
         } else if self.rec.attempts.len() < usize::try_from(MAX_ATTEMPTS).unwrap_or(usize::MAX) {
-            let _placed = self.assign(&[attempt.node], watch).await;
+            if self.retry_affordable() {
+                let _placed = self.assign(&[attempt.node], watch).await;
+            } else {
+                // Apply takes `lost` only once every attempt is used, so this ends as a timeout.
+                self.end_timeout(watch).await;
+            }
         } else {
             let plan = FinalPlan::failed(self.rec, FailedReason::Lost);
             self.end(&plan, watch).await;
         }
+    }
+
+    /// Whether the run's pipeline budget has what another attempt would hold; a run outside a
+    /// budgeted pipeline run always does. A retry it could not hold ends the run `timeout`.
+    fn retry_affordable(&self) -> bool {
+        let Some(link) = &self.rec.pipeline else {
+            return true;
+        };
+        let left = self
+            .g
+            .read_local(|m, _| m.pipeline_run(&link.run))
+            .and_then(|p| p.usage_left());
+        left.is_none_or(|left| left.covers(Units::of(self.rec.caps)))
     }
 
     /// Whether the app clock, less this leader's outages, is past the attempt's wall cap and
@@ -1266,9 +1381,19 @@ impl Drive<'_> {
         passed > wall + limits.deadline_grace + limits.outage_credit
     }
 
+    /// Ends the run `timeout`. When the latest attempt's job node signed that it ran to its wall
+    /// cap, the final carries that report, so its usage is the one charged and the one the receipt states.
     async fn end_timeout(&self, watch: &mut Watch) {
-        let plan = FinalPlan::failed(self.rec, FailedReason::Timeout);
-        self.end(&plan, watch).await;
+        let signed = watch.held_for(attempts_made(self.rec)).filter(|(r, _)| {
+            r.status == ReportStatus::Failed && r.reason == Some(FailReason::Timeout)
+        });
+        let plan = FinalPlan::timeout(self.rec, signed);
+        if self.end(&plan, watch).await {
+            // The state refused the report for good: the run still ends, as the leader's own.
+            watch.refused = None;
+            let bare = FinalPlan::timeout(self.rec, None);
+            self.end(&bare, watch).await;
+        }
     }
 
     /// A cancel was requested: a job that finished first is taken as it reports, else the run is
@@ -1304,8 +1429,28 @@ impl Drive<'_> {
             {
                 let _job_side = self.finish(attempt, *report, signature, watch).await;
             }
-            job_io::Deleted::Ended(..) | job_io::Deleted::Gone => self.end_cancelled(watch).await,
+            job_io::Deleted::Ended(report, _) => {
+                // It ended on its own first: its signed usage is owed, though the run ends cancelled.
+                self.note_signed(attempt.attempt, &report);
+                self.end_cancelled(watch).await;
+            }
+            job_io::Deleted::Gone => self.end_cancelled(watch).await,
         }
+    }
+
+    /// The job node of `attempt` signed `report` (checked against the attempt) and it holds up:
+    /// its usage is owed once an entry this node builds leaves the attempt behind. Usage over
+    /// the run's caps does not hold up and is not noted: the attempt counts as unaccounted.
+    fn note_signed(&self, attempt: u32, report: &Report) {
+        if AppMachine::check_usage(&self.rec.caps, &report.usage).is_err() {
+            return;
+        }
+        let usage = report.usage;
+        self.node
+            .compute
+            .ledger(&self.app.app_id, &self.rec.run, |l| {
+                l.signed(attempt, usage)
+            });
     }
 
     /// The job node does not say it stopped: the run ends as the report held for the attempt
@@ -1328,26 +1473,20 @@ impl Drive<'_> {
         self.end_cancelled(watch).await;
     }
 
-    /// Ends the run as cancelled by the leader, with no usage.
+    /// Ends the run as cancelled by the leader, with no usage in its final.
     async fn end_cancelled(&self, watch: &mut Watch) {
         let plan = FinalPlan::leader(self.rec, FinalOutcome::Cancelled);
         self.end(&plan, watch).await;
     }
 
-    /// Commits `plan` and, once it stands, frees the run's slot and counts its usage. Whether
-    /// the attempt of a reported final the state refused for good must be given up as lost.
+    /// Commits `plan` and, once it stands, frees the run's slot; its usage is counted from the
+    /// record ([`Node::settle_ledgers`]). Whether the attempt of a reported final the state
+    /// refused for good must be given up as lost.
     async fn end(&self, plan: &FinalPlan, watch: &mut Watch) -> bool {
         if watch.already_refused(plan, self.rec.cancel_requested) {
             return false;
         }
-        let mut built = None;
-        let landed = self.commit_final(plan, &mut built).await;
-        if let Some(id) = built {
-            watch.proposed.push((id, plan.report.is_some()));
-            if watch.proposed.len() > MAX_PROPOSED_KEPT {
-                let _oldest = watch.proposed.remove(0);
-            }
-        }
+        let landed = self.commit_final(plan).await;
         match landed {
             Landed::Committed => self.after_final(plan, watch).await,
             Landed::Retry | Landed::Conflict if plan.report.is_some() => {
@@ -1360,20 +1499,19 @@ impl Drive<'_> {
             }
             Landed::Refused => {
                 warn!(app = %self.app.app_id, run = %self.rec.run, "a final was refused");
-                watch.proposed.clear();
                 watch.refused = Some((plan.attempt, plan.outcome, self.rec.cancel_requested));
                 self.discard_staged(watch);
                 return plan.report.is_some();
             }
-            Landed::TooLarge => {
-                watch.proposed.clear();
+            Landed::TooLarge | Landed::Origins => {
                 self.discard_staged(watch);
-                let too_large = FinalPlan::failed(self.rec, FailedReason::TooLarge);
-                if matches!(
-                    self.commit_final(&too_large, &mut None).await,
-                    Landed::Committed
-                ) {
-                    self.after_final(&too_large, watch).await;
+                let reason = match landed {
+                    Landed::Origins => FailedReason::Quota,
+                    _ => FailedReason::TooLarge,
+                };
+                let failed = FinalPlan::failed(self.rec, reason);
+                if matches!(self.commit_final(&failed).await, Landed::Committed) {
+                    self.after_final(&failed, watch).await;
                 }
             }
         }
@@ -1391,7 +1529,6 @@ impl Drive<'_> {
 
     async fn after_final(&self, plan: &FinalPlan, watch: &mut Watch) {
         watch.finished = true;
-        watch.proposed.clear();
         if watch.staged.as_ref().is_some_and(|s| *s != plan.outputs) {
             self.discard_staged(watch);
         }
@@ -1400,19 +1537,30 @@ impl Drive<'_> {
             self.node.release_slot(app_id, run).await;
         }
         if let Some(attempt) = self.rec.attempts.last() {
-            let _answer = self.delete_job_run(attempt).await;
+            // A job that ended after a leader's timeout or cancel still signs its usage, owed by
+            // the payer. Not after a `lost` final: that attempt failed on its job node's side,
+            // nor after a final that carried the attempt's report: its usage is charged.
+            let leaders_stop = plan.report.is_none()
+                && matches!(
+                    plan.outcome,
+                    FinalOutcome::Cancelled
+                        | FinalOutcome::Failed {
+                            reason: FailedReason::Timeout
+                        }
+                );
+            if let job_io::Deleted::Ended(report, _) = self.delete_job_run(attempt).await {
+                if leaders_stop {
+                    self.note_signed(attempt.attempt, &report);
+                }
+            }
         }
-        let meter = self.node.meter(app_id, &self.rec.bundle);
-        self.node
-            .usage
-            .computed(&meter, &plan.usage, plan.report.is_some());
     }
 
     /// Proposes the end of the run: the result method runs inside the entry, on the state it is
     /// built on, and its effects apply with the final or not at all.
-    async fn commit_final(&self, plan: &FinalPlan, built: &mut Option<(u64, u64)>) -> Landed {
+    async fn commit_final(&self, plan: &FinalPlan) -> Landed {
         for _ in 0..FINAL_CONFLICT_TRIES {
-            match self.propose_final(plan, built).await {
+            match self.propose_final(plan).await {
                 Landed::Conflict => {}
                 landed => return landed,
             }
@@ -1420,7 +1568,35 @@ impl Drive<'_> {
         Landed::Retry
     }
 
-    async fn propose_final(&self, plan: &FinalPlan, built: &mut Option<(u64, u64)>) -> Landed {
+    /// The origins of what a reported run read, from the app's blobs: none when its outputs
+    /// would name more than a file may.
+    fn taint(&self, blobs: &Blobs, plan: &FinalPlan) -> Option<Vec<String>> {
+        match plan.report {
+            Some(_) => taint_of(blobs, &self.rec.inputs, &plan.outputs),
+            None => Some(Vec::new()),
+        }
+    }
+
+    /// What the run's outputs inherit, and whether egress is closed for any origin now. An origin
+    /// whose switch cannot be read holds the final back; it never counts as open.
+    async fn run_origins(&self, plan: &FinalPlan) -> Result<RunOrigins, Landed> {
+        let taint = self.g.read_local(|m, _| self.taint(&m.blob_view(), plan));
+        let Some(sources) = taint else {
+            return Err(Landed::Origins);
+        };
+        if sources.is_empty() {
+            return Ok(RunOrigins::default());
+        }
+        match self.node.sources_open(&sources).await {
+            Ok(open) => Ok(RunOrigins {
+                sources,
+                closed: !open,
+            }),
+            Err(_) => Err(Landed::Retry),
+        }
+    }
+
+    async fn propose_final(&self, plan: &FinalPlan) -> Landed {
         let (node, rec) = (self.node, self.rec);
         let app_id = &self.app.app_id;
         let Some(bundle) = self.g.read_local(|m, _| m.component_bundle()) else {
@@ -1435,9 +1611,14 @@ impl Drive<'_> {
             return Landed::Retry;
         };
         let meter = node.meter(app_id, &bundle);
-        let args = finish::result_args(rec, plan);
-        let (mut superseded, mut unfit) = (false, false);
+        let origins = match self.run_origins(plan).await {
+            Ok(origins) => origins,
+            Err(landed) => return landed,
+        };
+        let args = finish::result_args(rec, plan, origins.closed);
+        let (mut superseded, mut unfit, mut moved) = (false, false, false);
         let mut persisted = Stored::default();
+        let egress_fenced = node.egress_fenced(app_id, &bundle).await;
         let proposed = self
             .g
             .propose_led_staged(|stage, leadership| {
@@ -1454,15 +1635,21 @@ impl Drive<'_> {
                             id_seq,
                             runs,
                             compute_component,
+                            egress_epoch,
                             ..
                         } = run;
+                        if self.taint(&state.1, plan).as_ref() != Some(&origins.sources) {
+                            moved = true;
+                            return Staged::Done(Proposal::Reply(Vec::new()));
+                        }
+                        let blobs = state.1.clone();
                         let result_prepared = prepared.as_ref().filter(|p| {
                             p.abi
                                 .methods
                                 .get(&result_method)
                                 .is_some_and(|x| x.compute_result)
                         });
-                        let ran = if let Some(prepared) = result_prepared {
+                        let mut ran = if let Some(prepared) = result_prepared {
                             node.run_logged(
                                 &meter,
                                 prepared,
@@ -1482,8 +1669,11 @@ impl Drive<'_> {
                                     compute: None,
                                 },
                                 RunExtras {
+                                    ahead: None,
                                     runs: Some(runs),
                                     compute_component,
+                                    egress_epoch,
+                                    egress_fenced,
                                     ..RunExtras::default()
                                 },
                             )
@@ -1492,6 +1682,9 @@ impl Drive<'_> {
                                 outcome: Outcome::default(),
                                 blobs: Vec::new(),
                                 _pending: None,
+                                read_set: None,
+                                opened: Vec::new(),
+                                from: Vec::new(),
                             }
                         } else {
                             Ran {
@@ -1501,8 +1694,17 @@ impl Drive<'_> {
                                 ),
                                 blobs: Vec::new(),
                                 _pending: None,
+                                read_set: None,
+                                opened: Vec::new(),
+                                from: Vec::new(),
                             }
                         };
+                        if ran.outcome.status == Status::Ok
+                            && files_overflow(&blobs, &ran.outcome.files, &origins.sources)
+                        {
+                            ran.outcome = Outcome::trap(TrapKind::HostDenied, TOO_MANY_ORIGINS);
+                            ran.blobs = Vec::new();
+                        }
                         let entry = FinalEntry {
                             run: rec.run.clone(),
                             attempt: plan.attempt,
@@ -1518,6 +1720,7 @@ impl Drive<'_> {
                             ts_ms,
                             id_term,
                             id_seq,
+                            origins: origins.clone(),
                         };
                         let built = node.logged_entry(
                             app_id,
@@ -1553,9 +1756,8 @@ impl Drive<'_> {
                         });
                     }
                 };
-                (superseded, unfit) = (false, false);
+                (superseded, unfit, moved) = (false, false, false);
                 persisted = Stored::default();
-                *built = None;
                 if m.state.bundle.as_deref() != Some(bundle.as_str()) {
                     return Staged::Done(Proposal::Reply(Vec::new()));
                 }
@@ -1569,10 +1771,15 @@ impl Drive<'_> {
                 let ts_ms = node.stamp(m);
                 let (id_term, id_seq) =
                     node.next_id(self.g.id(), leadership.term, &m.state.component.head);
-                *built = Some((id_term, id_seq));
+                // Noted before it is proposed: a final of this term is this node's alone.
+                node.compute
+                    .ledger(app_id, &rec.run, |l| l.final_built(id_term));
                 Staged::Run((
                     LoggedRun {
-                        state: (m.view(), m.blob_view_with_outputs(&plan.outputs, ts_ms)),
+                        state: (
+                            m.view(),
+                            m.blob_view_with_outputs(&plan.outputs, &origins.sources, ts_ms),
+                        ),
                         applied,
                         base_index: m.state.last_index,
                         ts_ms,
@@ -1581,6 +1788,8 @@ impl Drive<'_> {
                         runs: m.runs_provider(Some(&rec.run)),
                         compute_component: m.state.component.head.compute_bundle.is_some(),
                         secrets: m.instance_secrets(),
+                        egress_epoch: m.state.component.blobs.egress_epoch(),
+                        unreferenced: 0,
                     },
                     current.result_method.clone(),
                 ))
@@ -1598,6 +1807,9 @@ impl Drive<'_> {
         }
         if unfit {
             return Landed::TooLarge;
+        }
+        if moved {
+            return Landed::Conflict;
         }
         let Ok(answer) = serde_json::from_slice::<Applied>(&p.output) else {
             return Landed::Retry;
@@ -1623,19 +1835,6 @@ impl Drive<'_> {
         }
         Landed::Committed
     }
-}
-
-/// The usage of the run's final and whether a job reported it, if that final is one this node
-/// proposed: matched by entry ids, never by content, which another leader's final may share.
-fn ended_with_a_proposed(
-    record: Option<&RunRecord>,
-    proposed: &[((u64, u64), bool)],
-) -> Option<(ReportUsage, bool)> {
-    let end = record?.final_.as_ref()?;
-    proposed
-        .iter()
-        .find(|(id, _)| *id == (end.id_term, end.id_seq))
-        .map(|(_, reported)| (end.usage, *reported))
 }
 
 /// How many attempts `rec` has started.
@@ -1735,11 +1934,12 @@ mod tests {
     fn a_new_term_keeps_the_outputs_staged_for_the_same_attempt_and_hands_back_another_attempts() {
         let state = ComputeState::default();
         let marks = vec![FileMark {
+            content_type: None,
             id: "ab".repeat(32),
             size: 3,
             sha256: calimero_log::Bytes(vec![1; 32]),
-            wrapped_key: calimero_log::Bytes(vec![2; 8]),
             segments: vec!["cd".repeat(32)],
+            scope: None,
         }];
         let mut old = Watch::new(1, 1);
         old.staged = Some(marks.clone());
@@ -1781,18 +1981,30 @@ mod tests {
             id_term: id.0,
             id_seq: id.1,
             message: String::new(),
+            reported: true,
         });
         rec
     }
 
     #[test]
-    fn only_a_final_this_node_proposed_is_counted() {
-        let mine = [((3, 7), true)];
-        let counted = ended_with_a_proposed(Some(&ended((3, 7))), &mine).unwrap();
-        assert_eq!((counted.0.fuel, counted.1), (5, true));
+    fn only_a_final_this_node_built_is_counted_and_only_once() {
+        let key = ("app".to_owned(), "r".to_owned());
+        let built_in = |term: u64| {
+            let state = ComputeState::default();
+            state.ledger("app", "r", |l| l.final_built(term));
+            state
+        };
+        let mine = built_in(3);
+        let charge = mine.settle(&key, Some(&ended((3, 7))));
+        assert_eq!((charge.usage.fuel, charge.reported), (5, true));
+        assert!(mine.ledger_keys().is_empty(), "settled, then forgotten");
+        assert!(mine.settle(&key, Some(&ended((3, 7)))).is_empty());
         // The same attempt and usage, ended by another leader's entry.
-        assert!(ended_with_a_proposed(Some(&ended((4, 1))), &mine).is_none());
-        assert!(ended_with_a_proposed(None, &mine).is_none());
+        assert!(built_in(3).settle(&key, Some(&ended((4, 1)))).is_empty());
+        // A record that is gone owes nothing and forgets the ledger.
+        let gone = built_in(3);
+        assert!(gone.settle(&key, None).is_empty());
+        assert!(gone.ledger_keys().is_empty());
     }
 
     #[test]
@@ -1833,7 +2045,7 @@ mod tests {
         assert!(watch.cancel_overdue(limit, late));
     }
 
-    /// `run_json` as it was before its answer was typed (review finding E7): the oracle
+    /// `run_json` as it was before its answer was typed: the oracle
     /// `a_run_answers_the_bytes_it_did_before` holds the typed one to.
     fn run_json_before(
         rec: &RunRecord,

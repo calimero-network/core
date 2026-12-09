@@ -28,6 +28,7 @@ url.workspace = true
 zeroize.workspace = true
 
 calimero-identity.workspace = true
+calimero-primitives.workspace = true
 calimero-sealed.workspace = true
 calimero-tee-attestation.workspace = true
 calimero-tee-release.workspace = true
@@ -36,7 +37,9 @@ calimero-tee-release.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "net"] }
 axum.workspace = true
 tower.workspace = true
+calimero-log.workspace = true
 calimero-node.workspace = true
+calimero-sealed = { workspace = true, features = ["testing"] }
 # A verified-quote result without TDX, for the measurement checks' tests.
 calimero-tee-attestation = { workspace = true, features = ["mock-attestation"] }
 tempfile.workspace = true

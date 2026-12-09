@@ -1,5 +1,5 @@
-//! The bytes the API answers, held to what it answered before its answers were typed
-//! (review finding E7): each test builds an answer the way its handler does, from a fixed
+//! The bytes the API answers, held to what it answered before its answers were typed:
+//! each test builds an answer the way its handler does, from a fixed
 //! state, and compares the serialized text, key order included, with the text the
 //! `json!`-built answer produced. A typed answer that renames, drops, adds or reorders a
 //! field, or writes a number as a string, turns one red.
@@ -40,7 +40,7 @@ fn state() -> SystemState {
         "appUpgradePolicies": { "a1": { "holdHours": 24 } }
     }))
     .expect("an org");
-    let _prev = s.orgs.insert("o1".to_owned(), org);
+    let _prev = s.orgs.records.insert("o1".to_owned(), org);
     let app: AppRecord = serde_json::from_value(json!({
         "appId": "a1",
         "name": "App One",
@@ -53,9 +53,9 @@ fn state() -> SystemState {
         "createdAt": 10
     }))
     .expect("an app");
-    let _prev = s.apps.insert("a1".to_owned(), app);
-    let _prev = s.packages.insert("p1".to_owned(), package());
-    let _prev = s.backup_keys.insert(
+    let _prev = s.apps.records.insert("a1".to_owned(), app);
+    let _prev = s.packages.records.insert("p1".to_owned(), package());
+    let _prev = s.recovery.backup_keys.insert(
         BackupHolder::Org("o1".to_owned()).key(),
         serde_json::from_value(json!({
             "holder": { "kind": "org", "id": "o1" },
@@ -66,9 +66,11 @@ fn state() -> SystemState {
         .expect("a backup key"),
     );
     let _prev = s
+        .approvals
         .release_deadlines
         .insert("1.10.0".to_owned(), 1_800_000_000);
     let _prev = s
+        .approvals
         .release_deadlines
         .insert("1.9.0".to_owned(), 1_700_000_000);
     s
@@ -102,6 +104,7 @@ fn a_session_answers_as_before() {
         refresh: "rt_r".to_owned(),
         session: "s".to_owned(),
         expires_at: 9,
+        holder: None,
     };
     assert_eq!(
         text(&session_answer("acc", &("tok".to_owned(), 1_700_000_900), &new).0),
@@ -134,7 +137,7 @@ fn a_package_answers_as_before() {
     let p = package();
     assert_eq!(
         text(&packages::package_json(&s, &p, "alice", true)),
-        r#"{"package":"p1","signerId":"did:key:z6Mk","owner":"alice","latest":"1.2.0","versions":[{"version":"1.0.0","mpk":"h1","size":100,"source":"upload","services":{"app":"c1"},"components":"app","metadata":{"title":"One"},"outbound":["https://api.example.com/"],"installedBy":"alice","installedAt":5},{"version":"1.2.0","mpk":"h2","size":200,"source":"registry","services":{},"components":"computeOnly","metadata":null,"outbound":[],"installedBy":"bob","installedAt":6}]}"#
+        r#"{"package":"p1","signerId":"did:key:z6Mk","owner":"alice","latest":"1.2.0","versions":[{"version":"1.0.0","mpk":"h1","size":100,"source":"upload","services":{"app":"c1"},"components":"app","metadata":{"title":"One"},"outbound":["https://api.example.com/"],"installedBy":"alice","installedAt":5,"orgs":[]},{"version":"1.2.0","mpk":"h2","size":200,"source":"registry","services":{},"components":"computeOnly","metadata":null,"outbound":[],"installedBy":"bob","installedAt":6,"orgs":[]}]}"#
     );
     assert!(packages::package_json(&s, &p, "carol", false).is_none());
 }
@@ -175,10 +178,10 @@ fn a_policy_answers_as_before() {
 #[test]
 fn a_team_answers_as_before() {
     let s = state();
-    let o = s.orgs.get("o1").expect("o1");
+    let o = s.orgs.records.get("o1").expect("o1");
     assert_eq!(
         text(&orgs::team_view(&s, o, "t1", "bob")),
-        r#"{"teamId":"t1","name":"Team One","parent":null,"join":"invite","metadata":{"app":{"package":"p1"}},"package":"p1","defaultCapabilities":3,"members":[{"account":"alice","role":"lead","capabilities":4294967295},{"account":"bob","role":"member","capabilities":7}],"children":["t2"],"apps":[{"appId":"a1","name":"App One","contextId":"f55ff16f66f43360266b95db6f8fec01d76031054306ae4a4b380598f6cfd114"}],"myRole":"member","member":true}"#
+        r#"{"teamId":"t1","name":"Team One","parent":null,"join":"invite","metadata":{"app":{"package":"p1"}},"package":"p1","defaultCapabilities":3,"members":[{"account":"alice","role":"lead","capabilities":4294967295},{"account":"bob","role":"member","capabilities":7}],"children":["t2"],"apps":[{"appId":"a1","name":"App One"}],"myRole":"member","member":true}"#
     );
     assert_eq!(
         text(&orgs::team_view(&s, o, "t2", "alice")),

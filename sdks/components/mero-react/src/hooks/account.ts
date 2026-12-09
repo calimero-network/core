@@ -60,6 +60,11 @@ export interface CreateApiKeyInput {
   apps?: string[];
   /** Methods the key may call. */
   methods?: string[];
+  /**
+   * Pipelines of `apps` the key runs (with `apps`): it starts, reads and cancels
+   * their runs, every start with a `maxUsage`, and calls only the `methods` it names.
+   */
+  pipelines?: string[];
   readOnly?: boolean;
   /** Let the key make calls that need a confirmation. */
   allowConfirm?: boolean;

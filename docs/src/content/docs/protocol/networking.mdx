@@ -55,8 +55,8 @@ binds, and only the attested process can open it.
 | --- | --- |
 | Session lifetime | 1 hour, however busy (the forward-secrecy window); a client renews a minute before |
 | Idle session kept | 10 minutes |
-| Sessions held | 16 384 anonymous and 4096 identified (peers), apart; past that, the least useful session is dropped and its client opens another |
-| Handshakes | 100 a second (burst 200) anonymous, 50 (burst 100) identified |
+| Sessions held | 16 384 anonymous and 4096 identified (proven peers), apart; past that, one session is dropped and its client opens another: one never used, else a young one (under 5 minutes old) while young ones fill a quarter of the table, else the least recently used, so a flood of handshakes displaces its own sessions before established ones |
+| Handshakes | 100 a second (burst 200) anonymous, 50 (burst 100) identified with a peer proof |
 | Replay window | 4096 request ids per session; ids below the window are refused too |
 | Largest sealed request | 64 MiB; 256 MiB of sealed bodies in flight per node |
 | Response frame | at most 64 KiB of data |
@@ -92,12 +92,18 @@ mero-js `src/sealed/`):
 handshake   Noise_NK_25519_AESGCM_SHA256, prologue "calimero/sealed-http/v2"
   request   POST /sealed/handshake   0x02 || transport_pk || Noise message 1
   response  0x02 || Noise message 2 (payload = session_id(16) || lifetime secs, u32 BE)
-identified  0x03 instead of 0x02, Noise_IK_25519_AESGCM_SHA256 (peers only)
+identified  0x03 instead of 0x02, Noise_IK_25519_AESGCM_SHA256 (peers only); outer header
+            x-calimero-peer-proof: secs "." hex HMAC-SHA256(peer proof key,
+            "calimero.sealed.peer-proof.v1\0" || secs (u64 BE) || body)
 exchange    POST /sealed   (content type application/vnd.calimero.sealed)
   header    0x02 || session_id(16) || request_id (u64 BE; from 1, each used once)
   request   header || AES-256-GCM(req key, nonce = request_id || 0u32, aad = header, inner)
   response  frames: u32 BE length || AES-256-GCM(resp key, nonce = request_id || index, aad = header, kind || data)
   inner     u32 BE head length || head (JSON) || body
+resend      after a 409 unknown_session, once, in a new session, with the inner header
+            x-calimero-sealed-resend-of: hex(session_id) "." request_id "." hex(AES-256-GCM tag
+            of nothing, old req key, nonce = request_id || 0xFFFFFFFF,
+            aad = "calimero.sealed.resend.v1\0" || session_id)
 ```
 
 The `transport_pk` the client puts in the handshake is the key it attested; a
@@ -106,7 +112,15 @@ node whose key has changed refuses it as `stale_transport_key`.
 A proxy in the middle sees opaque POSTs. It cannot read a request or a
 response, forge or reorder a frame, or replay a request. When a node restarts,
 its old transport key is gone; the client gets `stale_transport_key`, attests
-the new key and opens a new session. WebSocket upgrades cannot cross the
+the new key and opens a new session.
+
+A refusal of the envelope travels in the clear, so a proxy can forge
+`unknown_session` after the node ran a request. The client therefore sends a
+request again after it only naming the original (session, request id and a tag
+under the old session's key); the node runs the resend only if the original
+cannot have run, spends the original's id if its session is still live, and
+otherwise refuses it `409 resent_request_may_have_run`. A request is run twice
+this way only if the node ran it and then restarted before the resend. WebSocket upgrades cannot cross the
 envelope and are refused inside it.
 
 ## What is served in the clear
@@ -136,7 +150,7 @@ envelope:
 | `/auth/*` | People and API keys | Passkey sign-up and sign-in, devices, sessions, API keys, aliases, recovery codes, backup key, account proofs, activity, usage |
 | `/sign-up*`, `/deployers*`, `/deployments*`, `/releases`, `/publishers/*` | Anyone signed in, or the cluster's owner | The sign-up policy and invites, deployer grants, deployments, release deadlines, publisher bindings |
 | `/packages*`, `/package-origins/*`, `/bundles` | Installers, package managers | Install, list and remove releases; registered web origins; raw WASM in development |
-| `/apps*` | Callers the app admits | Create, list, call, view, events, upgrade, access, transfer, move, metadata, blobs and files, runs and pipeline runs, presence, storage, ABI, attestation |
+| `/apps*` | Callers the app admits | Create, list, call, view, events, upgrade, access, transfer, move, metadata, export, runs and pipeline runs, presence, storage, ABI, attestation |
 | `/pipelines/validate` | Anyone signed in | Check a pipeline before it ships |
 | `/orgs*`, `/invites/{token}/redeem` | Members | Organizations, teams, members, capabilities, invites, approvals, upgrade runs, backup key, recovery |
 | `/recover/holder` | A holder's own device | Bring an organization's or account's apps onto this cluster from a recovery disk |
@@ -173,7 +187,15 @@ hands that key to every request of the session, and the request names the
 calling node (`x-calimero-node`). The receiver believes the name only once it
 has attested that node's registered address itself, with a fresh nonce, and
 found the same key there; the same quote gives it the caller's release
-(`Node::identify_peer`, cached by key). Every internal request also carries
+(`Node::identify_peer`, cached by key). The client's NK handshake never tells
+the server who is calling, and a gate on what a node answers needs exactly
+that. The handshake's `POST` also carries `x-calimero-peer-proof`, an
+HMAC-SHA256 of the time and the handshake under the **peer proof key**
+`HMAC-SHA256(K_c, "calimero.sealed.peer-proof.v1|" ‖ cluster)`: only a
+handshake with a fresh proof, counted once, draws on the peers' handshake
+budget and holds a peer's session slot. The version byte is anybody's to send,
+so an identified handshake without one is charged as anonymous, and a
+stranger cannot spend the budget the cluster's own channels renew on. Every internal request also carries
 `x-cluster-auth`, the **cluster secret** `HMAC-SHA256(K_c,
 "calimero.cluster.v1|" ‖ cluster)`
 ([Encryption](/protocol/encryption/#the-cluster-key-k_c)), compared in
@@ -185,17 +207,27 @@ release gate on what a node sends:
 
 | Route | The caller must be |
 | --- | --- |
-| `internal/view`, `call`, `events`, `storage`, `blob/held`, `app-ready`, `presence` | On a release the app's owner approved ([release approvals](/protocol/governance/#release-approvals)) |
-| `internal/blob/get` | Any node of the cluster for code (a bundle, a release `.mpk`); for any other blob, on a release approved for an app hosted here that marks it |
+| `internal/view`, `call`, `events`, `storage`, `last-write`, `restore-point`, `xcalls`, `app/index`, `app-ready`, `blob/held`, `presence`, `upload/…` | On a release approved for the app's data (`caller_may_hold`; [release approvals](/protocol/governance/#release-approvals)) |
+| `internal/blob/get`, `GET internal/segment/{hash}` | Any node of the cluster for code (a bundle, a release `.mpk`); for any other blob or file segment, on a release approved for an app hosted here that marks it |
 | `internal/blob/delete` | Any node of the cluster, and no app hosted here may still mark the blob |
-| `internal/raft` | The node the RPC names as its sender (leader or candidate); for an app group also on an approved release and a replica or member of the group. The message's `target` must be this node (`421 NOT_ADDRESSEE`) |
-| `internal/system`, `system/index`, `blob`, `challenge/take` | A registered node that is not removed (or a node still in the system group's membership while its removal commits); what it proposes is judged where it applies ([system group](/protocol/system-group/)) |
+| `internal/raft`, `raft-batch` | The node the RPC names as its sender (leader or candidate); for an app group also on an approved release and a replica or member of the group. The message's `target` must be this node (`421 NOT_ADDRESSEE`). A batch carries only heartbeats, and each item is judged alone |
+| `internal/digests` | Any node of the cluster; answered only for the app groups it is a voter or learner of |
+| `internal/org-read` | Any identified node of the cluster; answered only by the organization's tenant group's leader, for at most 16 accounts, the organization as those accounts see it, and when asked one invite of it and its members' ids ([Reads](/protocol/reads/)) |
+| `internal/system`, `system/index`, `blob`, `PUT internal/segment/{hash}`, `challenge/take`, `runtime`, `usage`, `usage/today` | A registered node that is not removed (or a node still in the system group's membership while its removal commits); what it proposes is judged where it applies ([system group](/protocol/system-group/)), and a blob or segment it stores must hash to its name |
 
-An anonymous peer session (Noise NK) is refused on every internal route.
+An anonymous peer session (Noise NK) is refused on every internal route but
+`internal/cluster-key`, which a node asks before it holds the cluster secret:
+the key is delivered to the node's registered address, never answered
+([Encryption](/protocol/encryption/#the-cluster-key-k_c)).
+
+The sender check matters because openraft takes the sender a message names on
+trust, and a follower takes an append from any node with a higher term: without
+it, any node that can compute the cluster secret could overwrite an app group's
+log.
 
 Raft itself is an RPC: `POST /internal/raft { group, target, rpc }` carries an
-`AppendEntries`, `Vote` or `InstallSnapshot` request as JSON and returns the
-response. `target` is the node id the sender meant. The route checks both ends
+`AppendEntries` or `Vote` request, or one piece of a snapshot file
+(`calimero_log::network::SnapshotChunk`), as JSON and returns the response. `target` is the node id the sender meant. The route checks both ends
 of the message: the sender must be the authenticated caller (above), and the
 addressee must be this node. A node reached under another id (a reused port, a
 node moved or replaced) refuses the message with `421 NOT_ADDRESSEE` instead of
@@ -213,13 +245,11 @@ unless another crate is named. The design and its reasons are above; a module's 
 
 ### Peer identity and the inbound gate
 
-(Phase 0 of `docs/specs/gate-system-group.md`.)
-
 A node's channel to a peer is identified (Noise IK with its own transport key, `x-calimero-node:
 <id>`); `Node::identify_peer` attests the claimed node's registered address itself and takes the
 claim only if that quote names the proven key (cached by key; the quote's release with it).
 That attestation, and the one before a channel to a peer opens (`Node::connected`), runs in a task
-of its own (`node::detach`, one per caller or peer at a time, `MAX_DETACHED`): on TDX it takes about
+of its own (`node::peers::detach`, one per caller or peer at a time, `MAX_DETACHED`): on TDX it takes about
 a second, longer than the one heartbeat openraft gives an RPC, and dropped with the RPC it never
 finished.
 `api::peer` replaces the bare cluster-secret check and refuses an anonymous session.

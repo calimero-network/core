@@ -7,19 +7,33 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
-from ...models.app_method_body import AppMethodBody
-from ...models.app_method_response_200 import AppMethodResponse200
+from ...models.app_method_json_body import AppMethodJsonBody
 from ...models.error import Error
+from ...models.method_result import MethodResult
+from ...types import File, FileTypes
+from ...types import UNSET, Unset
+from io import BytesIO
 from typing import cast
+from typing import Union
 
 
 def _get_kwargs(
     app: str,
     method: str,
     *,
-    body: AppMethodBody,
+    body: Union[
+        AppMethodJsonBody,
+        File,
+    ],
+    x_calimero_args: Union[Unset, str] = UNSET,
+    idempotency_key: Union[Unset, str] = UNSET,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
+    if not isinstance(x_calimero_args, Unset):
+        headers["x-calimero-args"] = x_calimero_args
+
+    if not isinstance(idempotency_key, Unset):
+        headers["idempotency-key"] = idempotency_key
 
     _kwargs: dict[str, Any] = {
         "method": "post",
@@ -29,9 +43,14 @@ def _get_kwargs(
         ),
     }
 
-    _kwargs["json"] = body.to_dict()
+    if isinstance(body, AppMethodJsonBody):
+        _kwargs["json"] = body.to_dict()
 
-    headers["Content-Type"] = "application/json"
+        headers["Content-Type"] = "application/json"
+    if isinstance(body, File):
+        _kwargs["content"] = body.payload
+
+        headers["Content-Type"] = "application/octet-stream"
 
     _kwargs["headers"] = headers
     return _kwargs
@@ -39,9 +58,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[AppMethodResponse200, Error]]:
+) -> Optional[Union[Error, MethodResult]]:
     if response.status_code == 200:
-        response_200 = AppMethodResponse200.from_dict(response.json())
+        response_200 = MethodResult.from_dict(response.json())
 
         return response_200
 
@@ -108,7 +127,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[AppMethodResponse200, Error]]:
+) -> Response[Union[Error, MethodResult]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -122,8 +141,13 @@ def sync_detailed(
     method: str,
     *,
     client: AuthenticatedClient,
-    body: AppMethodBody,
-) -> Response[Union[AppMethodResponse200, Error]]:
+    body: Union[
+        AppMethodJsonBody,
+        File,
+    ],
+    x_calimero_args: Union[Unset, str] = UNSET,
+    idempotency_key: Union[Unset, str] = UNSET,
+) -> Response[Union[Error, MethodResult]]:
     """Call a method by its path
 
      The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI
@@ -131,6 +155,18 @@ def sync_detailed(
     `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a
     view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's
     own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+    A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked
+    `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node
+    stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the
+    method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-
+    Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in
+    `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is
+    logged and the key is not spent. A key already spent answers only the body it was spent on: another
+    body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an
+    unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call
+    kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's
+    came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`. A view that answers a stream is answered as `/views`
+    does.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
@@ -139,20 +175,25 @@ def sync_detailed(
     Args:
         app (str):
         method (str):
-        body (AppMethodBody):
+        x_calimero_args (Union[Unset, str]):
+        idempotency_key (Union[Unset, str]):
+        body (AppMethodJsonBody):
+        body (File):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppMethodResponse200, Error]]
+        Response[Union[Error, MethodResult]]
     """
 
     kwargs = _get_kwargs(
         app=app,
         method=method,
         body=body,
+        x_calimero_args=x_calimero_args,
+        idempotency_key=idempotency_key,
     )
 
     response = client.get_httpx_client().request(
@@ -167,8 +208,13 @@ def sync(
     method: str,
     *,
     client: AuthenticatedClient,
-    body: AppMethodBody,
-) -> Optional[Union[AppMethodResponse200, Error]]:
+    body: Union[
+        AppMethodJsonBody,
+        File,
+    ],
+    x_calimero_args: Union[Unset, str] = UNSET,
+    idempotency_key: Union[Unset, str] = UNSET,
+) -> Optional[Union[Error, MethodResult]]:
     """Call a method by its path
 
      The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI
@@ -176,6 +222,18 @@ def sync(
     `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a
     view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's
     own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+    A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked
+    `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node
+    stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the
+    method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-
+    Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in
+    `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is
+    logged and the key is not spent. A key already spent answers only the body it was spent on: another
+    body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an
+    unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call
+    kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's
+    came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`. A view that answers a stream is answered as `/views`
+    does.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
@@ -184,14 +242,17 @@ def sync(
     Args:
         app (str):
         method (str):
-        body (AppMethodBody):
+        x_calimero_args (Union[Unset, str]):
+        idempotency_key (Union[Unset, str]):
+        body (AppMethodJsonBody):
+        body (File):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppMethodResponse200, Error]
+        Union[Error, MethodResult]
     """
 
     return sync_detailed(
@@ -199,6 +260,8 @@ def sync(
         method=method,
         client=client,
         body=body,
+        x_calimero_args=x_calimero_args,
+        idempotency_key=idempotency_key,
     ).parsed
 
 
@@ -207,8 +270,13 @@ async def asyncio_detailed(
     method: str,
     *,
     client: AuthenticatedClient,
-    body: AppMethodBody,
-) -> Response[Union[AppMethodResponse200, Error]]:
+    body: Union[
+        AppMethodJsonBody,
+        File,
+    ],
+    x_calimero_args: Union[Unset, str] = UNSET,
+    idempotency_key: Union[Unset, str] = UNSET,
+) -> Response[Union[Error, MethodResult]]:
     """Call a method by its path
 
      The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI
@@ -216,6 +284,18 @@ async def asyncio_detailed(
     `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a
     view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's
     own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+    A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked
+    `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node
+    stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the
+    method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-
+    Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in
+    `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is
+    logged and the key is not spent. A key already spent answers only the body it was spent on: another
+    body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an
+    unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call
+    kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's
+    came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`. A view that answers a stream is answered as `/views`
+    does.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
@@ -224,20 +304,25 @@ async def asyncio_detailed(
     Args:
         app (str):
         method (str):
-        body (AppMethodBody):
+        x_calimero_args (Union[Unset, str]):
+        idempotency_key (Union[Unset, str]):
+        body (AppMethodJsonBody):
+        body (File):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppMethodResponse200, Error]]
+        Response[Union[Error, MethodResult]]
     """
 
     kwargs = _get_kwargs(
         app=app,
         method=method,
         body=body,
+        x_calimero_args=x_calimero_args,
+        idempotency_key=idempotency_key,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -250,8 +335,13 @@ async def asyncio(
     method: str,
     *,
     client: AuthenticatedClient,
-    body: AppMethodBody,
-) -> Optional[Union[AppMethodResponse200, Error]]:
+    body: Union[
+        AppMethodJsonBody,
+        File,
+    ],
+    x_calimero_args: Union[Unset, str] = UNSET,
+    idempotency_key: Union[Unset, str] = UNSET,
+) -> Optional[Union[Error, MethodResult]]:
     """Call a method by its path
 
      The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI
@@ -259,6 +349,18 @@ async def asyncio(
     `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a
     view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's
     own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+    A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked
+    `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node
+    stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the
+    method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-
+    Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in
+    `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is
+    logged and the key is not spent. A key already spent answers only the body it was spent on: another
+    body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an
+    unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call
+    kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's
+    came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`. A view that answers a stream is answered as `/views`
+    does.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the
     method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same
@@ -267,14 +369,17 @@ async def asyncio(
     Args:
         app (str):
         method (str):
-        body (AppMethodBody):
+        x_calimero_args (Union[Unset, str]):
+        idempotency_key (Union[Unset, str]):
+        body (AppMethodJsonBody):
+        body (File):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppMethodResponse200, Error]
+        Union[Error, MethodResult]
     """
 
     return (
@@ -283,5 +388,7 @@ async def asyncio(
             method=method,
             client=client,
             body=body,
+            x_calimero_args=x_calimero_args,
+            idempotency_key=idempotency_key,
         )
     ).parsed

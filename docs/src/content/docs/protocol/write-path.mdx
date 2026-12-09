@@ -103,7 +103,7 @@ can later prove which node answered what at which log index.
    the leader over the peer sealed channel. A forward waits at most 5 seconds,
    then tries whoever leads now; the loop rides out elections for a few
    seconds before answering `503`.
-8. **Run and append** on the leader ([Application execution](/protocol/execution/),
+8. **Run and append** on the leader ([App execution](/protocol/execution/),
    [Replication](/protocol/replication/#proposing-the-leader-runs-everyone-applies)).
    For a client's call the leader reads the caller's organization standing on
    fresh system state first: it waits until its own system replica has applied
@@ -120,8 +120,16 @@ An idempotency key makes a call safe to retry. The leader checks it inside the
 proposal, against the app's applied state: if the same caller already ran a
 call with that key, the stored answer is replayed and nothing is appended.
 
-- Keys are scoped to the caller: `account|key`, `app:{id}|key` for an app's own
-  calls, `public|key` otherwise.
+- Keys are scoped to the credential: `account:{id}|key` for a person's session,
+  `apikey:{account}:{key id}|key` for each API key, `visitor:{link}:{visitor}|key`
+  for each visitor of a public link, `app:{id}|key` for an app's own calls,
+  `public|key` otherwise. An API key never reads or spends a key its account's
+  session or another of its keys spent.
+- A key answers only the call it was spent on: the record keeps a hash of the
+  method and its arguments (and of the byte body, if any). The same key with
+  another method or other arguments is refused `409 IDEMPOTENCY_KEY_REUSED`
+  (another byte body, `409 KEY_BODY_MISMATCH`), never answered with the earlier
+  call's answer as if the new call had run.
 - A client key is remembered for 24 hours by the log's own clock (the leader's
   timestamp in the entry). The newest 10 000 client records are kept whatever
   the clock says, so a leader whose clock jumps ahead cannot forget acknowledged
@@ -131,6 +139,13 @@ call with that key, the stored answer is replayed and nothing is appended.
 - A call without a key gets a node key (`node:…`) before routing, remembered
   10 minutes (the newest 1 000 always), so a retried forward of a call that
   did commit replays instead of running twice.
+- A call whose run opened files keeps the apps they came from in its record, with whether its entry
+  carried an egress row, and a replay is judged on them as a first answer is
+  ([Bytes egress](/protocol/blobs/#bytes-egress)).
+- A key starting `node:apikey:` (an API key's follow-ups) or `page:` (a page session's keys, which
+  the node prefixes to its client's) is the node's own: a client's is `400 RESERVED_IDEMPOTENCY_KEY`.
+  The prefix changes a key's retention class only on an entry the leader marked, once the
+  cluster version brings `pageKeyRetention`; then the key keeps the class of the key it wraps.
 - A call that hit a [conflict](/protocol/replication/#proposing-the-leader-runs-everyone-applies)
   records no key, so its rerun is a real run.
 
@@ -211,6 +226,77 @@ Calls without a client key get a node key (`node:…`, kept 10 min) first, so a 
 that did commit.
 System-log forwards keep the long timeout: some system commands are not idempotent yet.
 
+### Forwarded system writes are read where they were asked
+
+A node that does not lead the group a system command belongs to (root, the organization's tenant
+group or the session's group) forwards it to the leader's `internal/system`
+(`Node::sys_propose_until`). The leader answers the command's output in the body, as it always did,
+and the group and log index the command committed at in `x-calimero-applied-group` and
+`x-calimero-applied-index` (`node::APPLIED_GROUP_HEADER`, `node::APPLIED_INDEX_HEADER`). The
+forwarding node waits until its own replica of that group applied the index (`Group::wait_applied`)
+before it answers its client, within the write's `SYSTEM_WRITE_TIMEOUT`, so a client that writes
+and then reads on the same node sees its write: a sign-in's session refreshes at once on the node it
+signed in through, with no `read_wait` to hide the lag.
+A replica that does not apply the index by the deadline answers anyway: the write did commit, and a
+node that far behind is the [fresh reads](/protocol/reads/) story. A tenant write the leader also
+mirrored to root then catches up root too (`Node::sys_fresh`), since the mirror is a write of its
+own on another group. That mirror, which a tenant leader proposes while it answers a forwarded
+command, is answered once it commits (`Node::sys_propose_committed`): the node that forwarded the
+command catches up itself, and a tenant leader whose root replica lags would otherwise hold that
+node's request past its deadline
+(`component_cluster::events::an_event_after_a_removal_never_reaches_the_removed_member_on_a_lagging_replica`).
+The headers are optional: a leader of an earlier release sends none, and the
+forwarding node answers at once, as before; an earlier forwarding node ignores them. Test:
+`cluster::sessions::a_forwarded_sign_in_refreshes_at_once_on_the_node_it_went_through`.
+
+An app call answers its entry's `index` in the body instead, and the forwarding node does not wait
+for it: a client reads its own write by passing it as `minIndex` (above).
+
+### Clients are sent to the leader
+
+A replica that does not lead an app answers each call it forwards with the leader's address in
+`x-calimero-leader` (`api::LEADER_HEADER`, from `Node::app_leader_hint`), sealed with the rest of
+the answer. A node that leads, holds no replica, or knows no leader adds nothing; views never carry
+it, since a replica answers a strong view itself after one small round to the leader, and reads stay
+spread across the replicas.
+
+A client may send that method's next calls to the leader, saving the forward. Whether that is faster
+depends on where the client is: near the leader it is, but a client far from it, connected to a
+nearby replica, would trade the replicas' link for its own longer path. So `calimero-client`
+(`Client::follow_leaders`, `Route`) and mero-js (`followLeaders`, `LeaderRoute`) measure: each keeps
+a moving average of a call's latency both ways per app, tries the leader until it has one (leaving
+out the call that opened the leader's channel, which pays for its attestation), then takes the
+faster way, and sends every `PROBE_EVERY`th (16th) call the other way so both stay current. The
+client attests the leader as it would any node, so the header only picks where to go. A leader that
+cannot be reached or answers `421` is forgotten, and the call goes to the node the client connected
+to when sending it twice is safe (a call with its idempotency key, never one carrying `confirm`).
+Both are off by default. Test:
+`leader_hints::a_client_following_leaders_sends_calls_to_the_leader_and_keeps_views`.
+
+One kv app on 3 nodes in one process (`request_latency`, p50), where the forward is the only
+difference: a call through a follower took 4.80 ms, following the leader 3.99 ms, through the leader
+itself 3.98 ms. Across regions the gain is the replicas' hop less the client's longer path, which the
+measurement decides per client; where an app's replicas are placed decides more.
+
+### Clients are sent to a holder
+
+A node that relays a request about an organization it holds no copy of, or one of its apps
+([Access is judged fresh](/protocol/reads/#access-is-judged-fresh)), answers with the nodes
+that hold it in `x-calimero-holders` (`relay::HOLDERS_HEADER`), the one that answered first, then
+the others, as the addresses clients reach them at. A node that answers a request itself adds
+nothing. A client may send its next requests about that organization or app (a route under
+`orgs/{org}` or `apps/{app}`, or a `POST apps` whose body names the `org`) to the first holder
+named: unlike the leader above, a holder is always the shorter way, since the relay only adds a
+hop, so nothing is measured. `calimero-client` (so `meroctl`), mero-js, mero-py, mero-kotlin and mero-swift always do so; none has a switch to turn it off. The client attests the holder as it would any node,
+so the header only picks where to go; the session it holds verifies on any node. A holder that
+cannot be reached or answers `421` is forgotten, and the request goes to the node the client
+connected to when sending it twice is safe (a read, or a call with its idempotency key and no
+`confirm`). A holder that has since lost its copy relays the request itself and names the holders
+anew, so a stale hint costs one relay. A holder need not lead: it answers a read itself after one
+small read-index round to the leader, and forwards a write to the leader inside the cluster; an
+app's calls then follow the leader as above. Test:
+`system_placement::a_client_following_holders_skips_the_relay_after_its_first_request`.
+
 ### Runs leave the async workers
 
 Code: `node::off_workers`.
@@ -234,3 +320,42 @@ An entry that commits while a run runs (a barrier, a membership change) now appl
 app's reads go on, where they waited for the whole run before (a reader queued behind the waiting
 apply); the run's entry then fails its `base_index` check and `Node::call` runs it again, its
 synchronous xcalls replayed under their keys.
+
+### Calls overlap their commits
+
+(`calimero_log::Group::propose_pipelined`, `Machine::fork`, `CallEntry::base_digest`.)
+
+Taking turns from the read step through the commit held one app to about one call per commit round
+(~2 ms on 3 nodes): the run, the leader's synced append, the round to a follower and the apply ran one
+after another, each a fraction of the time.
+Once the logged cluster version brings `pipelinedCalls`, a call's proposal lock is released when its
+entry is handed to Raft, not when it commits.
+The next call builds on a copy of the app's machine (`AppMachine::fork`: its storage and blobs are
+persistent maps, so the copy shares them until written) with the calls in flight applied to it ahead of
+the log, over the group's rows (`GroupState` with an overlay of the rows those calls wrote, dropped as
+the group applies them).
+So a call's run overlaps the commits before it, and their entries reach the followers and the disk
+together.
+
+The rule that keeps this safe: a call built ahead of the log carries the digest of the state it ran on
+(`baseDigest`, the state digest every replica keeps), and `apply` refuses it (`conflict`) on a state
+of any other digest.
+Whatever goes otherwise than the leader predicted (an entry from elsewhere lands between, an entry
+takes another index than predicted, one is refused, the leader changes), the state the next call
+applies on is not the one it ran on, so that call is refused, and so is every one after it; `Node::call`
+runs each again.
+No call is applied on a state it did not run on.
+A call built ahead of the log reaches nothing outside its app: a run that would call another app
+synchronously or send an outbound request is stopped at that point, its build answers a reply, and
+the call is built again on the applied state once the calls in flight have their answers
+(`calimero_log::Basis::ahead`, `RunExtras::ahead`). Those effects are not undone with a refused
+entry, so they are made only from a state the log holds. At most 32 calls are in flight on an app
+(`calimero_log::MAX_PIPELINE_DEPTH`).
+
+A reply built ahead of the log (an idempotent replay, a refusal) may rest on calls not committed yet:
+it waits for them, then builds again on the applied state.
+Timers, actions, uploads and every other entry still build on the applied state, after the calls in
+flight commit.
+Regressions (`crates/log/tests/pipeline.rs`): `pipelined_increments_lose_none`,
+`an_entry_from_elsewhere_between_pipelined_ones_loses_no_increment` (without the digest check, 26 of
+300 increments were lost).

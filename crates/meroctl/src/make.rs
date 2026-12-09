@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 
 use crate::env::Home;
 
+mod connectors;
 pub mod uses;
 
 /// The default component file names, as `mero-app-build` wrote them.
@@ -163,6 +164,10 @@ pub struct PackArgs {
     /// A pipeline YAML file to ship (repeatable).
     #[arg(long = "pipeline")]
     pub pipelines: Vec<PathBuf>,
+    /// A recipe YAML file to ship as `recipes/<name>.yaml` (repeatable): signed with the
+    /// package and listed by the node, never compiled at install.
+    #[arg(long = "recipe")]
+    pub recipes: Vec<PathBuf>,
     /// A static web build directory, shipped as `frontend/` and checked with the node's rules.
     #[arg(long)]
     pub frontend: Option<PathBuf>,
@@ -270,7 +275,10 @@ pub struct PublishArgs {
         default_value = "https://cloud.calimero.network"
     )]
     pub cloud: String,
-    /// List the package publicly (a new package is private by default).
+    /// List a new package publicly. Without it the registry decides: a new
+    /// package published with `--org` (a Cloud organization) is private, one
+    /// published with a registry account's API key is public. A publish never
+    /// changes an existing package's visibility.
     #[arg(long)]
     pub public: bool,
 }
@@ -311,6 +319,10 @@ pub struct ReleaseArgs {
     /// List the package publicly (`app publish --public`).
     #[arg(long, requires = "publish")]
     pub public: bool,
+    /// The cluster organization it is installed for (`package install --org`; default: your
+    /// only one).
+    #[arg(long)]
+    pub install_org: Option<String>,
 }
 
 impl ReleaseArgs {
@@ -704,7 +716,7 @@ fn uses_of(
 /// (and `cargo mero` before it) read: `metadata` (`name`, `description`,
 /// `author`, `icon`, `tags`, `license`, `category`, `guide`), `handlers.slug`
 /// (default: the package), `links` (`frontend`, `github`, `docs`),
-/// `frontendAliases`, `outbound`, `upgrades`, `instanceOrg` (`instance-org`) and `guests`, and `buildInfo` (the
+/// `frontendAliases`, `outbound`, `upgrades`, `instanceOrg` (`instance-org`), `guests`, `lineage` and `buildInfo` (the
 /// `calimero-sdk` git source and tag). A flag wins over the table.
 fn manifest_extras(
     a: &PackArgs,
@@ -803,6 +815,21 @@ fn artifact(path: &str, data: &[u8]) -> BundleArtifact {
     }
 }
 
+/// `[package.metadata.calimero] frontend-connect`, the origins the served page may
+/// connect to; refused unless it is a list of strings. The node's rules for each
+/// origin (`BundleFrontend::validate`) are applied once it is on the frontend.
+fn frontend_connect(meta: &CrateMeta) -> eyre::Result<Vec<String>> {
+    let Some(value) = meta.table.get("frontend-connect") else {
+        return Ok(Vec::new());
+    };
+    value
+        .as_array()
+        .and_then(|v| v.iter().map(|x| x.as_str().map(str::to_owned)).collect())
+        .ok_or_else(|| {
+            eyre!("frontend-connect is a list of origins, e.g. [\"https://api.example.com\"]")
+        })
+}
+
 /// Every file under `root` as `frontend/<path>`, sorted, refused as the node
 /// would refuse the manifest (`BundleFrontend::validate`).
 fn frontend_files(root: &Path, entry: &str) -> eyre::Result<(BundleFrontend, Vec<ArchiveFile>)> {
@@ -836,6 +863,7 @@ fn frontend_files(root: &Path, entry: &str) -> eyre::Result<(BundleFrontend, Vec
     let frontend = BundleFrontend {
         entry: format!("{FRONTEND_ROOT}{entry}"),
         files: files.iter().map(|(p, d)| artifact(p, d)).collect(),
+        connect: Vec::new(),
     };
     frontend.validate().map_err(|e| eyre!("--frontend: {e}"))?;
     // The node only checks paths, sizes and types; the HTML rules (no remote or
@@ -1035,8 +1063,8 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
             wasm = Some(built.app.component);
             compute = built.compute.map(|c| c.component);
         }
-        if wasm.is_none() && compute.is_none() {
-            bail!("give --wasm, --compute or both, or the app's crate DIR");
+        if wasm.is_none() && compute.is_none() && a.pipelines.is_empty() {
+            bail!("give --wasm, --compute or both, or the app's crate DIR, or --pipeline files that name registry modules");
         }
         let mut components: Vec<ArchiveFile> = Vec::new();
         for (key, name, data) in [
@@ -1070,6 +1098,13 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
         (components, pipelines)
     };
 
+    let recipe_paths: Vec<&Path> = a.recipes.iter().map(PathBuf::as_path).collect();
+    let recipes = pipeline_files("recipes", &recipe_paths, "--recipe")?;
+    if !recipes.is_empty() {
+        let list: Vec<_> = recipes.iter().map(|(n, d)| artifact(n, d)).collect();
+        fields.push(("recipes", serde_json::to_value(list)?));
+    }
+
     let frontend_dir = match (&a.frontend, a.no_frontend, meta.frontend_dir.clone()) {
         (Some(d), _, _) => Some(d.clone()),
         (None, false, Some(d)) if d.is_dir() => Some(d),
@@ -1082,9 +1117,22 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
         }
         _ => None,
     };
-    let frontend = frontend_dir
+    let mut frontend = frontend_dir
         .map(|d| frontend_files(&d, &a.frontend_entry))
         .transpose()?;
+    // `frontend-connect = ["https://api.example.com", ...]`: origins the served page may
+    // also connect to, signed with the frontend and shown before install.
+    let connect = frontend_connect(&meta)?;
+    if !connect.is_empty() {
+        let Some((f, _)) = frontend.as_mut() else {
+            bail!("frontend-connect lists origins, but no frontend is packed: they only apply to a served page");
+        };
+        f.connect = connect;
+        f.validate().map_err(|e| eyre!("frontend-connect: {e}"))?;
+        for origin in &f.connect {
+            eprintln!("frontend connect: {origin}");
+        }
+    }
 
     for url in &a.outbound {
         if !is_outbound_url(url) {
@@ -1114,6 +1162,13 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
                 .collect()
         })
         .unwrap_or_default();
+    let mut secrets: Map<String, Value> = match meta.table.get("secrets") {
+        None => Map::new(),
+        Some(s) => serde_json::to_value(s)
+            .and_then(serde_json::from_value)
+            .wrap_err("[package.metadata.calimero.secrets] is a table of NAME = binding")?,
+    };
+    connectors::merge(&meta, &mut outbound, &mut secrets)?;
     for url in &a.outbound {
         if !outbound.contains(url) {
             outbound.push(url.clone());
@@ -1130,15 +1185,14 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
         let _ = manifest.insert("outbound".into(), json!(outbound));
     }
     // `[package.metadata.calimero.secrets.NAME] host, paths, header (+ format) or
-    // bodyField, description, required`: each credential the app needs and where the node attaches
+    // bodyField, description, required, stream`: each credential the app needs and where the node attaches
     // it, so whoever deploys it knows what to supply and the app never places it. Checked
     // as a node checks it at install (`BundleManifest::check_secrets`), against the
     // outbound prefixes above.
-    if let Some(secrets) = meta.table.get("secrets") {
+    if !secrets.is_empty() {
         let secrets: std::collections::BTreeMap<String, calimero_bundle::BundleSecret> =
-            serde_json::to_value(secrets)
-                .and_then(serde_json::from_value)
-                .wrap_err("[package.metadata.calimero.secrets]: each NAME takes host, paths (path prefixes on it, [\"/\"] for all), then header (with an optional format, \"Bearer {}\") or bodyField, and description and required")?;
+            serde_json::from_value(Value::Object(secrets))
+                .wrap_err("[package.metadata.calimero.secrets]: each NAME takes host, paths (path prefixes on it, [\"/\"] for all), then header (with an optional format, \"Bearer {}\") or bodyField, and description, required and stream (where a streamed answer carries its text)")?;
         let probe = calimero_bundle::BundleManifest {
             outbound: outbound.clone(),
             secrets: Some(secrets.clone()),
@@ -1150,9 +1204,7 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
         probe
             .check_secrets()
             .map_err(|e| eyre!("[package.metadata.calimero.secrets]: {e}"))?;
-        if !secrets.is_empty() {
-            let _ = manifest.insert("secrets".into(), serde_json::to_value(&secrets)?);
-        }
+        let _ = manifest.insert("secrets".into(), serde_json::to_value(&secrets)?);
     }
     if let Some(uses) = uses_of(&meta, &package)? {
         let _ = manifest.insert("uses".into(), serde_json::to_value(&uses)?);
@@ -1203,6 +1255,13 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
         }
         let _ = manifest.insert("guests".into(), json!(g));
     }
+    if let Some(l) = lineage_of(&meta.table)? {
+        let _ = manifest.insert("lineage".into(), json!(l));
+    }
+    refuse_file_grants(&meta.table)?;
+    if bytes_egress_of(&meta.table)? {
+        let _ = manifest.insert("bytes".into(), json!({ "egress": true }));
+    }
 
     let key = signing_key(a.key.as_deref())?;
     if a.key.is_none() {
@@ -1243,6 +1302,7 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
     let mut entries: Vec<(&str, &[u8])> = vec![("manifest.json", &signed)];
     entries.extend(components.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
     entries.extend(pipelines.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
+    entries.extend(recipes.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
     if let Some((_, files)) = &frontend {
         entries.extend(files.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
     }
@@ -1267,9 +1327,18 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
     Ok(answer)
 }
 
+/// The largest `POST /api/bundles/push` body `app publish` sends with the
+/// `.mpk` inline: the app registry runs on Vercel, which refuses a request body
+/// over 4.5 MB, and hex doubles the bundle. Kept under that with room to spare.
+pub const INLINE_PUSH_LIMIT: usize = 4_000_000;
+
 /// `app publish`: the registry's `POST /api/bundles/push`, the signed
 /// manifest's own fields (all of them: the signature covers every key) with
-/// the whole `.mpk` as hex in `_binary`.
+/// the whole `.mpk` as hex in `_binary`. A body over [`INLINE_PUSH_LIMIT`]
+/// stages the `.mpk` in the registry's storage first (`stage_upload`) and
+/// pushes `_upload: { object }` in place of `_binary`, as the registry's
+/// [Large bundles](https://github.com/calimero-network/app-registry/blob/main/PUBLISHING.md#large-bundles)
+/// describes; a registry without that route gets the inline push.
 pub async fn publish(a: &PublishArgs, home: &Home) -> eyre::Result<Value> {
     let data = std::fs::read(&a.mpk).wrap_err_with(|| format!("reading {}", a.mpk.display()))?;
     let body = publish_body(&data, a.public).wrap_err_with(|| a.mpk.display().to_string())?;
@@ -1294,20 +1363,99 @@ pub async fn publish(a: &PublishArgs, home: &Home) -> eyre::Result<Value> {
         Some(org) => registry_token(&http, &a.cloud, &key, org).await?,
         None => key,
     };
-    let res = http
+    let inline = serde_json::to_vec(&body)?;
+    let oversized = inline.len() > INLINE_PUSH_LIMIT;
+    let staged = if oversized {
+        stage_upload(&http, registry, &token, &data).await?
+    } else {
+        None
+    };
+    let push = http
         .post(format!("{registry}/api/bundles/push"))
-        .bearer_auth(token)
-        .json(&body)
-        .send()
-        .await?;
+        .bearer_auth(&token);
+    let push = match &staged {
+        Some(object) => {
+            let mut body = body;
+            if let Some(fields) = body.as_object_mut() {
+                let _ = fields.remove("_binary");
+                let _ = fields.insert("_upload".into(), json!({ "object": object }));
+            }
+            push.json(&body)
+        }
+        None => push
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(inline),
+    };
+    let res = push.send().await?;
     let status = res.status();
     let answer: Value = res.json().await.unwrap_or(Value::Null);
     if !status.is_success() {
         let code = answer["error"].as_str().unwrap_or("error");
         let message = answer["message"].as_str().unwrap_or_default();
+        if oversized && staged.is_none() {
+            bail!(
+                "the registry refused the bundle: {status} {code}: {message} (the .mpk is {} bytes, \
+                 over what a registry takes inline as hex, and this registry serves no \
+                 /api/bundles/upload-url to stage it)",
+                data.len()
+            );
+        }
         bail!("the registry refused the bundle: {status} {code}: {message}");
     }
     Ok(answer)
+}
+
+/// Stage `mpk` in the registry's storage: `POST /api/bundles/upload-url` for a
+/// signed URL, then the raw `.mpk` sent to it with the answer's `method` and
+/// `headers` replayed verbatim (never the API key). Answers the staging
+/// `object` the push names, or `None` when the registry has no such route.
+async fn stage_upload(
+    http: &reqwest::Client,
+    registry: &str,
+    token: &str,
+    mpk: &[u8],
+) -> eyre::Result<Option<String>> {
+    let res = http
+        .post(format!("{registry}/api/bundles/upload-url"))
+        .bearer_auth(token)
+        .json(&json!({}))
+        .send()
+        .await?;
+    let status = res.status();
+    if matches!(
+        status,
+        reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED
+    ) {
+        return Ok(None);
+    }
+    let grant: Value = res.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        let code = grant["error"].as_str().unwrap_or("error");
+        let message = grant["message"].as_str().unwrap_or_default();
+        bail!("the registry refused an upload URL for the bundle: {status} {code}: {message}");
+    }
+    let (Some(object), Some(url)) = (grant["object"].as_str(), grant["url"].as_str()) else {
+        bail!("the registry's upload URL answer has no `object` or `url`: {grant}");
+    };
+    if !url.starts_with("https://") && !is_loopback(url) {
+        bail!("the registry's upload URL is not https://: {url}");
+    }
+    let method = grant["method"].as_str().unwrap_or("PUT");
+    let method = reqwest::Method::from_bytes(method.as_bytes())
+        .wrap_err_with(|| format!("the registry's upload method {method:?}"))?;
+    let mut upload = http.request(method, url).body(mpk.to_vec());
+    for (name, value) in grant["headers"].as_object().into_iter().flatten() {
+        if let Some(value) = value.as_str() {
+            upload = upload.header(name.as_str(), value);
+        }
+    }
+    let res = upload.send().await?;
+    let status = res.status();
+    if !status.is_success() {
+        let text = res.text().await.unwrap_or_default();
+        bail!("uploading the bundle to the registry's storage failed: {status}: {text}");
+    }
+    Ok(Some(object.to_owned()))
 }
 
 fn publish_body(mpk: &[u8], public: bool) -> eyre::Result<Value> {
@@ -1366,6 +1514,84 @@ async fn registry_token(
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| eyre!("the Cloud answered no token"))
+}
+
+/// The crate's `lineage` (`[package.metadata.calimero]`): `pinned` or `free`.
+fn lineage_of(t: &toml::Table) -> eyre::Result<Option<&str>> {
+    let Some(l) = t.get("lineage").and_then(toml::Value::as_str) else {
+        return Ok(None);
+    };
+    if l != "pinned" && l != "free" {
+        bail!("lineage = {l:?}: pinned or free");
+    }
+    Ok(Some(l))
+}
+
+/// Refuses the removed `files.grants` (`[package.metadata.calimero.files]`): a node refuses a
+/// release that declares it.
+fn refuse_file_grants(t: &toml::Table) -> eyre::Result<()> {
+    if t.contains_key("files") {
+        bail!("[package.metadata.calimero.files] is removed: files leave through the owner's and members' export, or `bytes.egress`");
+    }
+    Ok(())
+}
+
+/// Whether the crate declares `bytes.egress` (`[package.metadata.calimero.bytes]`, `egress = true`).
+fn bytes_egress_of(t: &toml::Table) -> eyre::Result<bool> {
+    let Some(bytes) = t.get("bytes") else {
+        return Ok(false);
+    };
+    let egress = bytes
+        .as_table()
+        .filter(|b| b.keys().all(|k| k == "egress"))
+        .and_then(|b| b.get("egress"))
+        .and_then(toml::Value::as_bool);
+    match egress {
+        Some(declared) => Ok(declared),
+        None => bail!("[package.metadata.calimero.bytes] takes only egress = true or false"),
+    }
+}
+
+#[cfg(test)]
+mod lineage_tests {
+    /// `lineage` is copied as written when it is `pinned` or `free`, and refused otherwise.
+    #[test]
+    fn lineage_is_pinned_or_free() {
+        let table = |s: &str| -> toml::Table { s.parse().unwrap() };
+        assert_eq!(super::lineage_of(&table("")).unwrap(), None);
+        for word in ["pinned", "free"] {
+            let t = table(&format!("lineage = \"{word}\""));
+            assert_eq!(super::lineage_of(&t).unwrap(), Some(word));
+        }
+        assert!(super::lineage_of(&table("lineage = \"locked\"")).is_err());
+    }
+
+    /// `bytes.egress` is read as a bool; anything else under `bytes` is refused.
+    #[test]
+    fn bytes_egress_is_a_bool() {
+        let table = |s: &str| -> toml::Table { s.parse().unwrap() };
+        assert!(!super::bytes_egress_of(&table("")).unwrap());
+        assert!(super::bytes_egress_of(&table("[bytes]\negress = true")).unwrap());
+        assert!(!super::bytes_egress_of(&table("[bytes]\negress = false")).unwrap());
+        for bad in [
+            "[bytes]\negress = \"yes\"",
+            "[bytes]\negress = true\nmore = 1",
+            "bytes = 1",
+            "[bytes]",
+        ] {
+            assert!(super::bytes_egress_of(&table(bad)).is_err(), "{bad}");
+        }
+    }
+
+    /// The removed `files.grants` is refused at build, whatever it holds.
+    #[test]
+    fn file_grants_are_refused() {
+        let table = |s: &str| -> toml::Table { s.parse().unwrap() };
+        assert!(super::refuse_file_grants(&table("")).is_ok());
+        for bad in ["[files]\ngrants = \"export\"", "files = 1"] {
+            assert!(super::refuse_file_grants(&table(bad)).is_err(), "{bad}");
+        }
+    }
 }
 
 #[cfg(test)]

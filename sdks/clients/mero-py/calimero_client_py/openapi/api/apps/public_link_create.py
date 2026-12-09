@@ -9,7 +9,7 @@ from ... import errors
 
 from ...models.error import Error
 from ...models.public_link_create_body import PublicLinkCreateBody
-from ...models.public_link_create_response_200 import PublicLinkCreateResponse200
+from ...models.public_link_made import PublicLinkMade
 from typing import cast
 
 
@@ -37,9 +37,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, PublicLinkCreateResponse200]]:
+) -> Optional[Union[Error, PublicLinkMade]]:
     if response.status_code == 200:
-        response_200 = PublicLinkCreateResponse200.from_dict(response.json())
+        response_200 = PublicLinkMade.from_dict(response.json())
 
         return response_200
 
@@ -73,6 +73,16 @@ def _parse_response(
 
         return response_412
 
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
+
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
 
@@ -91,7 +101,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, PublicLinkCreateResponse200]]:
+) -> Response[Union[Error, PublicLinkMade]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -105,7 +115,7 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: PublicLinkCreateBody,
-) -> Response[Union[Error, PublicLinkCreateResponse200]]:
+) -> Response[Union[Error, PublicLinkMade]]:
     r"""Make a public link of an instance
 
      A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor
@@ -115,8 +125,7 @@ def sync_detailed(
     clock. Whoever may change the instance's access, while its organization allows public links (`409
     PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node;
     `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public
-    key (`link`). At most 16 per instance. `412` first; `409 FEATURE_NOT_ACTIVE` below cluster version
-    1.0.0-rc.33.
+    key (`link`). At most 16 per instance. `412` first;
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -131,7 +140,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, PublicLinkCreateResponse200]]
+        Response[Union[Error, PublicLinkMade]]
     """
 
     kwargs = _get_kwargs(
@@ -151,7 +160,7 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: PublicLinkCreateBody,
-) -> Optional[Union[Error, PublicLinkCreateResponse200]]:
+) -> Optional[Union[Error, PublicLinkMade]]:
     r"""Make a public link of an instance
 
      A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor
@@ -161,8 +170,7 @@ def sync(
     clock. Whoever may change the instance's access, while its organization allows public links (`409
     PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node;
     `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public
-    key (`link`). At most 16 per instance. `412` first; `409 FEATURE_NOT_ACTIVE` below cluster version
-    1.0.0-rc.33.
+    key (`link`). At most 16 per instance. `412` first;
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -177,7 +185,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, PublicLinkCreateResponse200]
+        Union[Error, PublicLinkMade]
     """
 
     return sync_detailed(
@@ -192,7 +200,7 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: PublicLinkCreateBody,
-) -> Response[Union[Error, PublicLinkCreateResponse200]]:
+) -> Response[Union[Error, PublicLinkMade]]:
     r"""Make a public link of an instance
 
      A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor
@@ -202,8 +210,7 @@ async def asyncio_detailed(
     clock. Whoever may change the instance's access, while its organization allows public links (`409
     PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node;
     `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public
-    key (`link`). At most 16 per instance. `412` first; `409 FEATURE_NOT_ACTIVE` below cluster version
-    1.0.0-rc.33.
+    key (`link`). At most 16 per instance. `412` first;
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -218,7 +225,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, PublicLinkCreateResponse200]]
+        Response[Union[Error, PublicLinkMade]]
     """
 
     kwargs = _get_kwargs(
@@ -236,7 +243,7 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: PublicLinkCreateBody,
-) -> Optional[Union[Error, PublicLinkCreateResponse200]]:
+) -> Optional[Union[Error, PublicLinkMade]]:
     r"""Make a public link of an instance
 
      A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor
@@ -246,8 +253,7 @@ async def asyncio(
     clock. Whoever may change the instance's access, while its organization allows public links (`409
     PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node;
     `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public
-    key (`link`). At most 16 per instance. `412` first; `409 FEATURE_NOT_ACTIVE` below cluster version
-    1.0.0-rc.33.
+    key (`link`). At most 16 per instance. `412` first;
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -262,7 +268,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, PublicLinkCreateResponse200]
+        Union[Error, PublicLinkMade]
     """
 
     return (

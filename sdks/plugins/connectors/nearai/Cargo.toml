@@ -1,0 +1,43 @@
+[package]
+name = "calimero-connector-nearai"
+description = "NEAR AI Cloud chat completions and audio transcriptions from a Calimero app's action"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[package.metadata.calimero.connector]
+outbound = [
+    "https://cloud-api.near.ai/v1/chat/completions",
+    "https://cloud-api.near.ai/v1/audio/transcriptions",
+]
+[package.metadata.calimero.connector.secrets.NEAR_AI_API_KEY]
+host = "cloud-api.near.ai"
+paths = ["/v1/chat/completions", "/v1/audio/transcriptions"]
+header = "authorization"
+format = "Bearer {}"
+description = "NEAR AI Cloud API key"
+required = true
+stream = { text = "/choices/0/delta/content" }
+
+[dependencies]
+calimero-sdk.workspace = true
+hex.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+calimero-app-build.workspace = true
+calimero-sdk = { workspace = true, features = ["testing"] }
+# The node's reading of a streamed answer, checked against this crate's reading of a whole one.
+calimero-outbound.workspace = true
+# The node's limit on an outbound body, which the largest transcription must fit.
+calimero-primitives.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

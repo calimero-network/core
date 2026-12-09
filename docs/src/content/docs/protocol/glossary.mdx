@@ -4,9 +4,10 @@ description: Precise definitions of the terms the protocol reference and the cod
 sidebar: { order: 80 }
 ---
 
-Terms are grouped by theme. Where `meroctl` uses another word for the same
-thing, it is given in brackets: namespace = organization, group = team,
-instance = app instance (v1's context), application = signed package.
+Terms are grouped by theme. Where v1 (or an SDK's 0.x layer) used another word
+for the same thing, it is given in brackets. The API, `meroctl`, the SDKs and
+these docs use only the words defined here; the old ones are listed under
+[Retired words](#retired-words).
 
 ## Cluster & replication
 
@@ -26,11 +27,27 @@ and governance. See [The system group](/protocol/system-group/).
 
 **App group** — The group of one app instance, on its replicas only.
 
-**Leader** — The member of a group that proposes entries. For an app group, it
-is the only node that runs calls.
+**Voter** — A member of a group with a vote in it. An entry commits once a
+majority of the group's voters (2 of 3) stored it, and only a voter can be
+elected leader. Each group has its own voters and votes only on its own log:
+root's three system voters, each tenant and session group's three placed voters,
+an app's replicas; a node is usually a voter of some groups and not others.
+
+**Leader** — The voter of a group that proposes entries: it takes every write,
+orders it and confirms fresh reads. For an app group, it is the only node that
+runs calls. Elected by the voters; when it fails, the others elect another.
+
+**Follower** — A voter that is not the leader: it stores the leader's entries,
+votes in elections and forwards a write it receives to the leader. Leader and
+follower change with elections; voter and learner are set by placement.
 
 **Replica** — A node hosting a group. An app's replicas are listed in the
-directory; a **learner** is a replica that receives entries but does not vote.
+directory and are its voters.
+
+**Learner** — A member of a group that receives its entries and keeps a full
+copy but does not vote and is never elected; its copy may be a moment behind.
+It lets its node read the group locally: every system member is a learner of
+the tenant and session groups it does not vote in.
 
 **Entry** — One committed command in a group's log: a `SystemCmd` in the
 system group, a component command (a call's outcome, `init`, an upgrade, a
@@ -190,11 +207,9 @@ See [Upgrade keys](/protocol/identities/#upgrade-keys).
 roles `guest < member < admin < owner`, teams, approvals, metadata. Every app
 instance is in exactly one. [Namespace]
 
-**Personal organization** — Before cluster version 1.0.0-rc.32, the
-organization every account owned from sign-up (`CreateAccount { personalOrg }`,
-named `Personal`, `personal: true`), where an instance naming no organization
-went. From that version a sign-up makes none, and one made before is an
-organization like any other. See
+**Personal organization** — The organization a release candidate before
+1.0.0-rc.32 made with every sign-up. A 1.0 cluster has none: a sign-up makes no
+organization, and a person's own apps are in an ordinary one they own. See
 [Personal organizations](/protocol/organizations/#personal-organizations).
 
 **Instance mode** — Which organization an instance of a package is created in,
@@ -234,7 +249,7 @@ organization (`org`), teams of it (`team`), named people (`account`: a member, o
 a **guest**, each with an optional app-defined `scope`), `anyone` (any
 signed-in account; no grant admits a caller without an account), and public
 links (`link`, whose token's holders call its public methods as visitors, the
-only way in without an account). No grant is the owner alone. Not a blob **grant**. See
+only way in without an account). No grant is the owner alone. See
 [App access](/protocol/organizations/#app-access).
 
 **Guest (of an instance)** — An account named on one app instance (an
@@ -330,14 +345,14 @@ job nodes run it. A **compute-only** package ships it alone.
 (`/ops/pools`); a run goes to the smallest pool its memory fits, or to the pool
 its pipeline step names.
 
-**Pipeline** — A DAG of compute steps over sealed files, declared in a
+**Pipeline** — A DAG of compute steps over files, declared in a
 release (`pipelines/*.yaml`) and compiled at install; a **pipeline run** fans
 steps out over items, caches step results, and ends with a signed receipt. See
 [Pipeline runs](/protocol/compute-actions/#pipeline-runs).
 
 **Result method** — The `#[app::compute_result]` method the node runs as a logged call, with the system as caller, when a compute run ends. It is the run's only way into the app's state.
 
-**File (component)** — Sealed, content-addressed bytes of a component app, with a record in its hidden rows (size, hash, wrapped key), stored in segments on its replicas and read only inside its compute runs. See [Blobs](/protocol/blobs/#files-of-component-apps).
+**File (component)** — Content-addressed bytes of a component app, with a record in its hidden rows (size, hash, segment hashes), stored as they are in 16 MiB segments on its replicas' encrypted disks and read only inside its compute runs. See [Blobs](/protocol/blobs/#files-of-component-apps).
 
 **Migration** — Reshaping an app's state during an upgrade. Not in this
 version: an upgrade is code only and a named `migrate` is refused
@@ -347,9 +362,6 @@ version: an upgrade is code only and a named `migrate` is refused
 the node records for it and its state refers to with a `BlobRef`. See
 [Blobs](/protocol/blobs/).
 
-**Grant** — A time-limited download link for one of an app's blobs
-(`blobs.grant`, 1 s to 24 h), usable with no session. Not an **access grant**.
-
 **Private space** — An account's own part of an app's state: in
 `calimero-sdk`, a `PerUser<T>` value, which each account reads and writes only
 for itself.
@@ -358,5 +370,33 @@ for itself.
 reach: blob and file records, the outbox and dead letters, idempotency
 records, compute run records, pipeline runs and their step rows.
 
+**Live view** — A view the app marks subscribable (`#[app::view(subscribable)]`),
+which clients may watch. See [Live views](/protocol/reads/#live-views).
+
+**Watch** — A client's standing request for a live view's answer: the node
+runs the view, keeps its read set, and pushes the new answer when an entry
+changes what it read, at most once per the watch's interval. Watches live on
+a **watch stream** (`GET /apps/{app}/events?watch=true`), one per client and
+app.
+
+**Read set** — What one view run read: the keys it got, the ranges it scanned
+(cut after the last key returned), a searched table's whole range, and the
+system facts it read. A view whose read set passes its caps, or that read
+another app's view, cannot be watched.
+
 **Presence** — Ephemeral per-device state, in memory on every node. See
 [Presence](/protocol/presence/).
+
+## Retired words
+
+v1's names for things that have one name now. The node's API document, the
+docs and `meroctl` do not use them (`scripts/check-vocabulary.py` and
+`meroctl`'s `help_uses_the_glossary_words` test check it); a page that maps
+the old names (a migration guide, an SDK's 0.x layer) may.
+
+| Retired | Say | Where the old word still stands |
+| --- | --- | --- |
+| context, `contextId` | app instance (`instance`), `appId` | **Context id**, the id SDK 0.12 apps saw, which every `/apps/{app}` route still accepts; WIT's `context` interface; the web's "secure context" |
+| namespace | organization (`org`) | |
+| group (of people), subgroup | team (`team`), subteam | a Raft **group** (system group, app group) and the API's `group` field, its number |
+| application | package (a signed `.mpk`, `package`); an app (the `calimero:app` component) | the media types `application/*` |

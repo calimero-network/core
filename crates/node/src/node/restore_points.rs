@@ -50,7 +50,7 @@ fn unavailable(why: &str) -> ApiError {
 
 impl Node {
     /// This node's restore point directory.
-    fn restore_points_dir(&self) -> PathBuf {
+    pub(super) fn restore_points_dir(&self) -> PathBuf {
         self.config.data_dir.join(RESTORE_POINTS_DIR)
     }
 
@@ -91,7 +91,11 @@ impl Node {
         };
         let dir = self.restore_points_dir();
         let key = *self.cluster_key();
-        let name = crate::backup::file_name(index, g.id(), &snapshot_id);
+        let name = crate::backup::file_name(
+            index,
+            g.id(),
+            &crate::backup::stored_id(app_id, &snapshot_id),
+        );
         let found = off_workers(|| {
             std::fs::create_dir_all(&dir)?;
             let _new = crate::backup::write(&dir, &key, &file, &manifest)?;
@@ -118,6 +122,7 @@ impl Node {
     fn keep_newest_restore_points(&self, app_id: &str, taken: &str) {
         let named = self.sys(|s| {
             s.apps
+                .records
                 .get(app_id)
                 .and_then(|a| a.restore_point.as_ref())
                 .and_then(|p| p.file.as_ref())
@@ -237,6 +242,7 @@ impl Node {
         let file = self
             .sys(|s| {
                 s.apps
+                    .records
                     .get(app_id)
                     .filter(|a| a.group == group)
                     .filter(|a| {
@@ -310,6 +316,7 @@ impl Node {
             let app_id = app_dir.file_name().to_string_lossy().into_owned();
             let named = self.sys(|s| {
                 s.apps
+                    .records
                     .get(&app_id)
                     .and_then(|a| a.restore_point.as_ref())
                     .and_then(|p| p.file.as_ref())

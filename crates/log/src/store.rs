@@ -11,7 +11,7 @@
 //! | `state` | `group ‖ generation ‖ machine key` | the state machines |
 //! | `blobs` | `name` | content kept outside every log |
 //!
-//! Values are stored as they are (store format 2). The data directory is on a
+//! Values are stored as they are (store formats 2 and 3). The data directory is on a
 //! disk the TD encrypts itself: mero-tee's LUKS2 volume with `hmac-sha256`
 //! integrity, keyed by mero-kms under the signed release policy and opened
 //! inside the TD, which merod requires in production (`--kms-disk-evidence`).
@@ -39,14 +39,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use openraft::storage::{LogFlushed, RaftLogStorage};
-use openraft::{AnyError, LogState, OptionalSend, RaftLogReader, StorageIOError};
+use openraft::storage::{IOFlushed, RaftLogStorage};
+use openraft::{LogState, OptionalSend, RaftLogReader};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use rocksdb::{
-    BoundColumnFamily, Cache, ColumnFamilyDescriptor, DBWithThreadMode, MultiThreaded, ReadOptions,
-    WriteBatch, WriteOptions,
+    BoundColumnFamily, Cache, ColumnFamilyDescriptor, DBCompressionType, DBWithThreadMode,
+    MultiThreaded, ReadOptions, WriteBatch, WriteOptions,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -170,8 +170,53 @@ impl Column {
 }
 
 /// The block cache every column family shares: what state reads are served
-/// from before disk, bounded whatever the state's size.
+/// from before disk, bounded whatever the state's size. The default of
+/// [`MemoryBudget::block_cache_bytes`].
 pub const BLOCK_CACHE_BYTES: usize = 128 * 1024 * 1024;
+
+/// The most every column family's memtables hold together before RocksDB flushes
+/// (`db_write_buffer_size`, a write-buffer manager over the whole database). The
+/// default of [`MemoryBudget::write_buffer_bytes`].
+pub const WRITE_BUFFER_BYTES: usize = 256 * 1024 * 1024;
+
+/// The memory the node's database may use for its own caches: one block cache and
+/// one write-buffer budget, shared by every group the node holds (they all live in
+/// one database). Set from `merod` (`--block-cache-mib`, `--write-buffer-mib`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryBudget {
+    /// The block cache's capacity ([`BLOCK_CACHE_BYTES`] by default).
+    pub block_cache_bytes: usize,
+    /// The memtables' cap ([`WRITE_BUFFER_BYTES`] by default).
+    pub write_buffer_bytes: usize,
+}
+
+impl Default for MemoryBudget {
+    fn default() -> Self {
+        Self {
+            block_cache_bytes: BLOCK_CACHE_BYTES,
+            write_buffer_bytes: WRITE_BUFFER_BYTES,
+        }
+    }
+}
+
+/// What the database holds in memory now ([`Db::memory`]), from RocksDB's own
+/// properties.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DbMemory {
+    /// The block cache's use (`rocksdb.block-cache-usage`), at most its capacity.
+    pub block_cache_bytes: u64,
+    /// Of it, the blocks pinned (`rocksdb.block-cache-pinned-usage`): L0's index and
+    /// filter blocks, and blocks an open iterator holds.
+    pub block_cache_pinned_bytes: u64,
+    /// Every column family's memtables (`rocksdb.cur-size-all-mem-tables`).
+    pub memtable_bytes: u64,
+    /// The table readers' memory outside the block cache
+    /// (`rocksdb.estimate-table-readers-mem`).
+    pub table_readers_bytes: u64,
+}
+
+/// Values of the `blobs` column from this size up go to blob files, out of the LSM tree.
+const MIN_BLOB_FILE_BYTES: u64 = 64 * 1024;
 
 type Rocks = DBWithThreadMode<MultiThreaded>;
 
@@ -273,6 +318,17 @@ impl SnapshotKeys {
         }
     }
 
+    /// Seal a state row for a snapshot file; the writer of tests that make one.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn seal_row(
+        &self,
+        group: GroupId,
+        key: &[u8],
+        plain: &[u8],
+    ) -> eyre::Result<Vec<u8>> {
+        self.rows.seal(&aad(TAG_STATE, Some(group), key), plain)
+    }
+
     pub(crate) fn open_row(
         &self,
         group: GroupId,
@@ -328,6 +384,10 @@ pub struct Db {
     /// of the node (synced or not) joins or queues behind.
     #[cfg(feature = "testing")]
     write_path: std::sync::RwLock<()>,
+    /// Set when the engine shuts down, so a held apply gives up instead of keeping the store open
+    /// (feature `testing`).
+    #[cfg(feature = "testing")]
+    pub(crate) stopping: std::sync::atomic::AtomicBool,
     /// Last field, so it is set after RocksDB has closed and released its lock.
     pub(crate) closed: Closed,
 }
@@ -345,6 +405,12 @@ impl Drop for Closed {
 /// (feature `testing`; see [`crate::testing::hold_apply`]).
 #[cfg(feature = "testing")]
 pub(crate) static HELD: std::sync::Mutex<Vec<(PathBuf, GroupId)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Groups whose apply is waiting at a hold now, by the directory their node opened
+/// (feature `testing`; see [`crate::testing::apply_waiting`]).
+#[cfg(feature = "testing")]
+pub(crate) static APPLY_WAITING: std::sync::Mutex<Vec<(PathBuf, GroupId)>> =
     std::sync::Mutex::new(Vec::new());
 
 /// Applied batches that fail to commit, as a disk error would: `(dir, group,
@@ -410,24 +476,35 @@ impl Db {
     /// Open (or create) the database under `dir`: the store in `dir/store`,
     /// snapshot files in `dir/snapshots`.
     pub fn open(dir: &Path, key: &[u8; 32]) -> eyre::Result<Arc<Self>> {
+        Self::open_with(dir, key, MemoryBudget::default())
+    }
+
+    /// [`Db::open`], with the memory its caches may use.
+    pub fn open_with(dir: &Path, key: &[u8; 32], budget: MemoryBudget) -> eyre::Result<Arc<Self>> {
         std::fs::create_dir_all(dir)?;
         let snapshot_dir = dir.join("snapshots");
         std::fs::create_dir_all(&snapshot_dir)?;
-        let cache = Cache::new_lru_cache(BLOCK_CACHE_BYTES);
+        let cache = Cache::new_lru_cache(budget.block_cache_bytes);
         let table = crate::tuning::table_options(&cache);
         let mut options = crate::tuning::column_options(&table)?;
         options.create_if_missing(true);
         options.create_missing_column_families(true);
         options.set_max_open_files(256);
         options.set_max_total_wal_size(256 * 1024 * 1024);
-        options.set_db_write_buffer_size(256 * 1024 * 1024);
+        options.set_db_write_buffer_size(budget.write_buffer_bytes);
         let descriptors = Column::ALL
             .iter()
             .map(|c| {
-                Ok(ColumnFamilyDescriptor::new(
-                    c.name(),
-                    crate::tuning::column_options(&table)?,
-                ))
+                let mut column = crate::tuning::column_options(&table)?;
+                if matches!(c, Column::Blobs) {
+                    // Compaction then moves pointers, not 16 MiB values, and sealed bytes
+                    // are not compressed again.
+                    column.set_enable_blob_files(true);
+                    column.set_min_blob_size(MIN_BLOB_FILE_BYTES);
+                    column.set_blob_compression_type(DBCompressionType::None);
+                    column.set_enable_blob_gc(true);
+                }
+                Ok(ColumnFamilyDescriptor::new(c.name(), column))
             })
             .collect::<eyre::Result<Vec<_>>>()?;
         let db = Rocks::open_cf_descriptors(&options, store_path(dir), descriptors)?;
@@ -446,6 +523,8 @@ impl Db {
             dir: dir.to_owned(),
             #[cfg(feature = "testing")]
             write_path: std::sync::RwLock::default(),
+            #[cfg(feature = "testing")]
+            stopping: std::sync::atomic::AtomicBool::default(),
             closed: Closed(Arc::default()),
         }))
     }
@@ -457,6 +536,29 @@ impl Db {
         HELD.lock()
             .map(|h| h.iter().any(|(d, g)| *g == group && *d == self.dir))
             .unwrap_or(false)
+    }
+
+    /// Wait while `group`'s applies are held back on this node (feature `testing`),
+    /// showing in [`crate::testing::apply_waiting`] meanwhile. Returns true when the node
+    /// stopped meanwhile: a stopped node's held apply must not outlive it, or it keeps the
+    /// store and its lock for the restart that follows.
+    #[cfg(feature = "testing")]
+    pub(crate) async fn wait_while_apply_held(&self, group: GroupId) -> bool {
+        if !self.apply_held(group) {
+            return false;
+        }
+        if let Ok(mut w) = APPLY_WAITING.lock() {
+            w.push((self.dir.clone(), group));
+        }
+        while self.apply_held(group) && !self.stopping.load(Ordering::Acquire) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        if let Ok(mut w) = APPLY_WAITING.lock() {
+            if let Some(i) = w.iter().position(|(d, g)| *g == group && *d == self.dir) {
+                let _left = w.swap_remove(i);
+            }
+        }
+        self.stopping.load(Ordering::Acquire)
     }
 
     /// Whether `group`'s next applied batch on this node fails to commit
@@ -504,6 +606,31 @@ impl Db {
     /// fsync would, and shows in [`crate::testing::synced_write_waiting`]
     /// meanwhile. Blocks the calling thread.
     fn synced_write(&self, group: GroupId, tx: &Transaction) -> eyre::Result<()> {
+        self.syncing(
+            group,
+            || self.write_batch(tx, true),
+            || self.write(tx, true),
+        )
+    }
+
+    /// Make every write before it durable: one fsync of the write-ahead log, which every
+    /// group's rows share. What an append's callback waits for ([`LogStore`]'s `append`
+    /// writes its entries unsynced first). Slowed as [`Db::synced_write`] is. Blocks the
+    /// calling thread.
+    pub(crate) fn sync(&self, group: GroupId) -> eyre::Result<()> {
+        let flush = || Ok(self.db.flush_wal(true)?);
+        self.syncing(group, flush, flush)
+    }
+
+    /// Run `sync`, a write that waits for the disk, as [`crate::testing::slow_synced_writes`]
+    /// (feature `testing`) has it: on the node's write path after the delay when `group` is
+    /// slowed (`slowed`, which takes no turn on the path it holds), else `sync` itself.
+    fn syncing(
+        &self,
+        group: GroupId,
+        slowed_sync: impl FnOnce() -> eyre::Result<()>,
+        sync: impl FnOnce() -> eyre::Result<()>,
+    ) -> eyre::Result<()> {
         #[cfg(feature = "testing")]
         {
             let slowed = || {
@@ -533,12 +660,12 @@ impl Db {
                 if let Ok(mut w) = SYNCS_WAITING.lock() {
                     w.retain(|(_, _, m)| *m != n);
                 }
-                return self.write_batch(tx, true);
+                return slowed_sync();
             }
         }
         #[cfg(not(feature = "testing"))]
-        let _ = group;
-        self.write(tx, true)
+        let _ = (group, slowed_sync);
+        sync()
     }
 
     /// Take RocksDB's write path for a write (feature `testing`): shared, so it
@@ -578,6 +705,26 @@ impl Db {
         {
             let _ = group;
             false
+        }
+    }
+
+    /// What the database holds in memory now: its block cache, memtables and table
+    /// readers, from RocksDB's properties (0 for one it does not answer).
+    #[must_use]
+    pub fn memory(&self) -> DbMemory {
+        let db = |p: &str| self.db.property_int_value(p).ok().flatten().unwrap_or(0);
+        let per_column = |p: &str| -> u64 {
+            Column::ALL
+                .iter()
+                .filter_map(|c| self.cf(*c).ok())
+                .filter_map(|cf| self.db.property_int_value_cf(&cf, p).ok().flatten())
+                .sum()
+        };
+        DbMemory {
+            block_cache_bytes: db("rocksdb.block-cache-usage"),
+            block_cache_pinned_bytes: db("rocksdb.block-cache-pinned-usage"),
+            memtable_bytes: per_column("rocksdb.cur-size-all-mem-tables"),
+            table_readers_bytes: per_column("rocksdb.estimate-table-readers-mem"),
         }
     }
 
@@ -646,6 +793,13 @@ impl Db {
         self.get_meta(NODE_ROWS, name)
     }
 
+    /// Whether node row `name` exists, without opening it.
+    pub(crate) fn has_sealed_meta(&self, name: &str) -> eyre::Result<bool> {
+        Ok(self
+            .raw_get(Column::Meta, &meta_key(NODE_ROWS, name))?
+            .is_some())
+    }
+
     /// Stage `value` as group metadata `name`.
     pub(crate) fn stage_meta<T: Serialize>(
         &self,
@@ -655,7 +809,7 @@ impl Db {
         value: &T,
     ) -> eyre::Result<()> {
         let key = meta_key(group, name);
-        let plain = serde_json::to_vec(value)?;
+        let plain = calimero_cbor::to_vec(value)?;
         // The node's own rows (its format, its rollback counter) stay sealed: they open
         // only under its key, which is how a store opened under another key is refused.
         let value = if group == NODE_ROWS {
@@ -698,7 +852,7 @@ impl Db {
         } else {
             stored
         };
-        Ok(Some(serde_json::from_slice(&plain)?))
+        Ok(Some(calimero_cbor::from_slice(&plain)?))
     }
 
     /// Store a blob (content kept outside every log, e.g. a WASM bundle).
@@ -719,6 +873,13 @@ impl Db {
         );
         tx.raw_put(Column::Meta, segment_index_key(hash), Vec::new());
         self.write(&tx, true)
+    }
+
+    /// Whether a segment is stored, from its index row alone.
+    pub fn has_segment(&self, hash: &str) -> eyre::Result<bool> {
+        Ok(self
+            .raw_get(Column::Meta, &segment_index_key(hash))?
+            .is_some())
     }
 
     /// Delete a segment and its index row; nothing if there is none.
@@ -759,16 +920,18 @@ impl Db {
         self.raw_get(Column::Blobs, name.as_bytes())
     }
 
+    /// Write `entries` of `group` unsynced: readable once it returns, durable at the next
+    /// [`Db::sync`] (or any synced write after it).
     pub(crate) fn put_entries(&self, group: GroupId, entries: &[Entry]) -> eyre::Result<()> {
         let mut tx = Transaction::default();
         for e in entries {
             tx.raw_put(
                 Column::Log,
                 log_key(group, e.log_id.index),
-                serde_json::to_vec(e)?,
+                calimero_cbor::to_vec_in_order(e)?,
             );
         }
-        self.synced_write(group, &tx)
+        self.write(&tx, false)
     }
 
     fn range(&self, group: GroupId, lo: u64, hi_incl: u64) -> eyre::Result<Vec<Entry>> {
@@ -778,7 +941,7 @@ impl Db {
             if k > end.as_slice() {
                 return Ok(false);
             }
-            out.push(serde_json::from_slice(v)?);
+            out.push(calimero_cbor::from_slice(v)?);
             Ok(true)
         })?;
         Ok(out)
@@ -798,7 +961,7 @@ impl Db {
                 return Ok(None);
             }
             let v = it.value().unwrap_or_default();
-            return Ok(Some(serde_json::from_slice(v)?));
+            return Ok(Some(calimero_cbor::from_slice(v)?));
         }
         it.status()?;
         Ok(None)
@@ -1075,7 +1238,18 @@ pub struct GroupState {
     /// when the engine removes the group: a snapshot build still running then
     /// writes and records nothing more for it.
     pub(crate) removed: Arc<AtomicBool>,
+    /// The rows a speculative copy of the machine wrote ahead of the log (a pipelined
+    /// proposal's, [`crate::Group::propose_pipelined`]), read before the database. `None`
+    /// for the group's own state.
+    overlay: Option<Arc<Overlay>>,
 }
+
+/// Rows written ahead of the log, by key: `None` deletes. A persistent map, so a copy that
+/// reads it, or one that adds an entry's rows, costs O(1) and shares the rest.
+pub type Overlay = imbl::OrdMap<Vec<u8>, Option<Vec<u8>>>;
+
+/// The rows one batch wrote, by key: `None` deletes.
+pub(crate) type Staged = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
 
 impl GroupState {
     pub(crate) fn new(db: Arc<Db>, group: GroupId, generation: u32) -> Self {
@@ -1085,7 +1259,25 @@ impl GroupState {
             generation: Arc::new(AtomicU32::new(generation)),
             snapshot_record: Arc::default(),
             removed: Arc::default(),
+            overlay: None,
         }
+    }
+
+    /// This state with `overlay`'s rows over it: what a speculative copy of the machine reads.
+    #[must_use]
+    pub(crate) fn with_overlay(&self, overlay: Arc<Overlay>) -> Self {
+        Self {
+            overlay: Some(overlay),
+            ..self.clone()
+        }
+    }
+
+    /// One row: the overlay's if it holds the key, else the database's.
+    fn read(&self, key: &[u8]) -> eyre::Result<Option<Vec<u8>>> {
+        if let Some(v) = self.overlay.as_ref().and_then(|o| o.get(key)) {
+            return Ok(v.clone());
+        }
+        self.db.get_state(self.group, self.generation(), key)
     }
 
     #[must_use]
@@ -1112,7 +1304,7 @@ impl GroupState {
     /// that decides state (a machine's `restore`) reads with this, never
     /// [`GroupState::get`].
     pub fn try_get(&self, key: &[u8]) -> eyre::Result<Option<Vec<u8>>> {
-        self.db.get_state(self.group, self.generation(), key)
+        self.read(key)
     }
 
     /// One row, for a reader that only answers (a view, a route). A storage
@@ -1120,7 +1312,7 @@ impl GroupState {
     /// (an apply reads through its [`StateTx`], which fails the batch instead).
     #[must_use]
     pub fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
-        match self.db.get_state(self.group, self.generation(), key) {
+        match self.read(key) {
             Ok(v) => v,
             Err(e) => {
                 tracing::error!(group = self.group, error = %e, "state read failed");
@@ -1137,13 +1329,65 @@ impl GroupState {
         (k == key).then(|| v.to_vec())
     }
 
+    /// The row a hidden key stands for, or the fault that kept it from being read (a storage
+    /// fault, a row that is not a hidden row's shape). Anything that decides state reads a
+    /// hidden row with this, never [`GroupState::get_hidden`].
+    pub fn try_get_hidden(&self, tag: u8, key: &[u8]) -> eyre::Result<Option<Vec<u8>>> {
+        let Some(raw) = self.read(&hide(&self.db.hider, self.group, tag, key))? else {
+            return Ok(None);
+        };
+        let Some((k, v)) = unwrap_hidden(&raw) else {
+            eyre::bail!(
+                "group {}: a hidden row under tag {tag} is malformed",
+                self.group
+            );
+        };
+        Ok((k == key).then(|| v.to_vec()))
+    }
+
     /// Visit rows from `from` on, `(key, value)`, until `f` answers `false`.
     pub fn scan(
         &self,
         from: &[u8],
-        f: impl FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
+        mut f: impl FnMut(&[u8], &[u8]) -> eyre::Result<bool>,
     ) -> eyre::Result<()> {
-        self.db.scan_state(self.group, self.generation(), from, f)
+        let Some(overlay) = &self.overlay else {
+            return self.db.scan_state(self.group, self.generation(), from, f);
+        };
+        // The database's rows and the overlay's, merged in key order; the overlay's win.
+        let mut ahead = overlay
+            .range::<_, [u8]>((std::ops::Bound::Included(from), std::ops::Bound::Unbounded))
+            .peekable();
+        let mut stopped = false;
+        self.db
+            .scan_state(self.group, self.generation(), from, |k, v| {
+                while let Some((ok, ov)) = ahead.next_if(|(ok, _)| ok.as_slice() < k) {
+                    if let Some(ov) = ov {
+                        if !f(ok, ov)? {
+                            stopped = true;
+                            return Ok(false);
+                        }
+                    }
+                }
+                let go = match ahead.next_if(|(ok, _)| ok.as_slice() == k) {
+                    Some((_, Some(ov))) => f(k, ov)?,
+                    Some((_, None)) => true,
+                    None => f(k, v)?,
+                };
+                stopped = !go;
+                Ok(go)
+            })?;
+        if stopped {
+            return Ok(());
+        }
+        for (ok, ov) in ahead {
+            if let Some(ov) = ov {
+                if !f(ok, ov)? {
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Visit every row hidden under `tag`: `(key, value)` as they were written.
@@ -1182,6 +1426,8 @@ pub struct StateTx<'a> {
     /// How the batch's writes so far move the group's state digest
     /// ([`crate::digest`]): each row it writes less the row that write replaces.
     delta: crate::digest::StateDigest,
+    /// The state's digest before the batch ([`StateTx::digest`]).
+    base: crate::digest::StateDigest,
 }
 
 impl<'a> StateTx<'a> {
@@ -1192,7 +1438,34 @@ impl<'a> StateTx<'a> {
             staged: BTreeMap::new(),
             error: Mutex::new(None),
             delta: crate::digest::StateDigest::default(),
+            base: crate::digest::StateDigest::default(),
         }
+    }
+
+    /// A batch over a state whose digest is `base`, so [`StateTx::digest`] answers the
+    /// state's digest as the batch leaves it.
+    #[must_use]
+    pub(crate) fn at(state: &'a GroupState, base: crate::digest::StateDigest) -> Self {
+        Self {
+            base,
+            ..Self::new(state)
+        }
+    }
+
+    /// The state's digest as this batch leaves it so far ([`crate::digest`]): what the
+    /// group's applied state will read once the entries before the one applying now commit.
+    /// A machine compares it with the digest a pipelined entry was built on
+    /// ([`crate::Group::propose_pipelined`]); a batch made outside a running group
+    /// ([`StateTx::new`]) starts from the empty digest.
+    #[must_use]
+    pub fn digest(&self) -> [u8; 32] {
+        self.base.plus(self.delta).to_bytes()
+    }
+
+    /// The writes so far, and the state's digest as they leave it.
+    pub(crate) fn into_staged(self) -> (Staged, crate::digest::StateDigest, bool) {
+        let failed = self.failed();
+        (self.staged, self.base.plus(self.delta), failed)
     }
 
     /// How this batch's writes so far move the group's state digest.
@@ -1209,11 +1482,7 @@ impl<'a> StateTx<'a> {
         if let Some(v) = self.staged.get(key) {
             return v.clone();
         }
-        match self
-            .state
-            .db
-            .get_state(self.state.group, self.state.generation(), key)
-        {
+        match self.state.read(key) {
             Ok(v) => v,
             Err(e) => {
                 self.fail(format_args!("state read failed: {e}"));
@@ -1234,11 +1503,7 @@ impl<'a> StateTx<'a> {
     pub fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
         match self.staged.get(key) {
             Some(v) => v.clone(),
-            None => match self
-                .state
-                .db
-                .get_state(self.state.group, self.state.generation(), key)
-            {
+            None => match self.state.read(key) {
                 Ok(v) => v,
                 Err(e) => {
                     self.fail(format_args!("state read failed: {e}"));
@@ -1351,7 +1616,7 @@ impl<'a> StateTx<'a> {
 }
 
 pub(crate) fn io(e: impl std::fmt::Display) -> StorageError {
-    StorageIOError::write_logs(AnyError::error(e.to_string())).into()
+    std::io::Error::other(e.to_string())
 }
 
 /// Run `f`, which waits on the disk (a synced write, a snapshot file), on
@@ -1416,6 +1681,10 @@ impl RaftLogReader<TypeConfig> for LogStore {
         }
         self.db.range(self.group, lo, hi).map_err(io)
     }
+
+    async fn read_vote(&mut self) -> Result<Option<Vote>, StorageError> {
+        self.db.get_meta(self.group, "vote").map_err(io)
+    }
 }
 
 impl RaftLogStorage<TypeConfig> for LogStore {
@@ -1437,10 +1706,6 @@ impl RaftLogStorage<TypeConfig> for LogStore {
     async fn save_vote(&mut self, vote: &Vote) -> Result<(), StorageError> {
         let (db, group, vote) = (Arc::clone(&self.db), self.group, *vote);
         off_workers(move || db.put_meta(group, "vote", &vote).map_err(io)).await
-    }
-
-    async fn read_vote(&mut self) -> Result<Option<Vote>, StorageError> {
-        self.db.get_meta(self.group, "vote").map_err(io)
     }
 
     async fn save_committed(&mut self, committed: Option<LogId>) -> Result<(), StorageError> {
@@ -1478,7 +1743,7 @@ impl RaftLogStorage<TypeConfig> for LogStore {
     async fn append<I>(
         &mut self,
         entries: I,
-        callback: LogFlushed<TypeConfig>,
+        callback: IOFlushed<TypeConfig>,
     ) -> Result<(), StorageError>
     where
         I: IntoIterator<Item = Entry> + OptionalSend,
@@ -1486,24 +1751,30 @@ impl RaftLogStorage<TypeConfig> for LogStore {
     {
         let entries: Vec<Entry> = entries.into_iter().collect();
         let (db, group) = (Arc::clone(&self.db), self.group);
-        // Synced before the callback: openraft counts the entries as this
-        // node's only once they are on the disk.
-        let res = off_workers(move || db.put_entries(group, &entries).map_err(io)).await;
-        match res {
-            Ok(()) => {
-                callback.log_io_completed(Ok(()));
-                Ok(())
-            }
-            Err(e) => {
-                callback.log_io_completed(Err(std::io::Error::other(e.to_string())));
-                Err(e)
-            }
+        // Written unsynced first: readable when this returns, as openraft needs to
+        // replicate them, so a leader sends its entries while its own fsync runs.
+        let written = off_workers(move || db.put_entries(group, &entries).map_err(io)).await;
+        if let Err(e) = written {
+            callback.io_completed(Err(io(&e)));
+            return Err(e);
         }
+        // Then synced, and only then the callback: openraft counts the entries as this
+        // node's (a leader's own vote toward their commit, a follower's answer) only once
+        // they are on the disk. The fsync covers every write before it, so a callback
+        // that comes after a later append's is already true and openraft ignores it.
+        // Tests: `an_append_is_acknowledged_only_once_synced`,
+        // `a_slow_disk_under_one_group_does_not_stall_the_others`.
+        let (db, group) = (Arc::clone(&self.db), self.group);
+        drop(tokio::task::spawn_blocking(move || {
+            callback.io_completed(db.sync(group).map_err(io));
+        }));
+        Ok(())
     }
 
-    async fn truncate(&mut self, log_id: LogId) -> Result<(), StorageError> {
+    async fn truncate_after(&mut self, last: Option<LogId>) -> Result<(), StorageError> {
         let (db, group) = (Arc::clone(&self.db), self.group);
-        off_workers(move || db.delete_log(group, log_id.index, u64::MAX).map_err(io)).await
+        let from = last.map_or(0, |l| l.index + 1);
+        off_workers(move || db.delete_log(group, from, u64::MAX).map_err(io)).await
     }
 
     async fn purge(&mut self, log_id: LogId) -> Result<(), StorageError> {
@@ -1643,6 +1914,59 @@ mod segments {
 }
 
 #[cfg(test)]
+mod blob_files {
+    use super::*;
+
+    const LARGE: usize = 128 * 1024;
+
+    fn blob_files(db: &Db, col: Column) -> u64 {
+        db.db.flush_cf(&db.cf(col).unwrap()).unwrap();
+        db.db
+            .property_int_value_cf(&db.cf(col).unwrap(), "rocksdb.num-blob-files")
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn only_the_blobs_column_keeps_large_values_in_blob_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &[1; 32]).unwrap();
+        db.put_segment("aa", &vec![7; LARGE]).unwrap();
+        let mut tx = Transaction::default();
+        tx.raw_put(Column::State, b"k".to_vec(), vec![7; LARGE]);
+        db.write(&tx, true).unwrap();
+        assert!(blob_files(&db, Column::Blobs) > 0);
+        assert_eq!(blob_files(&db, Column::State), 0);
+        assert_eq!(db.get_segment("aa").unwrap().unwrap(), vec![7; LARGE]);
+    }
+
+    #[test]
+    fn a_store_written_without_blob_files_still_reads_its_blobs() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let cache = Cache::new_lru_cache(BLOCK_CACHE_BYTES);
+            let table = crate::tuning::table_options(&cache);
+            let mut options = crate::tuning::column_options(&table).unwrap();
+            options.create_if_missing(true);
+            options.create_missing_column_families(true);
+            let descriptors = Column::ALL.iter().map(|c| {
+                ColumnFamilyDescriptor::new(
+                    c.name(),
+                    crate::tuning::column_options(&table).unwrap(),
+                )
+            });
+            let old =
+                Rocks::open_cf_descriptors(&options, store_path(dir.path()), descriptors).unwrap();
+            let cf = old.cf_handle(Column::Blobs.name()).unwrap();
+            old.put_cf(&cf, b"old", vec![9; LARGE]).unwrap();
+            old.flush_cf(&cf).unwrap();
+        }
+        let db = Db::open(dir.path(), &[1; 32]).unwrap();
+        assert_eq!(db.get_blob("old").unwrap().unwrap(), vec![9; LARGE]);
+    }
+}
+
+#[cfg(test)]
 mod apply_reads {
     use super::*;
 
@@ -1650,7 +1974,7 @@ mod apply_reads {
         GroupState::new(Db::open(dir.path(), &[1; 32]).unwrap(), 5, 0)
     }
 
-    /// Review finding B3: a read that failed inside an apply read as absent and
+    /// A read that failed inside an apply read as absent and
     /// the batch committed. It now fails the batch.
     #[test]
     fn a_read_fault_fails_the_batch_instead_of_reading_absent() {

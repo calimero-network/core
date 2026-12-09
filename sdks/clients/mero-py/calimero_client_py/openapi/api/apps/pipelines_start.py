@@ -8,8 +8,8 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.error import Error
+from ...models.pipeline_started import PipelineStarted
 from ...models.pipelines_start_body import PipelinesStartBody
-from ...models.pipelines_start_response_200 import PipelinesStartResponse200
 from typing import cast
 
 
@@ -39,9 +39,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, PipelinesStartResponse200]]:
+) -> Optional[Union[Error, PipelineStarted]]:
     if response.status_code == 200:
-        response_200 = PipelinesStartResponse200.from_dict(response.json())
+        response_200 = PipelineStarted.from_dict(response.json())
 
         return response_200
 
@@ -75,6 +75,16 @@ def _parse_response(
 
         return response_410
 
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
+
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
 
@@ -103,7 +113,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, PipelinesStartResponse200]]:
+) -> Response[Union[Error, PipelineStarted]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -118,11 +128,16 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: PipelinesStartBody,
-) -> Response[Union[Error, PipelinesStartResponse200]]:
+) -> Response[Union[Error, PipelineStarted]]:
     """Start a pipeline run
 
      The owner and the organization's members. Starts a run of a pipeline the app's release registers.
-    `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it.
+    `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs
+    together: each job is granted what is left of it, and `worstCase` answers what the pipeline could
+    use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the
+    cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the
+    same caller answers the run it started while the app keeps it, and the same key with another body is
+    `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
 
     **Who:** signed in (a session or an API key).
 
@@ -136,7 +151,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, PipelinesStartResponse200]]
+        Response[Union[Error, PipelineStarted]]
     """
 
     kwargs = _get_kwargs(
@@ -158,11 +173,16 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: PipelinesStartBody,
-) -> Optional[Union[Error, PipelinesStartResponse200]]:
+) -> Optional[Union[Error, PipelineStarted]]:
     """Start a pipeline run
 
      The owner and the organization's members. Starts a run of a pipeline the app's release registers.
-    `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it.
+    `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs
+    together: each job is granted what is left of it, and `worstCase` answers what the pipeline could
+    use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the
+    cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the
+    same caller answers the run it started while the app keeps it, and the same key with another body is
+    `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
 
     **Who:** signed in (a session or an API key).
 
@@ -176,7 +196,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, PipelinesStartResponse200]
+        Union[Error, PipelineStarted]
     """
 
     return sync_detailed(
@@ -193,11 +213,16 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: PipelinesStartBody,
-) -> Response[Union[Error, PipelinesStartResponse200]]:
+) -> Response[Union[Error, PipelineStarted]]:
     """Start a pipeline run
 
      The owner and the organization's members. Starts a run of a pipeline the app's release registers.
-    `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it.
+    `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs
+    together: each job is granted what is left of it, and `worstCase` answers what the pipeline could
+    use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the
+    cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the
+    same caller answers the run it started while the app keeps it, and the same key with another body is
+    `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
 
     **Who:** signed in (a session or an API key).
 
@@ -211,7 +236,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, PipelinesStartResponse200]]
+        Response[Union[Error, PipelineStarted]]
     """
 
     kwargs = _get_kwargs(
@@ -231,11 +256,16 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: PipelinesStartBody,
-) -> Optional[Union[Error, PipelinesStartResponse200]]:
+) -> Optional[Union[Error, PipelineStarted]]:
     """Start a pipeline run
 
      The owner and the organization's members. Starts a run of a pipeline the app's release registers.
-    `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it.
+    `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs
+    together: each job is granted what is left of it, and `worstCase` answers what the pipeline could
+    use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the
+    cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the
+    same caller answers the run it started while the app keeps it, and the same key with another body is
+    `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
 
     **Who:** signed in (a session or an API key).
 
@@ -249,7 +279,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, PipelinesStartResponse200]
+        Union[Error, PipelineStarted]
     """
 
     return (

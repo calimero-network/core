@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -83,6 +83,22 @@ pub struct Pipeline {
     pub fail_fast: bool,
 }
 
+impl Pipeline {
+    /// The steps whose outputs the run hands out: those its `outputs` name. Without `outputs`
+    /// none, so no file a step makes leaves the run.
+    #[must_use]
+    pub fn final_steps(&self) -> BTreeSet<String> {
+        let named = self
+            .outputs
+            .iter()
+            .filter_map(|r| match crate::parse_ref(r) {
+                Some(crate::Ref::Step(step, "outputs")) => Some(step.to_owned()),
+                _ => None,
+            });
+        named.collect()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ParamType {
@@ -104,6 +120,9 @@ pub struct Param {
     pub max: Option<f64>,
     #[serde(default, rename = "enum")]
     pub values: Option<Vec<Value>>,
+    /// The job gets the value; a run's view, events and receipt show only a keyed hash of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -218,5 +237,29 @@ impl<'de> Deserialize<'de> for AllowFailures {
                 None => t.parse().map(Self::Count).map_err(|_| bad("count")),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::compile;
+
+    fn finals(outputs: &str) -> Vec<String> {
+        let src = format!(
+            "apiVersion: compute.calimero.network/v1\nkind: Pipeline\nname: p\ninputs:\n  docs: {{ kind: files }}\nsteps:\n  a: {{ method: m, inputs: [inputs.docs] }}\n  b: {{ method: m, inputs: [a.outputs] }}\n{outputs}"
+        );
+        compile(&src).unwrap().final_steps().into_iter().collect()
+    }
+
+    #[test]
+    fn the_final_steps_are_the_steps_the_outputs_name() {
+        assert_eq!(finals("outputs: [b.outputs]\n"), ["b"]);
+        assert_eq!(finals("outputs: [a.outputs, b.outputs]\n"), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_pipeline_without_outputs_has_no_final_step() {
+        assert!(finals("").is_empty());
+        assert!(finals("outputs: []\n").is_empty());
     }
 }

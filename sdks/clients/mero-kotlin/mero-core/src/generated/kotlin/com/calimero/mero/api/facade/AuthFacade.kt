@@ -20,7 +20,7 @@ class AuthFacade internal constructor(
     /**
      * The account's own apps
      *
-     * The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases` (below cluster version 1.0.0-rc.32 its personal organization's): each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`.
+     * The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -31,22 +31,8 @@ class AuthFacade internal constructor(
     suspend fun accountApps(
         after: kotlin.String? = null,
         limit: kotlin.Long? = null,
-    ): AccountApps200Response =
+    ): AppsReport =
         api(null, null, emptySet()).accounts.accountApps(after = after, limit = limit)
-
-    /**
-     * The account's backup key
-     *
-     * The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
-     *
-     * **Who:** an account holder (a passkey session not bound to an app's frontend).
-     *
-     * `GET /auth/backup-key` (`account_backup_key`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun accountBackupKey(): BackupKeyAnswer =
-        api(null, null, emptySet()).accounts.accountBackupKey()
 
     /**
      * Prove the account to another party
@@ -78,7 +64,7 @@ class AuthFacade internal constructor(
      */
     suspend fun accountRecoveryBegin(
         code: kotlin.String,
-    ): RegisterBegin200Response =
+    ): PasskeyChallenge =
         api(null, null, emptySet()).accounts.accountRecoveryBegin(accountRecoveryBeginRequest = AccountRecoveryBeginRequest(code = code))
 
     /**
@@ -133,27 +119,8 @@ class AuthFacade internal constructor(
         challengeId: kotlin.String,
         code: kotlin.String,
         registration: Registration,
-    ): AccountRecoveryStart200Response =
+    ): AccountRecoveryPending =
         api(null, null, emptySet()).accounts.accountRecoveryStart(accountRecoveryStartRequest = AccountRecoveryStartRequest(challengeId = challengeId, code = code, registration = registration))
-
-    /**
-     * Set the account's backup key
-     *
-     * `publicKey`: 64 lowercase hex, an X25519 public key whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
-     *
-     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-     *
-     * `POST /auth/backup-key` (`account_set_backup_key`).
-     *
-     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun accountSetBackupKey(
-        publicKey: kotlin.String,
-        passkey: PasskeyProvider? = null,
-    ): BackupKeyAnswer =
-        api(passkey, null, emptySet()).accounts.accountSetBackupKey(accountSetBackupKeyRequest = AccountSetBackupKeyRequest(publicKey = publicKey))
 
     /**
      * What the account's passkeys did
@@ -168,7 +135,7 @@ class AuthFacade internal constructor(
      */
     suspend fun activityList(
         after: kotlin.Long? = null,
-    ): ActivityList200Response =
+    ): ActivityList =
         api(null, null, emptySet()).accounts.activityList(after = after)
 
     /**
@@ -196,7 +163,7 @@ class AuthFacade internal constructor(
      */
     suspend fun aliasGet(
         alias: kotlin.String,
-    ): AliasGet200Response =
+    ): AliasView =
         api(null, null, emptySet()).accounts.aliasGet(alias = alias)
 
     /**
@@ -208,7 +175,7 @@ class AuthFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun aliasList(): AliasList200Response =
+    suspend fun aliasList(): AliasList =
         api(null, null, emptySet()).accounts.aliasList()
 
     /**
@@ -229,7 +196,7 @@ class AuthFacade internal constructor(
     /**
      * Make an API key
      *
-     * Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. A node before 1.0.0-rc.36 ignores `then` and makes a plain key: a client checks that the `412` lists `then` and that the answer's `then` is as long as its own. `412` first. The key is shown once.
+     * Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `pipelines` (1 to 64 names, with `apps`: `400 BAD_PIPELINE_SCOPE`) makes a pipeline key, which runs those pipelines of those apps, calls no app method (`methods` may name only `__blob`, to upload the files a run takes in, at most 1000 files and 1 GiB per key, `429 KEY_UPLOAD_LIMIT`: it then reads only the files its pipelines' runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is `403 PIPELINE_KEY_ONLY` off the pipeline and method routes; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -243,14 +210,15 @@ class AuthFacade internal constructor(
         label: kotlin.String? = null,
         apps: kotlin.collections.List<kotlin.String>? = null,
         methods: kotlin.collections.List<kotlin.String>? = null,
+        pipelines: kotlin.collections.List<kotlin.String>? = null,
         readOnly: kotlin.Boolean? = null,
         allowConfirm: kotlin.Boolean? = null,
         ttlSecs: kotlin.Long? = null,
         upgrades: ApikeyCreateRequestUpgrades? = null,
         then: kotlin.collections.List<ApikeyCreateRequestThenInner>? = null,
         passkey: PasskeyProvider? = null,
-    ): ApikeyCreate200Response =
-        api(passkey, null, emptySet()).accounts.apikeyCreate(apikeyCreateRequest = ApikeyCreateRequest(label = label, apps = apps, methods = methods, readOnly = readOnly, allowConfirm = allowConfirm, ttlSecs = ttlSecs, upgrades = upgrades, then = then))
+    ): ApiKeyMade =
+        api(passkey, null, emptySet()).accounts.apikeyCreate(apikeyCreateRequest = ApikeyCreateRequest(label = label, apps = apps, methods = methods, pipelines = pipelines, readOnly = readOnly, allowConfirm = allowConfirm, ttlSecs = ttlSecs, upgrades = upgrades, then = then))
 
     /**
      * The account's API keys
@@ -261,7 +229,7 @@ class AuthFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun apikeyList(): ApikeyList200Response =
+    suspend fun apikeyList(): ApiKeyList =
         api(null, null, emptySet()).accounts.apikeyList()
 
     /**
@@ -284,7 +252,7 @@ class AuthFacade internal constructor(
     /**
      * Start a sign-in
      *
-     * A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+     * A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
      *
      * **Who:** anyone.
      *
@@ -294,8 +262,10 @@ class AuthFacade internal constructor(
      */
     suspend fun loginBegin(
         origin: kotlin.String? = null,
-    ): LoginBegin200Response =
-        api(null, null, emptySet()).accounts.loginBegin(loginBeginRequest = LoginBeginRequest(origin = origin))
+        holderKey: kotlin.String? = null,
+        then: kotlin.collections.List<LoginBeginRequestThenInner>? = null,
+    ): PasskeyChallenge =
+        api(null, null, emptySet()).accounts.loginBegin(loginBeginRequest = LoginBeginRequest(origin = origin, holderKey = holderKey, then = then))
 
     /**
      * Finish a sign-in
@@ -335,13 +305,13 @@ class AuthFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun logoutAll(): LogoutAll200Response =
+    suspend fun logoutAll(): SessionsRevoked =
         api(null, null, emptySet()).accounts.logoutAll()
 
     /**
      * The caller's account
      *
-     * The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (`personal`: one a sign-up made before cluster version 1.0.0-rc.32, an organization like any other from that version; a sign-up makes none from then on), recovery state, and how the caller came (`via`).
+     * The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -349,7 +319,7 @@ class AuthFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun me(): Me200Response =
+    suspend fun me(): AccountView =
         api(null, null, emptySet()).accounts.me()
 
     /**
@@ -363,7 +333,7 @@ class AuthFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun passkeyAddBegin(): RegisterBegin200Response =
+    suspend fun passkeyAddBegin(): PasskeyChallenge =
         api(null, null, emptySet()).accounts.passkeyAddBegin()
 
     /**
@@ -383,7 +353,7 @@ class AuthFacade internal constructor(
         challengeId: kotlin.String,
         registration: Registration,
         passkey: PasskeyProvider? = null,
-    ): PasskeyAddFinish200Response =
+    ): PasskeyAdded =
         api(passkey, null, emptySet()).accounts.passkeyAddFinish(passkeyAddFinishRequest = PasskeyAddFinishRequest(challengeId = challengeId, registration = registration))
 
     /**
@@ -435,7 +405,7 @@ class AuthFacade internal constructor(
      */
     suspend fun recoveryCreate(
         passkey: PasskeyProvider? = null,
-    ): RecoveryCreate200Response =
+    ): RecoveryCode =
         api(passkey, null, emptySet()).accounts.recoveryCreate()
 
     /**
@@ -457,7 +427,7 @@ class AuthFacade internal constructor(
     /**
      * Refresh a session
      *
-     * A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened.
+     * A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\0" ‖ at ‖ "\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing.
      *
      * **Who:** anyone.
      *
@@ -467,13 +437,14 @@ class AuthFacade internal constructor(
      */
     suspend fun refresh(
         refreshToken: kotlin.String,
+        holderProof: RefreshRequestHolderProof? = null,
     ): Session =
-        api(null, null, emptySet()).accounts.refresh(refreshRequest = RefreshRequest(refreshToken = refreshToken))
+        api(null, null, emptySet()).accounts.refresh(refreshRequest = RefreshRequest(refreshToken = refreshToken, holderProof = holderProof))
 
     /**
      * Start a sign-up
      *
-     * Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+     * Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
      *
      * **Who:** anyone.
      *
@@ -485,13 +456,13 @@ class AuthFacade internal constructor(
         name: kotlin.String? = null,
         origin: kotlin.String? = null,
         invite: kotlin.String? = null,
-    ): RegisterBegin200Response =
+    ): PasskeyChallenge =
         api(null, null, emptySet()).accounts.registerBegin(registerBeginRequest = RegisterBeginRequest(name = name, origin = origin, invite = invite))
 
     /**
      * Finish a sign-up
      *
-     * The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account.
+     * The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
      *
      * **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -505,9 +476,10 @@ class AuthFacade internal constructor(
         challengeId: kotlin.String,
         registration: Registration,
         invite: kotlin.String? = null,
+        holderKey: kotlin.String? = null,
         passkey: PasskeyProvider? = null,
     ): Session =
-        api(passkey, null, emptySet()).accounts.registerFinish(registerFinishRequest = RegisterFinishRequest(challengeId = challengeId, registration = registration, invite = invite))
+        api(passkey, null, emptySet()).accounts.registerFinish(registerFinishRequest = RegisterFinishRequest(challengeId = challengeId, registration = registration, invite = invite, holderKey = holderKey))
 
     /**
      * End one session
@@ -536,7 +508,7 @@ class AuthFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun sessionsList(): SessionsList200Response =
+    suspend fun sessionsList(): SessionList =
         api(null, null, emptySet()).accounts.sessionsList()
 
     /**
@@ -550,6 +522,6 @@ class AuthFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun usage(): Usage200Response =
+    suspend fun usage(): AccountUsage =
         api(null, null, emptySet()).accounts.usage()
 }

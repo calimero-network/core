@@ -11,6 +11,7 @@ from typing import cast
 from typing import Union
 
 if TYPE_CHECKING:
+    from ..models.pipelines_start_body_max_usage import PipelinesStartBodyMaxUsage
     from ..models.pipelines_start_body_inputs import PipelinesStartBodyInputs
     from ..models.pipelines_start_body_params import PipelinesStartBodyParams
 
@@ -24,14 +25,17 @@ class PipelinesStartBody:
     Attributes:
         inputs (Union[Unset, PipelinesStartBodyInputs]):
         params (Union[Unset, PipelinesStartBodyParams]):
-        max_cost (Union[Unset, str]):
+        max_usage (Union[Unset, PipelinesStartBodyMaxUsage]):
+        idempotency_key (Union[Unset, str]):
     """
 
     inputs: Union[Unset, "PipelinesStartBodyInputs"] = UNSET
     params: Union[Unset, "PipelinesStartBodyParams"] = UNSET
-    max_cost: Union[Unset, str] = UNSET
+    max_usage: Union[Unset, "PipelinesStartBodyMaxUsage"] = UNSET
+    idempotency_key: Union[Unset, str] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.pipelines_start_body_max_usage import PipelinesStartBodyMaxUsage
         from ..models.pipelines_start_body_inputs import PipelinesStartBodyInputs
         from ..models.pipelines_start_body_params import PipelinesStartBodyParams
 
@@ -43,7 +47,11 @@ class PipelinesStartBody:
         if not isinstance(self.params, Unset):
             params = self.params.to_dict()
 
-        max_cost = self.max_cost
+        max_usage: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.max_usage, Unset):
+            max_usage = self.max_usage.to_dict()
+
+        idempotency_key = self.idempotency_key
 
         field_dict: dict[str, Any] = {}
 
@@ -52,13 +60,16 @@ class PipelinesStartBody:
             field_dict["inputs"] = inputs
         if params is not UNSET:
             field_dict["params"] = params
-        if max_cost is not UNSET:
-            field_dict["maxCost"] = max_cost
+        if max_usage is not UNSET:
+            field_dict["maxUsage"] = max_usage
+        if idempotency_key is not UNSET:
+            field_dict["idempotencyKey"] = idempotency_key
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.pipelines_start_body_max_usage import PipelinesStartBodyMaxUsage
         from ..models.pipelines_start_body_inputs import PipelinesStartBodyInputs
         from ..models.pipelines_start_body_params import PipelinesStartBodyParams
 
@@ -77,12 +88,20 @@ class PipelinesStartBody:
         else:
             params = PipelinesStartBodyParams.from_dict(_params)
 
-        max_cost = d.pop("maxCost", UNSET)
+        _max_usage = d.pop("maxUsage", UNSET)
+        max_usage: Union[Unset, PipelinesStartBodyMaxUsage]
+        if isinstance(_max_usage, Unset):
+            max_usage = UNSET
+        else:
+            max_usage = PipelinesStartBodyMaxUsage.from_dict(_max_usage)
+
+        idempotency_key = d.pop("idempotencyKey", UNSET)
 
         pipelines_start_body = cls(
             inputs=inputs,
             params=params,
-            max_cost=max_cost,
+            max_usage=max_usage,
+            idempotency_key=idempotency_key,
         )
 
         return pipelines_start_body

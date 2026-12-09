@@ -1,6 +1,8 @@
 //! The cluster tests' key-value fixture (v1's `apps/kv-store`, cut to what the
 //! cluster tests call). Method names and arguments are the ABI's camelCase ones.
 
+use calimero_sdk::files;
+use calimero_sdk::pipeline as pipeline_runs;
 use calimero_sdk::prelude::*;
 use calimero_sdk::Request;
 
@@ -11,7 +13,7 @@ pub struct Entry {
     pub value: String,
 }
 
-/// A note, full-text searchable by title and body (spec section 7).
+/// A note, full-text searchable by title and body.
 #[derive(Record)]
 #[table(key = "id", search = ["title", "body"])]
 pub struct Note {
@@ -33,7 +35,17 @@ pub struct Beat {
     pub at: u64,
 }
 
-/// A `beat` tick as `beats` lists it (D20: 64-bit integers are decimal strings).
+/// A pipeline run's budget as `pipelineStart` takes it.
+#[derive(serde::Deserialize, AbiType)]
+#[serde(rename_all = "camelCase")]
+pub struct Budget {
+    #[serde(with = "calimero_sdk::json::u64_str")]
+    pub fuel: u64,
+    #[serde(with = "calimero_sdk::json::u64_str")]
+    pub wall_ms: u64,
+}
+
+/// A `beat` tick as `beats` lists it (64-bit integers as decimal strings).
 #[derive(serde::Serialize, AbiType)]
 pub struct BeatOut {
     pub scheduled: String,
@@ -49,7 +61,7 @@ pub struct Kv {
     beat_count: Counter,
     /// `failUntil` and `stallUntil`, app times in ms as decimal strings.
     beat_faults: UnorderedMap<String, String>,
-    /// Uploaded blobs by name (R8): a typed reference keeps the blob alive.
+    /// Uploaded blobs by name: a typed reference keeps the blob alive.
     files: UnorderedMap<String, BlobRef>,
     notes: Table<Note>,
     /// What `onXcallFailed` was told, by method: `"<app>|<reason>"`.
@@ -73,6 +85,12 @@ struct KeyArg<'a> {
 #[derive(serde::Serialize)]
 struct NoArgs {}
 
+/// `{ method }`, as `relayStart` sends it.
+#[derive(serde::Serialize)]
+struct MethodArg<'a> {
+    method: &'a str,
+}
+
 /// Who called and through which app, as the cluster tests compare it: `account:<id>`,
 /// `key:<id>` or `app:<id>`, then ` via:<app>` when another app called as the person
 /// (`env::via`).
@@ -90,6 +108,18 @@ fn who() -> String {
     }
 }
 
+/// `hop`'s arguments, as an xcall sends them.
+#[derive(serde::Serialize)]
+struct HopArgs {
+    fanout: u32,
+}
+
+/// `{ run }`, as `viewWithRun` sends it.
+#[derive(serde::Serialize)]
+struct RunArg<'a> {
+    run: &'a str,
+}
+
 /// `setFromApp`'s arguments, as an xcall sends them.
 #[derive(serde::Serialize)]
 struct SetArgs<'a> {
@@ -97,7 +127,16 @@ struct SetArgs<'a> {
     value: &'a str,
 }
 
-/// A file as `file` lists it (D20: the size as a decimal string).
+/// `stream`'s arguments, as `startStream` passes them.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StreamArgs<'a> {
+    prompt: &'a str,
+    chunk: u32,
+    pace_ms: u32,
+}
+
+/// A file as `file` lists it (the size as a decimal string).
 #[derive(serde::Serialize, AbiType)]
 pub struct FileOut {
     pub id: String,
@@ -127,6 +166,12 @@ struct IdArg<'a> {
     id: &'a str,
 }
 
+/// `{ parts: [{ id }] }`.
+#[derive(serde::Serialize)]
+struct PartsArg<'a> {
+    parts: [IdArg<'a>; 1],
+}
+
 /// `slowBump`'s arguments.
 #[derive(serde::Serialize)]
 struct BumpArgs<'a> {
@@ -147,6 +192,7 @@ pub enum Event {
     Updated { key: String, value: String },
     Removed { key: String },
     Cleared,
+    Told { text: String },
 }
 
 /// The most entries one `entries` call lists.
@@ -183,6 +229,38 @@ impl Kv {
         Ok(env::linked(&name))
     }
 
+    /// The app's tag of `data` (`env::sign`).
+    #[app::view]
+    pub fn mac_sign(&self, data: Vec<u8>) -> app::Result<Vec<u8>> {
+        env::sign(&data)
+    }
+
+    /// Whether `tag` is the app's tag of `data` (`env::verify`).
+    #[app::view]
+    pub fn mac_verify(&self, data: Vec<u8>, tag: Vec<u8>) -> app::Result<bool> {
+        env::verify(&data, &tag)
+    }
+
+    /// An action: signs `data` and writes the tag, as a JSON byte array, under `key`.
+    #[app::action]
+    pub fn mac_sign_action(ctx: &mut ActionCtx, key: String, data: Vec<u8>) -> app::Result<()> {
+        let tag = serde_json::to_string(&env::sign(&data)?).unwrap_or_default();
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &key,
+                value: &tag,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// An action: reports `amount` of `unit` as the app's usage (`env::usage`).
+    #[app::action]
+    pub fn report_usage(_ctx: &mut ActionCtx, unit: String, amount: u64) -> app::Result<()> {
+        env::usage(&unit, amount)
+    }
+
     /// The instance whose unit this app is a member of (`env::unit_of`): the one whose
     /// release created it; none for an app created on its own.
     #[app::view]
@@ -202,6 +280,25 @@ impl Kv {
     pub fn set(&mut self, key: String, value: String) -> app::Result<()> {
         let event = self.upsert(&key, &value)?;
         env::emit(event, Audience::All)?;
+        Ok(())
+    }
+
+    /// Emits `Told { text }` to `to`: `all`, `caller`, `org`, `admins`, `team:<id>`
+    /// or `accounts:<a>,<b>`.
+    pub fn tell(&mut self, to: String, text: String) -> app::Result<()> {
+        let audience = match to.split_once(':') {
+            Some(("team", team)) => Audience::Team(team.to_owned()),
+            Some(("accounts", list)) => {
+                Audience::Accounts(list.split(',').map(str::to_owned).collect())
+            }
+            _ => match to.as_str() {
+                "caller" => Audience::Caller,
+                "org" => Audience::Org,
+                "admins" => Audience::OrgAdmins,
+                _ => Audience::All,
+            },
+        };
+        env::emit(Event::Told { text }, audience)?;
         Ok(())
     }
 
@@ -232,8 +329,8 @@ impl Kv {
     }
 
     /// Sets `key` as `set` does, once the captcha service `captcha` accepted Cloudflare
-    /// Turnstile token `token`: the service checks it with Turnstile from its own call
-    /// (D76), all inside this one.
+    /// Turnstile token `token`: the service checks it with Turnstile from its own call,
+    /// all inside this one.
     pub async fn set_human_turnstile(
         &mut self,
         key: String,
@@ -254,6 +351,28 @@ impl Kv {
     #[app::view]
     pub async fn captcha_status(&self, captcha: String, challenge: String) -> app::Result<String> {
         env::xcall_view(&captcha, "status", &IdArg { id: &challenge }).await
+    }
+
+    /// `method` of app `app` with `{ id }`, read through a synchronous `xcall.view`.
+    #[app::view]
+    pub async fn xview_id(&self, app: String, method: String, id: String) -> app::Result<String> {
+        let seen: calimero_sdk::__private::serde_json::Value =
+            env::xcall_view(&app, &method, &IdArg { id: &id }).await?;
+        Ok(seen.to_string())
+    }
+
+    /// `method` of app `app` with `{ parts: [{ id }] }`, read through a synchronous `xcall.view`.
+    #[app::view]
+    pub async fn xview_parts(
+        &self,
+        app: String,
+        method: String,
+        id: String,
+    ) -> app::Result<String> {
+        let parts = [IdArg { id: &id }];
+        let seen: calimero_sdk::__private::serde_json::Value =
+            env::xcall_view(&app, &method, &PartsArg { parts }).await?;
+        Ok(seen.to_string())
     }
 
     /// Sets `key` without an event (for values over the 16 KiB event limit).
@@ -290,23 +409,35 @@ impl Kv {
         }
     }
 
-    /// The entry timestamp this call ran at (D19); writes nothing.
+    /// The entry timestamp this call ran at; writes nothing.
     pub fn stamp(&mut self) -> app::Result<u64> {
         Ok(env::time_now())
     }
 
-    /// The time a view sees: the last applied entry's timestamp (D19).
+    /// The time a view sees: the last applied entry's timestamp.
     #[app::view]
     pub fn time_now(&self) -> app::Result<u64> {
         Ok(env::time_now())
     }
 
-    /// A fresh unique id (D52); writes nothing.
+    /// Holds `pages` 64 KiB pages of heap, one byte of each written (writing them all would
+    /// spend the run's fuel), and returns how many bytes it held: the run's linear memory
+    /// grows past what the module declares (the memory meter).
+    #[app::view]
+    pub fn hold(&self, pages: u32) -> app::Result<u64> {
+        let mut held = vec![0_u8; pages as usize * 65_536];
+        for byte in held.iter_mut().step_by(65_536) {
+            *byte = 1;
+        }
+        Ok(std::hint::black_box(&held).len() as u64)
+    }
+
+    /// A fresh unique id; writes nothing.
     pub fn new_id(&mut self) -> app::Result<String> {
         Ok(env::unique_id())
     }
 
-    /// A timer (D34): records the tick's slot and the previous one. A tick fails while
+    /// A timer: records the tick's slot and the previous one. A tick fails while
     /// its slot is within a `failBeats` window, and spins (until the node's deadline)
     /// while its entry time is within a `stallBeats` window.
     #[app::every("1h")]
@@ -366,38 +497,48 @@ impl Kv {
         Ok(until)
     }
 
-    /// Names an uploaded blob `name`: state refers to it from now on.
+    /// Names a file the app holds `name`: state refers to it from now on.
     pub fn attach(&mut self, name: String, blob: BlobRef) -> app::Result<()> {
         self.files.insert(&name, &blob)?;
         Ok(())
     }
 
-    /// Drops the name; the blob goes once nothing refers to it.
+    /// Keeps the byte body of the call under its id and answers the id; none for a call without one.
+    #[app::accepts_body]
+    pub fn put_body(&mut self) -> app::Result<Option<String>> {
+        let Some(blob) = files::body() else {
+            return Ok(None);
+        };
+        self.files.insert(&blob.id(), &blob)?;
+        Ok(Some(blob.id()))
+    }
+
+    /// Answers the id of the call's byte body and keeps nothing: the file goes after its hold.
+    #[app::accepts_body]
+    pub fn drop_body(&mut self) -> app::Result<Option<String>> {
+        Ok(files::body().map(|blob| blob.id()))
+    }
+
+    /// Drops the name; the file goes once nothing refers to it.
     pub fn detach(&mut self, name: String) -> app::Result<bool> {
         Ok(self.files.remove(&name)?.is_some())
     }
 
-    /// The blob named `name`, with what the node recorded of it; `null` if the name is
-    /// unknown or the blob was deleted.
+    /// The file named `name`, with what the node recorded of it; `null` if the name is
+    /// unknown or the file is gone.
     #[app::view]
     pub fn file(&self, name: String) -> app::Result<Option<FileOut>> {
         let Some(blob) = self.files.get(&name)? else {
             return Ok(None);
         };
-        Ok(blob.info().map(|i| FileOut {
+        Ok(files::info(&blob).map(|i| FileOut {
             id: blob.id(),
             size: i.size.to_string(),
-            mime: i.mime,
+            mime: i.content_type,
         }))
     }
 
-    /// A download grant for the blob named `name`, valid `ttl` seconds.
-    #[app::view]
-    pub fn share(&self, name: String, ttl: u32) -> app::Result<Option<String>> {
-        Ok(self.files.get(&name)?.map(|b| b.grant(ttl)))
-    }
-
-    /// Sends `setFromApp { key, value }` to app `app` (D25).
+    /// Sends `setFromApp { key, value }` to app `app`.
     pub fn relay(&mut self, app: String, key: String, value: String) -> app::Result<()> {
         env::xcall(
             &app,
@@ -430,6 +571,39 @@ impl Kv {
         Ok(())
     }
 
+    /// Counts one more under `hops`, then sends this app `hop { fanout }` `fanout` times:
+    /// a chain of xcalls that, once a client starts it, no client keeps going.
+    #[app::allow(app = "*")]
+    pub fn hop(&mut self, fanout: u32) -> app::Result<()> {
+        let hops = self
+            .entries
+            .get("hops")?
+            .and_then(|e| e.value.parse::<u32>().ok())
+            .unwrap_or(0)
+            + 1;
+        let _event = self.upsert("hops", &hops.to_string())?;
+        let me = env::app_id();
+        for _ in 0..fanout {
+            env::xcall(&me, "hop", &HopArgs { fanout })?;
+        }
+        Ok(())
+    }
+
+    /// Counts one more under `bounces`, then sends `bounce` to app `app`. To an app that does
+    /// not exist it is dead-lettered, and `onXcallFailed` sends it again: a loop through
+    /// failures that, once a client starts it, no client keeps going.
+    pub fn bounce(&mut self, app: String) -> app::Result<()> {
+        let bounces = self
+            .entries
+            .get("bounces")?
+            .and_then(|e| e.value.parse::<u32>().ok())
+            .unwrap_or(0)
+            + 1;
+        let _event = self.upsert("bounces", &bounces.to_string())?;
+        env::xcall(&app, "bounce", &NoArgs {})?;
+        Ok(())
+    }
+
     /// Sends `recordWho { key }` to app `app`: the target stores whom this run served.
     pub fn relay_who(&mut self, app: String, key: String) -> app::Result<()> {
         env::xcall(&app, "recordWho", &KeyArg { key: &key })?;
@@ -445,6 +619,52 @@ impl Kv {
     /// Asks app `app`'s `whoView` synchronously: whom it saw this run serve.
     pub async fn ask_who(&mut self, app: String) -> app::Result<String> {
         env::xcall_view(&app, "whoView", &NoArgs {}).await
+    }
+
+    /// Starts a run of `pipeline` on the pipeline app `app` over files it holds, and answers
+    /// the run's id; with `stall`, then runs until the node's deadline stops it.
+    pub async fn pipeline_start(
+        &mut self,
+        app: String,
+        pipeline: String,
+        inputs: std::collections::BTreeMap<String, Vec<String>>,
+        key: Option<String>,
+        stall: Option<bool>,
+        max_usage: Option<Budget>,
+    ) -> app::Result<String> {
+        let start = pipeline_runs::Start {
+            inputs,
+            max_usage: max_usage.map(|b| pipeline_runs::Usage {
+                fuel: b.fuel,
+                wall_ms: b.wall_ms,
+            }),
+            idempotency_key: key,
+            ..Default::default()
+        };
+        let started = pipeline_runs::start(&app, &pipeline, &start).await?;
+        while stall == Some(true) {
+            let _ = std::hint::black_box(env::random_bytes(1 << 20));
+        }
+        Ok(started.run)
+    }
+
+    /// The run `run` of the pipeline app `app`, as JSON text.
+    #[app::view]
+    pub async fn pipeline_get(&self, app: String, run: String) -> app::Result<String> {
+        Ok(pipeline_runs::get(&app, &run).await?.to_string())
+    }
+
+    /// Cancels the run `run` of the pipeline app `app`.
+    pub async fn pipeline_cancel(&mut self, app: String, run: String) -> app::Result<()> {
+        pipeline_runs::cancel(&app, &run).await
+    }
+
+    /// Views `method` of app `app` with `{ run }`, as a hand-written xcall would.
+    #[app::view]
+    pub async fn view_with_run(&self, app: String, method: String, run: String) -> app::Result<()> {
+        let _seen: Option<calimero_sdk::__private::serde_json::Value> =
+            env::xcall_view(&app, &method, &RunArg { run: &run }).await?;
+        Ok(())
     }
 
     /// Calls `slowBump { key, spins }` on apps `a` and `b` together (`app::join!`): one
@@ -466,7 +686,7 @@ impl Kv {
             env::xcall_call::<u32, _>(&b, "slowBump", &args),
         );
         let counts = vec![x?, y?];
-        // Host calls, not a busy loop. Each costs fuel per byte (C7), so the test that
+        // Host calls, not a busy loop. Each costs fuel per byte, so the test that
         // stalls gives its cluster fuel enough for the wall clock to stop the run first.
         while stall == Some(true) {
             let _ = std::hint::black_box(env::random_bytes(1 << 20));
@@ -476,7 +696,7 @@ impl Kv {
 
     /// Draws 1 MiB of randomness from the host `spins` times, then counts one more under
     /// `key` and answers the count: a slow target for `bumpBoth`. The host fills the bytes,
-    /// which costs fuel per byte (C7), so the test sizing it in wall time lifts its fuel.
+    /// which costs fuel per byte, so the test sizing it in wall time lifts its fuel.
     /// Also stores the run's time
     /// (the entry's, stamped as the run starts) under `<key>@<count>`, so a test tells calls
     /// that started together from calls that took turns.
@@ -528,7 +748,7 @@ impl Kv {
         Ok(who())
     }
 
-    /// The platform's report of an xcall it dead-lettered (D29).
+    /// The platform's report of an xcall it dead-lettered.
     #[app::allow(system)]
     pub fn on_xcall_failed(
         &mut self,
@@ -538,6 +758,9 @@ impl Kv {
     ) -> app::Result<()> {
         self.xcall_failures
             .insert(&method, &format!("{app}|{reason}"))?;
+        if method == "bounce" {
+            return self.bounce(app);
+        }
         Ok(())
     }
 
@@ -550,18 +773,18 @@ impl Kv {
         Ok(page.items.into_iter().collect())
     }
 
-    /// Starts the `enrich` action for `key` (D17); returns its key.
+    /// Starts the `enrich` action for `key`; returns its key.
     pub fn start_enrich(&mut self, key: String) -> app::Result<String> {
         env::start_action("enrich", &KeyArg { key: &key })
     }
 
-    /// An action (D12): reads `key` through a view, sends it to the echo host with the
+    /// An action: reads `key` through `enrichSource`, sends it to the echo host with the
     /// action's key, and writes what came back through `applyEnrichment`. A secret the
     /// release binds to the echo host (`ECHO_KEY`, in tests) is attached by the node, never
     /// named here.
     #[app::action]
     pub fn enrich(ctx: &mut ActionCtx, key: String) -> app::Result<()> {
-        let value: Option<String> = ctx.view("get", &KeyArg { key: &key })?;
+        let value: Option<String> = ctx.view("enrichSource", &KeyArg { key: &key })?;
         let request = Request::get(format!(
             "https://echo.outbound.test/v1/enrich?v={}",
             value.unwrap_or_default()
@@ -579,10 +802,127 @@ impl Kv {
         Ok(())
     }
 
-    /// An action that fails at once with an app error (D22).
+    /// An action: `enrich`, then reports `amount` of `unit` as what that request used, as a
+    /// connector that meters what it calls does.
     #[app::action]
+    pub fn enrich_metered(
+        ctx: &mut ActionCtx,
+        key: String,
+        unit: String,
+        amount: u64,
+    ) -> app::Result<()> {
+        let value: Option<String> = ctx.view("enrichSource", &KeyArg { key: &key })?;
+        let request = Request::get(format!(
+            "https://echo.outbound.test/v1/enrich?v={}",
+            value.unwrap_or_default()
+        ));
+        let response = ctx.fetch(&request)?;
+        let summary = format!("{} {}", response.status, response.text());
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &key,
+                value: &summary,
+            },
+        )?;
+        env::usage(&unit, amount)
+    }
+
+    /// `enrich` with a 120 s budget, which its request to the echo host gets too.
+    #[app::action(wall_secs = 120)]
+    pub fn long_enrich(ctx: &mut ActionCtx, key: String) -> app::Result<()> {
+        let request = Request::get("https://echo.outbound.test/v1/long");
+        let response = ctx.fetch(&request)?;
+        let summary = format!("{} {}", response.status, response.text());
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &key,
+                value: &summary,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Asks app `app`, through a delivered xcall, to start its action `method`.
+    pub fn relay_start(&mut self, app: String, method: String) -> app::Result<()> {
+        env::xcall(&app, "startFromApp", &MethodArg { method: &method })?;
+        Ok(())
+    }
+
+    /// A delivery that starts this app's action `method`, as the sending app.
+    #[app::allow(app = "*")]
+    pub fn start_from_app(&mut self, method: String) -> app::Result<String> {
+        env::start_action(&method, &NoArgs {})
+    }
+
+    /// Starts the `stream` action for `prompt`, echoed back `chunk` characters an event,
+    /// `pace_ms` apart; returns its key.
+    pub fn start_stream(
+        &mut self,
+        prompt: String,
+        chunk: u32,
+        pace_ms: u32,
+    ) -> app::Result<String> {
+        env::start_action(
+            "stream",
+            &StreamArgs {
+                prompt: &prompt,
+                chunk,
+                pace_ms,
+            },
+        )
+    }
+
+    /// An action: asks the echo host for a streamed answer, which echoes the request body
+    /// back as events, and writes the answer under the action's key through `applyEnrichment`.
+    #[app::action]
+    pub fn stream(
+        ctx: &mut ActionCtx,
+        prompt: String,
+        chunk: u32,
+        pace_ms: u32,
+    ) -> app::Result<()> {
+        let body = serde_json::json!({ "prompt": prompt });
+        let request = Request::post(
+            format!("https://echo.outbound.test/v1/stream?chunk={chunk}&pace_ms={pace_ms}"),
+            body.to_string(),
+        )
+        .header("content-type", "application/json")
+        .header("calimero-stream", "sse");
+        let answer = ctx.fetch(&request)?.text();
+        ctx.call::<(), _>(
+            "applyEnrichment",
+            &SetArgs {
+                key: &ctx.key(),
+                value: &answer,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// An action that fails at once with an app error. Another app's delivery may start it.
+    #[app::action]
+    #[app::allow(app = "*")]
     pub fn explode(_ctx: &mut ActionCtx) -> app::Result<()> {
         app::bail!(Error::BeatFailed)
+    }
+
+    /// An action that reads app `app`'s `enrichSource` for `key` through a synchronous xcall.
+    #[app::action]
+    pub async fn enrich_from(_ctx: &mut ActionCtx, app: String, key: String) -> app::Result<()> {
+        let _value: Option<String> =
+            env::xcall_view(&app, "enrichSource", &KeyArg { key: &key }).await?;
+        Ok(())
+    }
+
+    /// The value `enrich` sends for `key`. Only the app's own actions read it
+    /// (`allow(action)`); `allow(app = "*")` leaves that the only check another app fails.
+    #[app::view]
+    #[app::allow(action)]
+    #[app::allow(app = "*")]
+    pub fn enrich_source(&self, key: String) -> app::Result<Option<String>> {
+        self.get(key)
     }
 
     /// Only the app's own actions write here (`allow(action)`).
@@ -598,7 +938,9 @@ impl Kv {
         Ok(self.enrichments.get(&key)?)
     }
 
-    /// The platform's report of an action that failed for good (D22).
+    /// The platform's report of an action that failed for good, as its starter (another app,
+    /// for one a delivery started), recorded with who that was.
+    #[app::allow(app = "*")]
     pub fn on_action_failed(
         &mut self,
         action_id: String,
@@ -606,7 +948,7 @@ impl Kv {
         reason: String,
     ) -> app::Result<()> {
         self.action_failures
-            .insert(&method, &format!("{action_id}|{reason}"))?;
+            .insert(&method, &format!("{action_id}|{reason}|{}", who()))?;
         Ok(())
     }
 
@@ -637,8 +979,19 @@ impl Kv {
         Ok(found.items.into_iter().map(|f| f.record.id).collect())
     }
 
-    /// The value of `key`, or `null`.
+    /// The ids of the notes holding at least `min_match` of the words of `text` (any one of
+    /// them for 0 or 1), best first.
     #[app::view]
+    pub fn find_any_notes(&self, text: String, min_match: u32) -> app::Result<Vec<String>> {
+        let opts = SearchOpts::default()
+            .mode(SearchMode::Any { min_match })
+            .limit(50);
+        let found = self.notes.search(&text, opts)?;
+        Ok(found.items.into_iter().map(|f| f.record.id).collect())
+    }
+
+    /// The value of `key`, or `null`. Watches of it run at most every 250 ms.
+    #[app::view(subscribable(interval = "250ms"))]
     pub fn get(&self, key: String) -> app::Result<Option<String>> {
         Ok(self.entries.get(&key)?.map(|e| e.value))
     }
@@ -653,10 +1006,34 @@ impl Kv {
     }
 
     /// Every entry (up to 1000).
-    #[app::view]
+    #[app::view(subscribable)]
     pub fn entries(&self) -> app::Result<std::collections::BTreeMap<String, String>> {
         let page = self.entries.scan(FindOpts::default().limit(LIST_LIMIT))?;
         Ok(page.items.into_iter().map(|e| (e.key, e.value)).collect())
+    }
+
+    /// How many of the keys `p0` .. `p<n-1>` are set: `n` point reads, so a watch past the
+    /// node's read-set cap is refused.
+    #[app::view(subscribable)]
+    pub fn probe(&self, n: u32) -> app::Result<u32> {
+        let mut found = 0;
+        for i in 0..n {
+            if self.entries.get(&format!("p{i}"))?.is_some() {
+                found += 1;
+            }
+        }
+        Ok(found)
+    }
+
+    /// The caller's role in the app's org (`env::org_role`), or `null`: a view that reads
+    /// the directory, which a system change (a promotion, a removal) changes.
+    #[app::view(subscribable)]
+    pub fn my_role(&self) -> app::Result<Option<String>> {
+        let account = match env::caller() {
+            env::Caller::Account(a) | env::Caller::ApiKey { account: a, .. } => a,
+            _ => return Ok(None),
+        };
+        Ok(env::org_role(&account).map(|r| format!("{r:?}").to_lowercase()))
     }
 
     /// How many keys there are.

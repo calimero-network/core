@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::ops::Bound;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -38,21 +39,19 @@ use tracing::{info, warn};
 use crate::app::{AppMachine, Status};
 use crate::attest::{kms_report_data, report_data, AttestationDoc};
 use crate::error::ApiError;
-use crate::node::blob_guards::MAX_LEASE_IDS;
 use crate::node::{CallRequest, Issuer, JobAttestError, Node, ViewRequest};
+use crate::packages::Via;
 use crate::report::{self, Reader, MAX_REPORT_PAGE};
-use crate::system::cluster_version::{scope_app_features, Feature};
 use crate::system::{
     deployment_id, deployment_name_fits, deployment_segment_fits, Deployer, Deployers, Deployment,
     Deployments, PackageRef, RefreshGrant, SignUp, SignUpInvite, SystemCmd, SystemState, OPERATOR,
 };
 use crate::types::{
-    now_secs, Access, Account, ApiKeyRecord, Caller, Invite, NodeRole, OrgRole, RefreshRecord,
-    TeamJoin,
+    now_secs, Access, Account, ApiKeyRecord, AppId, Caller, Invite, NodeRole, OrgRole,
+    RefreshRecord, TeamJoin,
 };
 
 const SESSION_TTL: u64 = 15 * 60;
-const REFRESH_TTL: u64 = 30 * 24 * 60 * 60;
 
 /// How long a refresh token is kept by the refreshes that present it
 /// (`Config::refresh_rotate_after`): younger, a refresh mints a session on the
@@ -66,19 +65,43 @@ const AMBIGUOUS_COMPUTE: &str = "AMBIGUOUS_COMPUTE";
 
 type ApiResult<T = Json<Value>> = Result<T, ApiError>;
 
+/// What a test set in `testing::$hook` for `$node`, else `$default`.
+macro_rules! tuned {
+    ($node:expr, $hook:ident, $default:expr) => {{
+        #[cfg(feature = "testing")]
+        let set = crate::testing::$hook.get(&$node.config.data_dir);
+        #[cfg(not(feature = "testing"))]
+        let set = {
+            let _ = &$node;
+            None
+        };
+        set.unwrap_or($default)
+    }};
+}
+
 mod account_proof;
+mod actions;
 mod approvals;
 pub(crate) mod apps;
 mod auth;
+pub use auth::{MAX_ACCOUNT_NAME_CHARS, MAX_PASSKEY_CEREMONY_BYTES};
+mod app_export;
+pub(crate) use app_export::clear_leftovers;
 mod backup_keys;
+mod bytes_egress;
+mod call_body;
+pub(crate) use bytes_egress::{named, EGRESS_UNCONFIRMED};
 mod calls;
 mod deployments;
 mod deprecation;
+#[cfg(test)]
+mod e7_oracles;
 mod exports;
 mod files;
 #[cfg(test)]
 mod golden;
 mod internal;
+mod limits;
 #[cfg(test)]
 mod openapi;
 mod ops;
@@ -88,23 +111,33 @@ mod packages;
 mod passkeys;
 mod pipeline_events;
 pub(crate) mod pipeline_receipt;
-mod pipelines;
+pub(crate) mod pipelines;
 mod public_links;
+pub(crate) mod public_views;
+pub(crate) use public_links::{
+    create_public_link, may_create_public_link, may_revoke_public_link, public_link_terms,
+    revoke_public_link, PublicLinkBody,
+};
 mod recovery;
+pub(crate) mod relay;
 mod restore;
 mod sign_up;
 mod undo;
 mod update_policies;
 pub(crate) mod upgrades;
+pub(crate) mod view_stream;
+mod watches;
 
 pub(crate) use approvals::{
-    refuse_egress_off, set_egress, set_outbound_approval, set_release_approval, EgressBody,
-    OutboundApprovalBody, ReleaseApprovalBody,
+    outbound_release_fresh, refuse_egress_off, refuse_operator_managed, set_egress,
+    set_outbound_approval, set_release_approval, EgressBody, OutboundApprovalBody,
+    ReleaseApprovalBody,
 };
 // `POST /apps/{app}/egress`, routed beside its `GET` in `upgrades::routes`.
 use approvals::app_set_egress;
 pub(crate) use exports::ExportLimits;
-pub(crate) use internal::peer_only;
+pub(crate) use internal::peer;
+pub(crate) use limits::ApiLimits;
 pub(crate) use orgs::{
     create_invite, create_org, delete_org, redeem_invite, remove_member, remove_member_teams,
     rename_org, revoke_invite, set_all_apps, set_capabilities, set_member_role, set_member_teams,
@@ -112,15 +145,17 @@ pub(crate) use orgs::{
 };
 pub use pipeline_events::MAX_RUN_SUBSCRIBERS_PER_APP;
 pub(crate) use public_links::VisitorLimits;
+pub(crate) use sign_up::SignUpLimit;
+pub use sign_up::SIGN_UPS_PER_MINUTE;
 pub(crate) use update_policies::{approve_upgrade, approver_of, set_upgrade_policy};
 pub(crate) use upgrades::{
-    move_class, owner_approves, refuse_stalled, unclassified_gate, unit_plan, update_view,
-    upgrade_app, upgrade_refusal, upgrade_unit, UpgradeBody,
+    move_class, refuse_stalled, unit_plan, update_view, upgrade_app, upgrade_refusal, upgrade_unit,
+    UpgradeBody,
 };
 // The request bodies the OpenAPI registry names as `super::<Body>`.
 #[cfg(test)]
 use {
-    approvals::{OpsDeadlineBody, OpsOutboundBody, OpsReleaseBody},
+    approvals::{OpsDeadlineBody, OpsManagedPackageBody, OpsOutboundBody, OpsReleaseBody},
     apps::{
         AccessBody, AppAttestQuery, AppInviteBody, AppListQuery, CreateAppBody, MoveBody,
         TransferBody,
@@ -132,17 +167,19 @@ use {
     backup_keys::{BackupKeyBody, OpsBackupKeyBody},
     calls::{EventsQuery, IntentBody, MethodBody, PresenceBody, RunsQuery, ViewBody},
     deployments::{
-        ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentSecretBody, OfferBody,
+        ClusterOwnerBody, DeployerBody, DeploymentBody, DeploymentSecretBody,
+        DeploymentTransferBody, OfferBody,
     },
-    files::{BeginUpload, BlobGrant, BlobUploadQuery},
-    ops::{BackupQuery, NodeBody, PoolsBody, PricesBody, ReplicaBody},
+    ops::{
+        BackupQuery, NodeBody, OperatorSecretBody, OperatorSecretChange, PoolsBody, PricesBody,
+        ReplicaBody,
+    },
     orgs::{
-        AllAppsBody, MemberBody, MembersQuery, OrgBody, OrgSettingsBody, RenameOrgBody,
+        AllAppsBody, MemberBody, MembersQuery, OrgBody, OrgQuery, OrgSettingsBody, RenameOrgBody,
         ScopeAppsBody, TeamBody, TeamDeleteBody, TeamIdsBody, TeamMemberBody, TeamRowsBody,
         TeamUpdateBody,
     },
-    packages::{InstallBody, PublisherBody},
-    public_links::PublicLinkBody,
+    packages::{AccountInstallBody, InstallBody, PublisherBody, UploadQuery},
     recovery::{RecoveryBegin, RecoveryFinish, RecoveryKeyBody, RecoveryStart, RecoveryStartBody},
     sign_up::{OpsSignUpInviteBody, SignUpBody, SignUpInviteBody},
     update_policies::{UpdatesQuery, UpgradeApprovalBody, UpgradePolicyBody},
@@ -154,23 +191,26 @@ use {
 /// `metrics`).
 #[cfg(test)]
 pub(crate) const AREA_SOURCES: &[(&str, &str)] = &[
+    ("app_export", include_str!("api/app_export.rs")),
     ("approvals", include_str!("api/approvals.rs")),
     ("backup_keys", include_str!("api/backup_keys.rs")),
+    ("bytes_egress", include_str!("api/bytes_egress.rs")),
     ("apps", include_str!("api/apps.rs")),
     ("auth", include_str!("api/auth.rs")),
     ("calls", include_str!("api/calls.rs")),
     ("deployments", include_str!("api/deployments.rs")),
-    ("files", include_str!("api/files.rs")),
     ("internal", include_str!("api/internal.rs")),
     ("ops", include_str!("api/ops.rs")),
     ("orgs", include_str!("api/orgs.rs")),
     ("packages", include_str!("api/packages.rs")),
     ("public_links", include_str!("api/public_links.rs")),
+    ("public_views", include_str!("api/public_views.rs")),
     ("recovery", include_str!("api/recovery.rs")),
     ("sign_up", include_str!("api/sign_up.rs")),
     ("undo", include_str!("api/undo.rs")),
     ("update_policies", include_str!("api/update_policies.rs")),
     ("upgrades", include_str!("api/upgrades.rs")),
+    ("watches", include_str!("api/watches.rs")),
 ];
 
 /// A ceremony a node started. Its id names that node (`{node}.{random}`): the
@@ -190,6 +230,9 @@ pub enum Pending {
         expires: u64,
         statement: crate::proof::Statement,
         session: NewSession,
+        /// The step-ups the statement also approves (`login/begin { then }`).
+        #[serde(default)]
+        then: Vec<crate::types::SignInFollowUp>,
     },
     /// A sign-up whose passkey is registered and must now sign the account
     /// it creates (`account:<id> / __create_account`).
@@ -204,6 +247,9 @@ pub enum Pending {
         /// names (`SessionClaims::origin`).
         #[serde(default)]
         origin: Option<String>,
+        /// That origin's registration (`SessionClaims::registration`).
+        #[serde(default)]
+        registration: String,
     },
     AddPasskey {
         challenge: [u8; 32],
@@ -275,23 +321,45 @@ impl Pending {
     }
 }
 
-/// The most ceremonies a node holds open for callers it does not know yet
-/// (sign-in, sign-up, a recovery's finish). Each lives at most
-/// `CHALLENGE_TTL`; past this a new one displaces the oldest of the caller
-/// holding the most (`admit_pending`), so the pool never grows without bound
-/// (Xil's review, issue 12) and a flood never locks the others out (review
-/// finding D1). Ceremonies of known accounts do not count here, so a full
-/// anonymous pool never blocks an account's step-up.
+/// The response header naming an app's leader on a call a replica that does not lead answered
+/// (`Node::app_leader_hint`): where a client may send the method's next calls
+/// ([Clients are sent to the leader](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-the-leader)).
+pub const LEADER_HEADER: &str = "x-calimero-leader";
+
+/// `answer` with [`LEADER_HEADER`] naming `app`'s leader, when this node knows a leader other
+/// than itself.
+pub(crate) fn with_leader_hint(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    mut answer: Response,
+) -> Response {
+    let Some(leader) = node.app_leader_hint(app) else {
+        return answer;
+    };
+    if let Ok(value) = axum::http::HeaderValue::from_str(&leader) {
+        let _prev = answer.headers_mut().insert(LEADER_HEADER, value);
+    }
+    answer
+}
+
+/// The most ceremonies a node holds open for callers it does not know yet (sign-in,
+/// sign-up, a recovery's finish). Each lives at most `CHALLENGE_TTL`; past this a new one
+/// displaces the oldest of the caller holding the most (`admit_pending`), so the pool never
+/// grows without bound and a flood never locks the others out. Ceremonies of known accounts
+/// do not count here, so a full anonymous pool never blocks an account's step-up.
 pub const MAX_PENDING_CHALLENGES: usize = 10_000;
 /// The most anonymous ceremonies one sealed session holds open; its next
 /// begin displaces its own oldest. A client has a few at once (a sign-in, a
 /// sign-up, a recovery), so a session that begins more only loses its own.
 pub const MAX_CEREMONIES_PER_SESSION: usize = 16;
-/// The most ceremonies a node holds open for known accounts, all together.
+/// The most ceremonies a node holds open for known accounts, all together;
+/// past this a new one displaces the oldest of the account holding the most
+/// (`admit_pending`), so accounts filling the pool never lock another out.
 pub const MAX_ACCOUNT_CHALLENGES: usize = 10_000;
-/// The most ceremonies a node holds open for one account, so no account
-/// fills the pool the others share.
-pub const MAX_CHALLENGES_PER_ACCOUNT: usize = 64;
+/// The most ceremonies a node holds open for one account; its next step-up
+/// displaces its own oldest. A person approves a few at once (a call, a key,
+/// a passkey), so an account that opens more only loses its own.
+pub const MAX_CHALLENGES_PER_ACCOUNT: usize = 8;
 
 /// A ceremony this node holds open, with the sealed session that began it
 /// (`None` on a plain request, which only a `--dev` node serves) and its place
@@ -308,6 +376,9 @@ struct Held {
 /// greatest is the biggest holder and, among equals, the one with the oldest.
 type Rank = (usize, Reverse<u64>, Option<SealedSession>);
 
+/// Where an account that holds ceremonies ranks for displacement, as [`Rank`].
+type AccountRank = (usize, Reverse<u64>, String);
+
 /// The ceremonies a node holds open ([`Pending`]), indexed so a begin, a take,
 /// an expiry and the displacement a full budget calls for each cost
 /// O(log n): a flood fills the pool, so nothing here scans it.
@@ -321,8 +392,10 @@ pub struct Ceremonies {
     /// Each session in `sessions`, ranked ([`Rank`]).
     ranking: BTreeSet<Rank>,
     anonymous: usize,
-    /// How many ceremonies each known account holds, and all of them.
-    accounts: HashMap<String, usize>,
+    /// The ceremonies of each known account, by order (oldest first).
+    accounts: HashMap<String, BTreeMap<u64, String>>,
+    /// Each account in `accounts`, ranked ([`AccountRank`]).
+    account_ranking: BTreeSet<AccountRank>,
     account_total: usize,
     next: u64,
 }
@@ -331,6 +404,16 @@ impl Ceremonies {
     /// The ceremony `id` names, if this node holds it.
     pub fn get(&self, id: &str) -> Option<&Pending> {
         self.held.get(id).map(|h| &h.pending)
+    }
+
+    /// How many ceremonies this node holds open.
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+
+    /// Whether this node holds no ceremony open.
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
     }
 
     fn insert(&mut self, id: String, pending: Pending, session: Option<SealedSession>) {
@@ -349,8 +432,14 @@ impl Ceremonies {
                 self.rank(session);
             }
             Some(account) => {
-                *self.accounts.entry(account.to_owned()).or_default() += 1;
+                self.unrank_account(account);
+                let _prev = self
+                    .accounts
+                    .entry(account.to_owned())
+                    .or_default()
+                    .insert(order, id.clone());
                 self.account_total += 1;
+                self.rank_account(account);
             }
         }
         let _prev = self.held.insert(
@@ -380,13 +469,15 @@ impl Ceremonies {
                 self.rank(h.session);
             }
             Some(account) => {
-                if let Some(n) = self.accounts.get_mut(account) {
-                    *n = n.saturating_sub(1);
-                    if *n == 0 {
+                self.unrank_account(account);
+                if let Some(mine) = self.accounts.get_mut(account) {
+                    let _id = mine.remove(&h.order);
+                    if mine.is_empty() {
                         let _gone = self.accounts.remove(account);
                     }
                 }
                 self.account_total = self.account_total.saturating_sub(1);
+                self.rank_account(account);
             }
         }
         Some(h.pending)
@@ -408,6 +499,32 @@ impl Ceremonies {
         if let Some(rank) = self.rank_of(session) {
             let _new = self.ranking.insert(rank);
         }
+    }
+
+    fn account_rank_of(&self, account: &str) -> Option<AccountRank> {
+        let mine = self.accounts.get(account)?;
+        let (&oldest, _) = mine.first_key_value()?;
+        Some((mine.len(), Reverse(oldest), account.to_owned()))
+    }
+
+    fn unrank_account(&mut self, account: &str) {
+        if let Some(rank) = self.account_rank_of(account) {
+            let _was = self.account_ranking.remove(&rank);
+        }
+    }
+
+    fn rank_account(&mut self, account: &str) {
+        if let Some(rank) = self.account_rank_of(account) {
+            let _new = self.account_ranking.insert(rank);
+        }
+    }
+
+    /// The oldest ceremony `account` holds.
+    fn oldest_of_account(&self, account: &str) -> Option<String> {
+        self.accounts
+            .get(account)
+            .and_then(BTreeMap::first_key_value)
+            .map(|(_, id)| id.clone())
     }
 
     /// The oldest anonymous ceremony `session` holds.
@@ -462,8 +579,11 @@ fn put_pending(
 /// client has the front's address, and `X-Forwarded-For` is written outside
 /// the TD by whoever relays the request.
 ///
-/// A known account's ceremony is refused `429` when its share of the
-/// accounts' pool, or that pool, is full.
+/// A known account's ceremony is never refused either: past its
+/// `MAX_CHALLENGES_PER_ACCOUNT` it displaces that account's oldest, and in a
+/// full pool the oldest of the account holding the most. Accounts are made
+/// by sign-up, so many of them filling the pool only displace their own
+/// oldest first, never lock another account's step-up out.
 fn admit_pending(
     c: &mut Ceremonies,
     pending: &Pending,
@@ -489,13 +609,18 @@ fn admit_pending(
         }
         return Ok(());
     };
-    let mine = c.accounts.get(account).copied().unwrap_or(0);
-    if mine >= MAX_CHALLENGES_PER_ACCOUNT || c.account_total >= MAX_ACCOUNT_CHALLENGES {
-        return Err(ApiError::new(
-            429,
-            "RATE_LIMITED",
-            "too many passkey ceremonies in progress; try again shortly",
-        ));
+    let mine = c.accounts.get(account).map_or(0, BTreeMap::len);
+    let victim = if mine >= MAX_CHALLENGES_PER_ACCOUNT {
+        c.oldest_of_account(account)
+    } else if c.account_total >= MAX_ACCOUNT_CHALLENGES {
+        c.account_ranking
+            .last()
+            .and_then(|(_, _, biggest)| c.oldest_of_account(biggest))
+    } else {
+        None
+    };
+    if let Some(id) = victim {
+        let _displaced = c.remove(&id);
     }
     Ok(())
 }
@@ -557,6 +682,10 @@ pub(crate) struct AppOrigin {
     /// A registered origin's rp-id (a custom domain's too); `None` for a
     /// frontend under the apps domain, whose ceremonies use the cluster's.
     pub(crate) rp_id: Option<String>,
+    /// A registered origin's registration (`SessionClaims::registration`).
+    pub(crate) registration: String,
+    /// The site a passkey made here is held to ([`crate::types::Account::passkey_sites`]).
+    pub(crate) site: String,
 }
 
 impl AppOrigin {
@@ -570,21 +699,30 @@ impl AppOrigin {
 /// The package frontend `origin` is, if any: a served one first, else a
 /// registered one whose rp-id cannot answer for the cluster's passkeys.
 pub(crate) fn app_origin(node: &Node, origin: &str) -> Option<AppOrigin> {
-    if let Some(package) = node.app_origin_package(origin) {
+    // One snapshot: the host's unit and the name of its site read together.
+    let served = node.sys(|s| {
+        let site = node.app_origin_site_in(s, origin)?;
+        Some((s.served_site(&site), site.package))
+    });
+    if let Some((site, package)) = served {
         return Some(AppOrigin {
+            site: site?,
             package,
             origin: origin.to_owned(),
             rp_id: None,
+            registration: String::new(),
         });
     }
-    let held = node.sys(|s| s.package_origins.get(origin).cloned())?;
+    let held = node.sys(|s| s.packages.package_origins.get(origin).cloned())?;
     if crate::origins::covers_cluster(&held.rp_id, &node.config.rp_id) {
         return None;
     }
     Some(AppOrigin {
+        site: crate::origins::origin_site(origin, &held.registration),
         package: held.package,
         origin: origin.to_owned(),
         rp_id: Some(held.rp_id),
+        registration: held.registration,
     })
 }
 
@@ -611,6 +749,15 @@ async fn claimed_app(node: &Node, client_data_json: &str) -> Option<AppOrigin> {
     // As `begin_rp_id` does for the begin.
     let _fresh = node.sys_fresh().await;
     app_origin(node, &origin)
+}
+
+/// Whether a passkey registered on `site` (none: the cluster's) answers a ceremony on `app`: a
+/// site's on its own site alone, whose code may hold its key; the cluster's off registered origins.
+fn site_admits(site: Option<&str>, app: Option<&AppOrigin>) -> bool {
+    match site {
+        Some(site) => app.is_some_and(|a| a.site == site),
+        None => app.is_none_or(|a| a.rp_id.is_none()),
+    }
 }
 
 /// The relying party for a ceremony that may come from `app`'s frontend
@@ -642,8 +789,7 @@ fn rp(node: &Node) -> RelyingParty {
 }
 
 /// A confirmation (step-up) needs the user verified (PIN or biometric), not
-/// just present: a touch alone is not consent to a confirm method (Xil's
-/// review, issue 6).
+/// just present: a touch alone is not consent to a confirm method.
 pub(crate) fn rp_step_up(node: &Node) -> RelyingParty {
     RelyingParty {
         require_uv: true,
@@ -688,21 +834,23 @@ impl Principal {
     /// key's own scope) is not. A visitor opens no stream (`*` refuses it). A session token's
     /// own expiry does not end a stream: it is a refresh, not a revocation. For a stream,
     /// through [`still_admitted`].
-    fn admitted_on(&self, s: &SystemState, app_id: &str, now: u64) -> bool {
-        let Some(app) = s.apps.get(app_id) else {
+    fn admitted_on(
+        &self,
+        s: &SystemState,
+        app_id: &str,
+        now: u64,
+        org: Option<&crate::types::Org>,
+    ) -> bool {
+        let Some(app) = s.apps.records.get(app_id) else {
             return false;
         };
         let credential = match (&self.session, &self.api_key) {
             (Some(c), _) => {
-                !s.revoked_sessions.contains(&c.session)
+                !s.sessions.is_revoked(&c.session)
                     && c.passkey
                         .as_ref()
-                        .is_none_or(|k| s.credentials.get(k) == Some(&c.account))
-                    && c.origin.as_ref().is_none_or(|o| {
-                        s.package_origins
-                            .get(o)
-                            .is_some_and(|r| Some(r.package.as_str()) == c.app.as_deref())
-                    })
+                        .is_none_or(|k| s.accounts.credentials.get(k).as_ref() == Some(&c.account))
+                    && self.origin_admits(s, Some(app_id))
                     && self
                         .issuer_release
                         .as_ref()
@@ -710,13 +858,36 @@ impl Principal {
             }
             (None, Some(k)) => {
                 k.expires_at > now
-                    && s.api_keys
+                    && s.accounts
+                        .api_keys
                         .values()
                         .any(|r| r.key_id == k.key_id && r.account == k.account)
             }
             (None, None) => !matches!(self.caller, Caller::Visitor { .. }),
         };
-        credential && s.may_reach(app, self.caller.account())
+        credential && self.reaches(s, app, org)
+    }
+
+    /// Whether this principal reaches `app` on `s`: through a grant to its account, or, a
+    /// session opened under one of `app`'s own origin registrations, through its site grant.
+    pub(crate) fn reaches(
+        &self,
+        s: &SystemState,
+        app: &crate::types::AppRecord,
+        org: Option<&crate::types::Org>,
+    ) -> bool {
+        s.may_reach(app, self.caller.account(), org)
+            || self.site().is_some_and(|site| s.site_reaches(app, &site))
+    }
+
+    /// The origin registration this session was opened under, if a registered origin opened it.
+    pub(crate) fn site(&self) -> Option<crate::origins::SiteSession> {
+        let c = self.session.as_ref()?;
+        Some(crate::origins::SiteSession {
+            origin: c.origin.clone()?,
+            package: c.app.clone(),
+            registration: c.registration.clone(),
+        })
     }
 
     /// Whether the caller is an upgrade key ([`ApiKeyRecord::upgrades`]).
@@ -724,10 +895,54 @@ impl Principal {
         self.api_key.as_ref().is_some_and(|k| k.upgrades.is_some())
     }
 
+    /// Whether the caller is a pipeline key ([`ApiKeyRecord::pipelines`]).
+    pub(crate) fn pipeline_key(&self) -> bool {
+        self.api_key.as_ref().is_some_and(|k| k.pipelines.is_some())
+    }
+
+    /// The name the caller's uploads are recorded under: the account, and for a pipeline key
+    /// the account with the key, so what the key uploads is its own.
+    pub(crate) fn uploader(&self) -> Option<String> {
+        let account = self.caller.account()?;
+        Some(
+            match self.api_key.as_ref().filter(|k| k.pipelines.is_some()) {
+                Some(k) => crate::node::key_uploader(account, &k.key_id),
+                None => account.to_owned(),
+            },
+        )
+    }
+
+    /// Whether the caller may reach `pipeline`'s runs: only a pipeline key is held to names.
+    pub(crate) fn runs_pipeline(&self, pipeline: &str) -> bool {
+        self.api_key.as_ref().is_none_or(|k| k.runs(pipeline))
+    }
+
     /// The package a session opened on that package's frontend origin is
     /// bound to: it reaches that package's apps only.
     pub(crate) fn bound_app(&self) -> Option<&str> {
         self.session.as_ref().and_then(|s| s.app.as_deref())
+    }
+
+    /// Whether the registration of the origin this session was opened under admits
+    /// `app_id` (`None`: no one instance, such as a team or a new instance): an
+    /// instance's origin admits that instance alone, and one removed or registered anew nothing.
+    pub(crate) fn origin_admits(&self, s: &SystemState, app_id: Option<&str>) -> bool {
+        let Some(c) = &self.session else {
+            return true;
+        };
+        let Some(origin) = c.origin.as_deref() else {
+            return true;
+        };
+        s.origin_registration(origin, c.app.as_deref(), &c.registration)
+            .is_some_and(|o| o.app.as_deref().is_none_or(|i| Some(i) == app_id))
+    }
+
+    /// The instance whose own origin this session was opened on, while its registration holds.
+    pub(crate) fn site_instance(&self, s: &SystemState) -> Option<AppId> {
+        let c = self.session.as_ref()?;
+        s.origin_registration(c.origin.as_deref()?, c.app.as_deref(), &c.registration)?
+            .app
+            .clone()
     }
 
     /// Refuse a package-bound session: credentials, keys, approvals and
@@ -741,10 +956,21 @@ impl Principal {
         }
     }
 
+    /// Refuse a session opened on one instance's own site: it reaches that
+    /// instance, nothing of the organization's or the account's past it.
+    pub(crate) fn beyond_instance(&self, node: &Node) -> Result<(), ApiError> {
+        if node.sys(|s| self.origin_admits(s, None)) {
+            return Ok(());
+        }
+        Err(ApiError::forbidden(
+            "a session opened on an instance's own site reaches that instance only; do this on the cluster's own page",
+        ))
+    }
+
     /// Whether this principal may change `team` of `org` as `reach` says: a
     /// package-bound session only a team of its own package's, the org's
     /// app team for that package ([`crate::types::Org::package_of_team`])
-    /// or one below it, so an app's frontend runs its own channels (#5014).
+    /// or one below it, so an app's frontend runs its own channels.
     /// Who may do the change itself is judged where it applies, as for any
     /// session; this only keeps the session to its package's teams.
     pub(crate) fn within_team(
@@ -762,10 +988,11 @@ impl Principal {
                 "a session opened on an app's frontend changes only that app's own teams; do this on the cluster's own page",
             )
         };
-        let (own, app_team, apps) = node.sys(|s| {
-            let Some((package, app_team)) = s
-                .orgs
-                .get(org)
+        if !node.sys(|s| self.origin_admits(s, None)) {
+            return Err(refused());
+        }
+        let (own, app_team, apps) = node.sys_with_org(org, |s, o| {
+            let Some((package, app_team)) = o
                 .and_then(|o| o.package_of_team(team))
                 .map(|(p, top)| (p == pkg, top))
             else {
@@ -773,9 +1000,9 @@ impl Principal {
             };
             let apps = match reach {
                 OwnTeam::BelowHoldingOwnApps => s
-                    .team_apps(org, team)
+                    .team_apps_at(o, team)
                     .iter()
-                    .filter_map(|a| s.apps.get(a).cloned())
+                    .filter_map(|a| s.apps.records.get(a).cloned())
                     .collect(),
                 OwnTeam::AppTeamOrBelow | OwnTeam::Below => Vec::new(),
             };
@@ -791,22 +1018,57 @@ impl Principal {
         Ok(())
     }
 
+    /// Whether this principal reads organization `o` at all: a package-bound
+    /// session only one that holds its package, with an app team for it or an
+    /// instance running a release of it, so one app's frontend reads nothing
+    /// of its person's other organizations (they answer `404`, as one they
+    /// are not in). See [sessions and authority](https://calimero-network.github.io/core/protocol/sessions-and-authority/#what-an-apps-frontend-session-may-call).
+    pub(crate) fn reads_org(&self, s: &SystemState, o: &crate::types::Org) -> bool {
+        let Some(pkg) = self.bound_app() else {
+            return true;
+        };
+        o.teams.values().any(|t| t.app_package() == Some(pkg))
+            || s.apps.records.values().any(|a| {
+                a.org == o.org_id && s.running_release(a).is_some_and(|r| r.package == pkg)
+            })
+    }
+
+    /// Whether this principal reads `team` of `o`: a package-bound session only
+    /// its package's app team or a team below it ([`crate::types::Org::package_of_team`]).
+    pub(crate) fn reads_team(&self, o: &crate::types::Org, team: &str) -> bool {
+        self.bound_app()
+            .is_none_or(|pkg| o.package_of_team(team).is_some_and(|(p, _)| p == pkg))
+    }
+
     /// Whether this principal may touch `app` at all: a package-bound
-    /// session only an app running a release of its package.
+    /// session only an app running a release of its package, and an API key
+    /// scoped to some apps only those (on every route that names an app, not
+    /// only [`gate`]'s: security review, a key's scope skipped on the record,
+    /// metadata, alias and delegation routes).
     pub(crate) fn within(
         &self,
         node: &Node,
         app: &crate::types::AppRecord,
     ) -> Result<(), ApiError> {
+        if self
+            .api_key
+            .as_ref()
+            .is_some_and(|k| !key_scoped_to(k, &app.app_id))
+        {
+            return Err(key_not_scoped());
+        }
         // A session vouches for its account only where the node that signed
         // it may hold the data: a node on an unapproved release cannot mint
-        // its way into an app (F1).
+        // its way into an app.
         if let Some(release) = &self.issuer_release {
             if !node.sys(|s| s.release_may_hold(app, Some(release))) {
                 return Err(ApiError::unauthenticated(
                     "this session was signed by a node whose release is not approved for this app; sign in again",
                 ));
             }
+        }
+        if !node.sys(|s| self.origin_admits(s, Some(&app.app_id))) {
+            return Err(ApiError::not_found("no such app"));
         }
         match self.bound_app() {
             None => Ok(()),
@@ -820,6 +1082,44 @@ impl Principal {
             Some(_) => Err(ApiError::not_found("no such app")),
         }
     }
+}
+
+impl Principal {
+    /// Refuse an API key that may not change settings: a read-only key, or one
+    /// scoped to some methods (a setting is none of them). App metadata and
+    /// aliases are settings; calls go through [`gate`].
+    pub(crate) fn settings_write(&self) -> Result<(), ApiError> {
+        match &self.api_key {
+            Some(k) if k.read_only => Err(ApiError::forbidden("read-only API key")),
+            Some(k) if k.methods.is_some() => Err(ApiError::forbidden(
+                "this API key is scoped to methods; changing settings needs an unscoped key or a passkey session",
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuse a scoped API key (to apps, methods or reads): what reaches past
+    /// one app, such as an organization's settings, needs an unscoped key or
+    /// a passkey session, as installing does ([`installer`]).
+    pub(crate) fn unscoped(&self) -> Result<(), ApiError> {
+        match &self.api_key {
+            Some(k) if k.read_only || k.apps.is_some() || k.methods.is_some() => {
+                Err(ApiError::forbidden(
+                    "this API key is scoped; this needs an unscoped key or a passkey session",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Whether `key` reaches `app`: a key scoped to no app reaches every one.
+pub(crate) fn key_scoped_to(key: &ApiKeyRecord, app: &str) -> bool {
+    key.apps.as_ref().is_none_or(|a| a.iter().any(|x| x == app))
+}
+
+fn key_not_scoped() -> ApiError {
+    ApiError::forbidden("API key not scoped to this app")
 }
 
 /// Which of its own package's teams a package-bound session may change
@@ -841,7 +1141,7 @@ pub(crate) enum OwnTeam {
 /// the team its arguments name (`team`), as [`Principal::within_team`]
 /// judges it. The routes judge it first; [`step_up`] judges it again, so no
 /// other organization consent is ever asked of such a session.
-const BOUND_TEAM_STEP_UPS: [(&str, OwnTeam); 3] = [
+const BOUND_TEAM_STEP_UPS: &[(&str, OwnTeam)] = &[
     ("__set_team_member", OwnTeam::AppTeamOrBelow),
     ("__remove_team_member", OwnTeam::AppTeamOrBelow),
     ("__delete_team", OwnTeam::BelowHoldingOwnApps),
@@ -854,13 +1154,20 @@ async fn holder(node: &Node, headers: &HeaderMap) -> Result<Principal, ApiError>
     Ok(p)
 }
 
-/// Who is calling, refusing an upgrade key: such a key upgrades one app
-/// (`POST /apps/{app}/upgrade`, [`credential`]) and is refused everywhere
-/// else, reads included.
+/// Who is calling, refusing a key made for one thing: an upgrade key upgrades one app
+/// (`POST /apps/{app}/upgrade`, [`credential`]) and a pipeline key reaches only what
+/// [`gate`] and [`pipeline_gate`] admit. Both are refused everywhere else, reads included.
 async fn principal(node: &Node, headers: &HeaderMap) -> Result<Option<Principal>, ApiError> {
     let p = credential(node, headers).await?;
     if p.as_ref().is_some_and(Principal::upgrade_key) {
         return Err(upgrade_key_only());
+    }
+    if p.as_ref().is_some_and(Principal::pipeline_key) {
+        return Err(ApiError::new(
+            403,
+            "PIPELINE_KEY_ONLY",
+            "this API key runs pipelines: it reaches their runs and the methods it names",
+        ));
     }
     // A visitor's credential opens its instance's public methods (`gate`) and nothing else.
     if p.as_ref()
@@ -901,7 +1208,7 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// [`Node::sys_fresh_index`]): a session or key revoked through another node is
 /// refused here at once, not once this replica catches up. What needs no state
 /// is checked before that round, so a credential that cannot be valid costs the
-/// system leader nothing (D4): an API key's shape ([`api_key_shaped`]) and the
+/// system leader nothing: an API key's shape ([`api_key_shaped`]) and the
 /// keys a fresh read found missing ([`UnknownApiKeys`]), a visitor's signature,
 /// a session token's signature under its issuer's attested key and its expiry.
 async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal>, ApiError> {
@@ -915,14 +1222,22 @@ async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal
         return api_key(node, token).await.map(Some);
     }
     let (claims, issuer) = signed_session(node, token).await?;
-    let (sys_index, _caught_up) = node.sys_fresh_index().await;
+    // A session's revocation is its session group's, judged at that group's
+    // read index; root's round and the group's run together, as a refresh's do.
+    let ((sys_index, _sys_caught_up), _session_caught_up) =
+        futures_util::future::join(node.sys_fresh_index(), node.session_fresh(&claims.session))
+            .await;
     let issuer_release = session_issuer_serves(node, &claims, issuer)?;
-    if node.sys(|s| s.revoked_sessions.contains(&claims.session)) {
+    // Root's too: a cluster founded again from its backups holds the sessions
+    // revoked before it on root (`system::fold_sessions`).
+    let revoked = |s: &SystemState| s.sessions.is_revoked(&claims.session);
+    if node.session_sys(&claims.session, revoked) || node.sys(revoked) {
         return Err(ApiError::unauthenticated("session revoked"));
     }
     // A session opened with a passkey the account no longer has is over.
     if let Some(passkey) = &claims.passkey {
-        let still = node.sys(|s| s.credentials.get(passkey) == Some(&claims.account));
+        let still =
+            node.sys(|s| s.accounts.credentials.get(passkey).as_ref() == Some(&claims.account));
         if !still {
             return Err(ApiError::unauthenticated(
                 "the passkey this session used was removed",
@@ -931,7 +1246,7 @@ async fn credential(node: &Node, headers: &HeaderMap) -> Result<Option<Principal
     }
     // A session opened on a registered origin ends when the origin is removed.
     if let Some(origin) = &claims.origin {
-        if !origin_holds(node, claims.app.as_deref(), origin) {
+        if !origin_holds(node, claims.app.as_deref(), origin, &claims.registration) {
             return Err(origin_gone());
         }
     }
@@ -1013,11 +1328,11 @@ async fn api_key(node: &Node, token: &str) -> Result<Principal, ApiError> {
         return Err(unknown());
     }
     let hash = calimero_identity::api_key_hash(token);
-    if node.unknown_api_keys.holds(&hash) {
+    if node.api_limits.unknown_api_keys().holds(&hash) {
         return Err(unknown());
     }
     let (sys_index, caught_up) = node.sys_fresh_index().await;
-    let find = |s: &SystemState| s.api_keys.get(&hash).cloned();
+    let find = |s: &SystemState| s.accounts.api_keys.get(&hash).cloned();
     let found = if caught_up {
         node.sys(find)
     } else {
@@ -1025,7 +1340,7 @@ async fn api_key(node: &Node, token: &str) -> Result<Principal, ApiError> {
     };
     let Some(rec) = found else {
         if caught_up {
-            node.unknown_api_keys.add(hash);
+            node.api_limits.unknown_api_keys().add(hash);
         }
         return Err(unknown());
     };
@@ -1045,12 +1360,11 @@ async fn api_key(node: &Node, token: &str) -> Result<Principal, ApiError> {
     })
 }
 
-/// Whether `origin` is still registered for `package`.
-fn origin_holds(node: &Node, package: Option<&str>, origin: &str) -> bool {
+/// Whether `origin` is still registered for `package` under `registration`.
+fn origin_holds(node: &Node, package: Option<&str>, origin: &str, registration: &str) -> bool {
     node.sys(|s| {
-        s.package_origins
-            .get(origin)
-            .is_some_and(|o| Some(o.package.as_str()) == package)
+        s.origin_registration(origin, package, registration)
+            .is_some()
     })
 }
 
@@ -1159,8 +1473,7 @@ pub(crate) async fn signed_in(node: &Node, headers: &HeaderMap) -> Result<Princi
 
 /// Who may install code or create apps: a passkey session, or an API key
 /// scoped to no app and no method and not read-only. A key handed to one app
-/// (or read-only) must not install bundles or start new apps (Xil's review,
-/// issue 7).
+/// (or read-only) must not install bundles or start new apps.
 async fn installer(node: &Node, headers: &HeaderMap) -> Result<Principal, ApiError> {
     let p = signed_in(node, headers).await?;
     p.unbound()?;
@@ -1193,14 +1506,31 @@ pub struct NewSession {
     refresh: String,
     session: String,
     expires_at: u64,
+    /// The holder key the client asked to bind the session to
+    /// ([`RefreshRecord::holder`]). Absent from a pending ceremony an earlier release made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    holder: Option<String>,
+}
+
+/// A new refresh token for session `session`: once sessions shard, it names
+/// the session's group (`shard::refresh_prefix`), so its exchange routes from
+/// the token alone; opaque to clients either way.
+pub(crate) fn refresh_token_for(session: &str) -> String {
+    let random = b64url(&random::<32>());
+    let k = crate::system::shard::session_shard(session);
+    format!("{}{random}", crate::system::shard::refresh_prefix(k))
 }
 
 impl NewSession {
-    fn new() -> Self {
+    /// A session bound to `holder` when one is given ([`RefreshRecord::holder`]), whose
+    /// refresh token then lives [`crate::types::HOLDER_REFRESH_TTL_SECS`].
+    fn new(holder: Option<String>) -> Self {
+        let session = b64url(&random::<16>());
         Self {
-            refresh: format!("rt_{}", b64url(&random::<32>())),
-            session: b64url(&random::<16>()),
-            expires_at: now_secs() + REFRESH_TTL,
+            refresh: refresh_token_for(&session),
+            session,
+            expires_at: now_secs() + crate::types::refresh_ttl(holder.is_some()),
+            holder,
         }
     }
 
@@ -1214,6 +1544,7 @@ impl NewSession {
         passkey: &str,
         app: Option<String>,
         origin: Option<String>,
+        registration: String,
     ) -> RefreshRecord {
         RefreshRecord {
             account: account.to_owned(),
@@ -1222,18 +1553,24 @@ impl NewSession {
             passkey: Some(passkey.to_owned()),
             app,
             origin,
+            registration,
             key: crate::proof::refresh_key(&self.refresh),
             // Stated nowhere a passkey signs: each entry sets it
             // (`CreateRefresh`'s record, `CreateAccount::at`).
             opened_at: 0,
+            holder: self.holder.clone(),
         }
     }
 
     /// What a sign-in's challenge states (`session / __sign_in`): the
     /// record's account, passkey and package are not known yet and not
     /// stated; the passkey that signs names them.
-    fn sign_in_statement(&self) -> crate::proof::Statement {
-        let args = crate::system::sign_in_args(&self.hash(), &self.record("", "", None, None));
+    fn sign_in_statement(&self, then: &[crate::types::SignInFollowUp]) -> crate::proof::Statement {
+        let args = crate::system::sign_in_args(
+            &self.hash(),
+            &self.record("", "", None, None, String::new()),
+            then,
+        );
         crate::proof::Statement::new("session", "__sign_in", &args)
     }
 }
@@ -1245,6 +1582,7 @@ fn session_token_for(
     passkey: &str,
     app: Option<String>,
     origin: Option<String>,
+    registration: String,
     new: &NewSession,
 ) -> Result<(String, u64), ApiError> {
     let expires_at = now_secs() + SESSION_TTL;
@@ -1257,6 +1595,7 @@ fn session_token_for(
             passkey: Some(passkey.to_owned()),
             app,
             origin,
+            registration,
             node: 0,
             key: String::new(),
         },
@@ -1273,6 +1612,9 @@ pub(super) struct SessionAnswer {
     session_token: String,
     expires_at: u64,
     refresh_token: String,
+    /// A sign-in's follow-ups, each `{ index, result }` or `{ index, error }`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    then: Vec<Value>,
 }
 
 fn session_answer(
@@ -1285,25 +1627,44 @@ fn session_answer(
         session_token: token.clone(),
         expires_at: *expires_at,
         refresh_token: new.refresh.clone(),
+        then: Vec::new(),
     })
 }
 
 // ---------------------------------------------------------------- public
 
-async fn health(State(node): State<Arc<Node>>) -> Json<Value> {
+async fn health(State(node): State<Arc<Node>>) -> Json<Health> {
     let s = node.system.status();
-    Json(json!({
-        "ok": true,
-        "node": node.config.node_id,
-        "systemLeader": s.leader,
-        "release": node.config.release,
+    Json(Health {
+        ok: true,
+        node: node.config.node_id,
+        system_leader: s.leader,
+        release: node.config.release.clone(),
         // The newest cluster version this build supports: what the system
         // leader raises the cluster version by (`system::cluster_version`).
-        "clusterVersion": node.advertises(),
+        cluster_version: node.advertises(),
         // The cluster's rollback epoch (rollbacks forced so far); absent
         // on a node without a rollback counter.
-        "rollbackEpoch": node.checkpoints.as_ref().and_then(|c| c.status()).map(|s| s.epoch),
-    }))
+        rollback_epoch: node
+            .checkpoints
+            .as_ref()
+            .and_then(|c| c.status())
+            .map(|s| s.epoch),
+    })
+}
+
+/// `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its
+/// release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a
+/// node without a rollback counter).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Health {
+    ok: bool,
+    node: u64,
+    system_leader: Option<u64>,
+    release: String,
+    cluster_version: String,
+    rollback_epoch: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -1320,34 +1681,80 @@ struct AttestQuery {
     /// `orchestrator`: the transport key and the cluster identity this replica holds.
     #[serde(default)]
     purpose: Option<String>,
+    /// `interval`: without a `purpose`, answer from the interval quote
+    /// (`attest::IntervalQuotes`) rather than a quote over `nonce`.
+    #[serde(default)]
+    form: Option<String>,
 }
 
-async fn attestation(State(node): State<Arc<Node>>, Query(q): Query<AttestQuery>) -> ApiResult {
+async fn attestation(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Query(q): Query<AttestQuery>,
+) -> ApiResult {
     let nonce: [u8; 32] = hex::decode(&q.nonce)
         .ok()
         .and_then(|v| v.try_into().ok())
         .ok_or_else(|| ApiError::bad_request("BAD_NONCE", "nonce must be 32 bytes hex"))?;
+    let interval = match q.form.as_deref() {
+        None => false,
+        Some(crate::attest::INTERVAL_FORM) => true,
+        Some(_) => {
+            return Err(ApiError::bad_request(
+                "BAD_FORM",
+                "form must be `interval`, or absent",
+            ))
+        }
+    };
     let app_hash: [u8; 32] = match (&q.app, &q.app_hash) {
         (Some(app), _) => {
             // In the clear and without a credential, so judged as an anonymous
-            // `GET /apps/{app}` is (#4723): on the cluster's latest system state,
+            // `GET /apps/{app}` is: on the cluster's latest system state,
             // and an app nobody anonymous may reach answers as one that does not
             // exist, so the bound hash never says that a private app exists or
             // which release it runs. Read at once after the round: an unknown id
             // does not wait for the directory to name it.
             let _fresh = node.sys_fresh().await;
+            let org = node
+                .sys(|s| s.apps.records.get(app).map(|a| a.org.clone()))
+                .and_then(|o| node.org_of(&o));
             let rec = node
-                .sys(|s| s.apps.get(app).filter(|a| s.may_reach(a, None)).cloned())
+                .sys(|s| {
+                    s.apps
+                        .records
+                        .get(app)
+                        .filter(|a| s.may_reach(a, None, org.as_ref()))
+                        .cloned()
+                })
                 .ok_or_else(|| ApiError::not_found("no such app"))?;
             hex::decode(&rec.bundle)
                 .ok()
                 .and_then(|v| v.try_into().ok())
                 .unwrap_or([0; 32])
         }
-        (None, Some(h)) => hex::decode(h)
-            .ok()
-            .and_then(|v| v.try_into().ok())
-            .ok_or_else(|| ApiError::bad_request("BAD_HASH", "appHash must be 32 bytes hex"))?,
+        (None, Some(h)) => {
+            let hash: [u8; 32] = hex::decode(h)
+                .ok()
+                .and_then(|v| v.try_into().ok())
+                .ok_or_else(|| ApiError::bad_request("BAD_HASH", "appHash must be 32 bytes hex"))?;
+            // The quote binds a bundle this node runs, never one a caller names: a hash no
+            // app placed here runs is refused, so a quote naming it says the node runs it.
+            // Only a bundle's own hash, which only those who hold the bundle know, finds
+            // it; a guess learns nothing.
+            let _fresh = node.sys_fresh().await;
+            let wanted = hex::encode(hash);
+            let me = node.config.node_id;
+            let runs = node.sys(|s| {
+                s.apps
+                    .records
+                    .values()
+                    .any(|a| a.bundle == wanted && a.replicas.contains(&me))
+            });
+            if !runs {
+                return Err(ApiError::not_found("no app here runs this bundle"));
+            }
+            hash
+        }
         (None, None) => [0; 32],
     };
     if q.purpose.as_deref() == Some("jobs") {
@@ -1388,11 +1795,32 @@ async fn attestation(State(node): State<Arc<Node>>, Query(q): Query<AttestQuery>
     } else {
         report_data(&nonce, &app_hash, &transport_key)
     };
-    // Off the async workers, one at a time, and only now: after the `app`
-    // lookup, which may wait, so a request that waits there holds no slot.
-    let q = node.quoter.quote(report).await?;
+    // The interval form makes no quote: the interval key signs this request.
+    let answered = (interval && q.purpose.is_none())
+        .then(|| node.intervals.answer(&nonce, &app_hash, &transport_key))
+        .flatten();
+    let (quote, interval) = match answered {
+        Some((quote, proof)) => (quote, Some(proof)),
+        None => {
+            // Off the async workers, one at a time, and only now: after the
+            // `app` lookup, which may wait, so a request that waits there
+            // holds no slot. A node of this cluster queues apart from anyone
+            // (`attest::Lane`).
+            let lane = if crate::attest::is_peer_attest(
+                &headers,
+                node.cluster_key(),
+                &node.config.cluster,
+                &nonce,
+            ) {
+                crate::attest::Lane::Peer
+            } else {
+                crate::attest::Lane::Anyone
+            };
+            (node.quoter.quote_in(lane, report).await?, None)
+        }
+    };
     let doc = AttestationDoc {
-        quote: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, q),
+        quote: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, quote),
         transport_key: hex::encode(transport_key),
         app_hash: hex::encode(app_hash),
         nonce: hex::encode(nonce),
@@ -1405,6 +1833,8 @@ async fn attestation(State(node): State<Arc<Node>>, Query(q): Query<AttestQuery>
         kms,
         job_key: None,
         cluster_identity: orchestrator.then(|| hex::encode(node.cluster_identity())),
+        interval,
+        scratch: None,
     };
     Ok(Json(serde_json::to_value(doc).unwrap_or_default()))
 }
@@ -1431,10 +1861,13 @@ async fn check_assertion_for(
     let app = claimed_app(node, &assertion.client_data_json)
         .await
         .filter(|a| any_app || bound == Some(a.package.as_str()));
-    let (owner, cred) = node
+    let (owner, cred, site) = node
         .sys_until(|s| {
             s.account_of_credential(&assertion.credential_id)
-                .map(|(a, c)| (a.account_id.clone(), c.clone()))
+                .map(|(a, c)| {
+                    let site = a.passkey_sites.get(&c.id).cloned();
+                    (a.account_id.clone(), c.clone(), site)
+                })
         })
         .await
         .ok_or_else(passkeys::unknown_here)?;
@@ -1443,9 +1876,16 @@ async fn check_assertion_for(
             "this passkey belongs to another account",
         ));
     }
+    if !site_admits(site.as_deref(), app.as_ref()) {
+        return Err(ApiError::unauthenticated(
+            "this passkey was registered for another site",
+        ));
+    }
     let rp = rp_with(base, app.as_ref());
-    let count = verify_assertion(&rp, challenge, &cred, assertion)
-        .map_err(|e| ApiError::unauthenticated(&e.to_string()))?;
+    let count = verify_assertion(&rp, challenge, &cred, assertion).map_err(|e| match e {
+        calimero_identity::Error::Mismatch("signature counter") => sign_count_replayed(),
+        e => ApiError::unauthenticated(&e.to_string()),
+    })?;
     if count != 0 {
         let _ok = node
             .sys_write(&SystemCmd::SetSignCount {
@@ -1457,7 +1897,7 @@ async fn check_assertion_for(
             .await
             .map_err(|e| {
                 if e.code == "REJECTED" {
-                    ApiError::unauthenticated("signature counter did not advance")
+                    sign_count_replayed()
                 } else {
                     e
                 }
@@ -1466,28 +1906,53 @@ async fn check_assertion_for(
     Ok((owner, app))
 }
 
+/// `403 SIGN_COUNT_REPLAYED`: the assertion's signature counter is not past
+/// the one the cluster last saw for the passkey, the signal of a copied
+/// authenticator. Not a `401`: a client takes that for an expired session.
+/// Spec: [Confirmations](https://calimero-network.github.io/core/operate/auth/#confirmations)
+fn sign_count_replayed() -> ApiError {
+    ApiError::new(
+        403,
+        "SIGN_COUNT_REPLAYED",
+        "the passkey's signature counter did not advance past the one this cluster last saw: \
+         another copy of this passkey signed since (a passkey file shared by two processes, \
+         or restored from an older copy); sign again with its current copy",
+    )
+}
+
 const fn manifest() -> calimero_primitives::outbound::OutboundSelection {
     calimero_primitives::outbound::OutboundSelection::Manifest
 }
 
 /// What the node knows of each account's use, from its live sessions: how
 /// many it holds and when the latest was last exchanged
-/// (`expires_at - REFRESH_TTL`), by account. One pass over the refresh
+/// ([`RefreshRecord::issued_at`]), by account. One pass over the refresh
 /// records, each session counted once.
-fn session_use(s: &SystemState, now: u64) -> BTreeMap<&str, (usize, u64)> {
-    let mut seen: BTreeMap<&str, (&str, u64)> = BTreeMap::new();
-    for r in s.refresh.values() {
-        if r.expires_at <= now || s.revoked_sessions.contains(&r.session) {
+fn session_use(node: &Node, now: u64) -> BTreeMap<String, (usize, u64)> {
+    // With sessions sharded they live in the session groups, root keeping the
+    // ones it opened (a sign-up's) too: each session counted once, revoked
+    // wherever it is revoked.
+    let mut seen: BTreeMap<String, (String, u64)> = BTreeMap::new();
+    let mut revoked: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut take = |s: &SystemState| {
+        revoked.extend(s.sessions.revoked_sessions.iter().cloned());
+        for r in s.sessions.refresh.values().filter(|r| r.expires_at > now) {
+            let at = r.issued_at();
+            let _prev = seen
+                .entry(r.session.clone())
+                .and_modify(|(_, t)| *t = (*t).max(at))
+                .or_insert((r.account.clone(), at));
+        }
+    };
+    node.sys(&mut take);
+    for g in node.hosted_sessions() {
+        g.read_local(|m, _| take(&m.state));
+    }
+    let mut out: BTreeMap<String, (usize, u64)> = BTreeMap::new();
+    for (session, (account, at)) in seen {
+        if revoked.contains(&session) {
             continue;
         }
-        let at = r.expires_at.saturating_sub(REFRESH_TTL);
-        let _prev = seen
-            .entry(r.session.as_str())
-            .and_modify(|(_, t)| *t = (*t).max(at))
-            .or_insert((r.account.as_str(), at));
-    }
-    let mut out: BTreeMap<&str, (usize, u64)> = BTreeMap::new();
-    for (account, at) in seen.into_values() {
         let e = out.entry(account).or_insert((0, 0));
         e.0 += 1;
         e.1 = e.1.max(at);
@@ -1498,8 +1963,12 @@ fn session_use(s: &SystemState, now: u64) -> BTreeMap<&str, (usize, u64)> {
 /// When `account` was last active, as far as the node knows (Unix seconds):
 /// its passkeys' latest sign-in or its sessions' latest exchange
 /// ([`session_use`]); `None` when it knows neither.
-fn last_active(s: &SystemState, account: &str, used: &BTreeMap<&str, (usize, u64)>) -> Option<u64> {
-    let signed_in = s.accounts.get(account).and_then(|a| {
+fn last_active(
+    s: &SystemState,
+    account: &str,
+    used: &BTreeMap<String, (usize, u64)>,
+) -> Option<u64> {
+    let signed_in = s.accounts.records.get(account).and_then(|a| {
         a.passkey_times
             .values()
             .filter_map(|t| t.last_sign_in_at)
@@ -1520,7 +1989,7 @@ fn utc_day(secs: u64) -> Option<String> {
 
 // ---------------------------------------------------------------- account recovery
 
-// `docs/specs/account-recovery.md`: a code made with a passkey; signed out,
+// [Account recovery](https://calimero-network.github.io/core/protocol/identities/#account-recovery): a code made with a passkey; signed out,
 // the code and a new passkey start a recovery; within `RECOVERY_DELAY_SECS`
 // (72 h, as an organization's) a passkey the account has cancels it; after,
 // the new passkey finishes it and signs in.
@@ -1529,15 +1998,15 @@ fn utc_day(secs: u64) -> Option<String> {
 
 /// The bundle a create or upgrade names, with the compute component of the release it
 /// comes from: a bundle hash (a raw upload, no compute), or a package release (installed
-/// from the registry first if the fleet lacks it).
+/// from the registry first, for `org`, if the fleet lacks it).
 async fn bundle_named(
     node: &Node,
     bundle: Option<String>,
     package: Option<&str>,
     version: Option<&str>,
     service: Option<&str>,
-    actor: &str,
-    frontend: bool,
+    (actor, org): (&str, Option<&str>),
+    via: Via,
 ) -> Result<(String, Option<String>, Option<PackageRef>), ApiError> {
     match (bundle, package) {
         // A hash names a release's WASM only for who may see that release;
@@ -1551,7 +2020,7 @@ async fn bundle_named(
         (Some(_), None) => Err(crate::node::rejected("unknown bundle")),
         (None, Some(p)) => {
             let (bundle, compute, release) = node
-                .resolve_release_parts(p, version, service, actor, frontend)
+                .resolve_release_parts(p, version, service, (actor, org), via)
                 .await?;
             Ok((bundle, compute, Some(release)))
         }
@@ -1584,8 +2053,11 @@ pub async fn read_only_in(
     let Some(a) = account else {
         return false;
     };
+    // The caller's team membership lives in the app's organization on its own
+    // shard (its tenant group), not in this root state, so read it there
+    // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     let check = || {
-        node.sys(|s| {
+        node.sys_with_org(&app.org, |s, org| {
             let Some(app) = fresh_record(s, app) else {
                 return false;
             };
@@ -1594,9 +2066,7 @@ pub async fn read_only_in(
             if teams.is_empty() || a == app.owner || app.access.org_wide() || app.access.names(a) {
                 return false;
             }
-            s.orgs
-                .get(&app.org)
-                .is_some_and(|o| teams.iter().all(|t| !o.writes_team(a, t)))
+            org.is_some_and(|o| teams.iter().all(|t| !o.writes_team(a, t)))
         })
     };
     check() && {
@@ -1614,7 +2084,7 @@ fn fresh_record<'s>(
     s: &'s SystemState,
     app: &crate::types::AppRecord,
 ) -> Option<&'s crate::types::AppRecord> {
-    s.apps.get(&app.app_id)
+    s.apps.records.get(&app.app_id)
 }
 
 /// Whether `account` may reach `app`, judged on the app's record as applied
@@ -1622,7 +2092,19 @@ fn fresh_record<'s>(
 /// read, so the record in hand can predate a grant or revocation committed
 /// through another node; this reads it again.
 fn reaches(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) -> bool {
-    node.sys(|s| fresh_record(s, app).is_some_and(|now| s.may_reach(now, account)))
+    let org = node.org_of(&app.org);
+    node.sys(|s| fresh_record(s, app).is_some_and(|now| s.may_reach(now, account, org.as_ref())))
+}
+
+/// As [`reaches`], for whoever `p` is: a site session reaches its instance through its site grant.
+fn principal_reaches(node: &Node, app: &crate::types::AppRecord, p: Option<&Principal>) -> bool {
+    let org = node.org_of(&app.org);
+    node.sys(|s| {
+        fresh_record(s, app).is_some_and(|now| match p {
+            Some(p) => p.reaches(s, now, org.as_ref()),
+            None => s.may_reach(now, None, org.as_ref()),
+        })
+    })
 }
 
 async fn gate(
@@ -1632,7 +2114,32 @@ async fn gate(
     method: &str,
     write: bool,
 ) -> Result<Principal, ApiError> {
-    let p = credential(node, headers).await?;
+    gate_for(node, headers, app, method, write, false).await
+}
+
+/// [`gate`] for a pipeline run route, which needs `*` of a method-scoped key. A pipeline key
+/// passes whatever its methods: the route holds it to its names ([`Principal::runs_pipeline`]).
+async fn pipeline_gate(
+    node: &Node,
+    headers: &HeaderMap,
+    app: &crate::types::AppRecord,
+    write: bool,
+) -> Result<Principal, ApiError> {
+    gate_for(node, headers, app, "*", write, true).await
+}
+
+async fn gate_for(
+    node: &Node,
+    headers: &HeaderMap,
+    app: &crate::types::AppRecord,
+    method: &str,
+    write: bool,
+    pipeline_route: bool,
+) -> Result<Principal, ApiError> {
+    // The organization's own state (members, roles, teams) lives in its tenant group, which
+    // root's round in `credential` does not cover: both rounds run together.
+    let (p, _org_fresh) = tokio::join!(credential(node, headers), node.org_fresh(&app.org));
+    let p = p?;
     if p.as_ref().is_some_and(Principal::upgrade_key) {
         return Err(upgrade_key_only());
     }
@@ -1651,14 +2158,15 @@ async fn gate(
     let account = p.as_ref().and_then(|p| p.caller.account());
     // Access is judged on the cluster's latest system state (a read index): a
     // removal or revocation committed through another node holds before the
-    // next request, read or write, and a grant is seen at once (Xil's review:
-    // access judged on lagging local state). `principal` already read fresh
+    // next request, read or write, and a grant is seen at once, never judged
+    // on lagging local state. `principal` already read fresh
     // for a request that carries a credential.
     let sys_index = match &p {
         Some(p) => p.sys_index,
         None => node.sys_fresh_index().await.0,
     };
-    if !reaches(node, app, account) {
+    let reached = p.is_some() && principal_reaches(node, app, p.as_ref());
+    if !reached {
         return Err(if p.is_none() {
             ApiError::unauthenticated("sign in to use this app")
         } else {
@@ -1674,13 +2182,10 @@ async fn gate(
         if write && k.read_only {
             return Err(ApiError::forbidden("read-only API key"));
         }
-        if k.apps.as_ref().is_some_and(|a| !a.contains(&app.app_id)) {
-            return Err(ApiError::forbidden("API key not scoped to this app"));
+        if !key_scoped_to(k, &app.app_id) {
+            return Err(key_not_scoped());
         }
-        if k.methods
-            .as_ref()
-            .is_some_and(|m| !m.iter().any(|x| x == method || x == "*"))
-        {
+        if !(pipeline_route && k.pipelines.is_some()) && !k.calls(method) {
             return Err(ApiError::forbidden("API key not scoped to this method"));
         }
     }
@@ -1769,7 +2274,7 @@ async fn step_up(
     // only: never for the account, the rest of an organization, the
     // cluster or another package.
     if p.bound_app().is_some() {
-        match node.sys(|s| s.apps.get(app_id).cloned()) {
+        match node.sys(|s| s.apps.records.get(app_id).cloned()) {
             Some(app) => p.within(node, &app)?,
             None => {
                 let own_team = app_id
@@ -1805,6 +2310,7 @@ async fn step_up(
         )?;
         let creds: Vec<String> = node.sys(|s| {
             s.accounts
+                .records
                 .get(&account)
                 .map(|a| a.passkeys.iter().map(|c| c.id.clone()).collect())
                 .unwrap_or_default()
@@ -1862,7 +2368,16 @@ async fn step_up(
         p.bound_app(),
         false,
     )
-    .await?;
+    .await
+    .map_err(|e| {
+        // The session was good: the approval was not. A `401` would be taken
+        // for an expired session and the spent challenge sent again.
+        if e.code == "UNAUTHENTICATED" {
+            ApiError::new(403, "ASSERTION_REFUSED", &e.message)
+        } else {
+            e
+        }
+    })?;
     // Logged with what was signed, so every replica checks it where the
     // command applies (`system::authorize`).
     let signed = String::from_utf8(a)
@@ -1898,7 +2413,25 @@ async fn step_up(
 /// `a_revoked_key_or_session_stops_its_event_and_presence_streams`,
 /// `a_removed_member_stops_receiving_a_runs_events`.
 pub(crate) async fn still_admitted(node: &Node, p: &Principal, app_id: &str) -> bool {
-    node.sys_caught_up().await && node.sys(|s| p.admitted_on(s, app_id, now_secs()))
+    let org = node
+        .sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()))
+        .and_then(|o| node.org_of(&o));
+    node.sys_caught_up().await
+        && node.sys(|s| p.admitted_on(s, app_id, now_secs(), org.as_ref()))
+        && session_live(node, p).await
+}
+
+/// Whether `p`'s session (if it is one) is still unrevoked where its records
+/// live: its session group, at that group's read index (root's check is
+/// [`Principal::admitted_on`]'s).
+pub(crate) async fn session_live(node: &Node, p: &Principal) -> bool {
+    let Some(c) = p.session.as_ref() else {
+        return true;
+    };
+    let revoked = |s: &SystemState| s.sessions.is_revoked(&c.session);
+    node.session_fresh(&c.session).await
+        && !node.session_sys(&c.session, revoked)
+        && !node.sys(revoked)
 }
 
 /// How many events that reached this replica together one freshness round
@@ -1906,7 +2439,7 @@ pub(crate) async fn still_admitted(node: &Node, p: &Principal, app_id: &str) -> 
 pub const MAX_EVENT_BATCH: usize = 256;
 
 /// The app's events from `from`, then live. A component's event carries its
-/// audience (R9) and goes to `subscriber` (`None`: anonymous) only if the system
+/// audience and goes to `subscriber` (`None`: anonymous) only if the system
 /// state says it still reaches the app and is in the audience, so a member removed
 /// from the org or the team stops receiving at once. That state is fresh for each
 /// event: a read-index round begun after the event reached this replica, applied
@@ -1928,6 +2461,7 @@ fn local_events(
     from: u64,
     subscriber: Option<String>,
     principal: Option<Principal>,
+    peer_judged: bool,
 ) -> Option<impl Stream<Item = Result<Event, Infallible>>> {
     let g = node.hosted(app_id)?;
     let (backlog, rx) = g.read_local(|m, _| {
@@ -1956,10 +2490,18 @@ fn local_events(
             if !node.sys_caught_up().await {
                 return None;
             }
+            if let Some(p) = principal.as_ref() {
+                if !session_live(&node, p).await {
+                    return None;
+                }
+            }
+            let org = node
+                .sys(|s| s.apps.records.get(&app).map(|a| a.org.clone()))
+                .and_then(|o| node.org_of(&o));
             node.sys(|s| {
                 if principal
                     .as_ref()
-                    .is_some_and(|p| !p.admitted_on(s, &app, now_secs()))
+                    .is_some_and(|p| !p.admitted_on(s, &app, now_secs(), org.as_ref()))
                 {
                     return None;
                 }
@@ -1968,8 +2510,14 @@ fn local_events(
                         .into_iter()
                         .filter(|e| match &e.audience {
                             None => true,
-                            Some(audience) => s.apps.get(&app).is_some_and(|a| {
-                                s.receives(a, audience, e.caller.as_deref(), subscriber.as_deref())
+                            // Reach is judged already: above, or by the peer that asked.
+                            Some(audience) => s.apps.records.get(&app).is_some_and(|a| {
+                                let (from, to) = (e.caller.as_deref(), subscriber.as_deref());
+                                if principal.is_some() || peer_judged {
+                                    s.hears(a, audience, from, to, org.as_ref())
+                                } else {
+                                    s.receives(a, audience, from, to, org.as_ref())
+                                }
                             }),
                         })
                         .collect::<Vec<_>>(),
@@ -2080,20 +2628,17 @@ fn parse_blob_id(id: &str) -> Result<[u8; 32], ApiError> {
 
 /// Whether `account` may upload and list the files of `app`: its owner and the members of its
 /// organization (not guests), even where the app is public; an organization's app's owner only
-/// while a member ([`crate::system::SystemState::owner_acts`]). Judged on the record as `s`
-/// holds it ([`fresh_record`]), not the one in hand.
-fn may_handle_files(
-    s: &crate::system::SystemState,
-    app: &crate::types::AppRecord,
-    account: Option<&str>,
-) -> bool {
-    let Some(app) = fresh_record(s, app) else {
+/// while a member ([`crate::system::SystemState::owner_acts`]). Judged on the app's and the
+/// organization's own records ([`Node::authoritative_app`]), not root's mirror of them.
+fn may_handle_files(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) -> bool {
+    let Some(app) = node.authoritative_app(&app.app_id) else {
         return false;
     };
+    let org = node.org_of(&app.org);
     account.is_some_and(|a| {
-        s.owner_acts(app, a)
-            || s.orgs
-                .get(&app.org)
+        node.sys(|s| s.owner_acts(&app, a, org.as_ref()))
+            || org
+                .as_ref()
                 .is_some_and(|o| o.role(a).is_some_and(|r| r >= OrgRole::Member))
     })
 }
@@ -2103,14 +2648,20 @@ fn may_handle_files(
 /// blobs ([`crate::system::SystemState::manages_app`]). Judged on the record as applied
 /// now ([`fresh_record`]), not the one in hand.
 fn manages_app(node: &Node, app: &crate::types::AppRecord, account: Option<&str>) -> bool {
+    let org = node.org_of(&app.org);
     account.is_some_and(|a| {
-        node.sys(|s| fresh_record(s, app).is_some_and(|app| s.manages_app(app, a)))
+        node.sys(|s| fresh_record(s, app).is_some_and(|app| s.manages_app(app, a, org.as_ref())))
     })
 }
 
 // ---------------------------------------------------------------- ops (mdma)
 
 fn operator(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
+    // Relayed from a node that checked the token against its own configuration
+    // (`relay::OPERATOR_HEADER`, taken only from an identified peer).
+    if relay::operator_vouched(headers) {
+        return Ok(());
+    }
     let given = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -2139,6 +2690,7 @@ fn operator(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
 /// `GET /metrics` on `--metrics-listen`: the same text, in plain HTTP.
 pub async fn plain_metrics(State(node): State<Arc<Node>>) -> Response {
     let disk = crate::metrics::disk_sample(&node.config.data_dir).await;
+    node.note_system_state_sizes().await;
     metrics_response(&node, disk)
 }
 
@@ -2150,16 +2702,16 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         (
             s.replica_nodes().count(),
             s.job_nodes().count(),
-            s.apps.len(),
-            s.accounts.len(),
-            s.orgs.len(),
-            s.packages.len(),
-            s.bundles.values().map(|b| b.size).sum::<u64>(),
+            s.apps.records.len(),
+            s.accounts.records.len(),
+            s.orgs.records.len(),
+            s.packages.records.len(),
+            s.packages.bundles.values().map(|b| b.size).sum::<u64>(),
         )
     });
     let system = node.system.status();
     let hosted: Vec<(String, calimero_log::Status)> = node
-        .sys(|s| s.apps.keys().cloned().collect::<Vec<_>>())
+        .sys(|s| s.apps.records.keys().cloned().collect::<Vec<_>>())
         .into_iter()
         .filter_map(|a| node.hosted(&a).map(|g| (a, g.status())))
         .collect();
@@ -2204,10 +2756,14 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         hosted.iter().filter(|(_, s)| s.is_leader).count() as u64,
     );
     gauge(
+        "calimero_segments_missing",
+        "File segments the apps hosted here list that this node did not hold at its last completed repair pass (not updated when a pass ends early).",
+        node.segments_missing.load(Ordering::Relaxed),
+    );
+    gauge(
         "calimero_event_streams",
         "Event and presence streams open on this node.",
-        node.event_streams
-            .load(std::sync::atomic::Ordering::Relaxed) as u64,
+        node.event_streams.open() as u64,
     );
     gauge(
         "calimero_system_applied",
@@ -2244,6 +2800,59 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         "# HELP calimero_replica_strong_views_total Strong views this replica answered itself after a read index from the app's leader, instead of sending them to the leader.\n# TYPE calimero_replica_strong_views_total counter\ncalimero_replica_strong_views_total {}",
         node.replica_strong_views.load(std::sync::atomic::Ordering::Relaxed)
     );
+    // The control plane's share of this node, by family: what grows with organizations and
+    // sessions, and what each scaling step should move off it.
+    let families = node.family_metrics();
+    let _r = writeln!(
+        out,
+        "# HELP calimero_system_family_groups Tenant and session groups this node hosts, by family and its role in them (voter, learner; leader counts the ones it also leads).\n# TYPE calimero_system_family_groups gauge"
+    );
+    for (family, c) in &families {
+        for (role, n) in [
+            ("voter", c.voter),
+            ("learner", c.learner),
+            ("leader", c.leader),
+        ] {
+            let _r = writeln!(
+                out,
+                "calimero_system_family_groups{{family=\"{family}\",role=\"{role}\"}} {n}"
+            );
+        }
+    }
+    let _r = writeln!(
+        out,
+        "# HELP calimero_system_family_applied The applied indexes of the system-family groups this node hosts, summed by family (root is the system group's): its rate is the entries of that family this node applies a second. It falls when a deleted organization's group is dropped.\n# TYPE calimero_system_family_applied gauge\ncalimero_system_family_applied{{family=\"root\"}} {}",
+        system.applied
+    );
+    for (family, c) in &families {
+        let _r = writeln!(
+            out,
+            "calimero_system_family_applied{{family=\"{family}\"}} {}",
+            c.applied
+        );
+    }
+    let (accounts, orgs, apps) = node.sys(|s| {
+        (
+            s.accounts.records.len(),
+            s.orgs.records.len(),
+            s.apps.records.len(),
+        )
+    });
+    let _r = writeln!(
+        out,
+        "# HELP calimero_system_records Records the root system state holds here, by kind: what the control plane's size follows.\n# TYPE calimero_system_records gauge\ncalimero_system_records{{kind=\"accounts\"}} {accounts}\ncalimero_system_records{{kind=\"orgs\"}} {orgs}\ncalimero_system_records{{kind=\"apps\"}} {apps}"
+    );
+    let li = node.leader_index_counts();
+    let _r = writeln!(
+        out,
+        "# HELP calimero_leader_index_requests_total Read-index requests this node sent to other groups' leaders (internal/read-index, or one group's route), and the groups they asked for: more groups than requests is rounds sent together. Unanswered groups got no index (no leader, unreachable) and their rounds tried again.\n# TYPE calimero_leader_index_requests_total counter\ncalimero_leader_index_requests_total {}\n# TYPE calimero_leader_index_groups_total counter\ncalimero_leader_index_groups_total {}\n# TYPE calimero_leader_index_unanswered_total counter\ncalimero_leader_index_unanswered_total {}",
+        li.requests, li.groups, li.unanswered
+    );
+    let (quiet_led, quiet_followed) = node.engine.quiet_counts();
+    let _r = writeln!(
+        out,
+        "# HELP calimero_raft_quiet_groups Raft groups quiet here (idle, sending no heartbeats until written to), as their leader and as a follower: how much of the idle cost of many groups this node is spared.\n# TYPE calimero_raft_quiet_groups gauge\ncalimero_raft_quiet_groups{{role=\"leader\"}} {quiet_led}\ncalimero_raft_quiet_groups{{role=\"follower\"}} {quiet_followed}"
+    );
     let _r = writeln!(
         out,
         "# HELP calimero_group_applied An app group's applied index here.\n# TYPE calimero_group_applied gauge"
@@ -2260,7 +2869,7 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
         "system".to_owned(),
         &node.system,
     )];
-    for app in node.sys(|s| s.apps.keys().cloned().collect::<Vec<_>>()) {
+    for app in node.sys(|s| s.apps.records.keys().cloned().collect::<Vec<_>>()) {
         if let Some(g) = node.hosted(&app) {
             samples.push(crate::metrics::raft_sample(
                 g.status().group.to_string(),
@@ -2273,8 +2882,15 @@ fn metrics_response(node: &Node, disk: (u64, u64)) -> Response {
     let here: std::collections::HashSet<&str> = hosted.iter().map(|(a, _)| a.as_str()).collect();
     node.usage.retain(|app| here.contains(app));
     node.usage.render(&mut out);
+    // Egress: an app's series stay while the cluster knows it, hosted here or not.
+    node.sys(|s| {
+        node.usage
+            .retain_egress(|key| crate::usage::egress::known(s, key));
+    });
+    node.usage.render_egress(&mut out);
     crate::metrics::render_node(&mut out, node.config.node_id, disk);
     crate::metrics::render_process(&mut out);
+    crate::metrics::render_db_memory(&mut out, &node.engine.memory());
     crate::metrics::render(&mut out);
     let _r = writeln!(
         out,
@@ -2323,7 +2939,7 @@ impl PageQuery {
 /// Every registered node's attested release, attesting a node first if this
 /// one has not yet (each waits at most [`PLACEMENT_RELEASE_WAIT`]).
 async fn attested_releases(node: &Node) -> BTreeMap<u64, Option<String>> {
-    let ids: Vec<u64> = node.sys(|s| s.nodes.keys().copied().collect());
+    let ids: Vec<u64> = node.sys(|s| s.fleet.nodes.keys().copied().collect());
     let releases = futures_util::future::join_all(
         ids.iter()
             .map(|id| tokio::time::timeout(PLACEMENT_RELEASE_WAIT, node.release_of_node(*id))),
@@ -2347,7 +2963,12 @@ pub(crate) const LAST_WRITE_WAIT: Duration = Duration::from_secs(2);
 async fn with_last_writes(node: &Node, apps: &mut [Value]) {
     let records: Vec<Option<crate::types::AppRecord>> = node.sys(|s| {
         apps.iter()
-            .map(|a| a["app"].as_str().and_then(|id| s.apps.get(id)).cloned())
+            .map(|a| {
+                a["app"]
+                    .as_str()
+                    .and_then(|id| s.apps.records.get(id))
+                    .cloned()
+            })
             .collect()
     });
     let writes = futures_util::future::join_all(records.iter().map(|r| async move {
@@ -2376,7 +2997,7 @@ async fn scope_report(
     org: Option<&str>,
     q: &PageQuery,
     limit: usize,
-) -> Value {
+) -> AppsReport {
     // A peer is attested once and its release kept (`Node::release_of_node`),
     // so this contacts a node only the first time, at most
     // `PLACEMENT_RELEASE_WAIT` each.
@@ -2387,8 +3008,19 @@ async fn scope_report(
     let runtimes = node.runtimes(&nodes).await;
     let bound = p.bound_app();
     let key_apps = p.api_key.as_ref().and_then(|k| k.apps.as_ref());
+    // Each app's organization, read from its shard, for the reach check below.
+    let org_recs: std::collections::HashMap<crate::types::OrgId, crate::types::Org> = node
+        .sys(|s| {
+            s.apps
+                .records
+                .values()
+                .map(|a| a.org.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+        })
+        .into_iter()
+        .filter_map(|o| node.org_of(&o).map(|r| (o, r)))
+        .collect();
     let mut out = node.sys(|s| {
-        let owner_approves = s.owner_approves(false);
         let keep = |a: &crate::types::AppRecord| {
             // An organization's apps, or (no `org`) the account's own,
             // wherever they are.
@@ -2397,13 +3029,13 @@ async fn scope_report(
                 None => a.owner == account,
             };
             in_scope
-                && (s.may_reach(a, Some(account)) || s.may_upgrade(a, account, owner_approves))
+                && (s.may_reach(a, Some(account), org_recs.get(&a.org))
+                    || s.may_upgrade(a, account))
                 && bound.is_none_or(|pkg| {
-                    s.bundles
-                        .get(&a.bundle)
-                        .and_then(|b| b.package.as_ref())
+                    report::release_of_app(s, a, Reader::Account(account))
                         .is_some_and(|r| r.package == pkg)
                 })
+                && p.origin_admits(s, Some(&a.app_id))
                 && key_apps.is_none_or(|apps| apps.contains(&a.app_id))
         };
         let (page, next) = report::page(s, q.after.as_deref(), limit, keep);
@@ -2411,39 +3043,61 @@ async fn scope_report(
             .into_iter()
             .map(|a| report::app_json(s, a, &releases, &runtimes, Reader::Account(account)))
             .collect();
-        // The organization's set, or for the account's own apps its personal
-        // organization's before organizations are ordinary, after it its only
+        // The organization's set, or for the account's own apps its only
         // organization's (each app's own is in its entry).
         let approved = match org {
             Some(o) => s.approved_for(o),
-            None => s
-                .personal_org_of(account)
-                .or_else(|| match s.orgs_of(account).as_slice() {
-                    [one] => Some(*one),
-                    _ => None,
-                })
-                .and_then(|o| s.approved_for(o)),
+            None => match s.orgs_of(account).as_slice() {
+                [one] => s.approved_for(one),
+                _ => None,
+            },
         };
         let scope = match org {
-            Some(o) if s.orgs.get(o).is_some_and(|o| s.acts_personal(o)) => {
-                json!({ "kind": "org", "org": o, "personal": true })
-            }
-            Some(o) => json!({ "kind": "org", "org": o }),
-            None => json!({ "kind": "account" }),
+            Some(o) => AppScope::Org {
+                org: o.to_owned(),
+                personal: None,
+            },
+            None => AppScope::Account,
         };
-        json!({
-            "scope": scope,
-            "governance": s.governance(),
-            "approvedReleases": report::approved_releases(approved),
-            "clusterReleases": report::cluster_releases(&releases, approved),
-            "apps": apps,
-            "next": next,
-        })
+        AppsReport {
+            scope,
+            governance: s.governance(),
+            approved_releases: report::approved_releases(approved),
+            cluster_releases: report::cluster_releases(&releases, approved),
+            apps,
+            next,
+        }
     });
-    if let Some(apps) = out["apps"].as_array_mut() {
-        with_last_writes(node, apps).await;
-    }
+    with_last_writes(node, &mut out.apps).await;
     out
+}
+
+/// `GET /orgs/{org}/apps` and `GET /auth/apps`: a page of one approval scope's apps, with the
+/// scope's approved releases and the releases the cluster's nodes run.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AppsReport {
+    scope: AppScope,
+    governance: crate::system::Governance,
+    approved_releases: Option<Vec<String>>,
+    cluster_releases: Vec<report::ClusterRelease>,
+    apps: Vec<Value>,
+    next: Option<String>,
+}
+
+/// The scope whose approvals cover an app: an organization (`personal: true` for its owner's
+/// personal one), or the account's own apps.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum AppScope {
+    /// An organization's apps.
+    Org {
+        org: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        personal: Option<bool>,
+    },
+    /// The account's own apps, wherever they are.
+    Account,
 }
 
 /// `409`: a write that only this release, or a newer one, understands, refused while
@@ -2561,7 +3215,7 @@ fn operator_proof(
     args: &Value,
     given: Option<OperatorProofBody>,
 ) -> Result<Value, ApiError> {
-    let key = node.sys(|s| s.operator_key.clone());
+    let key = node.sys(|s| s.fleet.operator_key.clone());
     let mut statement = crate::proof::Statement::new(subject, method, args);
     let Some(given) = given else {
         let Some(key) = key else {
@@ -2593,10 +3247,11 @@ struct OpsProofBody {
     operator_proof: Option<OperatorProofBody>,
 }
 
-/// [`OpsProofBody`] from a body that may be empty (a `DELETE`).
-fn ops_proof_body(body: &[u8]) -> Result<OpsProofBody, ApiError> {
+/// An operator decision's body ([`OpsProofBody`] or the like) from bytes that may be empty
+/// (a `DELETE`).
+fn ops_proof_body<T: Default + serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
     if body.is_empty() {
-        return Ok(OpsProofBody::default());
+        return Ok(T::default());
     }
     serde_json::from_slice(body).map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))
 }
@@ -2633,6 +3288,20 @@ fn bad_secret_value() -> ApiError {
     ApiError::bad_request("BAD_SECRET", crate::component::SECRET_VALUE_SIZE)
 }
 
+/// `400 BAD_SECRET` unless `name` is a secret's name and `value` fits.
+fn check_secret(name: &str, value: &crate::component::SecretValue) -> Result<(), ApiError> {
+    if !calimero_bundle::is_secret_name(name) {
+        return Err(ApiError::bad_request(
+            "BAD_SECRET",
+            "a secret's name is A-Z, 0-9 and _, starting with a letter",
+        ));
+    }
+    if !value.fits() {
+        return Err(bad_secret_value());
+    }
+    Ok(())
+}
+
 /// The node's router: every route the sealed envelope may reach.
 pub fn router(node: Arc<Node>) -> Router {
     Router::new()
@@ -2662,7 +3331,9 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(packages::routes())
         .merge(apps::routes())
         .merge(calls::routes())
-        .merge(files::routes())
+        .merge(app_export::routes())
+        .merge(bytes_egress::routes())
+        .merge(public_views::routes())
         .merge(upgrades::routes())
         .merge(update_policies::routes())
         .merge(undo::routes())
@@ -2671,17 +3342,183 @@ pub fn router(node: Arc<Node>) -> Router {
         .merge(deployments::routes())
         .merge(sign_up::routes())
         .merge(internal::routes())
+        .merge(watches::routes())
         .merge(ops::routes())
+        // A route naming an organization this node holds no copy of goes whole to one that
+        // holds it (`relay.rs`); innermost, so it is metered and counted as any answer is.
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&node),
+            relay::relay,
+        ))
+        // Each app route's answer bytes, for the app (`usage::egress`); inside
+        // the sealed envelope, so a sealed answer counts its plaintext once.
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&node),
+            crate::usage::egress::meter,
+        ))
         // Counted, timed and sized per route template (`metrics::track`);
         // inside the sealed envelope, so it sees what each handler answered.
         .route_layer(axum::middleware::from_fn(crate::metrics::track))
         // `Deprecation` on the routes `api-deprecations.toml` deprecates (docs: compatibility).
         .route_layer(axum::middleware::from_fn(deprecation::mark))
+        // A client's JSON body past `MAX_JSON_BODY_BYTES` is refused before a handler parses it.
+        .route_layer(axum::middleware::from_fn(cap_json_body))
         // Bundles (peer blob pushes, uploads) exceed axum's 2 MiB default; the sealed envelope caps requests at 64 MiB.
         .layer(axum::extract::DefaultBodyLimit::max(
             calimero_sealed::server::MAX_SEALED_BYTES,
         ))
+        // Past its bound of client requests at once, a node answers `503` at
+        // once (clients retry it) rather than queueing without end.
+        .layer(axum::middleware::from_fn_with_state(Arc::clone(&node), admit))
+        // Outermost, so what axum's extractors and router answer is the API's error too.
+        .layer(axum::middleware::from_fn(json_rejections))
         .with_state(node)
+}
+
+/// The most of a rejection's plain-text body kept as the message of its JSON error.
+const MAX_REJECTION_MESSAGE_BYTES: usize = 4 * 1024;
+
+/// The status and code of the API error an extractor's or the router's refusal with `status`
+/// becomes. A JSON body of the wrong shape (axum's `422`) is `400 BAD_REQUEST`, as a body a
+/// handler parses itself is.
+fn rejection_code(status: axum::http::StatusCode) -> (u16, &'static str) {
+    match status.as_u16() {
+        404 => (404, "NOT_FOUND"),
+        405 => (405, "METHOD_NOT_ALLOWED"),
+        413 => (413, "TOO_LARGE"),
+        415 => (415, "UNSUPPORTED_MEDIA_TYPE"),
+        s if s >= 500 => (s, "INTERNAL"),
+        _ => (400, "BAD_REQUEST"),
+    }
+}
+
+/// Answer an error that never went through [`ApiError`] (an extractor's rejection, a path or
+/// method no route has, the body limit), which axum sends as plain text or with no body, as
+/// the API's JSON error: `{ status, error, message }`, the plain text as the message.
+/// Spec: [Errors](https://calimero-network.github.io/core/operate/admin-api/#errors)
+async fn json_rejections(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let response = next.run(req).await;
+    let status = response.status();
+    let plain = response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .is_none_or(|t| t.as_bytes().starts_with(b"text/plain"));
+    if !(status.is_client_error() || status.is_server_error()) || !plain {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let text = axum::body::to_bytes(body, MAX_REJECTION_MESSAGE_BYTES)
+        .await
+        .map(|b| String::from_utf8_lossy(&b).trim().to_owned())
+        .unwrap_or_default();
+    let message = if text.is_empty() {
+        status.canonical_reason().unwrap_or("refused").to_owned()
+    } else {
+        text
+    };
+    let (status, code) = rejection_code(status);
+    let mut answer = ApiError::new(status, code, &message).into_response();
+    parts.headers.remove(axum::http::header::CONTENT_TYPE);
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    answer.headers_mut().extend(parts.headers);
+    answer.extensions_mut().extend(parts.extensions);
+    answer
+}
+
+/// The largest JSON body a client route reads. Bundles, files and byte bodies are not JSON and
+/// keep the sealed envelope's limit; the cluster's own routes (`/internal/*`, `/job/*`) and the
+/// operator's (`/ops/*`, whose recovery imports list thousands of files) are not capped here.
+/// A handler parses its body before it knows the caller, and a JSON tree of small values holds
+/// tens of bytes per byte sent, so an uncapped body let anyone with a sealed session make a
+/// node hold gigabytes; the call and view routes also read `args` unparsed until the caller
+/// passed `gate` (`calls::Args`).
+pub const MAX_JSON_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+/// Refuse a client's JSON body past [`MAX_JSON_BODY_BYTES`] with `413 TOO_LARGE`, before any
+/// extractor parses it.
+async fn cap_json_body(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let path = req.uri().path();
+    let exempt = ["/internal/", "/job/", "/ops/"]
+        .iter()
+        .any(|p| path.starts_with(p));
+    let json = req
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| {
+            let t = t.trim_start().to_ascii_lowercase();
+            t.starts_with("application/json") || t.contains("+json")
+        });
+    if exempt || !json {
+        return next.run(req).await;
+    }
+    let too_large = || {
+        ApiError::new(
+            413,
+            "TOO_LARGE",
+            &format!("a JSON body is at most {MAX_JSON_BODY_BYTES} bytes"),
+        )
+        .into_response()
+    };
+    if req
+        .headers()
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<usize>().ok())
+        .is_some_and(|n| n > MAX_JSON_BODY_BYTES)
+    {
+        return too_large();
+    }
+    let (parts, body) = req.into_parts();
+    match axum::body::to_bytes(body, MAX_JSON_BODY_BYTES).await {
+        Ok(bytes) => {
+            next.run(axum::extract::Request::from_parts(
+                parts,
+                axum::body::Body::from(bytes),
+            ))
+            .await
+        }
+        Err(_) => too_large(),
+    }
+}
+
+/// Client requests a node serves at once by default (merod's
+/// `--max-inflight-requests`): past it a request is answered `503` at once.
+/// Load past what a node can serve made one in the scale test queue until its
+/// latency reached tens of seconds and its rate fell to a few percent
+/// ([core performance](https://github.com/calimero-network/core/blob/master/docs/design/core-performance.md)).
+pub const MAX_INFLIGHT_REQUESTS: usize = 512;
+
+/// Admit a client request within the node's bound of requests at once
+/// (`Node::inflight`), else answer `503 UNAVAILABLE` at once, which clients
+/// retry. The cluster's own traffic (`internal/*`: Raft, forwards), health,
+/// the attestation and the operator's routes are never refused here: shedding
+/// them would make an overloaded cluster lose its leaders.
+///
+/// A sealed request reaches here with its body already read and opened by the sealed layer.
+/// A plain request (a `--dev` node only) takes its slot before its body is read, so a client
+/// sending one slowly holds a slot meanwhile: a development node's concern only, which no
+/// node serving sealed requests has.
+async fn admit(
+    State(node): State<Arc<Node>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let path = req.uri().path();
+    let exempt = path.starts_with("/internal")
+        || path.starts_with("/ops")
+        || path == "/health"
+        || path == "/attestation";
+    let Some(limit) = node.inflight.as_ref().filter(|_| !exempt) else {
+        return next.run(req).await;
+    };
+    let Ok(_permit) = Arc::clone(limit).try_acquire_owned() else {
+        crate::metrics::request_shed();
+        return ApiError::unavailable(
+            "this node is serving as many requests as it takes; retry shortly",
+        )
+        .into_response();
+    };
+    next.run(req).await
 }
 
 /// A new id people type as an argument (accounts, apps, organizations, teams,
@@ -2701,10 +3538,81 @@ mod tests {
     use calimero_sealed::SealedSession;
 
     use super::{
-        admit_pending, api_key_shaped, typed_id, Ceremonies, Pending, UnknownApiKeys,
-        MAX_CEREMONIES_PER_SESSION, MAX_CHALLENGES_PER_ACCOUNT, MAX_PENDING_CHALLENGES,
-        MAX_UNKNOWN_API_KEYS,
+        admit_pending, api_key_shaped, site_admits, typed_id, AppOrigin, Ceremonies, Pending,
+        SystemState, UnknownApiKeys, MAX_ACCOUNT_CHALLENGES, MAX_CEREMONIES_PER_SESSION,
+        MAX_CHALLENGES_PER_ACCOUNT, MAX_PENDING_CHALLENGES, MAX_UNKNOWN_API_KEYS,
     };
+
+    /// A site's passkey answers on its own frontend alone; one made elsewhere (the cluster's, or
+    /// A site's passkey answers on its own site alone; the cluster's anywhere but a registered
+    /// origin, whose rp-id is its own.
+    #[test]
+    fn a_sites_passkey_answers_on_its_own_site_alone() {
+        let at = |site: &str, rp_id: Option<&str>| AppOrigin {
+            package: "p".into(),
+            origin: "https://a.example.com".into(),
+            rp_id: rp_id.map(Into::into),
+            registration: "r".into(),
+            site: site.into(),
+        };
+        let mine = at("deployment:d:1:p:s", None);
+        assert!(site_admits(Some("deployment:d:1:p:s"), Some(&mine)));
+        for elsewhere in [None, Some(at("deployment:d:2:p:s", None))] {
+            assert!(!site_admits(Some("deployment:d:1:p:s"), elsewhere.as_ref()));
+        }
+        assert!(site_admits(None, None));
+        assert!(site_admits(None, Some(&mine)));
+        assert!(!site_admits(
+            None,
+            Some(&at("origin:r:https://a.example.com", Some("a.example.com")))
+        ));
+    }
+
+    /// A served site is named by what a unit reusing its name cannot reproduce: the package's
+    /// publisher, and a deployment's creation and the package it serves.
+    #[test]
+    fn a_served_site_is_not_the_site_of_a_unit_reusing_its_name() {
+        let mut s = SystemState::default();
+        let package = |s: &mut SystemState, name: &str, signer: &str| {
+            let record = serde_json::from_value(serde_json::json!({
+                "name": name, "signerId": signer, "owner": "a", "versions": {} }))
+            .unwrap();
+            let _prev = s.packages.records.insert(name.into(), record);
+        };
+        package(&mut s, "p", "did:key:one");
+        package(&mut s, "q", "did:key:one");
+        let deployment = |created: u64| {
+            serde_json::from_value(serde_json::json!({ "id": "d", "name": "d",
+                "owner": { "account": "a" }, "apps": {}, "createdBy": "a",
+                "createdAt": created }))
+            .unwrap()
+        };
+        let _prev = s.deployments.records.insert("d".into(), deployment(1));
+        let site = |s: &SystemState, package: &str, deployment: Option<&str>| {
+            s.served_site(&crate::app_host::Site {
+                package: package.into(),
+                deployment: deployment.map(Into::into),
+            })
+            .unwrap()
+        };
+        let own = site(&s, "p", None);
+        let deployed = site(&s, "p", Some("d"));
+        assert_ne!(own, deployed);
+        assert_ne!(deployed, site(&s, "q", Some("d")), "another package");
+        package(&mut s, "p", "did:key:two");
+        assert_ne!(
+            own,
+            site(&s, "p", None),
+            "the name freed and taken by another publisher"
+        );
+        package(&mut s, "p", "did:key:one");
+        let _prev = s.deployments.records.insert("d".into(), deployment(2));
+        assert_ne!(
+            deployed,
+            site(&s, "p", Some("d")),
+            "the deployment made anew"
+        );
+    }
 
     /// Every key the node makes passes the shape check that refuses a token
     /// before its system read; nothing else of the `cal_` prefix does.
@@ -2858,25 +3766,67 @@ mod tests {
         assert!(!contains(&c, &alice));
     }
 
-    /// One account's step-ups are capped, and the cap is its own.
+    fn held_by(c: &Ceremonies, account: &str) -> usize {
+        c.held
+            .values()
+            .filter(|h| h.pending.account() == Some(account))
+            .count()
+    }
+
+    /// One account holds at most its share: past it, its next step-up
+    /// displaces its own oldest, never another account's.
     #[test]
-    fn one_account_cannot_fill_the_accounts_pool() {
+    fn one_account_cannot_hold_more_than_its_share() {
         let mut c = Ceremonies::default();
-        for _ in 0..MAX_CHALLENGES_PER_ACCOUNT {
-            assert!(put(&mut c, step_up("mallory", 100), None, 0).is_ok());
-        }
-        assert_eq!(put(&mut c, step_up("mallory", 100), None, 0), Err(429));
-        assert!(put(&mut c, step_up("alice", 100), None, 0).is_ok());
+        let alice = put(&mut c, step_up("alice", 100), None, 0).unwrap();
+        let own: Vec<String> = (0..MAX_CHALLENGES_PER_ACCOUNT * 4)
+            .map(|_| put(&mut c, step_up("mallory", 100), None, 0).unwrap())
+            .collect();
+        assert_eq!(held_by(&c, "mallory"), MAX_CHALLENGES_PER_ACCOUNT);
+        assert!(contains(&c, &alice), "alice's step-up is still open");
+        assert!(contains(&c, &own[own.len() - 1]));
+        assert!(!contains(&c, &own[0]));
         assert!(put(&mut c, sign_up(100), session(1), 0).is_ok());
     }
 
-    /// An id people type never starts with `-`, which `meroctl` would read as a flag.
+    /// Many accounts that fill the accounts' pool never lock another account
+    /// out: its step-up displaces the oldest of the account holding the most.
+    #[test]
+    fn a_full_accounts_pool_still_admits_a_new_accounts_step_up() {
+        let mut c = Ceremonies::default();
+        let accounts = MAX_ACCOUNT_CHALLENGES / MAX_CHALLENGES_PER_ACCOUNT;
+        let mut first = None;
+        for n in 0..accounts {
+            for _ in 0..MAX_CHALLENGES_PER_ACCOUNT {
+                let id = put(&mut c, step_up(&format!("a{n}"), 100), None, 0).unwrap();
+                first.get_or_insert(id);
+            }
+        }
+        assert_eq!(c.held.len(), MAX_ACCOUNT_CHALLENGES);
+        let alice = put(&mut c, step_up("alice", 100), None, 0).unwrap();
+        assert_eq!(c.held.len(), MAX_ACCOUNT_CHALLENGES);
+        assert!(
+            !contains(&c, &first.unwrap()),
+            "the oldest of a biggest holder went"
+        );
+        assert_eq!(held_by(&c, "a0"), MAX_CHALLENGES_PER_ACCOUNT - 1);
+        // Fresh accounts keep being admitted, and alice's outlives the
+        // oldest held by the accounts that hold more.
+        for n in 0..accounts as u64 {
+            assert!(put(&mut c, step_up(&format!("b{n}"), 100), None, 0).is_ok());
+            assert!(contains(&c, &alice), "after {n} more step-ups");
+        }
+    }
+
+    /// An id people type never starts with `-`, which `meroctl` would read as a flag, and an
+    /// operator secret may be granted to it.
     #[test]
     fn a_typed_id_never_starts_with_a_dash() {
         for _ in 0..10_000 {
             let id = typed_id::<16>();
             assert!(!id.starts_with('-'), "{id}");
-            assert_eq!(id.len(), 22);
+            assert_eq!(id.len(), crate::system::TYPED_ID_CHARS);
+            assert!(crate::system::Grantee::Org(id).is_well_formed());
         }
     }
 

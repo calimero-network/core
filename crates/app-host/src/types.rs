@@ -1,4 +1,4 @@
-//! What goes into an invocation and what comes out of it (spec section 3).
+//! What goes into an invocation and what comes out of it.
 
 use std::fmt;
 use std::time::Duration;
@@ -6,19 +6,18 @@ use std::time::Duration;
 use thiserror::Error;
 
 use crate::abi::ComputeCaps;
-use crate::files::{NewFile, PublishedFile};
+use crate::files::NewFile;
 use crate::runs::StartedRun;
 
-/// Fuel per call or view (D28); Task 13 measures the real ratio to wall time.
+/// Fuel per call or view, meant to run out well before [`CALL_WALL_CLOCK`] on a normally
+/// loaded node, so a runaway loop ends `OutOfFuel` rather than `Timeout`.
 pub const DEFAULT_FUEL: u64 = 200_000_000;
 /// Memory per instance: 1,024 WASM pages (64 MiB).
 pub const DEFAULT_MEMORY_PAGES: u32 = 1_024;
 /// 64 KiB wasm pages in a MiB.
 const PAGES_PER_MIB: u32 = 16;
-/// Epoch deadline for a call or a view (spec section 5).
+/// Epoch deadline for a call or a view.
 pub const CALL_WALL_CLOCK: Duration = Duration::from_secs(2);
-/// Epoch deadline for an action run (spec section 5, D12).
-pub const ACTION_WALL_CLOCK: Duration = Duration::from_secs(10);
 /// The detail of a run that used its whole wall-clock budget, in its own code or waiting
 /// in a host call (`HostCore::with_deadline`).
 pub const WALL_CLOCK_EXCEEDED: &str = "wall clock exceeded";
@@ -35,7 +34,7 @@ pub enum InvocationKind {
     Migrate,
 }
 
-/// Who invoked the method (D13). Mirrors the WIT `caller` variant.
+/// Who invoked the method. Mirrors the WIT `caller` variant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Caller {
     Account(String),
@@ -55,7 +54,7 @@ pub enum Caller {
     },
 }
 
-/// A timer tick's slot (D34).
+/// A timer tick's slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimerCtx {
     pub scheduled_ms: u64,
@@ -76,11 +75,11 @@ pub struct ComputeCtx {
 /// `id_term` is the leader's Raft term while it runs the invocation and `id_seq` the
 /// leader's per-term execution counter, assigned by the executor, incremented for every
 /// execution (re-runs included) and never repeated within a term; together they make
-/// `unique_id` unique without knowing the log index, which is assigned only at proposal
-/// (D47, Ruling 12). `entry_ts_ms` is the entry timestamp
-/// for calls, timers, init, migrate and xcall delivery, and the timestamp of the applied
-/// entry being read for views (D19). `seed` is the leader's fresh seed for the run; views
-/// and actions ignore it and draw from the node's CSPRNG. A compute run is an action that
+/// `unique_id` unique without knowing the log index, which is assigned only at proposal.
+/// `entry_ts_ms` is the entry timestamp for calls, timers, init, migrate and xcall
+/// delivery, and the timestamp of the applied entry being read for views. `seed` is the
+/// leader's fresh seed for the run; views and actions ignore it and draw from the node's
+/// CSPRNG. A compute run is an action that
 /// carries `compute`: it draws from `seed` and sees `entry_ts_ms`, like a logged run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invocation {
@@ -115,11 +114,11 @@ impl Budget {
         }
     }
 
-    /// The budget of an action run (D12): 10 s of wall clock; fuel and memory as a call.
+    /// The budget of an action run: the wall clock it declares; fuel and memory as a call.
     #[must_use]
-    pub const fn action() -> Self {
+    pub const fn action(wall_secs: u32) -> Self {
         Self {
-            wall_clock: ACTION_WALL_CLOCK,
+            wall_clock: Duration::from_secs(wall_secs as u64),
             ..Self::call()
         }
     }
@@ -141,7 +140,7 @@ impl Budget {
     }
 }
 
-/// Why an invocation trapped (spec section 5, error mapping).
+/// Why an invocation trapped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrapKind {
     OutOfFuel,
@@ -166,7 +165,7 @@ pub enum Status {
     Trap { kind: TrapKind, detail: String },
 }
 
-/// One state change; `key` is the stored key, generation prefix included (D39).
+/// One state change; `key` is the stored key, generation prefix included.
 /// `value: None` deletes the key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Write {
@@ -193,13 +192,16 @@ pub struct Event {
     pub audience: Audience,
 }
 
-/// A message to another app's method (D25, D29): kept in the run's outbox and delivered
+/// A message to another app's method: kept in the run's outbox and delivered
 /// by the platform after the entry commits, only if the run ends `Ok`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Xcall {
     pub app: String,
     pub method: String,
     pub args: Vec<u8>,
+    /// Byte refs of the app the target receives as its own (`xcall.send-with-bytes`), each one
+    /// the app holds; empty for `xcall.send`.
+    pub refs: Vec<String>,
 }
 
 /// What an invocation cost. `writes` is counted by the host core; `peak_memory` is the most
@@ -222,23 +224,25 @@ pub struct Outcome {
     pub events: Vec<Event>,
     /// The xcalls the run sent; empty unless `Ok`.
     pub xcalls: Vec<Xcall>,
-    /// The actions the run started (D17); empty unless `Ok`.
+    /// The actions the run started; empty unless `Ok`.
     pub actions: Vec<crate::action::ActionStart>,
     /// The app's own log lines (stdout, stderr, `log`), whatever the status. They may hold
     /// user data: the node keeps none of them, in a log entry or on a job node.
     pub logs: Vec<String>,
-    /// A logged run's outbound requests and their responses, for its log entry (D76);
+    /// A logged run's outbound requests and their responses, for its log entry;
     /// kept whatever the status, since they left the node. Empty for views and actions.
     pub http: Vec<crate::action::HttpExchange>,
     /// Files the run finished; empty unless the status is `Ok`.
     pub new_files: Vec<NewFile>,
-    /// Compute outputs the run published as plain blobs; empty unless the status is `Ok`.
-    pub published: Vec<PublishedFile>,
+    /// The parts a view answered as a stream; empty unless the status is `Ok`.
+    pub stream: Vec<crate::files::StreamPart>,
     /// The runs the run started and the active ones it asked to cancel; empty unless the status
     /// is `Ok`.
     pub compute_starts: Vec<StartedRun>,
     pub compute_cancels: Vec<String>,
     pub usage: Usage,
+    /// What the run read, when it was asked to record it (`HostCore::with_read_set`).
+    pub read_set: Option<crate::read_set::ReadSet>,
 }
 
 impl fmt::Debug for Outcome {
@@ -253,7 +257,7 @@ impl fmt::Debug for Outcome {
             .field("logs", &self.logs.len())
             .field("http", &self.http)
             .field("new_files", &self.new_files)
-            .field("published", &self.published)
+            .field("stream", &self.stream)
             .field("compute_starts", &self.compute_starts)
             .field("compute_cancels", &self.compute_cancels)
             .field("usage", &self.usage)
@@ -283,7 +287,7 @@ pub trait Directory: Send + Sync {
     /// Whether the team exists, for checking event audiences.
     fn team_exists(&self, team: &str) -> bool;
     /// The account's membership in the app's own org, with its role: at most that one
-    /// org, and nothing for a personal app (D75). R1's admitted partners extend it.
+    /// org, and nothing for a personal app.
     fn orgs_of(&self, account: &str) -> Vec<(String, OrgRole)>;
     /// The app linked under `name` (a reference of the app's release: a unit member or an
     /// attached app). None by default.
@@ -313,18 +317,10 @@ impl HostDenied {
     }
 }
 
-/// A blob's metadata. Mirrors the WIT `blob-info`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BlobInfo {
-    pub size: u64,
-    pub sha256: Vec<u8>,
-    pub mime: String,
-}
-
 /// An invocation `HostCore::new` refuses.
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 pub enum InvalidInvocation {
-    /// A `Timer` invocation without its `TimerCtx` (D34).
+    /// A `Timer` invocation without its `TimerCtx`.
     #[error("a timer invocation needs its timer slot")]
     TimerWithoutSlot,
     /// A `TimerCtx` on an invocation that is not a timer tick.
@@ -339,32 +335,4 @@ pub enum InvalidInvocation {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_outcomes_debug_counts_its_log_lines_and_never_prints_them() {
-        let out = Outcome {
-            status: Status::Ok,
-            result: Vec::new(),
-            diff: Vec::new(),
-            events: Vec::new(),
-            xcalls: Vec::new(),
-            actions: Vec::new(),
-            logs: vec![
-                "user typed: my secret diagnosis".to_owned(),
-                "two".to_owned(),
-            ],
-            http: Vec::new(),
-            new_files: Vec::new(),
-            published: Vec::new(),
-            compute_starts: Vec::new(),
-            compute_cancels: Vec::new(),
-            usage: Usage::default(),
-        };
-        for printed in [format!("{out:?}"), format!("{out:#?}")] {
-            assert!(!printed.contains("secret diagnosis"), "{printed}");
-            assert!(printed.contains("logs: 2"), "{printed}");
-        }
-    }
-}
+mod tests;

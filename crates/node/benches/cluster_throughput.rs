@@ -12,7 +12,10 @@
 //!   `api::REFRESH_ROTATE_AFTER`), then on a cluster that keeps young tokens
 //!   (the production default). Each row reports the entries the system log
 //!   appended per second: the system group is one Raft group per cluster, so
-//!   that rate, not the refreshes, is what bounds the cluster's active users.
+//!   that rate, not the refreshes, is what bounds the cluster's active users;
+//! - authenticated reads, 64 sessions reading their own account back to back
+//!   (`GET /auth/me`): no write, only the access check every request with a
+//!   session makes (root's read-index round and its session group's).
 //!
 //! Two apps at about twice one app's rate means the limit is per app (each
 //! app's group proposes one call at a time, `calimero_log::Group::propose`);
@@ -21,13 +24,18 @@
 //! 1 ÷ (syncs per call × sync time).
 //!
 //! ```text
-//! cargo bench -p calimero-node --bench cluster_throughput -- [--secs 10] [--peer-rtt-ms 2] [--out FILE.json]
+//! cargo bench -p calimero-node --bench cluster_throughput -- [--secs 10] [--peer-rtt-ms 2] [--sys-read-lease-ms 0] [--out FILE.json]
 //! ```
 //!
 //! `--peer-rtt-ms` puts a delay proxy in front of each node for the traffic
 //! its peers send it (Raft RPCs and forwards), half the round trip each way,
 //! so the rows approximate nodes on separate machines. Clients still reach
 //! the nodes directly. The nodes share this machine's cores and disk either way.
+//!
+//! `--sys-read-lease-ms` sets `Config::sys_read_lease`: zero (the default) runs
+//! a system read-index round for every access check, a non-zero window reuses a
+//! recent confirmed index, which the auth-heavy session-refresh rows show as
+//! higher throughput and fewer system log entries per second.
 //!
 //! Builds the kv component `apps/fixture-kv` (see `tests/harness/cluster.rs`).
 //! Not a criterion bench: one run is a few seconds of load per row, reported once.
@@ -80,6 +88,9 @@ struct Row {
     /// Entries the system log appended per second over the row, when the row
     /// measures it.
     system_entries: Option<f64>,
+    /// Entries the session groups appended per second over the row (sessions
+    /// sharded), when the row measures it.
+    session_entries: Option<f64>,
 }
 
 impl Row {
@@ -101,6 +112,7 @@ impl Row {
             "p50Ms": self.p50_ms,
             "p99Ms": self.p99_ms,
             "systemEntriesPerSecond": self.system_entries,
+            "sessionGroupEntriesPerSecond": self.session_entries,
         })
     }
 }
@@ -195,6 +207,7 @@ async fn load(
         p50_ms: pct(&all, 0.5),
         p99_ms: pct(&all, 0.99),
         system_entries: None,
+        session_entries: None,
     }
 }
 
@@ -211,11 +224,36 @@ fn system_log(c: &Cluster) -> (u64, usize) {
         .unwrap_or((0, 0))
 }
 
+/// What each session of [`sessions_back_to_back`] does in a loop.
+#[derive(Clone, Copy)]
+enum SessionLoad {
+    /// Exchange its refresh token (`POST /auth/refresh`).
+    Refresh,
+    /// Read its own account (`GET /auth/me`): a credentialed request that
+    /// writes nothing, the access check every call of an app makes first.
+    Me,
+}
+
 /// `sessions` sessions of one account, signed in round the three nodes, each
 /// refreshing back to back on its node for `secs` after the warm-up: the
 /// refreshes per second, and the entries the system log took meanwhile.
 async fn refreshes(c: &Cluster, name: &'static str, sessions: usize, secs: Duration) -> Row {
-    let (_owner, mut pk) = signed_up(c, 0, "refresher").await;
+    sessions_back_to_back(c, name, sessions, secs, SessionLoad::Refresh).await
+}
+
+/// [`refreshes`] with any [`SessionLoad`]: each session doing it back to back.
+async fn sessions_back_to_back(
+    c: &Cluster,
+    name: &'static str,
+    sessions: usize,
+    secs: Duration,
+    load: SessionLoad,
+) -> Row {
+    let who = match load {
+        SessionLoad::Refresh => "refresher",
+        SessionLoad::Me => "reader",
+    };
+    let (_owner, mut pk) = signed_up(c, 0, who).await;
     let mut clients = Vec::new();
     for s in 0..sessions {
         clients.push(signed_in(c, &mut pk, s % 3).await);
@@ -231,7 +269,10 @@ async fn refreshes(c: &Cluster, name: &'static str, sessions: usize, secs: Durat
             let mut errors = 0;
             while !stop.load(Ordering::Relaxed) {
                 let start = Instant::now();
-                let ok = client.refresh().await.is_ok();
+                let ok = match load {
+                    SessionLoad::Refresh => client.refresh().await.is_ok(),
+                    SessionLoad::Me => client.auth().me().await.is_ok(),
+                };
                 let took = start.elapsed();
                 if !measuring.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
                     continue;
@@ -247,12 +288,14 @@ async fn refreshes(c: &Cluster, name: &'static str, sessions: usize, secs: Durat
     }
     tokio::time::sleep(WARM_UP).await;
     let (first, leader) = system_log(c);
+    let sessions_first = session_log(c);
     measuring.store(true, Ordering::Relaxed);
     let start = Instant::now();
     tokio::time::sleep(secs).await;
     stop.store(true, Ordering::Relaxed);
     let measured = start.elapsed().as_secs_f64();
     let (last, _) = system_log(c);
+    let sessions_last = session_log(c);
     let mut all = Vec::new();
     let mut errors = 0;
     for w in workers {
@@ -272,12 +315,23 @@ async fn refreshes(c: &Cluster, name: &'static str, sessions: usize, secs: Durat
         p50_ms: pct(&all, 0.5),
         p99_ms: pct(&all, 0.99),
         system_entries: Some(last.saturating_sub(first) as f64 / measured),
+        session_entries: Some(sessions_last.saturating_sub(sessions_first) as f64 / measured),
     }
+}
+
+/// The entries the session groups hold, summed, as the first running node sees
+/// them (every system voter hosts every session group).
+fn session_log(c: &Cluster) -> u64 {
+    c.nodes
+        .iter()
+        .flatten()
+        .next()
+        .map_or(0, |r| r.node.session_log_entries())
 }
 
 /// Make node `to` (an index into the cluster) lead `app`: it calls an
 /// election, which it wins once its log is as long as the leader's
-/// (`Group::transfer_leader` is not supported on openraft 0.9).
+/// (`Group::transfer_leader` is not implemented).
 async fn lead_on(c: &Cluster, app: &str, to: usize) {
     let target = c.nodes[to]
         .as_ref()
@@ -287,7 +341,7 @@ async fn lead_on(c: &Cluster, app: &str, to: usize) {
         if c.app_leader(app) == Some(to) {
             return;
         }
-        let _ = target.raft().trigger().elect().await;
+        let _ = target.raft().trigger().elect(false).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     panic!("{app} never moved to node {}", to + 1);
@@ -434,6 +488,15 @@ async fn main() {
             .expect("--peer-rtt-ms is a number")
             / 1e3,
     );
+    // The read-index lease (`Config::sys_read_lease`): zero runs a system
+    // read-index round for every access check (the default), a non-zero value
+    // reuses a recent confirmed index within the window, so the auth-heavy
+    // rows (session refreshes) spend fewer rounds on the system group.
+    let sys_lease = Duration::from_millis(
+        arg("--sys-read-lease-ms")
+            .map_or(Ok(0), |s| s.parse::<u64>())
+            .expect("--sys-read-lease-ms is a number"),
+    );
 
     let (sync_ms, sync_mean_ms, unsynced_ms) = sync_time();
     println!("one synced RocksDB write: median {sync_ms:.3} ms (mean {sync_mean_ms:.3} ms); unsynced {unsynced_ms:.3} ms");
@@ -443,12 +506,14 @@ async fn main() {
     let delay = (!peer_rtt.is_zero()).then(|| delayed_peers(peer_rtt));
     let mut c = Cluster::start_with(3, |cfg| {
         cfg.raft = calimero_log::Config::default();
+        cfg.sys_read_lease = sys_lease;
         if let Some(delay) = &delay {
             delay(cfg);
         }
     })
     .await;
     println!("peer round trip: {} ms", peer_rtt.as_secs_f64() * 1e3);
+    println!("system read-index lease: {} ms", sys_lease.as_millis());
     let (owner, mut pk) = signed_up(&c, 0, "bench").await;
     let bundle = owner
         .packages()
@@ -540,6 +605,7 @@ async fn main() {
     let mut kept = Cluster::start_with(3, |cfg| {
         cfg.raft = calimero_log::Config::default();
         cfg.refresh_rotate_after = calimero_node::api::REFRESH_ROTATE_AFTER;
+        cfg.sys_read_lease = sys_lease;
         if let Some(delay) = &delay {
             delay(cfg);
         }
@@ -554,20 +620,33 @@ async fn main() {
         )
         .await,
     );
+    rows.push(
+        sessions_back_to_back(
+            &kept,
+            "authenticated reads (GET /auth/me), 64 sessions",
+            WIDE,
+            secs,
+            SessionLoad::Me,
+        )
+        .await,
+    );
     for i in 0..3 {
         kept.stop(i).await;
     }
 
     println!();
-    println!("| scenario | leader node(s) | calls/s | per app | p50 | p99 | errors | system log entries/s |");
-    println!("|---|---|---|---|---|---|---|---|");
+    println!("| scenario | leader node(s) | calls/s | per app | p50 | p99 | errors | system log entries/s | session group entries/s |");
+    println!("|---|---|---|---|---|---|---|---|---|");
     for r in &rows {
         let per_app: Vec<String> = r.per_app.iter().map(|x| format!("{x:.1}")).collect();
         let entries = r
             .system_entries
             .map_or_else(|| "-".to_owned(), |e| format!("{e:.1}"));
+        let session_entries = r
+            .session_entries
+            .map_or_else(|| "-".to_owned(), |e| format!("{e:.1}"));
         println!(
-            "| {} | {:?} | {:.1} | {} | {:.2} ms | {:.2} ms | {} | {} |",
+            "| {} | {:?} | {:.1} | {} | {:.2} ms | {:.2} ms | {} | {} | {session_entries} |",
             r.name,
             r.leaders,
             r.per_sec(),

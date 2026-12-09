@@ -54,10 +54,10 @@ fn check_policy(policy: Option<&UpgradePolicy>) -> Result<(), ApiError> {
 
 /// `404` to anyone outside `org`, `403` to a member who is not its owner or an admin.
 pub(crate) fn approver_of(node: &Node, org: &str, account: &str) -> Result<(), ApiError> {
-    let (member, approves) = node.sys(|s| {
+    let (member, approves) = node.sys_with_org(org, |s, o| {
         (
-            s.orgs.get(org).and_then(|o| o.role(account)).is_some(),
-            s.approves_upgrades(org, account),
+            o.and_then(|o| o.role(account)).is_some(),
+            s.is_org_admin(o, account),
         )
     });
     if !member {
@@ -76,11 +76,13 @@ async fn org_policy(
     Path(org): Path<String>,
 ) -> ApiResult<Json<PolicyView>> {
     let p = person(&node, &headers).await?;
+    p.beyond_instance(&node)?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
-    if !node.sys(|s| s.orgs.get(&org).and_then(|o| o.role(&account)).is_some()) {
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    if !node.sys_with_org(&org, |_, o| o.and_then(|o| o.role(&account)).is_some()) {
         return Err(ApiError::not_found("no such organization"));
     }
+    // The policy is the `Updates` area's, which applies on root.
     Ok(Json(node.sys(|s| s.policy_view(&org, None))))
 }
 
@@ -94,7 +96,7 @@ async fn org_policy_set(
     Json(body): Json<UpgradePolicyBody>,
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     set_upgrade_policy(&node, &p, &org, None, body.policy, body.confirm).await
 }
 
@@ -114,9 +116,9 @@ pub(crate) async fn set_upgrade_policy(
     let actor = p.account()?;
     approver_of(node, org, &actor)?;
     check_policy(policy.as_ref())?;
-    node.require_features(&[Feature::UpgradePolicies]).await?;
     let args = crate::system::upgrade_policy_args(app, policy.as_ref());
     let consent = org_consent(node, p, org, "__set_upgrade_policy", &args, confirm).await?;
+    let standing = node.standing(org, &[&actor]).await;
     Ok(Json(
         node.sys_write(&SystemCmd::SetUpgradePolicy {
             org: org.to_owned(),
@@ -124,6 +126,7 @@ pub(crate) async fn set_upgrade_policy(
             policy,
             actor,
             consent,
+            standing,
         })
         .await?,
     ))
@@ -191,8 +194,6 @@ pub(crate) async fn approve_upgrade(
 ) -> ApiResult {
     let actor = p.account()?;
     approver_of(node, &app.org, &actor)?;
-    node.require_features(&[Feature::UpgradeClasses, Feature::UpgradePolicies])
-        .await?;
     if !node.sys(|s| s.upgrade_policy_of(app).0.second_approver) {
         return Err(crate::node::rejected(crate::system::ONE_APPROVAL));
     }
@@ -207,19 +208,21 @@ pub(crate) async fn approve_upgrade(
         service: running.service.clone(),
         compute: false,
     };
-    if !node.sys(|s| {
-        s.packages
-            .get(&target.package)
-            .is_some_and(|p| p.versions.contains_key(&target.version))
+    // Before the passkey: an instance from a deployment names only its offer that still
+    // serves; any other a release the approver may use, else answered as a missing one.
+    if app.deployment.is_some() {
+        if node.sys(|s| s.release_offered_to(app, &target, None).is_none()) {
+            return Err(crate::node::outside_deployment());
+        }
+    } else if node.sys(|s| {
+        s.release_used(&target.package, &target.version, &actor)
+            .is_none()
     }) {
         return Err(ApiError::new(
             409,
             "NOT_INSTALLED",
             &format!("{} {} is not installed", target.package, target.version),
         ));
-    }
-    if node.sys(|s| s.within_deployment(app, Some(&target), None).is_err()) {
-        return Err(crate::node::outside_deployment());
     }
     let targets = if unit {
         super::upgrades::unit_plan(node, &actor, &app.app_id, &target.version)
@@ -229,9 +232,7 @@ pub(crate) async fn approve_upgrade(
         BTreeMap::new()
     };
     // A side the log no longer holds cannot be classified: approved as red, the reason
-    // naming the release that is gone, as apply takes it (`SystemState::check_class`),
-    // once every node decodes that reason (`Feature::UnclassifiedUpdates`).
-    super::upgrades::unclassified_gate(node, app, Some(&target)).await?;
+    // naming the release that is gone, as apply takes it (`SystemState::check_class`).
     let class = crate::egress::judged_update(node, app, &target.version, unit)
         .await?
         .and_then(super::upgrades::upgrade_class)
@@ -242,8 +243,27 @@ pub(crate) async fn approve_upgrade(
     let now = now_secs();
     // Another's live approval of this very move waits for its second, as `ApproveUpgrade`
     // refuses it where it applies.
-    let pending = node.sys(|s| {
+    // The first approval is the `Updates` area's (root); whether its approver still
+    // approves is the organization's membership, read from its own shard.
+    let first_by = node.sys(|s| {
         s.orgs
+            .records
+            .get(&app.org)
+            .and_then(|o| o.pending_upgrades.get(&app.app_id))
+            .map(|p| p.by.clone())
+    });
+    let standing = node
+        .standing(
+            &app.org,
+            &[actor.as_str()]
+                .into_iter()
+                .chain(first_by.as_deref())
+                .collect::<Vec<_>>(),
+        )
+        .await;
+    let pending = node.sys_with_org(&app.org, |s, o| {
+        s.orgs
+            .records
             .get(&app.org)
             .and_then(|o| o.pending_upgrades.get(&app.app_id))
             .is_some_and(|p| {
@@ -251,7 +271,7 @@ pub(crate) async fn approve_upgrade(
                     && p.package == target.package
                     && p.version == target.version
                     && p.targets == targets
-                    && s.approval_live(&app.org, &app.app_id, p, now)
+                    && s.approval_live_at(o, &app.app_id, p, now)
             })
     });
     if pending {
@@ -270,15 +290,16 @@ pub(crate) async fn approve_upgrade(
             actor,
             at: now,
             consent,
+            standing,
         })
         .await?;
     // Answered as `pendingApprovals` lists it (the `PendingApproval` schema), not as the
     // log keeps it.
     let logged: crate::types::PendingApproval = serde_json::from_value(logged)
         .map_err(|e| ApiError::internal(&format!("the approval logged unread: {e}")))?;
-    Ok(Json(json!({
-        "app": app.app_id,
-        "approval": super::upgrades::approval_json(&app.app_id, &logged),
+    Ok(Json(json!(ApprovalLogged {
+        approval: super::upgrades::approval_json(&app.app_id, &logged),
+        app: app.app_id.clone(),
     })))
 }
 
@@ -291,14 +312,15 @@ async fn org_updates(
     headers: HeaderMap,
     Path(org): Path<String>,
     Query(q): Query<UpdatesQuery>,
-) -> ApiResult {
+) -> ApiResult<Json<OrgUpdates>> {
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     approver_of(&node, &org, &account)?;
     let after = q.after.unwrap_or_default();
     let mut apps: Vec<crate::types::AppRecord> = node.sys(|s| {
         s.apps
+            .records
             .values()
             .filter(|a| a.org == org && a.app_id > after)
             .cloned()
@@ -319,12 +341,37 @@ async fn org_updates(
             updates.push(view);
         }
     }
-    Ok(Json(json!({
-        "org": org,
-        "policy": node.sys(|s| s.policy_view(&org, None)).policy,
-        "updates": updates,
-        "next": next,
-    })))
+    // The organization's own policy, else the defaults (`SystemState::policy_json`'s).
+    let policy = node.sys(|s| {
+        s.orgs
+            .records
+            .get(&org)
+            .and_then(|o| o.upgrade_policy)
+            .unwrap_or_default()
+    });
+    Ok(Json(OrgUpdates {
+        org,
+        policy,
+        updates,
+        next,
+    }))
+}
+
+/// `POST /apps/{app}/upgrade-approvals`: the first approval logged.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct ApprovalLogged {
+    app: String,
+    approval: super::upgrades::PendingApprovalView,
+}
+
+/// `GET /orgs/{org}/updates`: a page of its apps with an update or a pending approval, each
+/// as `GET /apps/{app}/update` shows it with its `name`, and the organization's policy.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct OrgUpdates {
+    org: String,
+    policy: UpgradePolicy,
+    updates: Vec<Value>,
+    next: Option<String>,
 }
 
 pub(super) fn routes() -> Router<Arc<Node>> {
@@ -339,4 +386,36 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         )
         .route("/apps/{app}/upgrade-approvals", post(app_approve_upgrade))
         .route("/orgs/{org}/updates", get(org_updates))
+}
+
+/// `OrgUpdates` writes the bytes the `json!` it replaced wrote.
+#[cfg(test)]
+mod answer_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn the_updates_page_answers_as_before() {
+        let policy = UpgradePolicy::default();
+        let updates = vec![json!({ "available": null, "name": "App One" })];
+        for next in [Some("a9".to_owned()), None] {
+            let typed = OrgUpdates {
+                org: "o1".to_owned(),
+                policy,
+                updates: updates.clone(),
+                next: next.clone(),
+            };
+            let before = json!({
+                "org": "o1",
+                "policy": json!({ "org": "o1", "policy": policy })["policy"],
+                "updates": updates,
+                "next": next,
+            });
+            assert_eq!(
+                serde_json::to_string(&typed).expect("serializes"),
+                serde_json::to_string(&before).expect("serializes")
+            );
+        }
+    }
 }

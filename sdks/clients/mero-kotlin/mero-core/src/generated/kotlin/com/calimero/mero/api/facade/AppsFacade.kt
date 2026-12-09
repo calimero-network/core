@@ -18,6 +18,23 @@ class AppsFacade internal constructor(
     private val api: (PasskeyProvider?, DeviceSigner?, Set<String>) -> MeroApi,
 ) {
     /**
+     * An action's live answer as server-sent events
+     *
+     * The redacted text of each streamed answer the action reads (an outbound request with `calimero-stream: sse`, at the JSON Pointer its credential's binding declares as `stream.text`), as the node reads it: for the account that started the action only, from any node; anyone else gets the `404` of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, `end` with `failed: "stream too large"`; the app's answer stays whole), and 60 s after the end.
+     *
+     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+     *
+     * `GET /apps/{app}/actions/{id}/stream` (`actions_stream`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun actionsStream(
+        app: kotlin.String,
+        id: kotlin.String,
+    ): kotlin.String =
+        api(null, null, emptySet()).apps.actionsStream(app = app, id = id)
+
+    /**
      * An app's ABI
      *
      * The ABI its bundle embeds: methods, events, errors and state. `abi` is the bundle's own document, free-form here: its format is the ABI's, not this API's.
@@ -30,13 +47,13 @@ class AppsFacade internal constructor(
      */
     suspend fun abi(
         app: kotlin.String,
-    ): AppAbi200Response =
+    ): AppAbi =
         api(null, null, emptySet()).apps.appAbi(app = app)
 
     /**
      * Set who may reach an app
      *
-     * `grants` replace the instance's grant list (#Grant; empty: the owner alone; cluster version 1.0.0-rc.33, else `409 FEATURE_NOT_ACTIVE`). Its owner, or whoever manages the organization's apps (on each team it admits, before and after). A package-bound session: only its own package's app, from one of its package's teams to another.
+     * `grants` replace the instance's grant list (#Grant; empty: the owner alone). Its owner, or whoever manages the organization's apps (on each team it admits, before and after). A package-bound session: only its own package's app, from one of its package's teams to another.
      *
      * **Who:** a passkey session (an API key is refused).
      *
@@ -53,7 +70,7 @@ class AppsFacade internal constructor(
     /**
      * Approve a red update first, for a second approver to apply
      *
-     * Where the app's policy asks for a second approver (`409 ONE_APPROVAL` otherwise, and for a green update), a red update needs two distinct owners or admins of its organization: this logs the first approval, its own consent over `<app> / __approve_upgrade / { package, version, targets, class }` (the class the classifier gives now, over the unit with `unit`). Another owner or admin then applies it with `POST /apps/{app}/upgrade` (or `/upgrade-unit` for a unit's approval), which until then answers `409 SECOND_APPROVAL_REQUIRED`. One waits per app, for a week at most; a newer one replaces it, and another approver's of the same update is `409 APPROVAL_PENDING` (apply it instead). `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34, and for an update the log cannot classify (a part's release no longer installed: class `red` with `unclassified` reasons) below 1.0.0-rc.35, before the step-up.
+     * Where the app's policy asks for a second approver (`409 ONE_APPROVAL` otherwise, and for a green update), a red update needs two distinct owners or admins of its organization: this logs the first approval, its own consent over `<app> / __approve_upgrade / { package, version, targets, class }` (the class the classifier gives now, over the unit with `unit`). Another owner or admin then applies it with `POST /apps/{app}/upgrade` (or `/upgrade-unit` for a unit's approval), which until then answers `409 SECOND_APPROVAL_REQUIRED`. One waits per app, for a week at most; a newer one replaces it, and another approver's of the same update is `409 APPROVAL_PENDING` (apply it instead).
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -68,7 +85,7 @@ class AppsFacade internal constructor(
         version: kotlin.String,
         unit: kotlin.Boolean? = null,
         passkey: PasskeyProvider? = null,
-    ): AppApproveUpgrade200Response =
+    ): ApprovalLogged =
         api(passkey, null, emptySet()).apps.appApproveUpgrade(app = app, appApproveUpgradeRequest = AppApproveUpgradeRequest(version = version, unit = unit))
 
     /**
@@ -85,13 +102,13 @@ class AppsFacade internal constructor(
     suspend fun attestation(
         app: kotlin.String,
         nonce: kotlin.String,
-    ): AppAttestation200Response =
+    ): AppAttestations =
         api(null, null, emptySet()).apps.appAttestation(app = app, nonce = nonce)
 
     /**
      * Create an app instance
      *
-     * From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. Below cluster version 1.0.0-rc.32 an instance naming none goes to the caller's personal organization, and `newOrg` is `409 FEATURE_NOT_ACTIVE`. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; any grant needs cluster version 1.0.0-rc.33, `409 FEATURE_NOT_ACTIVE`; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
+     * From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
      *
      * **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
      *
@@ -111,7 +128,7 @@ class AppsFacade internal constructor(
         initArgs: kotlinx.serialization.json.JsonElement? = null,
         metadata: kotlinx.serialization.json.JsonElement? = null,
         deployment: kotlin.String? = null,
-    ): AppCreate200Response =
+    ): AppCreated =
         api(null, null, emptySet()).apps.appCreate(appCreateRequest = AppCreateRequest(name = name, bundle = bundle, `package` = `package`, version = version, service = service, org = org, newOrg = newOrg, grants = grants, initArgs = initArgs, metadata = metadata, deployment = deployment))
 
     /**
@@ -131,7 +148,7 @@ class AppsFacade internal constructor(
         app: kotlin.String,
         target: kotlin.String,
         passkey: PasskeyProvider? = null,
-    ): AppDelegate200Response =
+    ): DelegationMade =
         api(passkey, null, emptySet()).apps.appDelegate(app = app, target = target, appDelegateRequest = AppDelegateRequest())
 
     /**
@@ -147,13 +164,13 @@ class AppsFacade internal constructor(
      */
     suspend fun delegations(
         app: kotlin.String,
-    ): AppDelegations200Response =
+    ): Delegations =
         api(null, null, emptySet()).apps.appDelegations(app = app)
 
     /**
      * Delete an app
      *
-     * The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), and an instance with members waits for every node to run 1.0.0-rc.32 (`409 FEATURE_NOT_ACTIVE`).
+     * The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
      *
      * **Who:** a passkey session (an API key is refused).
      *
@@ -163,13 +180,13 @@ class AppsFacade internal constructor(
      */
     suspend fun delete(
         app: kotlin.String,
-    ): AppDelete200Response =
+    ): AppDeleted =
         api(null, null, emptySet()).apps.appDelete(app = app)
 
     /**
      * Where an app's unit may send data
      *
-     * For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination (`outbound` prefix, and a declared secret's host no prefix names) of the release the instance runs and of each app it created with it (`links`, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). `members`: each member by its path (`<name>`, a member's own `<name>/<name>`) with its app id, release, signer and own destinations. A development bundle declares none. `egress`: `off` while its organization (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are absent while it is on), when none of the destinations is reached and `summary` says the app cannot send data outside the cluster.
+     * For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination (`outbound` prefix, and a declared secret's host no prefix names) of the release the instance runs and of each app it created with it (`links`, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). `members`: each member by its path (`<name>`, a member's own `<name>/<name>`) with its app id, release, signer and own destinations. A development bundle declares none. `egress`: `off` while its organization (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are absent while it is on), when none of the destinations is reached and `summary` says the app cannot send data outside the cluster, naming the origins its page can still connect to (`frontend.connect`), which the switch does not cover.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -179,7 +196,7 @@ class AppsFacade internal constructor(
      */
     suspend fun egress(
         app: kotlin.String,
-    ): AppEgress200Response =
+    ): EgressView =
         api(null, null, emptySet()).apps.appEgress(app = app)
 
     /**
@@ -217,7 +234,7 @@ class AppsFacade internal constructor(
         uses: kotlin.Long? = null,
         scope: kotlinx.serialization.json.JsonElement? = null,
         passkey: PasskeyProvider? = null,
-    ): AppInviteCreate200Response =
+    ): AppInviteMade =
         api(passkey, null, emptySet()).apps.appInviteCreate(app = app, appInviteCreateRequest = AppInviteCreateRequest(ttlSecs = ttlSecs, uses = uses, scope = scope))
 
     /**
@@ -233,7 +250,7 @@ class AppsFacade internal constructor(
      */
     suspend fun inviteList(
         app: kotlin.String,
-    ): AppInviteList200Response =
+    ): AppInviteList =
         api(null, null, emptySet()).apps.appInviteList(app = app)
 
     /**
@@ -274,7 +291,7 @@ class AppsFacade internal constructor(
         name: kotlin.String,
         bodyApp: kotlin.String,
         passkey: PasskeyProvider? = null,
-    ): AppLink200Response =
+    ): LinkRow =
         api(passkey, null, emptySet()).apps.appLink(app = app, name = name, appLinkRequest = AppLinkRequest(app = bodyApp))
 
     /**
@@ -290,7 +307,7 @@ class AppsFacade internal constructor(
      */
     suspend fun links(
         app: kotlin.String,
-    ): AppLinks200Response =
+    ): AppLinkList =
         api(null, null, emptySet()).apps.appLinks(app = app)
 
     /**
@@ -307,7 +324,7 @@ class AppsFacade internal constructor(
     suspend fun list(
         `package`: kotlin.String? = null,
         bundle: kotlin.String? = null,
-    ): AppList200Response =
+    ): AppList =
         api(null, null, emptySet()).apps.appList(`package` = `package`, bundle = bundle)
 
     /**
@@ -325,12 +342,12 @@ class AppsFacade internal constructor(
         app: kotlin.String,
         metadata: kotlinx.serialization.json.JsonElement?,
     ): kotlinx.serialization.json.JsonObject =
-        api(null, null, emptySet()).apps.appMetadata(app = app, appMetadataRequest = AppMetadataRequest(metadata = metadata))
+        api(null, null, emptySet()).apps.appMetadata(app = app, metadataBody = MetadataBody(metadata = metadata))
 
     /**
      * Call a method by its path
      *
-     * The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+     * The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is logged and the key is not spent. A key already spent answers only the body it was spent on: another body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`. A view that answers a stream is answered as `/views` does.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -348,7 +365,7 @@ class AppsFacade internal constructor(
         consistency: AppMethodRequest.Consistency? = null,
         minIndex: kotlin.Long? = null,
         passkey: PasskeyProvider? = null,
-    ): AppMethod200Response =
+    ): MethodResult =
         api(passkey, null, emptySet()).apps.appMethod(app = app, method = method, appMethodRequest = AppMethodRequest(args = args, idempotencyKey = idempotencyKey, consistency = consistency, minIndex = minIndex))
 
     /**
@@ -369,7 +386,7 @@ class AppsFacade internal constructor(
         toOrg: kotlin.String,
         bringMembers: kotlin.Boolean? = null,
         passkey: PasskeyProvider? = null,
-    ): AppMove200Response =
+    ): AppMoved =
         api(passkey, null, emptySet()).apps.appMove(app = app, appMoveRequest = AppMoveRequest(toOrg = toOrg, bringMembers = bringMembers))
 
     /**
@@ -385,8 +402,117 @@ class AppsFacade internal constructor(
      */
     suspend fun openapi(
         app: kotlin.String,
-    ): kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonElement?> =
+    ): kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonElement> =
         api(null, null, emptySet()).apps.appOpenapi(app = app)
+
+    /**
+     * Register a web origin for an instance
+     *
+     * By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+     *
+     * `POST /apps/{app}/origins` (`app_origin_add`).
+     *
+     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun originAdd(
+        app: kotlin.String,
+        origin: kotlin.String,
+        rpId: kotlin.String? = null,
+        passkey: PasskeyProvider? = null,
+    ): PackageOrigin =
+        api(passkey, null, emptySet()).apps.appOriginAdd(app = app, appOriginAddRequest = AppOriginAddRequest(origin = origin, rpId = rpId))
+
+    /**
+     * Remove an instance's web origin
+     *
+     * Whoever manages the instance, with a passkey step-up. The sessions opened there end.
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+     *
+     * `DELETE /apps/{app}/origins` (`app_origin_remove`).
+     *
+     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun originRemove(
+        app: kotlin.String,
+        origin: kotlin.String,
+        passkey: PasskeyProvider? = null,
+    ): OriginRemoved =
+        api(passkey, null, emptySet()).apps.appOriginRemove(app = app, appOriginRemoveRequest = AppOriginRemoveRequest(origin = origin))
+
+    /**
+     * An instance's web origins
+     *
+     * The web origins its managers registered for the instance: a site of their own whose people sign in there, with passkeys of its own rp-id, and reach this instance alone.
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend).
+     *
+     * `GET /apps/{app}/origins` (`app_origins`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun origins(
+        app: kotlin.String,
+    ): AppOriginList =
+        api(null, null, emptySet()).apps.appOrigins(app = app)
+
+    /**
+     * An app's outbound requests
+     *
+     * The owner or an organization admin: the outbound HTTPS requests the instance's runs made, sent or refused, newest first, at most 100 (`MAX_AUDIT_ENTRIES`) and none older than 7 days (`AUDIT_RETENTION_MS`). Each replica keeps those its own runs made, in memory, until it restarts; `partial` says a replica did not answer. An entry holds no secret value, body, query string or header.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `GET /apps/{app}/outbound-log` (`app_outbound_log`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun outboundLog(
+        app: kotlin.String,
+    ): OutboundLog =
+        api(null, null, emptySet()).apps.appOutboundLog(app = app)
+
+    /**
+     * An app's pipeline settings
+     *
+     * `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `GET /apps/{app}/pipeline-settings` (`app_pipeline_settings`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun pipelineSettings(
+        app: kotlin.String,
+    ): PipelineSettings =
+        api(null, null, emptySet()).apps.appPipelineSettings(app = app)
+
+    /**
+     * Set how long an app's pipeline results are kept
+     *
+     * Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90;
+     *
+     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+     *
+     * `PUT /apps/{app}/pipeline-settings` (`app_pipeline_settings_set`).
+     *
+     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun pipelineSettingsSet(
+        app: kotlin.String,
+        resultDays: kotlin.Long,
+        passkey: PasskeyProvider? = null,
+    ): PipelineSettingsSet =
+        api(passkey, null, emptySet()).apps.appPipelineSettingsSet(app = app, appPipelineSettingsSetRequest = AppPipelineSettingsSetRequest(resultDays = resultDays))
 
     /**
      * The update policy an app follows
@@ -407,7 +533,7 @@ class AppsFacade internal constructor(
     /**
      * Set an app's own update policy
      *
-     * An owner or admin of the app's organization, with a step-up over `org:<org> / __set_upgrade_policy / { app, policy }`. `policy: null` (or left out) drops it: the app follows its organization's again. `holdHours` outside 24 to 168 is `400 BAD_UPGRADE_POLICY` before the step-up. A move to another organization drops it. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+     * An owner or admin of the app's organization, with a step-up over `org:<org> / __set_upgrade_policy / { app, policy }`. `policy: null` (or left out) drops it: the app follows its organization's again. `holdHours` outside 24 to 168 is `400 BAD_UPGRADE_POLICY` before the step-up. A move to another organization drops it.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -419,10 +545,10 @@ class AppsFacade internal constructor(
      */
     suspend fun policySet(
         app: kotlin.String,
-        policy: com.calimero.mero.Explicit<AppPolicySetRequestPolicy>? = null,
+        policy: com.calimero.mero.Explicit<UpgradePolicyBodyPolicy>? = null,
         passkey: PasskeyProvider? = null,
     ): PolicyView =
-        api(passkey, null, setOfNotNull("policy".takeIf { policy != null && policy.value == null })).apps.appPolicySet(app = app, appPolicySetRequest = AppPolicySetRequest(policy = policy?.value))
+        api(passkey, null, setOfNotNull("policy".takeIf { policy != null && policy.value == null })).apps.appPolicySet(app = app, upgradePolicyBody = UpgradePolicyBody(policy = policy?.value))
 
     /**
      * One compute run
@@ -442,23 +568,6 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.appRun(app = app, run = run)
 
     /**
-     * A compute run's attempt logs
-     *
-     * Deprecated: always `{ logs: [] }`. A run keeps no log, as an app's log lines (stdout, stderr, `log`) may hold user data, which neither Calimero nor the operator may see; a log a release up to 1.0.0-rc.35 kept is answered to no one, and the files export does not know it. Only for those who may handle the app's files. To read a compute method's log lines, run it locally (`meroctl local compute run`).
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `GET /apps/{app}/runs/{run}/logs` (`app_run_logs`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun runLogs(
-        app: kotlin.String,
-        run: kotlin.String,
-    ): AppRunLogs200Response =
-        api(null, null, emptySet()).apps.appRunLogs(app = app, run = run)
-
-    /**
      * An app's compute runs
      *
      * Newest first, `limit` (1 to 100, default 20) at a time; `next` is the `before` of the next page, `null` on the last.
@@ -473,7 +582,7 @@ class AppsFacade internal constructor(
         app: kotlin.String,
         limit: kotlin.String? = null,
         before: kotlin.String? = null,
-    ): AppRuns200Response =
+    ): RunList =
         api(null, null, emptySet()).apps.appRuns(app = app, limit = limit, before = before)
 
     /**
@@ -493,13 +602,13 @@ class AppsFacade internal constructor(
         app: kotlin.String,
         name: kotlin.String,
         passkey: PasskeyProvider? = null,
-    ): AppSecretClear200Response =
+    ): SecretCleared =
         api(passkey, null, emptySet()).apps.appSecretClear(app = app, name = name)
 
     /**
      * Set an app's own value of a declared secret
      *
-     * Attached by the node only where the secret's binding says (its host, header or body field), never shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{ name, fingerprint }`: the value is never in the consent. `404` for a name the release does not declare; 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while a node runs an earlier release.
+     * Attached by the node only where the secret's binding says (its host, header or body field), never shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{ name, fingerprint }`: the value is never in the consent. `404` for a name the release does not declare; `403 SECRET_MANAGED`, before any step-up, for one a secret of the cluster operator's covers (`managed` in `app_secrets`); 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while a node runs an earlier release.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -514,13 +623,13 @@ class AppsFacade internal constructor(
         name: kotlin.String,
         value: kotlin.String,
         passkey: PasskeyProvider? = null,
-    ): AppSecretSet200Response =
+    ): SecretSet =
         api(passkey, null, emptySet()).apps.appSecretSet(app = app, name = name, appSecretSetRequest = AppSecretSetRequest(value = value))
 
     /**
      * The secrets an app's release declares
      *
-     * For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound one). Never a value. The owner, or whoever manages the organization's apps.
+     * For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -530,7 +639,7 @@ class AppsFacade internal constructor(
      */
     suspend fun secrets(
         app: kotlin.String,
-    ): AppSecrets200Response =
+    ): AppSecrets =
         api(null, null, emptySet()).apps.appSecrets(app = app)
 
     /**
@@ -550,13 +659,13 @@ class AppsFacade internal constructor(
         app: kotlin.String,
         egress: kotlin.Boolean,
         passkey: PasskeyProvider? = null,
-    ): AppSetEgress200Response =
+    ): EgressSet =
         api(passkey, null, emptySet()).apps.appSetEgress(app = app, appSetEgressRequest = AppSetEgressRequest(egress = egress))
 
     /**
      * What an app stores
      *
-     * Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
+     * Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -566,13 +675,13 @@ class AppsFacade internal constructor(
      */
     suspend fun storage(
         app: kotlin.String,
-    ): AppStorage200Response =
+    ): AppStorage =
         api(null, null, emptySet()).apps.appStorage(app = app)
 
     /**
      * Hand an app to another account
      *
-     * The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for; below cluster version 1.0.0-rc.32 an app in a personal organization went to the new owner's personal one). Answers `null`.
+     * The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). Answers `null`.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -609,7 +718,7 @@ class AppsFacade internal constructor(
     /**
      * Undo an app's last upgrade
      *
-     * An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (`apps[].lostWrites`, as `GET` showed it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again). `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+     * An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (`apps[].lostWrites`, as `GET` showed it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again). `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -622,8 +731,8 @@ class AppsFacade internal constructor(
     suspend fun undo(
         app: kotlin.String,
         passkey: PasskeyProvider? = null,
-    ): AppUndo200Response =
-        api(passkey, null, emptySet()).apps.appUndo(app = app, appUndoRequest = AppUndoRequest())
+    ): UndoDone =
+        api(passkey, null, emptySet()).apps.appUndo(app = app, appUnlinkRequest = AppUnlinkRequest())
 
     /**
      * The upgrade an app may undo
@@ -638,7 +747,7 @@ class AppsFacade internal constructor(
      */
     suspend fun undoView(
         app: kotlin.String,
-    ): AppUndoView200Response =
+    ): UndoView =
         api(null, null, emptySet()).apps.appUndoView(app = app)
 
     /**
@@ -664,7 +773,7 @@ class AppsFacade internal constructor(
     /**
      * Whether an update is available for an app
      *
-     * For whoever may read the app (`GET /apps/{app}`'s rule; a session bound to its package's frontend included), so its frontend can offer the update and open the consent page. `available` carries the update classifier's verdict (`calimero_bundle::update::classify`; absent for an instance on a development bundle), over the whole unit when the instance has members, as `upgrade-unit` would move them, else the app alone: `class` `red` when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, or a release newly calls another app as the person (`reasons` lists each), else `green`; `egress`: the unit's destinations `before` and `after` (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those `added` and `removed`; `newMethods` and `removedMethods` (a member's as `<path>.<method>`). `available`: for an instance from a deployment, the release the deployment offers for its package when it is not the one running (`source: deployment`); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (`source: release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's organization), `operator` where the cluster gives it app upgrades, or `managers` on a cluster still below 1.0.0-rc.32 (the rule before: the owner or `MANAGE_APPLICATION` holders, or the publisher's). `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one plain line for a banner (the new destinations it adds, else "Nothing changes where your data goes" when green, else its first reason), the same words the consent page and the node's updates page use; the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second that cover this app (its own, or its unit's).
+     * For whoever may read the app (`GET /apps/{app}`'s rule; a session bound to its package's frontend included), so its frontend can offer the update and open the consent page. `available` carries the update classifier's verdict (`calimero_bundle::update::classify`; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as `upgrade-unit` would move them, else the app alone: `class` `red` when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, a release declaring `lineage: pinned` pins an instance that was not, or a release newly declares `files.grants = export` (`reasons` lists each), else `green`; `egress`: the unit's destinations `before` and `after` (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those `added` and `removed`; `newMethods` and `removedMethods` (a member's as `<path>.<method>`). `available`: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment's owner may use it), when it is not the one running (`source: deployment`); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (`source: release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's organization), `operator` where the cluster gives it app upgrades. `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one plain line for a banner (the new destinations it adds, else "Nothing changes where your data goes" when green, else its first reason), the same words the consent page and the node's updates page use; the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from, which chooses its updates, else `null`.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -674,13 +783,13 @@ class AppsFacade internal constructor(
      */
     suspend fun update(
         app: kotlin.String,
-    ): AppUpdate200Response =
+    ): UpdateView =
         api(null, null, emptySet()).apps.appUpdate(app = app)
 
     /**
      * Upgrade an app instance
      *
-     * To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up; on a cluster still below 1.0.0-rc.32, as before: whoever the manifest names), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.35, before the step-up.
+     * To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -698,13 +807,13 @@ class AppsFacade internal constructor(
         service: kotlin.String? = null,
         migrate: kotlin.String? = null,
         passkey: PasskeyProvider? = null,
-    ): AppUpgrade200Response =
+    ): UpgradeApplied =
         api(passkey, null, emptySet()).apps.appUpgrade(app = app, appUpgradeRequest = AppUpgradeRequest(bundle = bundle, `package` = `package`, version = version, service = service, migrate = migrate))
 
     /**
      * Upgrade an app and the apps it created, in one consent
      *
-     * An instance created with apps of its own (`links`): it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members; `409 CONFLICT` when the target release creates a member the instance lacks.
+     * An instance created with apps of its own (`links`): it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members; `409 CONFLICT` when the target release creates a member the instance lacks. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -734,7 +843,7 @@ class AppsFacade internal constructor(
      */
     suspend fun usage(
         app: kotlin.String,
-    ): AppUsage200Response =
+    ): AppUsage =
         api(null, null, emptySet()).apps.appUsage(app = app)
 
     /**
@@ -750,114 +859,65 @@ class AppsFacade internal constructor(
      */
     suspend fun xcalls(
         app: kotlin.String,
-    ): AppXcalls200Response =
+    ): XcallsReport =
         api(null, null, emptySet()).apps.appXcalls(app = app)
 
     /**
-     * Forget a blob
+     * An app's bytes egress log
      *
-     * The owner or an organization admin.
+     * Every stream that started to a caller who is neither the app's owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.
      *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+     * **Who:** an account holder (a passkey session not bound to an app's frontend).
      *
-     * `DELETE /apps/{app}/blobs/{id}` (`blob_delete`).
+     * `GET /apps/{app}/egress/bytes/log` (`bytes_egress_log`).
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun blobDelete(
+    suspend fun bytesEgressLog(
         app: kotlin.String,
-        id: kotlin.String,
-    ): BlobDelete200Response =
-        api(null, null, emptySet()).apps.blobDelete(app = app, id = id)
+    ): BytesEgressLog =
+        api(null, null, emptySet()).apps.bytesEgressLog(app = app)
 
     /**
-     * Download a blob
+     * An app's bytes egress switch
      *
-     * `{id}` is base58 or hex; `grant` is a link the app made (`BlobRef::grant`).
+     * Whether the app's release declares `bytes.egress`, whether callers outside the organization may receive the app's bytes (declared and switched on; members and the owner stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.
      *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+     * **Who:** an account holder (a passkey session not bound to an app's frontend).
      *
-     * `GET /apps/{app}/blobs/{id}` (`blob_download`).
+     * `GET /apps/{app}/egress/bytes` (`bytes_egress_read`).
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun blobDownload(
+    suspend fun bytesEgressRead(
         app: kotlin.String,
-        id: kotlin.String,
-        grant: kotlin.String? = null,
-    ): kotlin.ByteArray =
-        api(null, null, emptySet()).apps.blobDownload(app = app, id = id, grant = grant)
+    ): BytesEgress =
+        api(null, null, emptySet()).apps.bytesEgressRead(app = app)
 
     /**
-     * A blob's size
+     * Turn an app's bytes egress on or off
      *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+     * Whether a view's stream may go to a caller who is neither the app's owner nor a member of its organization: off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
      *
-     * `GET /apps/{app}/blobs/{id}/info` (`blob_info`).
+     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun blobInfo(
-        app: kotlin.String,
-        id: kotlin.String,
-    ): BlobInfo200Response =
-        api(null, null, emptySet()).apps.blobInfo(app = app, id = id)
-
-    /**
-     * List an app's blobs
+     * `POST /apps/{app}/egress/bytes` (`bytes_egress_set`).
      *
-     * Plain blobs only.
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `GET /apps/{app}/blobs` (`blob_list`).
+     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun blobList(
+    suspend fun bytesEgressSet(
         app: kotlin.String,
-    ): BlobList200Response =
-        api(null, null, emptySet()).apps.blobList(app = app)
-
-    /**
-     * Invalidate a blob's grants
-     *
-     * The grants made so far for a published blob; the owner or an organization admin.
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `POST /apps/{app}/blobs/{id}/revoke` (`blob_revoke`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun blobRevoke(
-        app: kotlin.String,
-        id: kotlin.String,
-    ): BlobDelete200Response =
-        api(null, null, emptySet()).apps.blobRevoke(app = app, id = id)
-
-    /**
-     * Upload a blob
-     *
-     * A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*&#47;*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: sealed files go through `/files`.
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `POST /apps/{app}/blobs` (`blob_upload`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun blobUpload(
-        app: kotlin.String,
-        body: kotlin.ByteArray,
-        sealed: kotlin.Boolean? = null,
-    ): BlobUpload200Response =
-        api(null, null, emptySet()).apps.blobUpload(app = app, body = body, sealed = sealed)
+        on: kotlin.Boolean,
+        passkey: PasskeyProvider? = null,
+    ): Logged =
+        api(passkey, null, emptySet()).apps.bytesEgressSet(app = app, bytesEgressSetRequest = BytesEgressSetRequest(on = on))
 
     /**
      * An app's events as server-sent events
      *
-     * Committed events from index `from`, then live ones, each to its audience.
+     * Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -868,97 +928,68 @@ class AppsFacade internal constructor(
     suspend fun events(
         app: kotlin.String,
         from: kotlin.Long? = null,
+        watch: kotlin.Boolean? = null,
+        stream: kotlin.String? = null,
+        last: kotlin.Long? = null,
     ): kotlin.String =
-        api(null, null, emptySet()).apps.events(app = app, from = from)
+        api(null, null, emptySet()).apps.events(app = app, from = from, watch = watch, stream = stream, last = last)
 
     /**
-     * Export a sealed file's key
+     * Export the whole app
      *
-     * The owner and the organization's members. `recipient` is an X25519 public key (64 hex characters); the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public key. The node never answers plaintext or a key in the clear. 30 a minute per account.
+     * The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do, or when the file it is sending becomes run-scoped.
      *
-     * **Who:** signed in (a session or an API key).
+     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
-     * `POST /apps/{app}/files/{id}/export` (`exports_export`).
+     * `POST /apps/{app}/export` (`export_app`).
+     *
+     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun exportsExport(
+    suspend fun exportApp(
         app: kotlin.String,
-        id: kotlin.String,
-        recipient: kotlin.String,
-    ): ExportsExport200Response =
-        api(null, null, emptySet()).apps.exportsExport(app = app, id = id, exportsExportRequest = ExportsExportRequest(recipient = recipient))
-
-    /**
-     * One segment of a sealed file
-     *
-     * Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `GET /apps/{app}/files/{id}/segments/{k}` (`exports_segment`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun exportsSegment(
-        app: kotlin.String,
-        id: kotlin.String,
-        k: kotlin.String,
+        passkey: PasskeyProvider? = null,
     ): kotlin.ByteArray =
-        api(null, null, emptySet()).apps.exportsSegment(app = app, id = id, k = k)
+        api(passkey, null, emptySet()).apps.exportApp(app = app, exportAppRequest = ExportAppRequest())
 
     /**
-     * One sealed file
+     * An app's export log
      *
-     * Its plaintext size and SHA-256, never its key.
+     * Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
      *
-     * **Who:** signed in (a session or an API key).
+     * **Who:** an account holder (a passkey session not bound to an app's frontend).
      *
-     * `GET /apps/{app}/files/{id}` (`file_info`).
+     * `GET /apps/{app}/export/log` (`export_log`).
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun fileInfo(
+    suspend fun exportLog(
         app: kotlin.String,
-        id: kotlin.String,
-    ): FileInfo200Response =
-        api(null, null, emptySet()).apps.fileInfo(app = app, id = id)
+    ): BytesEgressLog =
+        api(null, null, emptySet()).apps.exportLog(app = app)
 
     /**
-     * List an app's sealed files
+     * Export one file of the app
+     *
+     * The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: an API key made for pipelines reaches only the files of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
      *
      * **Who:** signed in (a session or an API key).
      *
-     * `GET /apps/{app}/files` (`files_list`).
+     * `POST /apps/{app}/export/{reference}` (`export_ref`).
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun filesList(
+    suspend fun exportRef(
         app: kotlin.String,
-    ): FilesList200Response =
-        api(null, null, emptySet()).apps.filesList(app = app)
-
-    /**
-     * Upload a sealed file
-     *
-     * Up to 16 MiB in one request; the owner and the organization's members.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `POST /apps/{app}/files` (`files_upload`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun filesUpload(
-        app: kotlin.String,
-        body: kotlin.ByteArray,
-    ): FilesUpload200Response =
-        api(null, null, emptySet()).apps.filesUpload(app = app, body = body)
+        reference: kotlin.String,
+    ): kotlin.ByteArray =
+        api(null, null, emptySet()).apps.exportRef(app = app, reference = reference)
 
     /**
      * Call a method
      *
-     * A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`.
+     * A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` (an API key's follow-ups) or `page:` (a page session's keys) is the node's own: `400 RESERVED_IDEMPOTENCY_KEY`.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -974,7 +1005,7 @@ class AppsFacade internal constructor(
         args: kotlinx.serialization.json.JsonElement? = null,
         idempotencyKey: kotlin.String? = null,
         passkey: PasskeyProvider? = null,
-    ): Intents200Response =
+    ): IntentResult =
         api(passkey, null, emptySet()).apps.intents(app = app, intentsRequest = IntentsRequest(method = method, args = args, idempotencyKey = idempotencyKey))
 
     /**
@@ -1009,8 +1040,26 @@ class AppsFacade internal constructor(
         app: kotlin.String,
         run: kotlin.String,
         version: kotlin.Long? = null,
-    ): PipelineReceiptReceipt200Response =
+    ): SignedPipelineReceipt =
         api(null, null, emptySet()).apps.pipelineReceiptReceipt(app = app, run = run, version = version)
+
+    /**
+     * Add a pipeline input
+     *
+     * Who may start a run of the pipeline (a pipeline key only one it names). The body, up to 16 MiB, becomes a file of the app with the request's content type, charged to the app's payer, on a majority of its replicas; `id` is what a start names in `inputs`. It is held an hour unless a run takes it in, and counts toward the unused-body caps of `POST /apps/{app}/methods/{method}` until then.
+     *
+     * **Who:** signed in (a session or an API key).
+     *
+     * `POST /apps/{app}/pipelines/{name}/inputs` (`pipelines_add_input`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun pipelinesAddInput(
+        app: kotlin.String,
+        name: kotlin.String,
+        body: kotlin.ByteArray,
+    ): PipelineInput =
+        api(null, null, emptySet()).apps.pipelinesAddInput(app = app, name = name, body = body)
 
     /**
      * Cancel a pipeline run
@@ -1026,7 +1075,7 @@ class AppsFacade internal constructor(
     suspend fun pipelinesCancel(
         app: kotlin.String,
         run: kotlin.String,
-    ): PipelinesCancel200Response =
+    ): PipelineCancelled =
         api(null, null, emptySet()).apps.pipelinesCancel(app = app, run = run)
 
     /**
@@ -1045,14 +1094,14 @@ class AppsFacade internal constructor(
         name: kotlin.String,
         inputs: kotlin.collections.Map<kotlin.String, kotlin.collections.List<kotlin.String>>? = null,
         counts: kotlin.collections.Map<kotlin.String, kotlin.Long>? = null,
-        params: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonElement>? = null,
-    ): PipelinesEstimateRun200Response =
+        params: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonElement?>? = null,
+    ): RunEstimate =
         api(null, null, emptySet()).apps.pipelinesEstimateRun(app = app, name = name, pipelinesEstimateRunRequest = PipelinesEstimateRunRequest(inputs = inputs, counts = counts, params = params))
 
     /**
      * One pipeline run
      *
-     * Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+     * Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -1063,13 +1112,13 @@ class AppsFacade internal constructor(
     suspend fun pipelinesGet(
         app: kotlin.String,
         run: kotlin.String,
-    ): kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonElement> =
+    ): PipelineRunView =
         api(null, null, emptySet()).apps.pipelinesGet(app = app, run = run)
 
     /**
      * An app's pipeline runs
      *
-     * The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files.
+     * The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -1080,13 +1129,13 @@ class AppsFacade internal constructor(
     suspend fun pipelinesList(
         app: kotlin.String,
         limit: kotlin.String? = null,
-    ): kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonElement> =
+    ): PipelineRunList =
         api(null, null, emptySet()).apps.pipelinesList(app = app, limit = limit)
 
     /**
      * Retry a pipeline run
      *
-     * The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set.
+     * The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -1098,14 +1147,15 @@ class AppsFacade internal constructor(
         app: kotlin.String,
         run: kotlin.String,
         limits: kotlin.collections.Map<kotlin.String, PipelinesRetryRequestLimitsValue>? = null,
-        maxCost: kotlin.String? = null,
-    ): PipelinesRetry200Response =
-        api(null, null, emptySet()).apps.pipelinesRetry(app = app, run = run, pipelinesRetryRequest = PipelinesRetryRequest(limits = limits, maxCost = maxCost))
+        maxUsage: PipelinesRetryRequestMaxUsage? = null,
+        idempotencyKey: kotlin.String? = null,
+    ): PipelineStarted =
+        api(null, null, emptySet()).apps.pipelinesRetry(app = app, run = run, pipelinesRetryRequest = PipelinesRetryRequest(limits = limits, maxUsage = maxUsage, idempotencyKey = idempotencyKey))
 
     /**
      * Start a pipeline run
      *
-     * The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it.
+     * The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -1118,9 +1168,10 @@ class AppsFacade internal constructor(
         name: kotlin.String,
         inputs: kotlin.collections.Map<kotlin.String, kotlin.collections.List<kotlin.String>>? = null,
         params: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonElement>? = null,
-        maxCost: kotlin.String? = null,
-    ): PipelinesStart200Response =
-        api(null, null, emptySet()).apps.pipelinesStart(app = app, name = name, pipelinesStartRequest = PipelinesStartRequest(inputs = inputs, params = params, maxCost = maxCost))
+        maxUsage: PipelinesStartRequestMaxUsage? = null,
+        idempotencyKey: kotlin.String? = null,
+    ): PipelineStarted =
+        api(null, null, emptySet()).apps.pipelinesStart(app = app, name = name, pipelinesStartRequest = PipelinesStartRequest(inputs = inputs, params = params, maxUsage = maxUsage, idempotencyKey = idempotencyKey))
 
     /**
      * Validate a pipeline
@@ -1137,7 +1188,7 @@ class AppsFacade internal constructor(
         source: kotlin.String,
         `package`: kotlin.String? = null,
         version: kotlin.String? = null,
-    ): PipelinesValidate200Response =
+    ): PipelineValidation =
         api(null, null, emptySet()).apps.pipelinesValidate(pipelinesValidateRequest = PipelinesValidateRequest(source = source, `package` = `package`, version = version))
 
     /**
@@ -1153,7 +1204,7 @@ class AppsFacade internal constructor(
      */
     suspend fun presenceGet(
         app: kotlin.String,
-    ): PresenceGet200Response =
+    ): PresenceList =
         api(null, null, emptySet()).apps.presenceGet(app = app)
 
     /**
@@ -1191,7 +1242,7 @@ class AppsFacade internal constructor(
     /**
      * Make a public link of an instance
      *
-     * A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.33.
+     * A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -1207,7 +1258,7 @@ class AppsFacade internal constructor(
         expiresAt: kotlin.Long? = null,
         ratePerMinute: kotlin.Long? = null,
         passkey: PasskeyProvider? = null,
-    ): PublicLinkCreate200Response =
+    ): PublicLinkMade =
         api(passkey, null, emptySet()).apps.publicLinkCreate(app = app, publicLinkCreateRequest = PublicLinkCreateRequest(label = label, expiresAt = expiresAt, ratePerMinute = ratePerMinute))
 
     /**
@@ -1223,7 +1274,7 @@ class AppsFacade internal constructor(
      */
     suspend fun publicLinkList(
         app: kotlin.String,
-    ): PublicLinkList200Response =
+    ): PublicLinks =
         api(null, null, emptySet()).apps.publicLinkList(app = app)
 
     /**
@@ -1247,92 +1298,28 @@ class AppsFacade internal constructor(
         api(passkey, null, emptySet()).apps.publicLinkRevoke(app = app, link = link)
 
     /**
-     * Abort an upload
+     * Read a public view
      *
-     * **Who:** signed in (a session or an API key).
+     * A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, `413 TOO_LARGE`), a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has it on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any other method is `405`; `Range` is not supported.
      *
-     * `DELETE /apps/{app}/files/uploads/{upload}` (`upload_abort`).
+     * **Who:** anyone.
      *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun uploadAbort(
-        app: kotlin.String,
-        upload: kotlin.String,
-    ): kotlinx.serialization.json.JsonObject =
-        api(null, null, emptySet()).apps.uploadAbort(app = app, upload = upload)
-
-    /**
-     * Begin a file upload
-     *
-     * A session for a file of `size` bytes, sent in parts of `partBytes`.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `POST /apps/{app}/files/uploads` (`upload_begin`).
+     * `GET /apps/{app}/public/{method}` (`public_view_read`).
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun uploadBegin(
+    suspend fun publicViewRead(
         app: kotlin.String,
-        propertySize: kotlin.Long,
-    ): UploadBegin200Response =
-        api(null, null, emptySet()).apps.uploadBegin(app = app, uploadBeginRequest = UploadBeginRequest(propertySize = propertySize))
-
-    /**
-     * Commit an upload
-     *
-     * Charges and commits the file; a retry answers the same file. `409 UPLOAD_INCOMPLETE` names the part still missing.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `POST /apps/{app}/files/uploads/{upload}/complete` (`upload_complete`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun uploadComplete(
-        app: kotlin.String,
-        upload: kotlin.String,
-    ): UploadComplete200Response =
-        api(null, null, emptySet()).apps.uploadComplete(app = app, upload = upload)
-
-    /**
-     * Send one part
-     *
-     * Part `k` (from 0), raw bytes; a part out of order (`409 PART_OUT_OF_ORDER`), or one that differs from the part sent before as `k` (`409 PART_CONFLICT`), answers the next one expected in `details.next`.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `PUT /apps/{app}/files/uploads/{upload}/parts/{k}` (`upload_part`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun uploadPart(
-        app: kotlin.String,
-        upload: kotlin.String,
-        k: kotlin.String,
-        body: kotlin.ByteArray,
-    ): UploadPart200Response =
-        api(null, null, emptySet()).apps.uploadPart(app = app, upload = upload, k = k, body = body)
-
-    /**
-     * Where an upload is
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `GET /apps/{app}/files/uploads/{upload}` (`upload_status`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun uploadStatus(
-        app: kotlin.String,
-        upload: kotlin.String,
-    ): UploadStatus200Response =
-        api(null, null, emptySet()).apps.uploadStatus(app = app, upload = upload)
+        method: kotlin.String,
+        args: kotlin.String? = null,
+        minIndex: kotlin.Long? = null,
+    ): kotlin.ByteArray =
+        api(null, null, emptySet()).apps.publicViewRead(app = app, method = method, args = args, minIndex = minIndex)
 
     /**
      * Read with a view method
      *
-     * Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+     * Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.
      *
      * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
      *
@@ -1346,6 +1333,43 @@ class AppsFacade internal constructor(
         args: kotlinx.serialization.json.JsonElement? = null,
         consistency: ViewsRequest.Consistency? = null,
         minIndex: kotlin.Long? = null,
-    ): Views200Response =
+    ): ViewResult =
         api(null, null, emptySet()).apps.views(app = app, viewsRequest = ViewsRequest(method = method, args = args, consistency = consistency, minIndex = minIndex))
+
+    /**
+     * Watch a subscribable view
+     *
+     * Runs `view` (a view the app's ABI marks `subscribable`) as the caller, with `/views`' gate, records what it read and keeps it on `stream` (a watch stream of `/events?watch=true`): the stream then carries this watch's new answer, `sub`, when an entry that writes what it read (or, for a view that read the directory or the clock, a system change) changes it. `index` is the app's last entry in the state it read and `answer` its answer. The view runs again at most once per the interval its app sets (`watchIntervalMs` in the ABI, default 1000); `intervalMs` can only lengthen it, up to 10000. A stream holds at most 64 watches and a node 2,048; `args` is at most 4 KiB.
+     *
+     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+     *
+     * `POST /apps/{app}/watches` (`watch_add`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun watchAdd(
+        app: kotlin.String,
+        stream: kotlin.String,
+        view: kotlin.String,
+        args: kotlinx.serialization.json.JsonElement? = null,
+        intervalMs: kotlin.Long? = null,
+    ): WatchAdded =
+        api(null, null, emptySet()).apps.watchAdd(app = app, watchAddRequest = WatchAddRequest(stream = stream, view = view, args = args, intervalMs = intervalMs))
+
+    /**
+     * Stop watching a view
+     *
+     * Forgets watch `sub`, which the caller holds.
+     *
+     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+     *
+     * `DELETE /apps/{app}/watches/{sub}` (`watch_remove`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun watchRemove(
+        app: kotlin.String,
+        sub: kotlin.String,
+    ): kotlinx.serialization.json.JsonObject =
+        api(null, null, emptySet()).apps.watchRemove(app = app, sub = sub)
 }

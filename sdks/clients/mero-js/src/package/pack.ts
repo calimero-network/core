@@ -62,14 +62,14 @@ export interface ComputePackageInput {
   package: string;
   /** The release's version, a semver such as `1.0.0`. */
   version: string;
-  /** The compute component (a `calimero:app` WASM component). */
-  compute: Uint8Array;
-  /** Pipeline YAML files, each at `pipelines/<name>.yaml`. */
+  /** The compute component (a `calimero:app` WASM component); none for a package of only pipelines. */
+  compute?: Uint8Array;
+  /** Pipeline YAML files, each at `pipelines/<name>.yaml`; without `compute`, every step names a registry module. */
   pipelines: { path: string; source: string }[];
   metadata?: PackageMetadata;
 }
 
-type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
@@ -305,7 +305,7 @@ export async function checkPackage(tar: Uint8Array, publicKey: Uint8Array): Prom
   const manifest = JSON.parse(new TextDecoder().decode(raw));
   await verifyManifestSignature(manifest);
   if (manifest.signature.publicKey !== b64url(publicKey)) throw new Error('the manifest is not signed by the publisher key');
-  const declared = [manifest.compute, ...(manifest.pipelines ?? [])];
+  const declared = [...(manifest.compute ? [manifest.compute] : []), ...(manifest.pipelines ?? [])];
   const names = ['manifest.json', ...declared.map((a) => a.path)];
   if (names.length !== entries.size || names.some((n) => !entries.has(n))) {
     throw new Error('the archive does not hold exactly the files its manifest declares');
@@ -338,7 +338,8 @@ async function signerOf(key: PackKey, seed: Uint8Array | undefined, publicKey: U
 }
 
 /**
- * A signed compute-only `.mpk`: `manifest.json`, `compute.wasm` and the pipelines, as a tar.gz.
+ * A signed compute-only `.mpk`: `manifest.json`, `compute.wasm` and the pipelines, as a tar.gz; with no
+ * `compute`, a package of only pipelines (`manifest.json` and the pipelines), as `meroctl app pack --pipeline` packs it.
  * Refuses what core's node refuses at install, with core's messages, and checks its own output
  * before returning. It cannot check what the node compiles: that the component declares
  * compute methods and that the pipelines fit them.
@@ -360,7 +361,7 @@ export async function packComputePackage(input: ComputePackageInput, key: PackKe
   if (manifestBytes.length > MAX_MANIFEST_BYTES) {
     throw new Error(`bundle manifest.json exceeds the ${MAX_MANIFEST_BYTES} byte cap`);
   }
-  const files: [string, Uint8Array][] = [['manifest.json', manifestBytes], ['compute.wasm', job.compute], ...job.files];
+  const files: [string, Uint8Array][] = [['manifest.json', manifestBytes], ...(job.compute ? [['compute.wasm', job.compute] as [string, Uint8Array]] : []), ...job.files];
   checkArchiveSize(files.map(([, b]) => b.length));
   const tar = concat(...files.map(([n, b]) => tarEntry(n, b)), new Uint8Array(1024));
   await checkPackage(tar, pub);
@@ -380,14 +381,16 @@ function prepare(input: ComputePackageInput) {
   checkPathComponent(input.package, 'package');
   checkPathComponent(input.version, 'appVersion');
   if (!SEMVER.test(input.version)) throw new Error(`appVersion '${input.version}' is not a semantic version`);
-  if (!input.compute?.length) throw new Error('the package ships no WASM');
+  if (!input.compute?.length && !input.pipelines.length) throw new Error('the package ships no WASM');
   if (input.pipelines.length > MAX_PIPELINES_PER_PACKAGE) {
     throw new Error(`bundle declares ${input.pipelines.length} pipelines, at most ${MAX_PIPELINES_PER_PACKAGE} are allowed`);
   }
-  checkArchiveSize([input.compute.length]);
-  const compute = Uint8Array.from(input.compute);
-  if (COMPONENT_HEADER.some((b, i) => compute[i] !== b)) {
-    throw new Error('compute: not a WASM component (an SDK 0.12 core module is refused by the node)');
+  const compute = input.compute?.length ? Uint8Array.from(input.compute) : undefined;
+  if (compute) {
+    checkArchiveSize([compute.length]);
+    if (COMPONENT_HEADER.some((b, i) => compute[i] !== b)) {
+      throw new Error('compute: not a WASM component (an SDK 0.12 core module is refused by the node)');
+    }
   }
   const files = input.pipelines.map((p, i): [string, Uint8Array] => {
     checkPipelinePath(p.path, `pipelines[${i}].path`);
@@ -404,7 +407,7 @@ function prepare(input: ComputePackageInput) {
     appVersion: input.version,
     minRuntimeVersion: MIN_RUNTIME_VERSION,
     ...(metadata ? { metadata } : {}),
-    compute: artifact('compute.wasm', compute),
+    ...(compute ? { compute: artifact('compute.wasm', compute) } : {}),
     ...(files.length ? { pipelines: files.map(([n, b]) => artifact(n, b)) } : {}),
   };
   return { manifest, compute, files };

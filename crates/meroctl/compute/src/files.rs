@@ -97,6 +97,7 @@ impl Files for LocalFiles {
         Some(FileInfo {
             size: input.size,
             sha256: input.sha256.clone(),
+            content_type: String::new(),
         })
     }
 
@@ -163,8 +164,8 @@ impl FileWrite for Writer {
             id: hex::encode(&sha256),
             size: self.size,
             sha256,
-            wrapped_key: Vec::new(),
             segments: Vec::new(),
+            content_type: None,
         })
     }
 }

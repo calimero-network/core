@@ -10,6 +10,7 @@ post_hooks: []
 # sends `Content-Type: application/wasm`.
 content_type_overrides:
   application/wasm: application/octet-stream
-# `GET /apps/{app}/blobs/{id}` answers the blob under the MIME type it was
-# stored with (`*/*`): read it as bytes.
+# The export and public-view routes answer bytes under a type of their own
+# (`*/*`, or the stream's): read them as bytes.
   "*/*": application/octet-stream
+  application/vnd.calimero.stream: application/octet-stream

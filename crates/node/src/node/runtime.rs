@@ -46,7 +46,7 @@ impl Node {
         if let Some((_, rt)) = kept {
             return rt;
         }
-        let Some(addr) = self.sys(|s| s.nodes.get(&id).map(|n| n.addr.clone())) else {
+        let Some(addr) = self.sys(|s| s.fleet.nodes.get(&id).map(|n| n.addr.clone())) else {
             return NodeRuntime::Unknown;
         };
         let Ok(Some(rt)) = tokio::time::timeout(RUNTIME_WAIT, self.ask_runtime(&addr)).await else {
@@ -118,6 +118,7 @@ impl Node {
             Some(r) => self
                 .sys(|s| {
                     s.packages
+                        .records
                         .get(&r.package)?
                         .versions
                         .get(&r.version)

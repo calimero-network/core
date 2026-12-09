@@ -18,15 +18,17 @@ use tracing::{debug, warn};
 
 use super::{locked, Driving};
 use crate::app::{AppMachine, Status};
+use crate::component::run_scope::RunScopeGrant;
 use crate::component::{
     cache_key, run_id, CachedRun, ComponentCmd, CostCap, FanOut, PipelineCancelEntry, PipelineRun,
     PipelineStartEntry, PipelineState, RunCaps, StepDecisionEntry, StepRun, StepStatus,
-    StepVerdict, COST_CAP, MAX_CACHED_PER_DECISION, MAX_STEP_RUNS,
+    StepVerdict, Units, BUDGET_EXHAUSTED, COST_CAP, MAX_CACHED_PER_DECISION, MAX_STEP_RUNS,
 };
 use crate::error::ApiError;
 use crate::node::component::entry_bytes;
 use crate::node::{off_workers, Node, ViewAnswer, ViewRequest};
-use crate::packages::pipelines::SELF_MODULE;
+use crate::packages::pipelines::{NO_OWN_COMPUTE, SELF_MODULE};
+use crate::system::QueueRoom;
 use crate::types::{AppRecord, Caller};
 
 const DEFAULT_PAGE: usize = 20; // pipeline runs a list answers when the caller names no limit
@@ -36,6 +38,8 @@ const MAX_DECISION_RUNS_BYTES: usize = calimero_log::MAX_ENTRY_BYTES - 128 * 102
 const RUN_TOO_LARGE: &str = "RUN_TOO_LARGE"; // the reason of a step with a run too big for one log entry
 const ITEMS_UNREADABLE: &str = "ITEMS_UNREADABLE"; // the reason of a step built from an earlier step whose item rows are missing or unreadable
 const PIPELINE_UNAVAILABLE: &str = "PIPELINE_UNAVAILABLE"; // the reason of a step whose pipeline definition cannot be found
+const SECRET_PARAMS_LABEL: &str = "calimero.pipeline-secret-params.v1"; // derives the key secret params are shown hashed under
+const CACHE_ARGS_LABEL: &str = "calimero.pipeline-cache-args.v1"; // derives the key a secret run's step args are hashed under for its cache key
 
 /// The shared-memory state of the loop: what is being driven, and what it has looked up.
 #[derive(Default)]
@@ -68,6 +72,8 @@ fn remember<T>(cache: &std::sync::Mutex<HashMap<String, Arc<T>>>, key: &str, val
 pub(super) struct CacheView<'a> {
     pub(super) sha: &'a dyn Fn(&str) -> Option<String>,
     pub(super) hit: &'a dyn Fn(&str) -> bool,
+    /// The key a run with secret params hashes its step args under (`cache_args_key`).
+    pub(super) secrets: &'a [u8; 32],
 }
 
 /// The compute methods of each compute component a run uses, by bundle hash.
@@ -75,12 +81,13 @@ pub(super) type BundleCaps = BTreeMap<String, Arc<BTreeMap<String, Caps>>>;
 
 /// What each step does now: a pending one starts once its needs succeeded or were skipped, fails
 /// upstream when one did not, and a cancelled run ends it; a running fan-out gets its next runs
-/// while it has items left. `room` is the runs the app can take.
+/// while it has items left. `room` is the runs the app can take, `queue` what the system queue
+/// would grant now.
 pub(super) fn plan(
     pipeline: &Pipeline,
     run: &PipelineRun,
     caps: &BundleCaps,
-    mut room: usize,
+    (mut room, queue): (usize, &mut QueueRoom),
     view: &CacheView<'_>,
     builds: &mut Builds,
 ) -> Vec<(String, StepVerdict)> {
@@ -103,7 +110,7 @@ pub(super) fn plan(
                     (caps, room),
                     view,
                     builds,
-                    &mut budget,
+                    (&mut budget, &mut *queue),
                 );
                 match wave {
                     Err(reason) => {
@@ -117,7 +124,7 @@ pub(super) fn plan(
                             decided.push((name.clone(), StepVerdict::More { runs, cached }));
                         }
                         if blocked {
-                            decided.push((name.clone(), cost_capped()));
+                            decided.push((name.clone(), cost_capped(run)));
                             let _prev = status.insert(name.as_str(), StepStatus::Failed);
                         }
                     }
@@ -154,10 +161,11 @@ pub(super) fn plan(
                     Ok(Built::Runs { runs, fan }) => {
                         let all = Arc::new(runs);
                         let wave = wave_size(step, 0, all.len(), room);
-                        let (runs, cached, blocked) = admit(&all, 0, wave, view, &mut budget);
+                        let (runs, cached, blocked) =
+                            admit((&all, 0, true), wave, view, (&mut budget, &mut *queue));
                         capped = blocked;
                         match (runs.is_empty() && cached.is_empty(), blocked) {
-                            (true, true) => Some(cost_capped()),
+                            (true, true) => Some(cost_capped(run)),
                             (true, false) => None,
                             (false, _) => {
                                 room -= runs.len();
@@ -183,7 +191,7 @@ pub(super) fn plan(
             let _prev = status.insert(name.as_str(), after);
             decided.push((name.clone(), verdict));
             if capped && after == StepStatus::Running {
-                decided.push((name.clone(), cost_capped()));
+                decided.push((name.clone(), cost_capped(run)));
                 let _prev = status.insert(name.as_str(), StepStatus::Failed);
             }
         }
@@ -220,18 +228,27 @@ fn receipt_source(m: &AppMachine, r: crate::component::PipelineRun, evidence: bo
     serde_json::to_value(source).unwrap_or(Value::Null)
 }
 
-/// The step is stopped because starting its next run would pass the run's cost cap.
-fn cost_capped() -> StepVerdict {
+/// The step is stopped because the run's budget (or, for an earlier run, its cost cap) cannot
+/// start its next run.
+fn cost_capped(run: &PipelineRun) -> StepVerdict {
+    let reason = if run.usage.is_some() {
+        BUDGET_EXHAUSTED
+    } else {
+        COST_CAP
+    };
     StepVerdict::Failed {
-        reason: COST_CAP.to_owned(),
+        reason: reason.to_owned(),
     }
 }
 
-/// What a run may still start under its cost cap: the committed cost, counting what this round
-/// already decided.
+/// What a run may still start under its budget or, for a run that has a cost cap, under that: the
+/// committed cost, or the usage left, counting what this round already decided.
 struct Budget {
     cap: Option<CostCap>,
     committed: u128,
+    left: Option<Units>,
+    /// Whether jobs of the run hold part of the budget, so it comes back as they end.
+    holding: bool,
 }
 
 impl Budget {
@@ -239,11 +256,20 @@ impl Budget {
         Self {
             cap: run.cost,
             committed: run.committed_cost(),
+            left: run.usage_left(),
+            holding: run.usage_held != Units::default(),
         }
     }
 
-    /// How many runs with `caps` still fit.
+    /// How many runs with `caps` can start: under a cost cap, those whose worst cases fit; under a
+    /// usage budget, those granted something of both fuel and wall time (the last may get less
+    /// than its caps).
     fn afford(&self, caps: RunCaps) -> usize {
+        if let Some(left) = self.left {
+            let fuel = left.fuel.div_ceil(caps.fuel.max(1));
+            let wall = (left.wall_ms / 1000).div_ceil(u64::from(caps.wall_secs.max(1)));
+            return usize::try_from(fuel.min(wall)).unwrap_or(usize::MAX);
+        }
         let Some(cap) = &self.cap else {
             return usize::MAX;
         };
@@ -253,29 +279,53 @@ impl Budget {
             .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX))
     }
 
-    fn spend(&mut self, caps: RunCaps, runs: usize) {
-        if let Some(cap) = &self.cap {
-            self.committed += u128::from(cap.unit(caps)) * runs as u128;
+    /// Whether the budget keeps out runs the wave carries, so the step stops: under a usage
+    /// budget, only when nothing is left and no running job will give any back.
+    fn blocks(&self, fits: usize, wave: usize) -> bool {
+        if self.left.is_some() {
+            fits == 0 && !self.holding
+        } else {
+            fits < wave
+        }
+    }
+
+    /// Takes `runs` out of the budget; under a usage budget each is cut to what is left.
+    fn spend(&mut self, runs: &mut [StepRun]) {
+        if let Some(left) = &mut self.left {
+            for run in runs.iter_mut() {
+                let secs = u32::try_from(left.wall_ms / 1000).unwrap_or(u32::MAX);
+                run.caps.fuel = run.caps.fuel.min(left.fuel);
+                run.caps.wall_secs = run.caps.wall_secs.min(secs);
+                *left = left.minus(Units::of(run.caps));
+                self.holding = true;
+            }
+        } else if let (Some(cap), Some(first)) = (&self.cap, runs.first()) {
+            self.committed += u128::from(cap.unit(first.caps)) * runs.len() as u128;
         }
     }
 }
 
-/// [`take_wave`] held to what the budget affords; the last value says the cap kept runs out that
-/// the wave would otherwise have carried, so the step stops here.
+/// [`take_wave`] held to what the queue would grant now (at least one run for an `idle` step, so a
+/// step never waits on its own runs) and to what the budget affords; the last value says the cap
+/// kept runs out that the wave would otherwise have carried, so the step stops here.
 fn admit(
-    runs: &[StepRun],
-    from: usize,
+    (runs, from, idle): (&[StepRun], usize, bool),
     wave: usize,
     view: &CacheView<'_>,
-    budget: &mut Budget,
+    (budget, queue): (&mut Budget, &mut QueueRoom),
 ) -> (Vec<StepRun>, Vec<CachedRun>, bool) {
-    let Some(caps) = runs.first().map(|r| r.caps) else {
+    let Some(first) = runs.first() else {
         return (Vec::new(), Vec::new(), false);
     };
+    let (caps, pool) = (first.caps, first.pool.as_deref());
+    let granted = queue.fits(caps.fuel, caps.memory_mib, pool);
+    let wave = wave.min(granted.max(usize::from(idle)));
     let fits = budget.afford(caps);
-    let (fresh, hits) = take_wave(runs, from, wave.min(fits), view);
-    let blocked = fits < wave && take_wave(runs, from, wave, view).0.len() > fresh.len();
-    budget.spend(caps, fresh.len());
+    let (mut fresh, hits) = take_wave(runs, from, wave.min(fits), view);
+    let blocked =
+        budget.blocks(fits, wave) && take_wave(runs, from, wave, view).0.len() > fresh.len();
+    budget.spend(&mut fresh);
+    queue.take(caps.fuel, caps.memory_mib, pool, fresh.len());
     (fresh, hits, blocked)
 }
 
@@ -331,7 +381,7 @@ fn next_wave(
     (caps, room): (&BundleCaps, usize),
     view: &CacheView<'_>,
     builds: &mut Builds,
-    budget: &mut Budget,
+    limits: (&mut Budget, &mut QueueRoom),
 ) -> Result<Option<NextWave>, &'static str> {
     let Some(state) = run.steps.get(name) else {
         return Ok(None);
@@ -358,7 +408,7 @@ fn next_wave(
             Built::Skip => return Ok(None),
         },
     };
-    let (fresh, hits, blocked) = admit(&runs, started, wave, view, budget);
+    let (fresh, hits, blocked) = admit((&runs, started, active == 0), wave, view, limits);
     Ok((!fresh.is_empty() || !hits.is_empty() || blocked).then_some((fresh, hits, blocked)))
 }
 
@@ -370,6 +420,7 @@ fn bundle_of<'a>(
     step: &Step,
 ) -> Result<&'a str, &'static str> {
     match step.module.as_deref().or(pipeline.module.as_deref()) {
+        None | Some(SELF_MODULE) if run.compute_bundle == NO_OWN_COMPUTE => Err("UNKNOWN_MODULE"),
         None | Some(SELF_MODULE) => Ok(&run.compute_bundle),
         Some(name) => run
             .modules
@@ -504,7 +555,7 @@ fn build_step(
         let args = resolve_args(pipeline, run, step, item)?;
         let key = step
             .cache
-            .then(|| step_key(bundle, step, &args, &inputs, view))
+            .then(|| step_key(bundle, run, step, &args, &inputs, view))
             .flatten();
         let built = StepRun {
             run: run_id(&run.id, name, index),
@@ -575,9 +626,11 @@ fn build_step(
     })
 }
 
-/// The step cache key of a run, none when an input's content is not known.
+/// The step cache key of a run, none when an input's content is not known. A run with secret
+/// params keys its args first: the key is shown, and a plain hash of them would test a guess.
 fn step_key(
     bundle: &str,
+    run: &PipelineRun,
     step: &Step,
     args: &[u8],
     inputs: &[String],
@@ -587,7 +640,45 @@ fn step_key(
         .iter()
         .map(|i| (view.sha)(i))
         .collect::<Option<_>>()?;
+    let keyed;
+    let args = if run.secret_params.is_empty() {
+        args
+    } else {
+        keyed = crate::backup::tag(view.secrets, args);
+        &keyed[..]
+    };
     cache_key(bundle, &step.method, args, &hashes)
+}
+
+/// The key a secret param's shown hash is made under: derived from K_c, which never leaves the
+/// cluster's nodes, so a guess cannot be tested offline.
+pub(crate) fn secret_params_key(cluster_key: &[u8; 32]) -> [u8; 32] {
+    crate::backup::tag(cluster_key, SECRET_PARAMS_LABEL)
+}
+
+fn cache_args_key(cluster_key: &[u8; 32]) -> [u8; 32] {
+    crate::backup::tag(cluster_key, CACHE_ARGS_LABEL)
+}
+
+/// A run's params as shown: a secret one as `{ hmacSha256 }` over the app, run, name and value,
+/// so equal values in two runs do not match.
+pub(crate) fn shown_params(
+    run: &PipelineRun,
+    app: &str,
+    key: &[u8; 32],
+) -> BTreeMap<String, Value> {
+    run.params
+        .iter()
+        .map(|(name, v)| {
+            let shown = if run.secret_params.contains(name) {
+                let message = format!("{app}\n{}\n{name}\n{v}", run.id);
+                json!({ "hmacSha256": hex::encode(crate::backup::tag(key, message)) })
+            } else {
+                v.clone()
+            };
+            (name.clone(), shown)
+        })
+        .collect()
 }
 
 /// A batch's `item`: the value itself for a batch of one, else the list of them.
@@ -669,15 +760,52 @@ fn resolve(
     }
 }
 
+/// The files a run took in or made, by id.
+fn run_file_ids(run: &PipelineRun) -> Vec<String> {
+    let taken = run
+        .inputs
+        .values()
+        .flatten()
+        .chain(run.input_files.values().map(|f| &f.id));
+    let made = run.steps.values().flat_map(|s| s.outputs().map(|o| &o.id));
+    taken.chain(made).cloned().collect()
+}
+
+/// Whether `step`'s results stay in the run: the run names its final steps and its `outputs`
+/// do not name the step.
+fn hides_results(run: &PipelineRun, step: &str) -> bool {
+    run.final_steps.as_ref().is_some_and(|f| !f.contains(step))
+}
+
 /// A pipeline run as the API shows it: sizes, hashes and results only to those who may list
 /// the app's files, a result as JSON when it is. Without `items` a step shows counters only: no
 /// `runs`, `outputs`, `result` or `results`.
-fn run_json(run: &PipelineRun, files: bool, items: bool) -> Value {
+fn run_json(run: &PipelineRun, files: bool, items: bool, hide: Option<(&str, &[u8; 32])>) -> Value {
     let mut v = serde_json::to_value(run).unwrap_or(Value::Null);
+    // The key's hash is the node's lookup, not part of the run a reader sees.
+    let _key = v.as_object_mut().and_then(|o| o.remove("key"));
+    let _counted = v.as_object_mut().and_then(|o| o.remove("finalFiles"));
+    if let Some((app, key)) = hide {
+        v["params"] = json!(shown_params(run, app, key));
+    }
     if let Some(cap) = &run.cost {
         v["cost"]["maxCost"] = json!(cap.max_cost.to_string());
         v["cost"]["worstCase"] = json!(cap.worst_case.to_string());
         v["costSoFar"] = json!(run.cost_so_far.to_string());
+    }
+    let _held = v.as_object_mut().and_then(|o| o.remove("usageHeld"));
+    if let Some(cap) = &run.usage {
+        v["usage"] =
+            json!({ "maxUsage": cap.max_usage.view(), "worstCase": cap.worst_case.view() });
+        v["usageSoFar"] = run.usage_so_far.view();
+    }
+    if let (false, Some(held)) = (
+        files,
+        v.get_mut("inputFiles").and_then(Value::as_object_mut),
+    ) {
+        for f in held.values_mut().filter_map(Value::as_object_mut) {
+            let _gone = (f.remove("size"), f.remove("sha256"));
+        }
     }
     for (name, step) in &run.steps {
         let Some(shown) = v["steps"][name].as_object_mut() else {
@@ -708,6 +836,8 @@ fn run_json(run: &PipelineRun, files: bool, items: bool) -> Value {
         let _prev = shown.insert("outputs".to_owned(), Value::Array(outputs));
         let json_of =
             |b: &Bytes| serde_json::from_slice(&b.0).unwrap_or_else(|_| json!(hex::encode(&b.0)));
+        // A step the run does not hand out keeps its results to itself, as its files.
+        let files = files && !hides_results(run, name);
         let result = step.result().filter(|_| files).map(json_of);
         let _prev = shown.insert("result".to_owned(), result.unwrap_or(Value::Null));
         let results: Vec<Value> = step.run_results.values().map(json_of).collect();
@@ -771,6 +901,10 @@ impl Node {
     ) -> Result<ViewAnswer, ApiError> {
         let files = req.args["files"].as_bool().unwrap_or(false);
         let items = req.args["items"].as_bool().unwrap_or(true);
+        // Only the node's own retry and key check ask for secret values: clients cannot name this view.
+        let key = secret_params_key(self.cluster_key());
+        let hide =
+            (req.args["secrets"].as_bool() != Some(true)).then_some((req.app_id.as_str(), &key));
         let limit = match req.args.get("limit").filter(|l| !l.is_null()) {
             None => DEFAULT_PAGE,
             Some(l) => l
@@ -782,7 +916,12 @@ impl Node {
                 })?,
         };
         let (result, applied) = g.read_local(|m, applied| {
-            let result = match req.args["run"].as_str() {
+            let keyed = req.args["key"].as_str().map(|key| {
+                m.keyed_pipeline(key)
+                    .and_then(|run| m.pipeline_head(&run))
+                    .map_or(Value::Null, |r| run_json(&r, files, false, hide))
+            });
+            let result = keyed.unwrap_or_else(|| match req.args["run"].as_str() {
                 Some(run) if req.args["receipt"].as_bool() == Some(true) => {
                     m.pipeline_run(run).map_or(Value::Null, |r| {
                         receipt_source(m, r, req.args["evidence"].as_bool() == Some(true))
@@ -794,16 +933,41 @@ impl Node {
                     } else {
                         m.pipeline_head(run)
                     };
-                    found.map_or(Value::Null, |r| run_json(&r, files, items))
+                    found.map_or(Value::Null, |r| run_json(&r, files, items, hide))
                 }
-                None => json!({
-                    "runs": m
-                        .pipeline_runs_page(limit)
-                        .iter()
-                        .map(|r| run_json(r, files, false))
-                        .collect::<Vec<_>>(),
-                }),
-            };
+                None => {
+                    // A pipeline key lists its pipelines' runs: filtered before the limit.
+                    let named = req.args["pipelines"].as_array();
+                    #[cfg(feature = "testing")]
+                    let named =
+                        named.filter(|_| !crate::testing::lists_every_run(&self.config.public_url));
+                    let of_named = |r: &&PipelineRun| {
+                        named.is_none_or(|n| n.iter().any(|p| *p == r.pipeline.as_str()))
+                    };
+                    let ids = req.args["fileIds"].as_bool() == Some(true);
+                    #[cfg(feature = "testing")]
+                    let ids = ids && !crate::testing::ignores_file_ids(&self.config.public_url);
+                    if ids {
+                        let files: BTreeSet<String> = m
+                            .pipeline_runs_page(usize::MAX)
+                            .iter()
+                            .filter(of_named)
+                            .filter_map(|r| m.pipeline_run(&r.id))
+                            .flat_map(|r| run_file_ids(&r))
+                            .collect();
+                        return json!({ "files": files });
+                    }
+                    json!({
+                        "runs": m
+                            .pipeline_runs_page(named.map_or(limit, |_| usize::MAX))
+                            .iter()
+                            .filter(of_named)
+                            .take(limit)
+                            .map(|r| run_json(r, files, false, hide))
+                            .collect::<Vec<_>>(),
+                    })
+                }
+            });
             (result, applied)
         });
         Ok(ViewAnswer {
@@ -812,6 +976,8 @@ impl Node {
             result,
             error: Value::Null,
             timeout: false,
+            stream: Vec::new(),
+            opened: Vec::new(),
         })
     }
 
@@ -873,7 +1039,8 @@ impl Node {
             }
         };
         let mut caps = BundleCaps::new();
-        for bundle in std::iter::once(&run.compute_bundle).chain(run.modules.values()) {
+        let own = Some(&run.compute_bundle).filter(|b| **b != NO_OWN_COMPUTE);
+        for bundle in own.into_iter().chain(run.modules.values()) {
             match self.caps_of_component(bundle).await {
                 Ok(c) => {
                     let _prev = caps.insert(bundle.clone(), c);
@@ -884,11 +1051,15 @@ impl Node {
                 }
             }
         }
+        let Some(mut queue) = self.queue_room(g) else {
+            return;
+        };
         let key = (group, run.id.clone());
         let mut builds = locked(&self.compute.pipelines.builds)
             .remove(&key)
             .unwrap_or_default();
         let wanted = steps_named(&pipeline, run, &builds);
+        let secrets = cache_args_key(self.cluster_key());
         let decided = g.read_local(|m, _| {
             let mut run = run.clone();
             m.fill_steps(&mut run, |n| wanted.contains(n));
@@ -897,8 +1068,16 @@ impl Node {
             let view = CacheView {
                 sha: &|id| m.file_sha256(id),
                 hit: &|key| m.cache_hit(key),
+                secrets: &secrets,
             };
-            plan(&pipeline, run, &caps, room, &view, &mut builds)
+            plan(
+                &pipeline,
+                run,
+                &caps,
+                (room, &mut queue),
+                &view,
+                &mut builds,
+            )
         });
         builds.retain(|name, _| {
             let open = |s: &crate::component::StepState| {
@@ -910,6 +1089,26 @@ impl Node {
         for (step, verdict) in decided {
             self.propose_step(g, &run.id, &step, verdict).await;
         }
+    }
+
+    /// What the system queue would grant the app's payer now, each of the app's runs not queued yet
+    /// taken from the pool it goes to. Read once, outside the app read: a sizing hint, never applied.
+    fn queue_room(&self, g: &Group<AppMachine>) -> Option<QueueRoom> {
+        let (app_id, active) = g.read_local(|m, _| {
+            let records = m.active_runs().into_iter().filter_map(|r| m.run_record(&r));
+            let active: Vec<_> = records.map(|r| (r.run, r.caps, r.pool)).collect();
+            (m.app_id.clone(), active)
+        });
+        self.sys(|s| {
+            let mut queue = s.queue_room(&crate::usage::payer(s.apps.records.get(&app_id)?));
+            for (_, caps, pool) in active
+                .iter()
+                .filter(|(r, ..)| s.run_slot(&app_id, r).is_none())
+            {
+                queue.take(caps.fuel, caps.memory_mib, pool.as_deref(), 1);
+            }
+            Some(queue)
+        })
     }
 
     /// The pipeline's definition is gone: every step that has not started, and every fan-out that
@@ -1033,6 +1232,31 @@ impl Node {
         Ok(a)
     }
 
+    /// The scope of the run `entry` starts: each of its inputs the app alone holds (nothing
+    /// refers to it, and it is the app's own) moves into it.
+    fn run_scope_grant(m: &crate::app::AppMachine, entry: &PipelineStartEntry) -> RunScopeGrant {
+        let blobs = m.blob_view();
+        let files: BTreeSet<&String> = entry.inputs.values().flatten().collect();
+        let inputs = files
+            .into_iter()
+            .filter(|id| {
+                let Some(record) = crate::component::parse_hex32(id).and_then(|i| blobs.get(&i))
+                else {
+                    return false;
+                };
+                let seal = &record.file;
+                record.refs == 0
+                    && seal.scope.is_none()
+                    && !seal.log
+                    && !seal.output
+                    && !seal.held
+                    && seal.final_refs == 0
+            })
+            .cloned()
+            .collect();
+        RunScopeGrant { inputs }
+    }
+
     /// Logs the cancel of a pipeline run on the app's leader.
     pub(crate) async fn cancel_pipeline_run(
         &self,
@@ -1055,7 +1279,29 @@ impl Node {
         Ok(a)
     }
 
-    /// The leader's side of `__pipeline_start` and `__pipeline_cancel`: the entry, stamped.
+    /// Logs a byte body stored for the app as a file it holds, idle until a run takes it in.
+    pub(crate) async fn add_pipeline_input(
+        &self,
+        app: &AppRecord,
+        body: crate::component::CallBody,
+        caller: Caller,
+        sys_index: Option<u64>,
+    ) -> Result<crate::app::Applied, ApiError> {
+        let req = crate::node::CallRequest {
+            sys_index,
+            body: Some(body),
+            ..crate::node::CallRequest::host(
+                app.app_id.clone(),
+                "__pipeline_input",
+                Value::Null,
+                caller,
+            )
+        };
+        self.call(&req).await
+    }
+
+    /// The leader's side of `__pipeline_start`, `__pipeline_cancel` and `__pipeline_input`: the
+    /// entry, stamped.
     pub(in crate::node) async fn component_pipeline_cmd(
         &self,
         g: &Group<AppMachine>,
@@ -1066,17 +1312,37 @@ impl Node {
                 let ts_ms = self.stamp(m);
                 let cmd = match req.method.as_str() {
                     "__pipeline_start" => {
-                        serde_json::from_value::<PipelineStartEntry>(req.args.clone()).map(|e| {
-                            ComponentCmd::PipelineStart(Box::new(PipelineStartEntry { ts_ms, ..e }))
-                        })
+                        serde_json::from_value::<PipelineStartEntry>(req.args.clone())
+                            .map(|e| {
+                                let run_scope = (e.retention.is_some() && e.final_steps.is_some())
+                                    .then(|| Self::run_scope_grant(m, &e));
+                                ComponentCmd::PipelineStart(Box::new(PipelineStartEntry {
+                                    ts_ms,
+                                    run_scope,
+                                    own_uploads: true,
+                                    ..e
+                                }))
+                            })
+                            .ok()
                     }
-                    _ => serde_json::from_value::<PipelineCancelEntry>(req.args.clone()).map(|e| {
-                        ComponentCmd::PipelineCancel(Box::new(PipelineCancelEntry { ts_ms, ..e }))
+                    "__pipeline_input" => req.body.clone().map(|b| ComponentCmd::File {
+                        mark: b.mark,
+                        ts_ms,
+                        key: None,
+                        uploader: Some(b.uploader),
                     }),
+                    _ => serde_json::from_value::<PipelineCancelEntry>(req.args.clone())
+                        .map(|e| {
+                            ComponentCmd::PipelineCancel(Box::new(PipelineCancelEntry {
+                                ts_ms,
+                                ..e
+                            }))
+                        })
+                        .ok(),
                 };
                 match cmd {
-                    Ok(mut cmd) => Proposal::Append(entry_bytes(&mut cmd).0),
-                    Err(_) => Proposal::Reply(Vec::new()),
+                    Some(mut cmd) => Proposal::Append(entry_bytes(&mut cmd).0),
+                    None => Proposal::Reply(Vec::new()),
                 }
             })
             .await?;
@@ -1091,7 +1357,8 @@ mod tests {
     use calimero_pipeline::Limits;
 
     use super::*;
-    use crate::component::{PipelineState, StepState};
+    use crate::component::{PipelineState, StepState, UsageCap};
+    use crate::system::{PoolConfig, RunSlot, SystemState};
     use crate::types::Caller;
 
     /// A cache that knows no file and has no entry.
@@ -1104,9 +1371,17 @@ mod tests {
         let view = CacheView {
             sha: &|_| None,
             hit: &|_| false,
+            secrets: &[0; 32],
         };
         let by_bundle = BundleCaps::from([(run.compute_bundle.clone(), Arc::new(caps.clone()))]);
-        super::plan(p, run, &by_bundle, room, &view, &mut Builds::new())
+        super::plan(
+            p,
+            run,
+            &by_bundle,
+            (room, &mut QueueRoom::of(usize::MAX)),
+            &view,
+            &mut Builds::new(),
+        )
     }
 
     const SOURCE: &str = "apiVersion: compute.calimero.network/v1
@@ -1159,8 +1434,16 @@ steps:
             end_ts_ms: None,
             cost: None,
             cost_so_far: 0,
+            usage: None,
+            usage_so_far: Units::default(),
+            usage_held: Units::default(),
             retry_of: None,
             limits: BTreeMap::new(),
+            key: None,
+            secret_params: BTreeSet::new(),
+            final_steps: None,
+            final_files: BTreeMap::new(),
+            retention: None,
         }
     }
 
@@ -1495,6 +1778,108 @@ steps:
         assert_eq!(runs.len(), 3, "up to maxParallel again");
     }
 
+    #[test]
+    fn waves_wait_for_the_queue_and_a_step_with_none_active_still_starts_one() {
+        let p = fan_pipeline("  each: { method: digest, forEach: inputs.docs, maxItems: 20 }\n");
+        let mut run = fan_run(&p, 10);
+        let view = CacheView {
+            sha: &|_| None,
+            hit: &|_| false,
+            secrets: &[0; 32],
+        };
+        let by_bundle = BundleCaps::from([(run.compute_bundle.clone(), Arc::new(caps()))]);
+        let queued = |run: &PipelineRun, places| {
+            let room = (10, &mut QueueRoom::of(places));
+            super::plan(&p, run, &by_bundle, room, &view, &mut Builds::new())
+        };
+        let (first, fan) = started(&queued(&run, 2), "each");
+        assert_eq!(first.len(), 2, "what the queue grants");
+        assert_eq!(started(&queued(&run, 0), "each").0.len(), 1, "never none");
+
+        let step = run.steps.get_mut("each").unwrap();
+        step.status = StepStatus::Running;
+        step.fan = fan;
+        step.runs = (0..2).map(|i| format!("r.each.{i}")).collect();
+        step.started = 2;
+        assert!(queued(&run, 0).is_empty(), "two are active");
+        run.steps.get_mut("each").unwrap().finished = 2;
+        let decided = queued(&run, 0);
+        let StepVerdict::More { runs, .. } = &decided[0].1 else {
+            panic!("{decided:?}")
+        };
+        assert_eq!(runs.len(), 1, "none active: one waits in the queue");
+    }
+
+    /// A system state with pools `(name, runs per node, memory)`, job nodes `(id, pool)` and `slots`
+    /// granted to payer `p`.
+    fn system(pools: &[(&str, u32, u32)], nodes: &[(u64, &str)], slots: usize) -> SystemState {
+        let mut s = SystemState::default();
+        for (name, runs, memory) in pools {
+            let config = PoolConfig {
+                runs_per_node: *runs,
+                max_memory_mib: *memory,
+            };
+            let _prev = s.fleet.pools.insert((*name).to_owned(), config);
+        }
+        for (id, pool) in nodes {
+            let node = json!({ "id": id, "addr": "http://j", "role": "job", "pool": pool });
+            let _prev = s
+                .fleet
+                .nodes
+                .insert(*id, serde_json::from_value(node).unwrap());
+        }
+        let runs = s.compute.runs.entry("app".to_owned()).or_default();
+        for i in 0..slots {
+            let slot = RunSlot {
+                payer: "p".into(),
+                fuel: 1,
+                seq: i as u64,
+                granted: true,
+                refused: false,
+                pool: String::new(),
+            };
+            let _prev = runs.insert(format!("old{i}"), slot);
+        }
+        s
+    }
+
+    #[test]
+    fn an_idle_step_queues_one_run_on_a_pool_with_no_job_node_or_no_free_place() {
+        let view = CacheView {
+            sha: &|_| None,
+            hit: &|_| false,
+            secrets: &[0; 32],
+        };
+        let plan_on = |step: &str, s: &SystemState| {
+            let p = fan_pipeline(step);
+            let run = fan_run(&p, 10);
+            let by_bundle = BundleCaps::from([(run.compute_bundle.clone(), Arc::new(caps()))]);
+            let room = (10, &mut s.queue_room("p"));
+            started(
+                &super::plan(&p, &run, &by_bundle, room, &view, &mut Builds::new()),
+                "each",
+            )
+            .0
+            .len()
+        };
+        let pools = system(
+            &[("standard", 2, 4096), ("spare", 4, 8192)],
+            &[(5, "standard")],
+            0,
+        );
+        let each = "  each: { method: digest, forEach: inputs.docs, maxItems: 20 }\n";
+        assert_eq!(plan_on(each, &pools), 2, "standard's two places");
+        let spare = "  each: { method: digest, forEach: inputs.docs, maxItems: 20, pool: spare }\n";
+        assert_eq!(
+            plan_on(spare, &pools),
+            1,
+            "spare has no job node: one waits in the queue"
+        );
+        // Slots of runs that ended stay granted until their release commits.
+        let stale = system(&[], &[(5, "")], 2);
+        assert_eq!(plan_on(each, &stale), 1, "no free place yet");
+    }
+
     /// A table that prices a run of `caps()` at 20 at worst.
     fn capped(run: &mut PipelineRun, max_cost: u64) {
         let table = calimero_pipeline::PriceTable {
@@ -1535,6 +1920,173 @@ steps:
         let decided = plan(&p, &run, &caps(), 10);
         assert_eq!(decided.len(), 1, "a cap that covers the step stops nothing");
         assert_eq!(started(&decided, "each").0.len(), 10);
+    }
+
+    fn budgeted(run: &mut PipelineRun, fuel: u64, wall_ms: u64) {
+        run.usage = Some(UsageCap {
+            max_usage: Units { fuel, wall_ms },
+            worst_case: Units::default(),
+        });
+    }
+
+    fn is_budget_spent(v: &StepVerdict) -> bool {
+        matches!(v, StepVerdict::Failed { reason } if reason == BUDGET_EXHAUSTED)
+    }
+
+    const EACH: &str = "  each: { method: digest, forEach: inputs.docs, maxItems: 20 }\n";
+
+    #[test]
+    fn each_job_of_a_wave_is_granted_what_is_left_of_the_fuel_budget() {
+        let p = fan_pipeline(EACH);
+        let mut run = fan_run(&p, 10);
+        budgeted(&mut run, 350, 1_000_000_000);
+        let decided = plan(&p, &run, &caps(), 10);
+        assert_eq!(decided.len(), 1, "the jobs hold the rest: {decided:?}");
+        let (runs, _) = started(&decided, "each");
+        let fuel: Vec<u64> = runs.iter().map(|r| r.caps.fuel).collect();
+        assert_eq!(
+            fuel,
+            [100, 100, 100, 50],
+            "three full grants and what is left"
+        );
+        assert!(
+            runs.iter().all(|r| r.caps.wall_secs == 30),
+            "wall time was ample"
+        );
+    }
+
+    #[test]
+    fn each_job_of_a_wave_is_granted_what_is_left_of_the_wall_budget() {
+        let p = fan_pipeline(EACH);
+        let mut run = fan_run(&p, 10);
+        budgeted(&mut run, u64::MAX, 100_500);
+        let (runs, _) = started(&plan(&p, &run, &caps(), 10), "each");
+        let wall: Vec<u32> = runs.iter().map(|r| r.caps.wall_secs).collect();
+        assert_eq!(wall, [30, 30, 30, 10], "whole seconds, 500 ms left unspent");
+        assert!(runs.iter().all(|r| r.caps.fuel == 100));
+    }
+
+    #[test]
+    fn what_a_run_has_used_or_holds_is_not_left_to_grant() {
+        let p = fan_pipeline(EACH);
+        let mut run = fan_run(&p, 10);
+        budgeted(&mut run, 350, 1_000_000_000);
+        run.usage_so_far = Units {
+            fuel: 100,
+            wall_ms: 0,
+        };
+        run.usage_held = Units {
+            fuel: 50,
+            wall_ms: 0,
+        };
+        let (runs, _) = started(&plan(&p, &run, &caps(), 10), "each");
+        let fuel: Vec<u64> = runs.iter().map(|r| r.caps.fuel).collect();
+        assert_eq!(fuel, [100, 100], "350 less 100 used and 50 held");
+    }
+
+    #[test]
+    fn a_budget_above_what_the_jobs_can_use_cuts_nothing() {
+        let p = fan_pipeline(EACH);
+        let mut run = fan_run(&p, 10);
+        budgeted(&mut run, u64::MAX, u64::MAX);
+        let decided = plan(&p, &run, &caps(), 10);
+        assert_eq!(decided.len(), 1);
+        let (runs, _) = started(&decided, "each");
+        assert_eq!(runs.len(), 10);
+        assert!(runs
+            .iter()
+            .all(|r| (r.caps.fuel, r.caps.wall_secs) == (100, 30)));
+    }
+
+    #[test]
+    fn a_step_that_no_job_can_start_under_fails_with_the_budget() {
+        let p = fan_pipeline(EACH);
+        for (fuel, wall_ms) in [(1_000, 999), (0, 1_000_000)] {
+            let mut run = fan_run(&p, 10);
+            budgeted(&mut run, fuel, wall_ms);
+            let decided = plan(&p, &run, &caps(), 10);
+            assert_eq!(decided.len(), 1, "{decided:?}");
+            assert!(
+                is_budget_spent(&decided[0].1),
+                "{fuel} fuel, {wall_ms} ms: {decided:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pending_step_waits_for_the_jobs_that_hold_the_budget() {
+        let p = calimero_pipeline::compile(SOURCE).unwrap();
+        let mut run = run_of(&p);
+        budgeted(&mut run, 100, 30_000);
+        run.usage_held = Units {
+            fuel: 100,
+            wall_ms: 30_000,
+        };
+        assert!(
+            plan(&p, &run, &caps(), 10).is_empty(),
+            "nothing left, but it comes back"
+        );
+        run.usage_held = Units::default();
+        run.usage_so_far = Units {
+            fuel: 100,
+            wall_ms: 30_000,
+        };
+        let decided = plan(&p, &run, &caps(), 10);
+        assert!(is_budget_spent(&decided[0].1), "{decided:?}");
+    }
+
+    #[test]
+    fn a_running_fan_out_waits_for_its_jobs_then_stops_when_nothing_comes_back() {
+        let p = fan_pipeline(
+            "  each: { method: digest, forEach: inputs.docs, maxItems: 20, maxParallel: 5 }\n",
+        );
+        let mut run = fan_run(&p, 10);
+        budgeted(&mut run, 350, 1_000_000_000);
+        let (_, fan) = started(&plan(&p, &run, &caps(), 10), "each");
+        let step = run.steps.get_mut("each").unwrap();
+        step.status = StepStatus::Running;
+        step.fan = fan;
+        step.runs = (0..4).map(|i| format!("r.each.{i}")).collect();
+        step.started = 4;
+        run.usage_held = Units {
+            fuel: 350,
+            wall_ms: 120_000,
+        };
+        assert!(
+            plan(&p, &run, &caps(), 10).is_empty(),
+            "the four hold all of it"
+        );
+
+        // Two ended having used 60 of their 200; the rest is still held.
+        run.steps.get_mut("each").unwrap().finished = 2;
+        run.usage_held = Units {
+            fuel: 150,
+            wall_ms: 60_000,
+        };
+        run.usage_so_far = Units {
+            fuel: 60,
+            wall_ms: 1_000,
+        };
+        let decided = plan(&p, &run, &caps(), 10);
+        let StepVerdict::More { runs, .. } = &decided[0].1 else {
+            panic!("{decided:?}")
+        };
+        let fuel: Vec<u64> = runs.iter().map(|r| r.caps.fuel).collect();
+        assert_eq!(
+            fuel,
+            [100, 40],
+            "140 came back: one full job and what is left"
+        );
+
+        run.steps.get_mut("each").unwrap().finished = 4;
+        run.usage_held = Units::default();
+        run.usage_so_far = Units {
+            fuel: 350,
+            wall_ms: 120_000,
+        };
+        let decided = plan(&p, &run, &caps(), 10);
+        assert_eq!(decided.len(), 1, "no wave, only the stop: {decided:?}");
+        assert!(is_budget_spent(&decided[0].1));
     }
 
     #[test]
@@ -1806,9 +2358,17 @@ steps:
         let view = CacheView {
             sha: &|_| None,
             hit: &|_| false,
+            secrets: &[0; 32],
         };
         let by_bundle = BundleCaps::from([(run.compute_bundle.clone(), Arc::new(caps()))]);
-        super::plan(p, run, &by_bundle, room, &view, builds)
+        super::plan(
+            p,
+            run,
+            &by_bundle,
+            (room, &mut QueueRoom::of(usize::MAX)),
+            &view,
+            builds,
+        )
     }
 
     fn cplan(
@@ -1822,9 +2382,17 @@ steps:
         let view = CacheView {
             sha: &|id| Some((*content.get(id).unwrap_or(&id)).to_owned()),
             hit: &|key| hits.contains(key),
+            secrets: &[0; 32],
         };
         let by_bundle = BundleCaps::from([(run.compute_bundle.clone(), Arc::new(caps.clone()))]);
-        super::plan(p, run, &by_bundle, room, &view, &mut Builds::new())
+        super::plan(
+            p,
+            run,
+            &by_bundle,
+            (room, &mut QueueRoom::of(usize::MAX)),
+            &view,
+            &mut Builds::new(),
+        )
     }
 
     fn key_of(
@@ -1961,6 +2529,26 @@ steps:
 ";
 
     #[test]
+    fn a_run_with_no_component_of_its_own_runs_only_steps_that_name_a_module() {
+        let p = calimero_pipeline::compile(MODULE_SOURCE).unwrap();
+        let mut run = run_of(&p);
+        run.compute_bundle = NO_OWN_COMPUTE.to_owned();
+        run.modules = BTreeMap::from([("pdf@1".to_owned(), "module-v1".to_owned())]);
+        assert_eq!(super::bundle_of(&p, &run, &p.steps["a"]), Ok("module-v1"));
+        assert_eq!(
+            super::bundle_of(&p, &run, &p.steps["b"]),
+            Err("UNKNOWN_MODULE"),
+            "`self` is no component here"
+        );
+        let own = p.steps["a"].clone();
+        let own = Step {
+            module: Some(SELF_MODULE.to_owned()),
+            ..own
+        };
+        assert_eq!(super::bundle_of(&p, &run, &own), Err("UNKNOWN_MODULE"));
+    }
+
+    #[test]
     fn a_module_step_runs_in_the_pinned_component_with_its_caps() {
         let p = calimero_pipeline::compile(MODULE_SOURCE).unwrap();
         let mut run = run_of(&p);
@@ -1980,15 +2568,30 @@ steps:
         let view = CacheView {
             sha: &|id| Some(id.to_owned()),
             hit: &|_| false,
+            secrets: &[0; 32],
         };
-        let decided = super::plan(&p, &run, &by_bundle, 10, &view, &mut Builds::new());
+        let decided = super::plan(
+            &p,
+            &run,
+            &by_bundle,
+            (10, &mut QueueRoom::of(10)),
+            &view,
+            &mut Builds::new(),
+        );
         let a = start_of(&decided, "a");
         assert_eq!(a.compute_bundle.as_deref(), Some("module-v1"));
         assert_eq!(a.caps.fuel, 7, "the module's caps, not the package's");
 
         set(&mut run, "a", StepStatus::Succeeded);
         let b = start_of(
-            &super::plan(&p, &run, &by_bundle, 10, &view, &mut Builds::new()),
+            &super::plan(
+                &p,
+                &run,
+                &by_bundle,
+                (10, &mut QueueRoom::of(10)),
+                &view,
+                &mut Builds::new(),
+            ),
             "b",
         );
         assert_eq!(b.compute_bundle, None, "`self` is the run's own component");
@@ -1996,11 +2599,25 @@ steps:
         // A run that pinned no such module fails the step; one whose component is unknown too.
         run.modules.clear();
         set(&mut run, "a", StepStatus::Pending);
-        let decided = super::plan(&p, &run, &by_bundle, 10, &view, &mut Builds::new());
+        let decided = super::plan(
+            &p,
+            &run,
+            &by_bundle,
+            (10, &mut QueueRoom::of(10)),
+            &view,
+            &mut Builds::new(),
+        );
         assert_eq!(failure(&decided, "a"), "UNKNOWN_MODULE");
         run.modules = BTreeMap::from([("pdf@1".to_owned(), "module-v1".to_owned())]);
         let _gone = by_bundle.remove("module-v1");
-        let decided = super::plan(&p, &run, &by_bundle, 10, &view, &mut Builds::new());
+        let decided = super::plan(
+            &p,
+            &run,
+            &by_bundle,
+            (10, &mut QueueRoom::of(10)),
+            &view,
+            &mut Builds::new(),
+        );
         assert_eq!(failure(&decided, "a"), "UNKNOWN_METHOD");
     }
 
@@ -2038,15 +2655,170 @@ steps:
         let p = calimero_pipeline::compile(SOURCE).unwrap();
         let mut run = run_of(&p);
         run.steps.get_mut("a").unwrap().cached_items = 2;
-        let shown = run_json(&run, true, false);
+        let shown = run_json(&run, true, false, None);
         let a = shown["steps"]["a"].as_object().unwrap();
         for gone in ["runs", "outputs", "result", "results", "started"] {
             assert!(!a.contains_key(gone), "{gone}");
         }
         assert_eq!(a["cachedItems"], json!(2));
-        let full = run_json(&run, true, true);
+        let full = run_json(&run, true, true, None);
         assert_eq!(full["steps"]["a"]["runs"], json!([]));
         assert_eq!(full["steps"]["a"]["outputs"], json!([]));
+    }
+
+    #[test]
+    fn a_step_the_run_does_not_hand_out_shows_no_result() {
+        let p = calimero_pipeline::compile(SOURCE).unwrap();
+        let mut run = run_of(&p);
+        for name in ["a", "b"] {
+            let step = run.steps.get_mut(name).unwrap();
+            step.run_results = BTreeMap::from([(0, Bytes(b"\"kept\"".to_vec()))]);
+        }
+        let shown = |run: &PipelineRun, step: &str| {
+            let v = run_json(run, true, true, None);
+            (
+                v["steps"][step]["result"].clone(),
+                v["steps"][step]["results"].clone(),
+            )
+        };
+        assert_eq!(shown(&run, "a").0, json!("kept"), "an earlier run's view");
+        run.final_steps = Some(BTreeSet::from(["b".to_owned()]));
+        assert_eq!(shown(&run, "a"), (Value::Null, Value::Null));
+        assert_eq!(shown(&run, "b").0, json!("kept"));
+    }
+
+    /// A secret param is shown as a keyed hash that changes with the key, the run and the value;
+    /// the others as given, and the node's own read gets the value.
+    #[test]
+    fn a_secret_param_is_shown_only_as_a_keyed_hash() {
+        let p = calimero_pipeline::compile(SOURCE).unwrap();
+        let mut run = run_of(&p);
+        run.params = BTreeMap::from([
+            ("limit".to_owned(), json!(3)),
+            ("salt".to_owned(), json!("hunter2")),
+        ]);
+        run.secret_params = BTreeSet::from(["salt".to_owned()]);
+        let hash = |run: &PipelineRun, key: &[u8; 32]| {
+            let shown = run_json(run, true, true, Some(("app", key)));
+            assert_eq!(shown["params"]["limit"], json!(3), "{shown}");
+            assert!(!shown.to_string().contains("hunter2"), "{shown}");
+            assert_eq!(shown["secretParams"], json!(["salt"]), "{shown}");
+            shown["params"]["salt"]["hmacSha256"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let first = hash(&run, &[1; 32]);
+        assert_eq!(first.len(), 64);
+        assert_eq!(hash(&run, &[1; 32]), first, "the same for every reader");
+        assert_ne!(hash(&run, &[2; 32]), first, "another cluster's key");
+        let mut other = run.clone();
+        other.id = "r2".into();
+        assert_ne!(hash(&other, &[1; 32]), first, "another run");
+        let _prev = other.params.insert("salt".to_owned(), json!("hunter3"));
+        other.id = run.id.clone();
+        assert_ne!(hash(&other, &[1; 32]), first, "another value");
+        assert_eq!(
+            run_json(&run, true, true, None)["params"]["salt"],
+            "hunter2"
+        );
+    }
+
+    /// A run with secret params keys its step args before its cache key hashes them, so the shown
+    /// key cannot test a guess; a run without stays on the plain key.
+    #[test]
+    fn a_run_with_secret_params_keys_its_step_cache_key() {
+        let p = calimero_pipeline::compile(SOURCE).unwrap();
+        let step = &p.steps["b"];
+        let mut run = run_of(&p);
+        let key_under = |run: &PipelineRun, secrets: &[u8; 32]| {
+            let view = CacheView {
+                sha: &|_| Some("ab".to_owned()),
+                hit: &|_| false,
+                secrets,
+            };
+            step_key(
+                "bundle",
+                run,
+                step,
+                b"{\"salt\":1}",
+                &["f".to_owned()],
+                &view,
+            )
+            .unwrap()
+        };
+        let plain = cache_key("bundle", "echo", b"{\"salt\":1}", &["ab".to_owned()]).unwrap();
+        assert_eq!(key_under(&run, &[1; 32]), plain);
+        run.secret_params = BTreeSet::from(["limit".to_owned()]);
+        let keyed = key_under(&run, &[1; 32]);
+        assert_ne!(keyed, plain);
+        assert_eq!(
+            key_under(&run, &[1; 32]),
+            keyed,
+            "the same args hit the same entry"
+        );
+        assert_ne!(key_under(&run, &[2; 32]), keyed);
+    }
+
+    /// A run with every optional field set, for the answer's type to read.
+    fn full_run(p: &Pipeline) -> PipelineRun {
+        let mut run = run_of(p);
+        run.key = Some("k".into());
+        run.modules = BTreeMap::from([("pdf@1".to_owned(), "module-v1".to_owned())]);
+        run.input_files = BTreeMap::from([("f1".to_owned(), file_ref("f1"))]);
+        run.cost = Some(CostCap {
+            max_cost: 9,
+            price_version: 1,
+            table: calimero_pipeline::PriceTable {
+                version: 1,
+                fuel_per_vcpu_second: 1,
+                vcpu_second: 1,
+                gib_second: 1,
+                connector_gib: 1,
+                storage_gib_month: 1,
+                egress_gib: 1,
+            },
+            worst_case: 9,
+        });
+        run.cost_so_far = 3;
+        run.retry_of = Some("q".into());
+        run.limits = BTreeMap::from([("a".to_owned(), Limits::default())]);
+        run.params = BTreeMap::from([("limit".to_owned(), json!(3))]);
+        run.secret_params = BTreeSet::from(["limit".to_owned()]);
+        run.end_ts_ms = Some(5);
+        let step = run.steps.get_mut("a").unwrap();
+        step.status = StepStatus::Succeeded;
+        step.runs = vec!["r0".into()];
+        step.run_outputs = BTreeMap::from([(0, vec![file_ref("o")])]);
+        step.run_results = BTreeMap::from([(0, Bytes(b"{}".to_vec()))]);
+        step.cached_count = 1;
+        step.cached_keys = BTreeMap::from([(0, "k".to_owned())]);
+        step.cost = 2;
+        step.capped = true;
+        step.legacy_items = 1;
+        run
+    }
+
+    fn file_ref(id: &str) -> crate::component::RunInputRef {
+        crate::component::RunInputRef {
+            id: id.into(),
+            size: 1,
+            sha256: "ab".into(),
+        }
+    }
+
+    #[test]
+    fn a_run_as_served_is_what_the_document_describes() {
+        use crate::api::pipelines::PipelineRunView;
+        let p = calimero_pipeline::compile(SOURCE).unwrap();
+        for run in [run_of(&p), full_run(&p)] {
+            for (files, items) in [(true, true), (true, false), (false, true), (false, false)] {
+                let served = run_json(&run, files, items, Some(("app", &[1; 32])));
+                if let Err(e) = serde_json::from_value::<PipelineRunView>(served.clone()) {
+                    panic!("files={files} items={items}: {e}\n{served}");
+                }
+            }
+        }
     }
 
     fn running_fan_out(docs: usize) -> (Pipeline, PipelineRun) {

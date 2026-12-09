@@ -13,8 +13,8 @@
 //!
 //! Each request is sent again, as plain HTTP with the same key: the status must be
 //! the same and the body must hold every field the old body held, with the same
-//! value (this release may add fields, never drop or change one). Then the
-//! replayed state takes a write.
+//! value (this release may add fields, never change one, and drops only a field a
+//! hard cutover removed, [`CUT_FIELDS`]). Then the replayed state takes a write.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -31,6 +31,20 @@ const CLUSTER: &str = "upgrade-replay";
 const OPS_TOKEN: &str = "opsrv2raft0000000000000000000000";
 /// Fields that move on their own and say nothing about the replayed state.
 const VOLATILE: &[&str] = &["fresh", "lastActiveAt", "lastActiveDay", "sessions"];
+
+/// Answer fields a hard cutover removed from the API (`[[cutover]] field = ...` in
+/// `crates/node/api-deprecations.toml`): a release before the cutover answered them and
+/// this one may not. Where this node still answers one, it is compared like any other.
+static CUT_FIELDS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("api-deprecations.toml");
+    let doc: toml::Table = std::fs::read_to_string(path).unwrap().parse().unwrap();
+    doc.get("cutover")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c.get("field")?.as_str().map(str::to_owned))
+        .collect()
+});
 
 /// Totals of the UTC day the read is made on (`today`, `developerFuelToday`,
 /// `developerWritesToday`, ...): a replay on a later day than the release's
@@ -98,7 +112,14 @@ fn config(dir: &Path, port: u16, release: &str) -> Config {
         restore_from: None,
         raft: calimero_log::Config::default(),
         read_wait: Duration::from_secs(2),
+        // Shorter than production's `TENANT_DROP_GRACE`, so a test of placement waits less.
+        tenant_drop_grace: Duration::from_secs(3),
+        sys_read_lease: Duration::ZERO,
+        app_read_lease: Some(true),
         refresh_rotate_after: calimero_node::api::REFRESH_ROTATE_AFTER,
+        sign_ups_per_minute: calimero_node::api::SIGN_UPS_PER_MINUTE,
+        sealed_handshakes_per_second: None,
+        max_inflight_requests: 0,
         tee_release: None,
         tee_profile: None,
         peer_measurements: calimero_client::Measurements::None,
@@ -130,6 +151,9 @@ fn holds(got: &Value, want: &Value, path: &str) -> Result<(), String> {
                 }
                 let at = format!("{path}.{k}");
                 let Some(gv) = g.get(k) else {
+                    if CUT_FIELDS.iter().any(|f| f == k) {
+                        continue;
+                    }
                     return Err(format!("{at} is gone"));
                 };
                 if path.ends_with(".receipt") && SIGNATURES.contains(&k.as_str()) {
@@ -265,15 +289,19 @@ async fn replay(fixture: &Path) {
     let alice = bearer("alice");
     for app in expected["apps"].as_object().unwrap().values() {
         let path = format!("apps/{}/storage", app.as_str().unwrap());
-        let mut last = (0, Value::Null);
-        for _ in 0..200 {
-            last = send(&http, &base, alice.as_deref(), "GET", &path, &Value::Null).await;
-            if last.0 == 200 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        assert_eq!(last.0, 200, "{name}: {path} answers {last:?}");
+        crate::harness::poll::eventually(
+            Duration::from_secs(20),
+            &format!("{name}: {path} answers 200"),
+            || async {
+                let last = send(&http, &base, alice.as_deref(), "GET", &path, &Value::Null).await;
+                if last.0 == 200 {
+                    Ok(())
+                } else {
+                    Err(last)
+                }
+            },
+        )
+        .await;
     }
 
     let mut diffs = Vec::new();
@@ -359,4 +387,16 @@ fn an_invite_the_release_answered_open_reads_expired_once_its_time_passes() {
         "invite"
     )
     .is_err());
+}
+
+#[test]
+fn a_field_a_cutover_removed_may_be_gone_but_not_changed() {
+    // `initArgs` is a declared cutover field (api-deprecations.toml): gone is fine, a
+    // different value is not.
+    assert!(CUT_FIELDS.iter().any(|f| f == "initArgs"));
+    let want = json!({ "appId": "a", "initArgs": "c" });
+    holds(&json!({ "appId": "a" }), &want, "app").unwrap();
+    assert!(holds(&json!({ "appId": "a", "initArgs": "d" }), &want, "app").is_err());
+    // A field no cutover names is still required.
+    assert!(holds(&json!({ "initArgs": "c" }), &want, "app").is_err());
 }

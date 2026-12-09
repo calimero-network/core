@@ -3,18 +3,25 @@ deletion, the recovery key, and guests of an instance."""
 
 from __future__ import annotations
 
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 
 import ed25519_sign
+import upgrade_relay
 from rv2 import b64url
 from upgrade_deep import (DeepCase, anyone, check, decision, decisions, eq, install, invite, join, kv_wasm, new_org,
-                          people, person, refused, roles, same_decisions, same_read, snap, team_id, until)
-from upgrade_path import case
+                          ops, people, person, refused, roles, same_decisions, same_read, scrub,
+                          signed_ops, snap, subset, team_id, until)
+from upgrade_path import Failed, case
 
 
 @case
 class Members(DeepCase):
     name = "org-members-roles"
+    since = "1.0.0-rc.42"
     area = "Organizations"
     seeds = ("an organization with metadata, an admin, members (one granted CREATE_TEAM), a guest, member "
              "metadata, a removed member, a member who left, an organization app")
@@ -88,6 +95,7 @@ class Members(DeepCase):
 @case
 class Invites(DeepCase):
     name = "org-invites"
+    since = "1.0.0-rc.42"
     area = "Organizations"
     seeds = ("invites: a multi-use one used once, an unused single-use one, a used-up one, a revoked one, "
              "a guest invite into one team (app-only access)")
@@ -157,6 +165,7 @@ class Invites(DeepCase):
 @case
 class Ownership(DeepCase):
     name = "org-ownership"
+    since = "1.0.0-rc.42"
     area = "Organizations"
     seeds = "an organization whose owner handed it to a member"
     verifies = "the roles after the hand-over; the former owner is refused owner-only actions; the new owner changes a role on the new release"
@@ -189,6 +198,7 @@ class Ownership(DeepCase):
 @case
 class Deleted(DeepCase):
     name = "org-deleted"
+    since = "1.0.0-rc.42"
     area = "Organizations"
     seeds = "an organization with an app and a team, deleted"
     verifies = "the organization and its app stay gone; the owner makes a new one on the new release"
@@ -217,6 +227,7 @@ class Deleted(DeepCase):
 @case
 class RecoveryKey(DeepCase):
     name = "org-recovery-key"
+    since = "1.0.0-rc.42"
     area = "Organizations"
     seeds = "an organization with a recovery key, and a recovery a member started with it on the old release"
     verifies = ("the recovery key and the pending recovery; finishing early and a recovery signed with another "
@@ -263,67 +274,13 @@ class RecoveryKey(DeepCase):
         self.check(w, s)
 
 
-def personal_org(p):
-    """`p`'s personal organization, as `/auth/me` marks it, or None."""
-    mine = [o["orgId"] for o in p.get("auth/me").get("orgs", []) if o.get("personal")]
-    check(len(mine) <= 1, f"more than one personal organization: {mine}")
-    return mine[0] if mine else None
-
-
-@case
-class PersonalOrg(DeepCase):
-    name = "personal-org"
-    area = "Organizations"
-    since = "1.0.0-rc.20"
-    # From 1.0.0-rc.32 a cluster's organizations are ordinary: no sign-up makes a personal one,
-    # so a roll from rc.32 or later carries none (`ordinary-orgs` covers what replaced them).
-    until = "1.0.0-rc.32"
-    seeds = ("instances created without naming an organization, which go to the personal organization made at "
-             "sign-up; one of them shared with a named account outside it (an `account` grant)")
-    verifies = ("both instances in the one personal organization, marked personal, with their data; the named "
-                "account still reaches the shared one without being a member (organizations made ordinary in "
-                "1.0.0-rc.32 keep that); another instance made without one joins the same organization, now its "
-                "owner's only one")
-
-    def populate(self, w):
-        yan, zed, xia = people(w, "yan", "zed", "xia")
-        del zed  # an outsider
-        first = yan.deploy(kv_wasm(w), "yan-1")
-        second = yan.deploy(kv_wasm(w), "yan-2")
-        org = personal_org(yan)
-        check(org, f"no personal organization after an instance named none: {yan.get('auth/me')}")
-        for app in (first, second):
-            yan.call(app, "set", {"key": "k", "value": app})
-        yan.raw("post", f"apps/{second}/access", {"grants": [{"kind": "account", "account": xia.id}]})
-        return {"org": org, "apps": [first, second]}
-
-    def check(self, w, s):
-        yan, zed, xia = people(w, "yan", "zed", "xia")
-        eq(personal_org(yan), s["org"], "the personal organization")
-        eq(yan.get(f"orgs/{s['org']}").get("personal"), True, "the organization is personal")
-        for app in s["apps"]:
-            eq(yan.get(f"apps/{app}").get("org"), s["org"], "the instance's organization")
-            eq(yan.result(app, "get", {"key": "k"}), app, "the instance's data")
-        refused(("FORBIDDEN", "NOT_FOUND"), lambda: zed.view(s["apps"][0], "get", {"key": "k"}),
-                "an outsider reads the instance")
-        eq(xia.result(s["apps"][1], "get", {"key": "k"}), s["apps"][1],
-           "a named account reaches the shared instance without being a member")
-
-    def exercise(self, w, s):
-        yan = person(w, "yan")
-        app = yan.deploy(kv_wasm(w), f"yan-{len(s['apps']) + 1}")
-        yan.call(app, "set", {"key": "k", "value": app})
-        s["apps"].append(app)
-        self.check(w, s)
-
-
 @case
 class OrdinaryOrgs(DeepCase):
     name = "ordinary-orgs"
     area = "Organizations"
-    since = "1.0.0-rc.32"
-    seeds = ("an account signed up once organizations are ordinary (no organization from sign-up), an instance it "
-             "made naming none (in a new organization of its own), and its data")
+    since = "1.0.0-rc.42"
+    seeds = ("an account signed up (a sign-up makes no organization), an instance it made naming none (in a new "
+             "organization of its own), and its data")
     verifies = ("the account is in that one organization, its owner, not personal; the instance there with its "
                 "data; another instance naming none joins it; a transfer to someone outside it is refused")
 
@@ -359,18 +316,16 @@ class OrdinaryOrgs(DeepCase):
 class OrgCapabilities(DeepCase):
     name = "org-capabilities"
     area = "Organizations"
-    since = "1.0.0-rc.29"
+    since = "1.0.0-rc.42"
     seeds = ("an organization created with member default capabilities (`POST /orgs { capabilities }`) and an "
-             "invite carrying capabilities, redeemed by a new member; both fields wait for the cluster "
-             "version that brings them, so they are made after the roll")
+             "invite carrying capabilities, redeemed by a new member")
     verifies = ("the organization's default capabilities and the member's own setting as the owner reads "
                 "them; a member holding two capabilities may not mint an invite granting a third (`403`), "
                 "and may mint one granting what they hold")
 
     def populate(self, w):
         owner, member = people(w, "cora", "cabe")
-        org = until("the cluster version takes capabilities on a new organization", lambda: owner.raw(
-            "post", "orgs", {"name": "Cora Co", "capabilities": 7})["orgId"], timeout=120)
+        org = owner.raw("post", "orgs", {"name": "Cora Co", "capabilities": 7})["orgId"]
         token = invite(owner, org, capabilities=3)
         member.raw("post", f"invites/{token}/redeem", {})
         return {"org": org}
@@ -395,7 +350,7 @@ class OrgCapabilities(DeepCase):
 class Guests(DeepCase):
     name = "instance-guests"
     area = "Organizations"
-    since = "1.0.0-rc.33"
+    since = "1.0.0-rc.42"
     seeds = ("an organization's instance of a release that admits guests (`guests: allowed`): an outsider named on it "
              "with an app-defined scope (an `account` grant), and an instance invite with a scope that another "
              "outsider redeemed")
@@ -477,3 +432,177 @@ class Guests(DeepCase):
         for want in ("gwen reads", "gabe reads", "gwen writes", "gabe writes"):
             check(s["decisions"][want] != "ok", f"{want} with guests off")
         check(s["decisions"]["gert reads"] == "ok", f"a member with guests off: {s['decisions']['gert reads']}")
+
+
+@case
+class StateCaps(DeepCase):
+    name = "state-caps"
+    # The bounds it holds while it seeds are the cluster's: a case seeding beside it (`teams` makes three teams)
+    # would be refused `429 QUOTA_EXCEEDED` past `maxTeamsPerOrg: 2`.
+    exclusive = True
+    area = "Organizations"
+    since = "1.0.0-rc.42"
+    seeds = ("an organization with two teams and its own metadata, made while the operator held `maxTeamsPerOrg` at 2 "
+             "and `maxMetadataBytesPerOrg` at 20 000 (a third team and team metadata past the bound refused "
+             "`429 QUOTA_EXCEEDED`), then put the quotas back")
+    verifies = ("the cluster's quotas at their defaults; the organization's two teams and metadata; its teams in "
+                "pages of one (`limit`, `nextTeamsAfter`), then all of them; a third team on the defaults")
+
+    BOUNDS = {"maxTeamsPerOrg": 2, "maxMetadataBytesPerOrg": 20_000}
+    DEFAULTS = {"maxTeamsPerOrg": 1000, "maxMetadataBytesPerOrg": 1024 * 1024,
+                "maxMetadataBytesPerAccount": 2 * 1024 * 1024}
+
+    def populate(self, w):
+        pola = person(w, "pola")
+        org = new_org(pola, "Bounded Org")
+        teams = [team_id(pola.raw("post", f"orgs/{org}/teams", {"name": n, "join": "invite"})) for n in ("a", "b")]
+        signed_ops(w, "POST", "ops/quotas", self.BOUNDS)
+        try:
+            refused("QUOTA_EXCEEDED", lambda: pola.raw("post", f"orgs/{org}/teams", {"name": "c", "join": "invite"}),
+                    "a third team past maxTeamsPerOrg")
+            pola.raw("post", f"orgs/{org}/metadata", {"metadata": {"about": "x" * 15_000}})
+            refused("QUOTA_EXCEEDED",
+                    lambda: pola.raw("post", f"orgs/{org}/teams/{teams[0]}", {"metadata": {"about": "y" * 15_000}}),
+                    "team metadata past maxMetadataBytesPerOrg")
+        finally:
+            signed_ops(w, "POST", "ops/quotas", self.DEFAULTS)
+        return {"org": org, "teams": sorted(teams)}
+
+    def check(self, w, s):
+        pola = person(w, "pola")
+        quotas = ops(w, "GET", "ops/quotas")
+        eq({k: quotas.get(k) for k in self.DEFAULTS}, self.DEFAULTS, "the state bounds at their defaults")
+        o = pola.get(f"orgs/{s['org']}")
+        eq(sorted(o.get("teams", {})), s["teams"], "the organization's teams")
+        eq(len(json.dumps(o.get("metadata"))), len(json.dumps({"about": "x" * 15_000})), "its metadata")
+        eq(o.get("nextTeamsAfter"), None, "one page holds every team")
+        paged, after = [], None
+        for _ in s["teams"]:
+            page = pola.get(f"orgs/{s['org']}?limit=1" + (f"&teamsAfter={after}" if after else ""))
+            paged += list(page.get("teams", {}))
+            after = page.get("nextTeamsAfter")
+            if after is None:
+                break
+            eq(after, paged[-1], "the next page's cursor")
+        eq(paged, s["teams"], "the teams in pages of one")
+        eq(after, None, "the last page")
+
+    def exercise(self, w, s):
+        pola = person(w, "pola")
+        made = pola.raw("post", f"orgs/{s['org']}/teams", {"name": "c", "join": "invite"})
+        s["teams"] = sorted(s["teams"] + [team_id(made)])
+
+
+@case
+class PlacedGroups(DeepCase):
+    name = "placed-org-groups"
+    area = "Organizations"
+    since = "1.0.0-rc.42"
+    seeds = ("an organization with a member and metadata, whose tenant group is founded on voters placed across "
+             "the fleet (on a three-node cluster, all three)")
+    verifies = ("the organization's metadata as the owner and the member read it; a second organization made then, "
+                "its metadata written and read; the first organization's metadata written again")
+
+    def populate(self, w):
+        plax, mavro = people(w, "plax", "mavro")
+        org = new_org(plax, "Placed Org")
+        join(plax, org, mavro)
+        plax.raw("post", f"orgs/{org}/metadata", {"metadata": {"placed": 1}})
+        return {"org": org, "meta": {"placed": 1}, "more": []}
+
+    def check(self, w, s):
+        for who in ("plax", "mavro"):
+            o = person(w, who).get(f"orgs/{s['org']}")
+            eq(o.get("metadata"), s["meta"], f"the organization's metadata as {who} reads it")
+        for org, meta in s["more"]:
+            eq(person(w, "plax").get(f"orgs/{org}").get("metadata"), meta, "a later organization's metadata")
+
+    def exercise(self, w, s):
+        plax = person(w, "plax")
+        s["meta"] = {"placed": s["meta"]["placed"] + 1}
+        plax.raw("post", f"orgs/{s['org']}/metadata", {"metadata": s["meta"]})
+        org = new_org(plax, f"Placed Org {len(s['more']) + 2}")
+        meta = {"later": len(s["more"]) + 1}
+        plax.raw("post", f"orgs/{org}/metadata", {"metadata": meta})
+        s["more"].append([org, meta])
+
+
+@case
+class HeldElsewhere(DeepCase):
+    name = "org-held-elsewhere"
+    area = "Organizations"
+    since = "1.0.0-rc.42"
+    seeds = ("an organization with a member and metadata and no app, so only its tenant group's three voters hold it "
+             "(root's `group_voters`, `NoteGroupVoters`); on five nodes (CI's five-node leg) two hold no copy")
+    verifies = ("every node hosting the group names the same three voters; each node that holds no copy answers the "
+                "organization, its members and metadata as a voter does, relayed, with `x-calimero-holders` naming "
+                "voters first; following that hint reaches a holder that answers without relaying; a metadata write "
+                "sent to a node without a copy is written by a holder and read back everywhere")
+
+    def populate(self, w):
+        hale, hart = people(w, "hale", "hart")
+        org = new_org(hale, "Held Elsewhere")
+        join(hale, org, hart)
+        hale.raw("post", f"orgs/{org}/metadata", {"metadata": {"held": 1}})
+        return {"org": org, "meta": {"held": 1}, "reads": snap(hale, f"orgs/{org}")}
+
+    def _placed(self, w, org):
+        """`{node: group}` of the nodes hosting the tenant group, once every one of them names the same
+        `min(3, nodes)` voters among the running nodes, and on more than three nodes some hold no copy."""
+        tenant = upgrade_relay.tenant_of(w.fleet, org)
+        voters = {tuple(sorted(g["voters"])) for g in tenant.values()}
+        check(len(voters) == 1, f"the nodes hosting {org}'s group name one set of voters: {voters}")
+        (named,) = voters
+        up = w.members()
+        check(len(named) == min(3, len(up)) and set(named) <= set(up), f"{org}'s voters {named} among {up}")
+        check(set(named) <= set(tenant), f"every voter {named} hosts {org}'s group: {sorted(tenant)}")
+        check(len(up) <= 3 or set(up) - set(tenant), f"on {len(up)} nodes some hold no copy of {org}: {sorted(tenant)}")
+        return tenant, list(named)
+
+    def check(self, w, s):
+        hale, hart = people(w, "hale", "hart")
+        org = s["org"]
+        tenant, voters = until(f"{org}'s group placed", lambda: self._placed(w, org), timeout=60)
+        port = {int(urllib.parse.urlsplit(w.fleet.url(n)).port): n for n in w.members()}
+        for n in w.members():
+            for who in (hale, hart):
+                body, hint = _get(w, who, n, f"orgs/{org}")
+                subset(scrub(body), s["reads"] if who is hale else {"metadata": s["meta"]},
+                       f"{org} as {who.name} reads it on node {n}")
+                eq(body.get("metadata"), s["meta"], f"{org}'s metadata on node {n}")
+                check(hart.id in json.dumps(body.get("members")), f"{hart.name} among {org}'s members on node {n}")
+            if n in tenant:
+                eq(hint, None, f"node {n} holds {org}: it answers itself, naming no holders")
+                continue
+            check(hint, f"node {n} holds no copy of {org}: its answer is relayed and names the holders")
+            named = [port.get(int(urllib.parse.urlsplit(u.strip()).port or 0)) for u in hint.split(",")]
+            check(named and named[0] in voters and set(named) <= set(voters),
+                  f"the holders node {n} names for {org} ({hint}) are its voters {voters}")
+            _, again = _get(w, hale, named[0], f"orgs/{org}")
+            eq(again, None, f"following the hint to node {named[0]} reaches a holder that does not relay")
+
+    def exercise(self, w, s):
+        hale = person(w, "hale")
+        org = s["org"]
+        tenant, _ = until(f"{org}'s group placed", lambda: self._placed(w, org), timeout=60)
+        away = [n for n in w.members() if n not in tenant] or w.members()
+        s["meta"] = {"held": s["meta"]["held"] + 1}
+        hale.raw("post", f"orgs/{org}/metadata", {"metadata": s["meta"]}, node=away[0])
+        s["reads"]["metadata"] = s["meta"]
+
+
+def _get(w, p, node, path):
+    """`GET path` on `node` over `p`'s session (any node verifies it): the answer and its `x-calimero-holders`
+    header (or None). An expired session token is refreshed once through meroctl, which saves the new one."""
+    for attempt in (1, 2):
+        req = urllib.request.Request(w.fleet.url(node) + path, headers={"authorization": f"Bearer {p.token()}"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.loads(r.read() or b"null"), r.headers.get("x-calimero-holders")
+        except urllib.error.HTTPError as e:
+            body = e.read()[:300]
+            if e.code == 401 and attempt == 1:
+                p.get("auth/me")  # meroctl refreshes the session it holds for that node and saves it
+                continue
+            raise Failed(f"GET {path} on node {node} as {p.name}: {e.code} {body!r}") from None
+    return None, None

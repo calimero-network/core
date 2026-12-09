@@ -26,13 +26,14 @@ impl World {
     pub(super) fn new() -> Self {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let _f = r.apply(2, &file_cmd(INPUT, 0, None));
+        let _f = r.apply(2, &file_by(INPUT, 0, None, Some("a")));
         Self { r, last: 2 }
     }
 
     pub(super) fn push(&mut self, cmd: &ComponentCmd) -> Applied {
         self.last += 1;
-        self.r.apply(self.last, &serde_json::to_vec(cmd).unwrap())
+        self.r
+            .apply(self.last, &crate::component::encode_entry(cmd))
     }
 
     pub(super) fn record(&self, run: &str) -> RunRecord {
@@ -48,9 +49,9 @@ impl World {
     }
 
     /// A call that starts `starts` and cancels `cancels`.
-    fn call(&mut self, starts: Vec<ComputeStart>, cancels: &[&str]) -> Applied {
+    pub(super) fn call(&mut self, starts: Vec<ComputeStart>, cancels: &[&str]) -> Applied {
         let mut cmd: ComponentCmd =
-            serde_json::from_slice(&super::call(self.last, None, Vec::new())).unwrap();
+            crate::component::decode_entry(&super::call(self.last, None, Vec::new())).unwrap();
         if let ComponentCmd::Call(c) = &mut cmd {
             c.outcome.compute_starts = starts;
             c.outcome.compute_cancels = cancels.iter().map(|c| (*c).to_owned()).collect();
@@ -91,6 +92,7 @@ impl World {
             ts_ms: 9,
             id_term: 1,
             id_seq: 7,
+            origins: Default::default(),
         }
     }
 
@@ -118,7 +120,7 @@ pub(super) fn job_key(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
 }
 
-fn started(run: &str) -> ComputeStart {
+pub(super) fn started(run: &str) -> ComputeStart {
     ComputeStart {
         run: run.into(),
         method: "digest".into(),
@@ -169,6 +171,8 @@ pub(super) fn job_doc(signer: &SigningKey, node: u64) -> crate::attest::Attestat
         kms: None,
         job_key: Some(hex::encode(signer.verifying_key().to_bytes())),
         cluster_identity: Some("cc".repeat(32)),
+        interval: None,
+        scratch: None,
     }
 }
 
@@ -334,7 +338,7 @@ fn a_run_pins_the_compute_component_the_groups_bundle_shipped_with() {
 fn a_run_started_by_a_call_that_did_not_end_ok_is_not_recorded() {
     let mut w = World::new();
     let mut cmd: ComponentCmd =
-        serde_json::from_slice(&super::call(w.last, None, Vec::new())).unwrap();
+        crate::component::decode_entry(&super::call(w.last, None, Vec::new())).unwrap();
     if let ComponentCmd::Call(c) = &mut cmd {
         c.outcome.status = Status::AppError;
         c.outcome.compute_starts = vec![started("r1")];
@@ -478,10 +482,10 @@ fn a_valid_job_final_marks_the_outputs_records_the_usage_and_applies_the_result(
     assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
     assert_eq!(w.files(), [out(1).id]);
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
-    let seal = record.file.as_ref().expect("an output is a sealed file");
+    let seal = &record.file;
     assert_eq!(
-        (record.size, record.refs, &seal.sha256, &seal.wrapped_key),
-        (out(1).size, 0, &out(1).sha256, &out(1).wrapped_key)
+        (record.size, record.refs, &seal.sha256),
+        (out(1).size, 0, &out(1).sha256)
     );
     assert_eq!(w.wrote("result"), Some(b"r1".to_vec()));
     let rec = w.record("r1");
@@ -985,6 +989,54 @@ fn lost_needs_every_attempt_used_and_timeout_a_run_that_was_assigned() {
     }
 }
 
+/// The leader's `timeout` of a run whose job node signed that its latest attempt ran to its
+/// wall cap, carrying that report.
+pub(super) fn signed_timeout(w: &World, run: &str, signer: &SigningKey) -> FinalEntry {
+    let n = u32::try_from(w.record(run).attempts.len()).unwrap();
+    let rep = report(run, n, ReportStatus::Failed, Some(FailReason::Timeout), &[]);
+    FinalEntry {
+        signature: Some(sign_report(signer, &DIGEST, &rep).unwrap()),
+        report: Some(rep),
+        usage: usage(),
+        ..leader(
+            w,
+            run,
+            FinalOutcome::Failed {
+                reason: FailedReason::Timeout,
+            },
+        )
+    }
+}
+
+#[test]
+fn a_wall_capped_timeout_carries_its_jobs_signed_report_and_its_usage() {
+    let k = job_key(1);
+    let mut w = World::new();
+    w.start("r1");
+    let _a = w.assign("r1", &k);
+    let forged = signed_timeout(&w, "r1", &job_key(2));
+    assert_eq!(
+        why(&w.finish(forged)),
+        "report not signed by the assigned job node"
+    );
+    let mut other_usage = signed_timeout(&w, "r1", &k);
+    other_usage.usage.fuel += 1;
+    assert_eq!(why(&w.finish(other_usage)), "usage differs from the report");
+    // A report of another end does not make a timeout.
+    let mut trap = signed_timeout(&w, "r1", &k);
+    let rep = report("r1", 1, ReportStatus::Failed, Some(FailReason::Trap), &[]);
+    trap.signature = Some(sign_report(&k, &DIGEST, &rep).unwrap());
+    trap.report = Some(rep);
+    assert_eq!(why(&w.finish(trap)), "report does not match the outcome");
+    assert_eq!(w.state("r1"), RunState::Running);
+    assert!(!w.finish(signed_timeout(&w, "r1", &k)).conflict);
+    let end = w.record("r1").final_.unwrap();
+    assert_eq!(w.state("r1"), RunState::Failed);
+    assert_eq!(end.usage, usage(), "the usage its job node signed");
+    assert!(end.carries_report());
+    assert!(w.files().is_empty());
+}
+
 #[test]
 fn a_leader_outcome_has_no_outputs_and_a_lost_or_timed_out_run_no_usage() {
     let mut w = World::new();
@@ -1008,12 +1060,18 @@ fn a_leader_outcome_has_no_outputs_and_a_lost_or_timed_out_run_no_usage() {
 }
 
 #[test]
-fn an_output_that_is_already_a_file_or_listed_twice_is_refused() {
+fn an_output_the_app_holds_is_that_file_and_one_listed_twice_is_refused() {
     let k = job_key(1);
     let mut w = World::new();
     w.start("r1");
     let _a = w.assign("r1", &k);
     let held = Box::new(CallEntry {
+        base_digest: None,
+        body: None,
+        body_hash: None,
+        egressed: None,
+        opened: None,
+        page_key: false,
         outcome: Outcome {
             files: vec![out(1)],
             ..Outcome::default()
@@ -1022,7 +1080,11 @@ fn an_output_that_is_already_a_file_or_listed_twice_is_refused() {
     });
     let _a = w.push(&ComponentCmd::Call(held));
     let entry = w.done("r1", &k);
-    assert_eq!(why(&w.finish(entry)), "output is already a file");
+    // A file is named by its bytes: the output is the file a call made, now also an output.
+    let a = w.finish(entry);
+    assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
+    let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
+    assert!(record.file.output);
 
     let mut w = World::new();
     w.start("r1");
@@ -1051,7 +1113,7 @@ fn an_output_whose_id_is_not_a_blob_id_is_refused() {
 
 fn call_entry(base: u64) -> CallEntry {
     let ComponentCmd::Call(c) =
-        serde_json::from_slice(&super::call(base, None, Vec::new())).unwrap()
+        crate::component::decode_entry(&super::call(base, None, Vec::new())).unwrap()
     else {
         unreachable!()
     };
@@ -1177,10 +1239,10 @@ fn the_entries_have_a_fixed_wire_shape() {
     assert_eq!(
         wire,
         json!({
-            "op": "computeAttempt", "run": "r1", "attempt": 1, "node": 41,
+            "op": "computeAttempt", "args": { "run": "r1", "attempt": 1, "node": 41,
             "jobKey": hex::encode(k.verifying_key().to_bytes()),
             "assignmentDigest": hex::encode(DIGEST), "tsMs": 101,
-            "jobAttestation": serde_json::to_value(job_doc(&k, 41)).unwrap(),
+            "jobAttestation": serde_json::to_value(job_doc(&k, 41)).unwrap() }
         })
     );
     let wire = |o| serde_json::to_value(o).unwrap();
@@ -1199,7 +1261,7 @@ fn the_entries_have_a_fixed_wire_shape() {
     w.start("r1");
     let _a = w.assign("r1", &k);
     let entry = ComponentCmd::ComputeFinal(Box::new(leader(&w, "r1", FinalOutcome::Cancelled)));
-    let back: ComponentCmd = serde_json::from_slice(&serde_json::to_vec(&entry).unwrap()).unwrap();
+    let back = crate::component::decode_entry(&crate::component::encode_entry(&entry)).unwrap();
     assert!(matches!(back, ComponentCmd::ComputeFinal(_)));
     assert_eq!(serde_json::to_value(&entry).unwrap()["op"], "computeFinal");
 }
@@ -1280,7 +1342,7 @@ fn a_started_run_of_the_host_becomes_the_nodes_start() {
 #[test]
 fn a_run_started_by_init_is_recorded_with_inits_bundle_and_can_be_cancelled() {
     let mut r = Rig::new();
-    let mut init: ComponentCmd = serde_json::from_slice(&init(0)).unwrap();
+    let mut init: ComponentCmd = crate::component::decode_entry(&init(0)).unwrap();
     if let ComponentCmd::Init { outcome, .. } = &mut init {
         // The app holds no file yet when init runs.
         let boot = ComputeStart {
@@ -1289,7 +1351,7 @@ fn a_run_started_by_init_is_recorded_with_inits_bundle_and_can_be_cancelled() {
         };
         outcome.compute_starts = vec![boot];
     }
-    let a = r.apply(1, &serde_json::to_vec(&init).unwrap());
+    let a = r.apply(1, &crate::component::encode_entry(&init));
     assert!(!a.conflict, "{a:?}");
     let rec = r
         .machine
@@ -1305,11 +1367,11 @@ fn a_run_started_by_init_is_recorded_with_inits_bundle_and_can_be_cancelled() {
 #[test]
 fn an_init_that_conflicts_starts_nothing_and_leaves_no_bundle() {
     let mut r = Rig::new();
-    let mut init: ComponentCmd = serde_json::from_slice(&init(7)).unwrap();
+    let mut init: ComponentCmd = crate::component::decode_entry(&init(7)).unwrap();
     if let ComponentCmd::Init { outcome, .. } = &mut init {
         outcome.compute_starts = vec![started("boot")];
     }
-    assert!(r.apply(1, &serde_json::to_vec(&init).unwrap()).conflict);
+    assert!(r.apply(1, &crate::component::encode_entry(&init)).conflict);
     assert!(r.machine.active_runs().is_empty());
     assert_eq!(r.machine.state.bundle, None);
 }
@@ -1581,9 +1643,44 @@ fn an_unreadable_run_record_makes_the_host_fail_closed() {
     w.start("r1");
     let state = w.r.engine.group_state(5);
     let mut tx = StateTx::new(&state);
-    tx.put_hidden(rows::CRUN, b"r1", b"not json");
+    let key = tables::record_key("runs", &[KeyPart::Str("r1".into())]);
+    tx.put_hidden(rows::TABLES, &key, b"not cbor");
     tx.commit().unwrap();
     assert!(w.r.machine.runs_provider(None).active().is_err());
+}
+
+/// Each table records its layout's version with its first write, and a group whose table holds
+/// another version than this release reads is refused as it opens, naming the table
+/// ([An app group's tables](https://calimero-network.github.io/core/protocol/storage/#an-app-groups-tables)).
+#[test]
+fn a_table_at_another_version_is_refused_as_the_group_opens() {
+    use calimero_collections::encoding::value;
+    let mut w = World::new();
+    w.start("r1");
+    let state = w.r.engine.group_state(5);
+    let version = crate::system::rows::version_key("runs");
+    let written = state.try_get_hidden(rows::TABLES, &version).unwrap();
+    assert_eq!(
+        written,
+        Some(value::to_vec(&1_u32).unwrap()),
+        "written with the first run"
+    );
+    calimero_log::Machine::restore(&mut w.r.machine, &[]).unwrap();
+    assert!(
+        w.r.machine.run_record("r1").is_some(),
+        "the same version opens"
+    );
+
+    let mut tx = StateTx::new(&state);
+    tx.put_hidden(rows::TABLES, &version, &value::to_vec(&2_u32).unwrap());
+    tx.commit().unwrap();
+    let e = calimero_log::Machine::restore(&mut w.r.machine, &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("table runs is at version 2, and this release reads version 1"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -1660,7 +1757,8 @@ fn a_run_whose_acquire_was_refused_for_good_can_end_refused_only_before_any_atte
 /// A call at `ts_ms` that writes `write`.
 fn touch(w: &mut World, ts_ms: u64, write: Write) -> Applied {
     let mut cmd: ComponentCmd =
-        serde_json::from_slice(&file_call(w.last, ts_ms, Status::Ok, vec![], vec![write])).unwrap();
+        crate::component::decode_entry(&file_call(w.last, ts_ms, Status::Ok, vec![], vec![write]))
+            .unwrap();
     if let ComponentCmd::Call(c) = &mut cmd {
         c.id_seq = w.last;
     }
@@ -1749,7 +1847,6 @@ fn a_result_method_that_stores_an_output_keeps_it_past_the_idle_time() {
     let entry = final_storing(&mut w, Some("kept"));
     assert!(!w.finish(entry).conflict);
     let record = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
-    assert!(record.file.is_some());
     assert_eq!(record.refs, 1, "counted in the entry that registered it");
     assert!(!touch(&mut w, 10 + 3 * BLOB_IDLE_MS, store_ref("later", 2)).conflict);
     assert!(
@@ -1784,9 +1881,9 @@ fn the_result_method_sees_the_outputs_as_sealed_files_of_the_app() {
         .blob_view()
         .get(&FileMark::fixture_id(1))
         .is_none());
-    let view = w.r.machine.blob_view_with_outputs(&[out(1)], 10);
+    let view = w.r.machine.blob_view_with_outputs(&[out(1)], &[], 10);
     let record = &view[&FileMark::fixture_id(1)];
-    assert_eq!((record.size, record.file.is_some()), (out(1).size, true));
+    assert_eq!(record.size, out(1).size);
     assert!(
         w.r.machine
             .blob_view()
@@ -1794,6 +1891,70 @@ fn the_result_method_sees_the_outputs_as_sealed_files_of_the_app() {
             .is_none(),
         "the view is a copy"
     );
+}
+
+/// Ends run `run` done with output 1, as a run that read files from `sources`.
+fn done_reading(w: &mut World, run: &str, sources: &[&str]) {
+    w.start(run);
+    let k = job_key(1);
+    let _a = w.assign(run, &k);
+    let mut entry = w.done(run, &k);
+    entry.origins.sources = sources.iter().map(|s| (*s).to_owned()).collect();
+    let a = w.finish(entry);
+    assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
+}
+
+fn origins_of_output(w: &World) -> Vec<String> {
+    let records = &w.r.machine.state.component.blobs.records;
+    records[&FileMark::fixture_id(1)].file.sources.clone()
+}
+
+#[test]
+fn a_done_final_gives_its_outputs_the_origins_it_names_and_never_takes_one_away() {
+    let mut w = World::new();
+    done_reading(&mut w, "r1", &["a"]);
+    assert_eq!(origins_of_output(&w), ["a"]);
+    done_reading(&mut w, "r2", &["b", "a"]);
+    assert_eq!(origins_of_output(&w), ["a", "b"], "the same file adds");
+    done_reading(&mut w, "r3", &[]);
+    assert_eq!(origins_of_output(&w), ["a", "b"], "a run that read nothing");
+}
+
+#[test]
+fn a_file_the_result_method_makes_takes_the_origins_of_the_run() {
+    let mut w = World::new();
+    w.start("r1");
+    let k = job_key(1);
+    let _a = w.assign("r1", &k);
+    let mut entry = w.done("r1", &k);
+    entry.origins.sources = vec!["a".to_owned()];
+    entry.result.files = vec![FileMark::fixture(7, 3)];
+    let a = w.finish(entry);
+    assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
+    let records = &w.r.machine.state.component.blobs.records;
+    let made = &records[&FileMark::fixture_id(7)].file;
+    assert_eq!(made.sources, ["a"]);
+}
+
+#[test]
+fn the_result_method_sees_the_outputs_with_the_origins_of_what_the_run_read() {
+    let mut w = World::new();
+    w.start("r1");
+    let taint = vec!["a".to_owned()];
+    let view = w.r.machine.blob_view_with_outputs(&[out(1)], &taint, 10);
+    let sources =
+        |v: &crate::component::blobs::Blobs| v[&FileMark::fixture_id(1)].file.sources.clone();
+    assert_eq!(sources(&view), taint);
+
+    done_reading(&mut w, "r2", &["b"]);
+    let view = w.r.machine.blob_view_with_outputs(&[out(1)], &taint, 10);
+    assert_eq!(
+        sources(&view),
+        ["a", "b"],
+        "the origins the record has stay"
+    );
+    let view = w.r.machine.blob_view_with_outputs(&[out(1)], &[], 10);
+    assert_eq!(sources(&view), ["b"], "a received file is no run's own");
 }
 
 #[test]
@@ -1814,7 +1975,7 @@ fn a_signed_result_over_the_limit_is_refused() {
 
 fn start_at(w: &mut World, run: &str, ts_ms: u64) {
     let mut cmd: ComponentCmd =
-        serde_json::from_slice(&super::call(w.last, None, Vec::new())).unwrap();
+        crate::component::decode_entry(&super::call(w.last, None, Vec::new())).unwrap();
     if let ComponentCmd::Call(c) = &mut cmd {
         c.ts_ms = ts_ms;
         c.outcome.compute_starts = vec![started(run)];
@@ -1849,335 +2010,12 @@ fn runs_page_newest_first_by_start_then_id_with_a_cursor_to_continue() {
     );
 }
 
-/// The plain blob `out(n)` publishes as: its plaintext's hash.
-fn plain(n: u8) -> String {
-    hex::encode(vec![n + 1; 32])
-}
-
-fn published(source: &str, id: &str, size: u64) -> PublishedMark {
-    PublishedMark {
-        source: source.to_owned(),
-        id: id.to_owned(),
-        size,
-    }
-}
-
-/// A call that publishes `marks` and stores a reference to the first one's blob.
-fn publish_call(w: &World, marks: Vec<PublishedMark>, diff: Vec<Write>) -> ComponentCmd {
-    let mut call = call_entry(w.last);
-    call.outcome.published = marks;
-    call.outcome.diff = diff;
-    ComponentCmd::Call(Box::new(call))
-}
-
-/// `r1` done with `out(1)`, then a publish of it.
-fn done_world() -> World {
-    let mut w = World::new();
-    w.start("r1");
-    let k = job_key(1);
-    let _a = w.assign("r1", &k);
-    assert!(!w.finish(w.done("r1", &k)).conflict);
-    w
-}
-
-fn plain_record(w: &World, n: u8) -> Option<crate::component::blobs::BlobRecord> {
-    w.r.machine
-        .state
-        .component
-        .blobs
-        .records
-        .get(&[n + 1; 32])
-        .cloned()
-}
-
-#[test]
-fn a_done_runs_output_publishes_as_a_charged_plain_blob() {
-    let mut w = done_world();
-    let marks = vec![published(&out(1).id, &plain(1), out(1).size)];
-    let cmd = publish_call(&w, marks, vec![store_plain_ref("report", 2)]);
-    let a = w.push(&cmd);
-    assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
-    let record = plain_record(&w, 1).expect("the plain blob is recorded");
-    assert_eq!(
-        (
-            record.size,
-            record.refs,
-            record.file.is_none(),
-            record.charged
-        ),
-        (out(1).size, 1, true, true),
-        "counted in the entry that made it"
-    );
-    assert!(
-        w.r.machine.state.component.blobs.records[&FileMark::fixture_id(1)]
-            .file
-            .is_some()
-    );
-}
-
-#[test]
-fn a_collected_published_blob_releases_its_charge() {
-    let mut w = done_world();
-    let marks = vec![published(&out(1).id, &plain(1), out(1).size)];
-    assert!(!w.push(&publish_call(&w, marks, vec![])).conflict);
-    assert!(!touch(&mut w, 10 + BLOB_IDLE_MS + 1, store_plain_ref("later", 9)).conflict);
-    assert!(plain_record(&w, 1).is_none());
-    w.last += 1;
-    let freed = w.r.apply(w.last, &collected(&[plain(1)]));
-    assert_eq!(freed.result["freed"], json!(out(1).size));
-}
-
-#[test]
-fn publishing_what_is_no_done_runs_output_is_refused_and_changes_nothing() {
-    let mut w = done_world();
-    // An uploaded file, a file a call made, an unknown id, a plain blob.
-    let _f = w.push(
-        &serde_json::from_slice(&file_call(w.last, 1, Status::Ok, vec![mark(7)], vec![])).unwrap(),
-    );
-    for source in [fid(INPUT), fid(7), fid(99)] {
-        let marks = vec![published(&source, &plain(1), out(1).size)];
-        let a = w.push(&publish_call(&w, marks, vec![w2("leaked")]));
-        assert_eq!(why(&a), "NOT_A_RUN_OUTPUT", "{source}");
-    }
-    assert!(plain_record(&w, 1).is_none());
-    assert_eq!(w.wrote("leaked"), None, "a refused entry applied its diff");
-}
-
-#[test]
-fn a_cancel_of_the_done_run_in_the_publishing_call_leaves_the_publish_and_the_run_as_they_are() {
-    let mut w = done_world();
-    let marks = vec![published(&out(1).id, &plain(1), out(1).size)];
-    let mut cmd = publish_call(&w, marks, vec![store_plain_ref("report", 2)]);
-    if let ComponentCmd::Call(c) = &mut cmd {
-        c.outcome.compute_cancels = vec!["r1".into()];
-    }
-    let a = w.push(&cmd);
-    assert!(!a.conflict && a.status == Status::Ok, "{a:?}");
-    assert_eq!(w.state("r1"), RunState::Done);
-    assert!(!w.record("r1").cancel_requested);
-    assert!(plain_record(&w, 1).is_some_and(|r| r.charged && r.refs == 1));
-    let _a = w.call(Vec::new(), &["r1"]);
-    assert!(!w.record("r1").cancel_requested);
-    assert!(
-        w.r.machine.state.component.blobs.records[&FileMark::fixture_id(1)]
-            .file
-            .as_ref()
-            .is_some_and(|f| f.output)
-    );
-}
-
-#[test]
-fn a_run_that_did_not_finish_done_leaves_nothing_to_publish() {
-    let mut w = World::new();
-    w.start("r1");
-    let refused = FinalOutcome::Failed {
-        reason: FailedReason::Refused,
-    };
-    assert!(!w.finish(leader(&w, "r1", refused)).conflict);
-    assert_eq!(w.state("r1"), RunState::Failed);
-    let marks = vec![published(&out(1).id, &plain(1), out(1).size)];
-    assert_eq!(
-        why(&w.push(&publish_call(&w, marks, vec![]))),
-        "NOT_A_RUN_OUTPUT"
-    );
-}
-
-#[test]
-fn a_leader_cannot_name_another_plaintext_or_size_for_an_output() {
-    let mut w = done_world();
-    // The uploaded input's hash, a made-up one, a wrong size.
-    for (id, size) in [
-        (hex::encode([INPUT + 1; 32]), out(1).size),
-        (hex::encode([0x77; 32]), out(1).size),
-        (plain(1), out(1).size + 1),
-    ] {
-        let marks = vec![published(&out(1).id, &id, size)];
-        assert_eq!(
-            why(&w.push(&publish_call(&w, marks, vec![]))),
-            "NOT_A_RUN_OUTPUT"
-        );
-    }
-    assert!(plain_record(&w, 1).is_none());
-}
-
-#[test]
-fn a_published_blob_the_app_already_holds_is_not_charged_again() {
-    let mut w = done_world();
-    let marks = vec![published(&out(1).id, &plain(1), out(1).size)];
-    assert!(!w.push(&publish_call(&w, marks.clone(), vec![])).conflict);
-    let first = plain_record(&w, 1).unwrap();
-    assert!(
-        !w.push(&publish_call(&w, marks, vec![store_plain_ref("k", 2)]))
-            .conflict
-    );
-    let second = plain_record(&w, 1).unwrap();
-    assert_eq!((second.charged, second.refs), (true, 1));
-    assert_eq!(second.idle_since_ms, first.idle_since_ms);
-}
-
-fn published_world() -> World {
-    let mut w = done_world();
-    let marks = vec![published(&out(1).id, &plain(1), out(1).size)];
-    assert!(!w.push(&publish_call(&w, marks, vec![])).conflict);
-    w
-}
+const LOG: u8 = 0x77;
 
 fn owner_cmd(w: &mut World, cmd: &ComponentCmd) -> Applied {
     w.last += 1;
-    w.r.apply(w.last, &serde_json::to_vec(cmd).unwrap())
+    w.r.apply(w.last, &crate::component::encode_entry(cmd))
 }
-
-#[test]
-fn the_owner_takes_a_published_blob_down_and_its_charge_is_queued_for_release() {
-    let mut w = published_world();
-    let forget = ComponentCmd::BlobForget { id: plain(1) };
-    assert_eq!(owner_cmd(&mut w, &forget).status, Status::Ok);
-    assert!(plain_record(&w, 1).is_none());
-    let head = &w.r.machine.state.component.head;
-    assert_eq!(head.collect, [plain(1)]);
-    assert_eq!(head.collect_files[&plain(1)], out(1).size);
-    let freed = w.r.apply(w.last + 1, &collected(&[plain(1)]));
-    assert_eq!(freed.result["freed"], json!(out(1).size));
-    assert_eq!(why(&owner_cmd(&mut w, &forget)), "no such blob in this app");
-}
-
-#[test]
-fn a_sealed_file_is_still_not_the_owners_to_delete() {
-    let mut w = published_world();
-    let forget = ComponentCmd::BlobForget { id: out(1).id };
-    assert_eq!(why(&owner_cmd(&mut w, &forget)), "no such blob in this app");
-    assert!(
-        w.r.machine.state.component.blobs.records[&FileMark::fixture_id(1)]
-            .file
-            .is_some()
-    );
-}
-
-#[test]
-fn a_revoke_counts_up_only_for_a_published_blob() {
-    let mut w = published_world();
-    let revoke = ComponentCmd::BlobRevoke { id: plain(1) };
-    assert_eq!(owner_cmd(&mut w, &revoke).status, Status::Ok);
-    assert_eq!(owner_cmd(&mut w, &revoke).status, Status::Ok);
-    assert_eq!(plain_record(&w, 1).unwrap().epoch, 2);
-    for id in [out(1).id, hex::encode([0x77; 32])] {
-        let other = ComponentCmd::BlobRevoke { id };
-        assert_eq!(why(&owner_cmd(&mut w, &other)), "no such published blob");
-    }
-}
-
-#[test]
-fn an_upload_of_a_published_blobs_bytes_keeps_its_revocations() {
-    let mut w = published_world();
-    let revoke = ComponentCmd::BlobRevoke { id: plain(1) };
-    assert_eq!(owner_cmd(&mut w, &revoke).status, Status::Ok);
-    let upload = ComponentCmd::Blob {
-        id: plain(1),
-        size: out(1).size,
-        mime: "text/plain".to_owned(),
-        ts_ms: 20,
-    };
-    assert_eq!(owner_cmd(&mut w, &upload).status, Status::Ok);
-    let record = plain_record(&w, 1).unwrap();
-    assert_eq!((record.epoch, record.charged), (1, true));
-}
-
-#[test]
-fn a_blob_published_again_after_a_restart_starts_at_the_persisted_epoch_floor() {
-    let mut w = published_world();
-    let revoke = ComponentCmd::BlobRevoke { id: plain(1) };
-    assert_eq!(owner_cmd(&mut w, &revoke).status, Status::Ok);
-    let forget = ComponentCmd::BlobForget { id: plain(1) };
-    assert_eq!(owner_cmd(&mut w, &forget).status, Status::Ok);
-
-    calimero_log::Machine::restore(&mut w.r.machine, &[]).unwrap();
-    let marks = vec![published(&out(1).id, &plain(1), out(1).size)];
-    assert!(!w.push(&publish_call(&w, marks, vec![])).conflict);
-    assert_eq!(plain_record(&w, 1).unwrap().epoch, 2);
-}
-
-#[test]
-fn an_unreadable_epoch_floor_fails_the_load_instead_of_resetting_to_zero() {
-    let mut w = published_world();
-    let state = w.r.engine.group_state(5);
-    let mut tx = StateTx::new(&state);
-    tx.put_hidden(rows::CBLOB, blobs::FLOOR_KEY, b"not json");
-    tx.commit().unwrap();
-    assert!(calimero_log::Machine::restore(&mut w.r.machine, &[]).is_err());
-}
-
-#[test]
-fn a_blob_published_over_a_forgotten_upload_starts_above_the_uploads_epoch() {
-    let mut w = done_world();
-    let upload = ComponentCmd::Blob {
-        id: plain(1),
-        size: out(1).size,
-        mime: "text/plain".to_owned(),
-        ts_ms: 20,
-    };
-    assert_eq!(owner_cmd(&mut w, &upload).status, Status::Ok);
-    let forget = ComponentCmd::BlobForget { id: plain(1) };
-    assert_eq!(owner_cmd(&mut w, &forget).status, Status::Ok);
-    let marks = vec![published(&out(1).id, &plain(1), out(1).size)];
-    assert!(!w.push(&publish_call(&w, marks, vec![])).conflict);
-    assert_eq!(plain_record(&w, 1).unwrap().epoch, 1);
-}
-
-#[test]
-fn a_file_cannot_take_the_id_of_a_plain_blob_the_app_holds() {
-    let mut w = World::new();
-    let mark = FileMark::fixture(5, 15);
-    let upload = ComponentCmd::Blob {
-        id: mark.id.clone(),
-        size: 9,
-        mime: "text/plain".to_owned(),
-        ts_ms: 20,
-    };
-    assert_eq!(owner_cmd(&mut w, &upload).status, Status::Ok);
-    let mut call = call_entry(w.last);
-    call.outcome.files = vec![mark.clone()];
-    w.push(&ComponentCmd::Call(Box::new(call)));
-    let held = &w.r.machine.state.component.blobs.records[&FileMark::fixture_id(5)];
-    assert!(held.file.is_none(), "the plain blob became a file");
-    assert_eq!(held.size, 9);
-}
-
-#[test]
-fn an_unreadable_blob_record_fails_the_load_instead_of_losing_its_epoch() {
-    let mut w = published_world();
-    let state = w.r.engine.group_state(5);
-    let mut tx = StateTx::new(&state);
-    tx.put_hidden(rows::CBLOB, &[2; 32], b"not json");
-    tx.commit().unwrap();
-    assert!(calimero_log::Machine::restore(&mut w.r.machine, &[]).is_err());
-}
-
-#[test]
-fn a_revoke_at_the_last_epoch_is_refused_and_changes_nothing() {
-    let mut w = published_world();
-    let mut record = plain_record(&w, 1).unwrap();
-    record.epoch = u32::MAX;
-    let state = w.r.engine.group_state(5);
-    let mut tx = StateTx::new(&state);
-    tx.put_hidden(rows::CBLOB, &[2; 32], &serde_json::to_vec(&record).unwrap());
-    tx.commit().unwrap();
-    calimero_log::Machine::restore(&mut w.r.machine, &[]).unwrap();
-    let revoke = ComponentCmd::BlobRevoke { id: plain(1) };
-    assert_eq!(why(&owner_cmd(&mut w, &revoke)), "no revocation left");
-    assert_eq!(plain_record(&w, 1).unwrap().epoch, u32::MAX);
-}
-
-#[test]
-fn an_entry_publishing_more_than_the_cap_is_refused_even_if_every_mark_is_valid() {
-    let mut w = done_world();
-    let mark = published(&out(1).id, &plain(1), out(1).size);
-    let marks = vec![mark; host::MAX_PUBLISHED_PER_RUN + 1];
-    let a = w.push(&publish_call(&w, marks, vec![]));
-    assert_eq!(why(&a), "NOT_A_RUN_OUTPUT");
-    assert!(plain_record(&w, 1).is_none());
-}
-
-const LOG: u8 = 0x77;
 
 /// The `OutputRef` a job reports for `mark`.
 fn reported_as(mark: &FileMark) -> OutputRef {
@@ -2205,6 +2043,19 @@ fn log_blob(w: &World) -> Option<crate::component::blobs::BlobRecord> {
     blobs.get(&FileMark::fixture_id(LOG)).cloned()
 }
 
+#[test]
+fn a_log_a_final_stores_takes_the_origins_of_the_run() {
+    let k = job_key(1);
+    let mut w = World::new();
+    w.start("r1");
+    let _a = w.assign("r1", &k);
+    let log = FileMark::fixture(LOG, 20);
+    let mut entry = logged_final(&w, "r1", &k, &log);
+    entry.origins.sources = vec!["a".to_owned()];
+    assert!(!w.finish(entry).conflict);
+    assert_eq!(log_blob(&w).unwrap().file.sources, ["a"]);
+}
+
 /// A final an earlier leader logged with a run log still replays: the log is kept as a sealed file
 /// marked `log`, never as an output (which could be published) nor as a run input.
 #[test]
@@ -2219,10 +2070,8 @@ fn a_final_stores_its_log_as_a_sealed_file_that_is_not_an_output_or_an_input() {
     assert_eq!(rec.state, RunState::Done);
     let held = rec.log.as_ref().unwrap();
     assert_eq!((held.id.as_str(), held.size), (log.id.as_str(), 20));
-    let seal = log_blob(&w).unwrap().file.unwrap();
+    let seal = log_blob(&w).unwrap().file;
     assert!(seal.log && !seal.output);
-    let blobs = &w.r.machine.state.component.blobs;
-    assert!(!blobs.is_output_of(&FileMark::fixture_id(LOG), &[LOG + 1; 32], 20));
 
     let mut input = started("r2");
     input.inputs[0].id = log.id.clone();
@@ -2373,7 +2222,270 @@ fn a_log_that_cannot_be_a_new_file_is_dropped_and_the_run_still_ends() {
                 .blobs
                 .records
                 .get(&parse_hex32(&log.id).unwrap());
-        assert!(seal.is_none_or(|r| !r.file.as_ref().unwrap().log), "{name}");
+        assert!(seal.is_none_or(|r| !r.file.log), "{name}");
         assert!(held(&w.r).len() >= held_before.len(), "{name}");
     }
+}
+
+/// The owner's switch of the app's bytes egress and its egress log are rows of the group: a
+/// restart reads them back, and the log keeps only its last `MAX_EGRESS_LOG` rows
+/// ([Bytes egress](https://calimero-network.github.io/core/protocol/blobs/#bytes-egress)).
+#[test]
+fn the_egress_switch_and_log_survive_a_restart_and_the_log_stays_bounded() {
+    let mut w = World::new();
+    assert!(
+        w.r.machine.bytes_egress(false).on_under().is_none(),
+        "off by default"
+    );
+    let switch = ComponentCmd::BytesEgress {
+        on: true,
+        by: "account:alice".to_owned(),
+        epoch: 0,
+        ts_ms: 30,
+    };
+    assert_eq!(owner_cmd(&mut w, &switch).status, Status::Ok);
+    let file = hex::encode([7; 32]);
+    for n in 0..blobs::MAX_EGRESS_LOG as u64 + 5 {
+        let egressed = ComponentCmd::Egressed {
+            refs: vec![file.clone()],
+            by: format!("account:carol{n}"),
+            bytes: n + 1,
+            ts_ms: 50 + n,
+        };
+        assert_eq!(owner_cmd(&mut w, &egressed).status, Status::Ok);
+    }
+    let bad = |refs: Vec<String>, by: &str| ComponentCmd::Egressed {
+        refs,
+        by: by.to_owned(),
+        bytes: 1,
+        ts_ms: 60,
+    };
+    for refs in [
+        vec!["not a file".to_owned()],
+        vec![],
+        vec![file.clone(), file.clone()],
+    ] {
+        let refused = owner_cmd(&mut w, &bad(refs, "public"));
+        assert_eq!(why(&refused), "not an egress of files");
+    }
+    let refused = owner_cmd(&mut w, &bad(vec![file], &"x".repeat(161)));
+    assert_eq!(why(&refused), "not an egress of files");
+    let before = w.r.machine.bytes_egress(true);
+    calimero_log::Machine::restore(&mut w.r.machine, &[]).unwrap();
+    let blobs::EgressState {
+        switch,
+        rows: log,
+        totals,
+        ..
+    } = w.r.machine.bytes_egress(true);
+    assert_eq!((switch.clone(), log.clone()), (before.switch, before.rows));
+    assert!(switch.is_some_and(|s| s.on && s.by == "account:alice" && s.at_ms == 30));
+    assert_eq!(log.len(), blobs::MAX_EGRESS_LOG);
+    let streams = blobs::MAX_EGRESS_LOG as u64 + 5;
+    assert_eq!(
+        (totals.rows, totals.bytes),
+        (streams, streams * (streams + 1) / 2),
+        "the totals count the rows trimming dropped"
+    );
+    assert_eq!(
+        (log[0].seq, log[0].bytes),
+        (6, 6),
+        "the oldest five dropped"
+    );
+    assert_eq!(
+        log.last().map(|r| r.seq),
+        Some(blobs::MAX_EGRESS_LOG as u64 + 5)
+    );
+}
+
+/// A row of the export log the way its entry's route builds it: `refs` as named, `whole` for the
+/// whole app's export.
+fn export_cmd(refs: Vec<String>, whole: bool, by: &str, ts_ms: u64) -> ComponentCmd {
+    ComponentCmd::Exported {
+        ref_count: refs.len() as u64,
+        refs,
+        whole,
+        by: by.to_owned(),
+        bytes: 1,
+        ts_ms,
+    }
+}
+
+/// Many single-file exports push out the oldest single-file rows, never a whole-app export's, even
+/// one of an app with no files, whose row names the state alone.
+#[test]
+fn single_file_exports_do_not_evict_a_whole_app_export_row() {
+    let hex_of = |n: u8| hex::encode([n; 32]);
+    for (name, named) in [
+        ("with files", vec![hex_of(1), hex_of(2)]),
+        ("with no files", vec![hex_of(1)]),
+    ] {
+        let mut w = World::new();
+        let whole = export_cmd(named, true, "account:admin", 10);
+        assert_eq!(owner_cmd(&mut w, &whole).status, Status::Ok);
+        for n in 0..blobs::MAX_EGRESS_LOG as u64 + 5 {
+            let one = export_cmd(vec![hex_of(3)], false, "account:bob", 20 + n);
+            assert_eq!(owner_cmd(&mut w, &one).status, Status::Ok);
+        }
+        let log = w.r.machine.bytes_egress(true).export_rows;
+        assert_eq!(log.len(), blobs::MAX_EGRESS_LOG, "{name}");
+        assert_eq!(
+            log[0].by, "account:admin",
+            "{name}: the whole-app row stays"
+        );
+        assert_eq!(
+            log[1].seq, 8,
+            "{name}: the oldest single-file rows went first"
+        );
+        assert_eq!(
+            log.last().map(|r| r.seq),
+            Some(blobs::MAX_EGRESS_LOG as u64 + 6),
+            "{name}"
+        );
+    }
+}
+
+/// A log full of whole-app rows still takes a single-file row: the oldest whole row goes, not the
+/// row the same entry wrote.
+#[test]
+fn a_single_file_export_row_is_kept_when_the_log_is_full_of_whole_app_rows() {
+    let mut w = World::new();
+    let hex_of = |n: u8| hex::encode([n; 32]);
+    for n in 0..blobs::MAX_EGRESS_LOG as u64 {
+        let whole = export_cmd(vec![hex_of(1), hex_of(2)], true, "account:admin", 10 + n);
+        assert_eq!(owner_cmd(&mut w, &whole).status, Status::Ok);
+    }
+    let one = export_cmd(vec![hex_of(3)], false, "account:bob", 5_000);
+    assert_eq!(owner_cmd(&mut w, &one).status, Status::Ok);
+    let log = w.r.machine.bytes_egress(true).export_rows;
+    assert_eq!(log.len(), blobs::MAX_EGRESS_LOG);
+    assert_eq!(log[0].seq, 2, "the oldest whole-app row went");
+    assert_eq!(
+        log.last().map(|r| (r.by.as_str(), r.whole)),
+        Some(("account:bob", false)),
+        "the new single-file row stays"
+    );
+}
+
+/// Streams of one caller and files within a minute of the row's first fold into it; another
+/// caller, other files or a later minute start a row.
+#[test]
+fn identical_streams_within_a_minute_fold_into_one_egress_row() {
+    let mut w = World::new();
+    let file = hex::encode([7; 32]);
+    let other = hex::encode([8; 32]);
+    let stream = |refs: &str, by: &str, ts_ms: u64| ComponentCmd::Egressed {
+        refs: vec![refs.to_owned()],
+        by: by.to_owned(),
+        bytes: 10,
+        ts_ms,
+    };
+    let at = 1_000;
+    for cmd in [
+        stream(&file, "account:carol", at),
+        stream(&file, "account:carol", at + 5),
+        stream(&file, "account:carol", at + blobs::EGRESS_FOLD_MS - 1),
+        stream(&file, "account:dave", at + 6),
+        stream(&other, "account:dave", at + 7),
+        stream(&other, "account:dave", at + 8),
+        stream(&other, "account:dave", at + 7 + blobs::EGRESS_FOLD_MS),
+    ] {
+        assert_eq!(owner_cmd(&mut w, &cmd).status, Status::Ok);
+    }
+    let state = w.r.machine.bytes_egress(true);
+    let shape: Vec<_> = state
+        .rows
+        .iter()
+        .map(|r| (r.seq, r.count, r.bytes))
+        .collect();
+    assert_eq!(shape, [(1, 3, 30), (2, 1, 10), (3, 2, 20), (4, 1, 10)]);
+    assert_eq!((state.totals.rows, state.totals.bytes), (7, 70));
+    calimero_log::Machine::restore(&mut w.r.machine, &[]).unwrap();
+    assert_eq!(
+        w.r.machine.bytes_egress(true).rows,
+        state.rows,
+        "a folded row is what a restore reads back"
+    );
+}
+
+/// An export is a row of the export log, not the egress log: each keeps its own last
+/// `MAX_EGRESS_LOG` rows and totals, and a restart reads both back.
+#[test]
+fn exports_are_logged_apart_from_egress_and_each_log_stays_bounded() {
+    let mut w = World::new();
+    let file = hex::encode([7; 32]);
+    let egressed = ComponentCmd::Egressed {
+        refs: vec![file.clone()],
+        by: "account:carol".to_owned(),
+        bytes: 3,
+        ts_ms: 50,
+    };
+    assert_eq!(owner_cmd(&mut w, &egressed).status, Status::Ok);
+    let streams = blobs::MAX_EGRESS_LOG as u64 + 5;
+    for n in 0..streams {
+        let exported = ComponentCmd::Exported {
+            refs: vec![file.clone()],
+            ref_count: 0,
+            whole: false,
+            by: "account:bob".to_owned(),
+            bytes: n + 1,
+            ts_ms: 60 + n,
+        };
+        assert_eq!(owner_cmd(&mut w, &exported).status, Status::Ok);
+    }
+    let bad = ComponentCmd::Exported {
+        refs: vec![],
+        ref_count: 0,
+        whole: false,
+        by: "account:bob".to_owned(),
+        bytes: 1,
+        ts_ms: 9_000,
+    };
+    assert_eq!(why(&owner_cmd(&mut w, &bad)), "not an export of files");
+    calimero_log::Machine::restore(&mut w.r.machine, &[]).unwrap();
+    let state = w.r.machine.bytes_egress(true);
+    assert_eq!(state.rows.len(), 1, "the egress log keeps no export");
+    assert_eq!((state.totals.rows, state.totals.bytes), (1, 3));
+    assert_eq!(state.export_rows.len(), blobs::MAX_EGRESS_LOG);
+    assert_eq!(
+        (state.export_totals.rows, state.export_totals.bytes),
+        (streams, streams * (streams + 1) / 2)
+    );
+    assert_eq!(state.export_rows[0].seq, 6, "the oldest five dropped");
+}
+
+/// A stream names more files than a row keeps: the row keeps the first ones and counts all.
+#[test]
+fn an_egress_row_keeps_the_first_refs_and_counts_them_all() {
+    let mut w = World::new();
+    let refs: Vec<String> = (0..blobs::MAX_EGRESS_ROW_REFS as u8 + 4)
+        .map(|n| hex::encode([n; 32]))
+        .collect();
+    let egressed = ComponentCmd::Egressed {
+        refs: refs.clone(),
+        by: "key:k".to_owned(),
+        bytes: 9,
+        ts_ms: 40,
+    };
+    assert_eq!(owner_cmd(&mut w, &egressed).status, Status::Ok);
+    let log = w.r.machine.bytes_egress(true).rows;
+    assert_eq!(log[0].refs, refs[..blobs::MAX_EGRESS_ROW_REFS]);
+    assert_eq!(log[0].ref_count, refs.len() as u64);
+}
+
+/// An export of more files than its entry names counts them all in its row.
+#[test]
+fn an_export_row_counts_the_files_its_entry_does_not_name() {
+    let mut w = World::new();
+    let exported = ComponentCmd::Exported {
+        refs: vec![hex::encode([1; 32])],
+        ref_count: 100_000,
+        whole: false,
+        by: "account:a".to_owned(),
+        bytes: 9,
+        ts_ms: 40,
+    };
+    assert_eq!(owner_cmd(&mut w, &exported).status, Status::Ok);
+    let log = w.r.machine.bytes_egress(true).export_rows;
+    assert_eq!((log[0].refs.len(), log[0].ref_count), (1, 100_000));
 }

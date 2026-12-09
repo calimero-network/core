@@ -1,16 +1,24 @@
-//! The `files` host calls of [`HostCore`]: handles, limits and the run's new files.
+//! `files.*`, `writer.*` and `reader.*`: handles, limits and the run's new files.
+//!
+//! A logged run creates sealed files and finishes them; only a compute run opens one and
+//! reads its bytes. A provider's failure is the guest's soft error in a logged run, but
+//! ends a compute run (and any run the node cannot serve now) `Unavailable`, so it is
+//! retried rather than logged as the app's choice.
+//! Spec: [Blobs](https://calimero-network.github.io/core/protocol/blobs/).
 
 use std::collections::BTreeMap;
 
 use super::HostCore;
 use crate::files::{
-    FileError, FileInfo, FileRead, FileWrite, NewFile, PublishedFile, ReadError, FILE_CORRUPT,
-    FILE_FAILED, FILE_FINISHED, FILE_TOO_LARGE, FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN,
-    FILE_UNAVAILABLE, MAX_COMPUTE_FILE_BYTES, MAX_FILE_BYTES, MAX_NEW_FILES, MAX_OPEN_FILES,
-    MAX_PUBLISHED_BYTES, MAX_PUBLISHED_PER_RUN, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES,
-    RUN_PUBLISHED_TOO_MUCH, RUN_WROTE_TOO_MUCH,
+    is_content_type, FileError, FileInfo, FileRead, FileWrite, NewFile, ReadError, StreamPart,
+    BAD_CONTENT_TYPE, EGRESS_OFF, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED, FILE_TOO_LARGE,
+    FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, MAX_COMPUTE_FILE_BYTES,
+    MAX_FILE_BYTES, MAX_NEW_FILES, MAX_OPEN_FILES, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES,
+    MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, NO_SUCH_FILE, READ_TOO_LARGE, RUN_READ_TOO_MUCH,
+    RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE, STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE,
 };
-use crate::fuel::{per_byte, FUEL_HOST_CALL};
+use crate::fuel::FUEL_HOST_CALL;
+use crate::read_set::ReadSet;
 use crate::types::{HostDenied, InvocationKind};
 
 /// A file writer handed to the guest; the WIT `writer` resource maps onto it.
@@ -21,16 +29,22 @@ pub struct WriterId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ReaderId(pub u32);
 
+/// Where a writer's bytes go, and whether it still takes any.
 enum Sink {
+    /// Takes bytes until `finish`.
     Open(Box<dyn FileWrite>),
+    /// Sealed; a further write answers `"file already finished"`.
     Finished,
     /// The provider failed a write or the finish; nothing more is accepted.
     Failed,
 }
 
+/// A writer the guest holds open.
 struct Writer {
     sink: Sink,
     bytes: u64,
+    /// What `files.create-typed` named.
+    content_type: Option<String>,
 }
 
 struct Reader {
@@ -51,7 +65,10 @@ pub(crate) struct FileTable {
     next: u32,
     written: u64,
     created: Vec<NewFile>,
-    published: Vec<PublishedFile>,
+    /// What `bytes.open` readers returned so far.
+    read: u64,
+    /// The parts the view streams; none until it does.
+    stream: Option<Vec<StreamPart>>,
     /// A logged run lost a file to node load: it ends as a timeout, not logged.
     unavailable: bool,
 }
@@ -61,13 +78,12 @@ impl FileTable {
         self.unavailable
     }
 
-    pub(crate) fn into_outputs(self) -> (Vec<NewFile>, Vec<PublishedFile>) {
-        (self.created, self.published)
+    pub(crate) fn take_stream(&mut self) -> Vec<StreamPart> {
+        self.stream.take().unwrap_or_default()
     }
 
-    /// Whether this run published the blob `id` (hex).
-    pub(super) fn published(&self, id: &str) -> bool {
-        self.published.iter().any(|p| p.id == id)
+    pub(crate) fn into_outputs(self) -> Vec<NewFile> {
+        self.created
     }
 
     fn open_count(&self) -> usize {
@@ -86,15 +102,35 @@ impl FileTable {
 impl HostCore {
     /// Opens a writer. Logged writes only.
     pub fn files_create(&mut self) -> Result<Result<WriterId, String>, HostDenied> {
-        self.may_write_files("files.create")?;
+        self.create_writer("files.create", None)
+    }
+
+    /// Opens a writer whose file carries `content_type` (1 to 127 bytes of printable ASCII,
+    /// else the soft [`BAD_CONTENT_TYPE`]). Logged writes and compute runs only.
+    pub fn files_create_typed(
+        &mut self,
+        content_type: &str,
+    ) -> Result<Result<WriterId, String>, HostDenied> {
+        self.burn_bytes(content_type.len());
+        self.may_write_files("files.create-typed")?;
+        if !is_content_type(content_type) {
+            return Ok(Err(BAD_CONTENT_TYPE.to_owned()));
+        }
+        self.create_writer("files.create-typed", Some(content_type.to_owned()))
+    }
+
+    fn create_writer(
+        &mut self,
+        what: &str,
+        content_type: Option<String>,
+    ) -> Result<Result<WriterId, String>, HostDenied> {
+        self.may_write_files(what)?;
         if self.files.open_count() >= MAX_OPEN_FILES {
             return Ok(Err(FILE_TOO_MANY_OPEN.to_owned()));
         }
         let sink = match self.provider.create() {
             Ok(sink) => sink,
-            Err(FileError::Failed(_)) if self.is_compute() => return Err(self.unavailable()),
-            Err(FileError::Failed(reason)) => return Ok(Err(reason)),
-            Err(FileError::Unavailable) => return Err(self.unavailable()),
+            Err(error) => return self.file_error(error).map(Err),
         };
         let id = self.files.next_id()?;
         let _ = self.files.writers.insert(
@@ -102,17 +138,22 @@ impl HostCore {
             Writer {
                 sink: Sink::Open(sink),
                 bytes: 0,
+                content_type,
             },
         );
         Ok(Ok(WriterId(id)))
     }
 
+    /// Appends `bytes` to an open writer, within [`MAX_FILE_BYTES`](crate::MAX_FILE_BYTES)
+    /// per file and the run's cap ([`MAX_RUN_FILE_BYTES`](crate::MAX_RUN_FILE_BYTES), or
+    /// [`MAX_COMPUTE_FILE_BYTES`](crate::MAX_COMPUTE_FILE_BYTES) in a compute run). A refused
+    /// or failed write leaves the writer failed, so no truncated file is ever sealed.
     pub fn writer_write(
         &mut self,
         id: WriterId,
         bytes: &[u8],
     ) -> Result<Result<(), String>, HostDenied> {
-        self.burn(per_byte(bytes.len()));
+        self.burn_bytes(bytes.len());
         self.may_write_files("files.write")?;
         let len = bytes.len() as u64;
         let written = self.files.written;
@@ -142,16 +183,11 @@ impl HostCore {
             writer.sink = Sink::Failed;
             return Ok(Err(reason.to_owned()));
         }
-        match sink.write(bytes) {
-            Ok(()) => {}
-            Err(FileError::Failed(reason)) => {
+        if let Err(error) = sink.write(bytes) {
+            if matches!(error, FileError::Failed(_)) {
                 writer.sink = Sink::Failed;
-                if compute {
-                    return Err(self.unavailable());
-                }
-                return Ok(Err(reason));
             }
-            Err(FileError::Unavailable) => return Err(self.unavailable()),
+            return self.file_error(error).map(Err);
         }
         writer.bytes += len;
         self.files.written += len;
@@ -176,50 +212,26 @@ impl HostCore {
                 return Ok(Err(FILE_FAILED.to_owned()));
             }
         };
+        let content_type = writer.content_type.take();
         match sink.finish() {
-            Ok(file) => {
+            Ok(mut file) => {
+                file.content_type = content_type;
                 let id = file.id.clone();
-                self.files.created.push(file);
+                // A file is named by its content: one this run made already, or (outside a
+                // compute run, whose outputs are each reported) one the app holds, is that file.
+                let known = self.files.created.iter().any(|f| f.id == id)
+                    || (!compute && self.provider.info(&id).is_some());
+                if !known {
+                    self.files.created.push(file);
+                }
                 Ok(Ok(id))
             }
-            Err(FileError::Failed(reason)) => {
-                writer.sink = Sink::Failed;
-                if compute {
-                    return Err(self.unavailable());
+            Err(error) => {
+                if matches!(error, FileError::Failed(_)) {
+                    writer.sink = Sink::Failed;
                 }
-                Ok(Err(reason))
+                self.file_error(error).map(Err)
             }
-            Err(FileError::Unavailable) => Err(self.unavailable()),
-        }
-    }
-
-    /// Turns a done compute run's output into a plain blob; the file reaches the outcome only
-    /// if the run ends `Ok`. Logged writes only.
-    pub fn compute_publish(&mut self, id: &str) -> Result<Result<String, String>, HostDenied> {
-        self.burn(per_byte(id.len()));
-        if !self.is_logged_write() {
-            return Err(self.denied("runs.publish"));
-        }
-        if let Some(done) = self.files.published.iter().find(|p| p.source == id) {
-            return Ok(Ok(done.id.clone()));
-        }
-        if self.files.published.len() >= MAX_PUBLISHED_PER_RUN {
-            return Ok(Err(FILE_TOO_MANY_NEW.to_owned()));
-        }
-        let held: u64 = self.files.published.iter().map(|p| p.size).sum();
-        let size = self.provider.info(id).map_or(0, |f| f.size);
-        if held.saturating_add(size) > MAX_PUBLISHED_BYTES {
-            return Ok(Err(RUN_PUBLISHED_TOO_MUCH.to_owned()));
-        }
-        match self.provider.publish(id) {
-            Ok(file) => {
-                self.burn(per_byte(usize::try_from(file.size).unwrap_or(usize::MAX)));
-                let blob = file.id.clone();
-                self.files.published.push(file);
-                Ok(Ok(blob))
-            }
-            Err(FileError::Failed(reason)) => Ok(Err(reason)),
-            Err(FileError::Unavailable) => Err(self.unavailable()),
         }
     }
 
@@ -232,24 +244,78 @@ impl HostCore {
 
     /// Opens a file the app marks. A compute run only.
     pub fn files_open(&mut self, id: &str) -> Result<Result<ReaderId, String>, HostDenied> {
-        self.burn(per_byte(id.len()));
+        self.burn_bytes(id.len());
         self.may_read_files("files.open", Some(id))?;
-        if self.inv.compute.is_none() {
+        if !self.is_compute() {
             return Err(HostDenied::new(
                 "files.open: a sealed file is readable only inside a compute run",
             ));
         }
+        self.open_reader(id)
+    }
+
+    /// Opens a file the app holds, in a call, a view or a timer.
+    pub fn bytes_open(&mut self, id: &str) -> Result<Result<ReaderId, String>, HostDenied> {
+        self.burn_bytes(id.len());
+        if !matches!(
+            self.inv.kind,
+            InvocationKind::Call | InvocationKind::View | InvocationKind::Timer
+        ) {
+            return Err(self.denied("bytes.open"));
+        }
+        match self.provider.bytes_readable(id) {
+            Ok(true) => self.open_reader(id),
+            Ok(false) => Ok(Err(EGRESS_OFF.to_owned())),
+            Err(_) if self.is_logged_write() => Err(self.unavailable()),
+            Err(_) => Ok(Err(FILE_UNAVAILABLE.to_owned())),
+        }
+    }
+
+    /// Answers the view with the concatenation of `parts` instead of a value, for the node to
+    /// send. Views only, once, and every ref must be a file the app holds.
+    pub fn bytes_stream(&mut self, parts: &[StreamPart]) -> Result<Result<(), String>, HostDenied> {
+        self.burn_bytes(parts.iter().map(|p| p.id.len()).sum());
+        if self.inv.kind != InvocationKind::View {
+            return Err(self.denied("bytes.stream"));
+        }
+        if self.files.stream.is_some() {
+            return Ok(Err(STREAM_TWICE.to_owned()));
+        }
+        if parts.is_empty() {
+            return Ok(Err(STREAM_NO_PARTS.to_owned()));
+        }
+        if parts.len() > MAX_STREAM_PARTS {
+            return Ok(Err(STREAM_TOO_MANY_PARTS.to_owned()));
+        }
+        let mut total = 0u64;
+        for part in parts {
+            let Some(info) = self.provider.info(&part.id) else {
+                return Ok(Err(NO_SUCH_FILE.to_owned()));
+            };
+            let (start, end) = part.range.unwrap_or((0, info.size));
+            let len = end
+                .checked_sub(start)
+                .filter(|len| *len > 0 && end <= info.size);
+            let Some(len) = len else {
+                return Ok(Err(STREAM_BAD_RANGE.to_owned()));
+            };
+            let Some(sum) = total.checked_add(len) else {
+                return Ok(Err(STREAM_BAD_RANGE.to_owned()));
+            };
+            total = sum;
+        }
+        self.note(ReadSet::blobs);
+        self.files.stream = Some(parts.to_vec());
+        Ok(Ok(()))
+    }
+
+    fn open_reader(&mut self, id: &str) -> Result<Result<ReaderId, String>, HostDenied> {
         if self.files.open_count() >= MAX_OPEN_FILES {
             return Ok(Err(FILE_TOO_MANY_OPEN.to_owned()));
         }
         let source = match self.provider.open(id) {
             Ok(source) => source,
-            Err(FileError::Failed(_)) if self.is_compute() => return Err(self.unavailable()),
-            Err(FileError::Failed(reason)) => return Ok(Err(reason)),
-            Err(FileError::Unavailable) if self.is_logged_write() || self.is_compute() => {
-                return Err(self.unavailable());
-            }
-            Err(FileError::Unavailable) => return Ok(Err(FILE_UNAVAILABLE.to_owned())),
+            Err(error) => return self.file_error(error).map(Err),
         };
         let id = self.files.next_id()?;
         let _ = self.files.readers.insert(
@@ -273,14 +339,40 @@ impl HostCore {
     ) -> Result<Result<Vec<u8>, String>, HostDenied> {
         self.may_read_files("files.read", None)?;
         let compute = self.is_compute();
-        let Some(reader) = self.files.readers.get_mut(&id.0) else {
+        let logged = self.is_logged_write();
+        if !self.files.readers.contains_key(&id.0) {
             return Err(HostDenied::new("unknown reader"));
-        };
+        }
+        if !compute {
+            if max > MAX_READ_CHUNK {
+                return Ok(Err(READ_TOO_LARGE.to_owned()));
+            }
+            if self.files.read.saturating_add(u64::from(max.max(1))) > MAX_RUN_READ_BYTES {
+                return Ok(Err(RUN_READ_TOO_MUCH.to_owned()));
+            }
+        }
         let max = max.clamp(1, MAX_READ_CHUNK) as usize;
-        let take = max.min(reader.pending.len());
-        let rest = reader.pending.split_off(take);
-        let mut out = std::mem::replace(&mut reader.pending, rest);
-        while out.len() < max && !reader.ended {
+        let mut out = {
+            let Some(reader) = self.files.readers.get_mut(&id.0) else {
+                return Err(HostDenied::new("unknown reader"));
+            };
+            let take = max.min(reader.pending.len());
+            let rest = reader.pending.split_off(take);
+            std::mem::replace(&mut reader.pending, rest)
+        };
+        loop {
+            let Some(reader) = self.files.readers.get(&id.0) else {
+                return Err(HostDenied::new("unknown reader"));
+            };
+            if out.len() >= max || reader.ended {
+                break;
+            }
+            if !compute && !self.charge_load(id) {
+                return Ok(Err(RUN_READ_TOO_MUCH.to_owned()));
+            }
+            let Some(reader) = self.files.readers.get_mut(&id.0) else {
+                return Err(HostDenied::new("unknown reader"));
+            };
             let failure = match reader.failed.take() {
                 Some(failure) => failure,
                 None => match reader.source.read(max - out.len()) {
@@ -303,14 +395,32 @@ impl HostCore {
                 break;
             }
             return match failure {
-                ReadError::Failed(_) | ReadError::Unavailable if compute => Err(self.unavailable()),
+                ReadError::Failed(_) | ReadError::Unavailable if compute || logged => {
+                    Err(self.unavailable())
+                }
                 ReadError::Unavailable => Ok(Err(FILE_UNAVAILABLE.to_owned())),
                 ReadError::Failed(reason) => Ok(Err(reason)),
                 ReadError::Corrupt => Err(HostDenied::new(FILE_CORRUPT)),
             };
         }
-        self.burn(per_byte(out.len()));
+        self.burn_bytes(out.len());
         Ok(Ok(out))
+    }
+
+    /// Charges the segment the reader's next read loads, before it is fetched, to the run's read
+    /// budget and fuel; false when it would pass the budget.
+    fn charge_load(&mut self, id: ReaderId) -> bool {
+        let Some(reader) = self.files.readers.get(&id.0) else {
+            return true;
+        };
+        let load = reader.source.next_load();
+        let read = self.files.read.saturating_add(load);
+        if read > MAX_RUN_READ_BYTES {
+            return false;
+        }
+        self.files.read = read;
+        self.burn_bytes(usize::try_from(load).unwrap_or(usize::MAX));
+        true
     }
 
     /// Drops a reader (the WIT resource's destructor).
@@ -321,29 +431,47 @@ impl HostCore {
     }
 
     pub fn files_info(&self, id: &str) -> Result<Option<FileInfo>, HostDenied> {
-        self.burn(per_byte(id.len()));
+        self.note(ReadSet::blobs);
+        self.burn_bytes(id.len());
         self.may_read_files("files.info", Some(id))?;
         Ok(self.file_info(id))
     }
 
-    /// Who uploaded the sealed file `id`: none for a file a run made or one the app does not
-    /// hold. App world only: a compute run does not see it.
-    pub fn files_uploader(&self, id: &str) -> Result<Option<String>, HostDenied> {
-        if self.is_compute() {
-            return Err(self.denied("runs.uploader"));
-        }
-        self.may_read_files("runs.uploader", None)?;
-        Ok(self.provider.uploader(id))
+    /// The ref of the byte body of the call being run; none in every other kind of run.
+    pub fn bytes_body(&self) -> Option<String> {
+        (self.inv.kind == InvocationKind::Call)
+            .then(|| self.provider.body())
+            .flatten()
     }
 
-    /// A sealed file's metadata: one the provider holds or this run finished.
+    /// The refs an xcall delivered to the run, as the host reports them; none in any other kind.
+    pub fn bytes_received(&self) -> Vec<String> {
+        if self.inv.kind == InvocationKind::XcallDeliver {
+            self.provider.received()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// A file's metadata: one the provider holds or this run finished.
     pub(super) fn file_info(&self, id: &str) -> Option<FileInfo> {
         match self.files.created.iter().find(|f| f.id == id) {
             Some(f) => Some(FileInfo {
                 size: f.size,
                 sha256: f.sha256.clone(),
+                content_type: f.content_type.clone().unwrap_or_default(),
             }),
             None => self.provider.info(id),
+        }
+    }
+
+    /// What a provider's [`FileError`] becomes: the provider's reason as the guest's soft
+    /// error in a logged run; in a compute run, or when the node cannot serve the bytes
+    /// now, the run ends `Unavailable` ([`Self::unavailable`]).
+    fn file_error(&mut self, error: FileError) -> Result<String, HostDenied> {
+        match error {
+            FileError::Failed(reason) if !self.is_compute() => Ok(reason),
+            FileError::Failed(_) | FileError::Unavailable => Err(self.unavailable()),
         }
     }
 
@@ -376,19 +504,4 @@ impl HostCore {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn handle_ids_are_never_reused_and_run_out_with_a_denial() {
-        let mut table = FileTable {
-            next: u32::MAX - 1,
-            ..FileTable::default()
-        };
-        assert_eq!(table.next_id().unwrap(), u32::MAX - 1);
-        assert_eq!(
-            table.next_id().unwrap_err(),
-            HostDenied::new("file ids exhausted")
-        );
-    }
-}
+mod tests;

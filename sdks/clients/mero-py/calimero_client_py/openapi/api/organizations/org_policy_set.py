@@ -8,15 +8,15 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.error import Error
-from ...models.org_policy_set_body import OrgPolicySetBody
 from ...models.policy_view import PolicyView
+from ...models.upgrade_policy_body import UpgradePolicyBody
 from typing import cast
 
 
 def _get_kwargs(
     org: str,
     *,
-    body: OrgPolicySetBody,
+    body: UpgradePolicyBody,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
 
@@ -73,6 +73,16 @@ def _parse_response(
 
         return response_412
 
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
+
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
 
@@ -99,13 +109,13 @@ def sync_detailed(
     org: str,
     *,
     client: AuthenticatedClient,
-    body: OrgPolicySetBody,
+    body: UpgradePolicyBody,
 ) -> Response[Union[Error, PolicyView]]:
     """Set the organization's update policy
 
      The owner or an admin, with a step-up over `org:<org> / __set_upgrade_policy / { app: null, policy
     }`; `policy: null` (or left out) drops it (the defaults). `holdHours` outside 24 to 168 is `400
-    BAD_UPGRADE_POLICY` before the step-up. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+    BAD_UPGRADE_POLICY` before the step-up.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -113,7 +123,8 @@ def sync_detailed(
 
     Args:
         org (str):
-        body (OrgPolicySetBody):
+        body (UpgradePolicyBody): A policy to set at one scope; `null` drops it (an app then
+            follows its organization's, an organization the defaults).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -139,13 +150,13 @@ def sync(
     org: str,
     *,
     client: AuthenticatedClient,
-    body: OrgPolicySetBody,
+    body: UpgradePolicyBody,
 ) -> Optional[Union[Error, PolicyView]]:
     """Set the organization's update policy
 
      The owner or an admin, with a step-up over `org:<org> / __set_upgrade_policy / { app: null, policy
     }`; `policy: null` (or left out) drops it (the defaults). `holdHours` outside 24 to 168 is `400
-    BAD_UPGRADE_POLICY` before the step-up. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+    BAD_UPGRADE_POLICY` before the step-up.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -153,7 +164,8 @@ def sync(
 
     Args:
         org (str):
-        body (OrgPolicySetBody):
+        body (UpgradePolicyBody): A policy to set at one scope; `null` drops it (an app then
+            follows its organization's, an organization the defaults).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -174,13 +186,13 @@ async def asyncio_detailed(
     org: str,
     *,
     client: AuthenticatedClient,
-    body: OrgPolicySetBody,
+    body: UpgradePolicyBody,
 ) -> Response[Union[Error, PolicyView]]:
     """Set the organization's update policy
 
      The owner or an admin, with a step-up over `org:<org> / __set_upgrade_policy / { app: null, policy
     }`; `policy: null` (or left out) drops it (the defaults). `holdHours` outside 24 to 168 is `400
-    BAD_UPGRADE_POLICY` before the step-up. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+    BAD_UPGRADE_POLICY` before the step-up.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -188,7 +200,8 @@ async def asyncio_detailed(
 
     Args:
         org (str):
-        body (OrgPolicySetBody):
+        body (UpgradePolicyBody): A policy to set at one scope; `null` drops it (an app then
+            follows its organization's, an organization the defaults).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -212,13 +225,13 @@ async def asyncio(
     org: str,
     *,
     client: AuthenticatedClient,
-    body: OrgPolicySetBody,
+    body: UpgradePolicyBody,
 ) -> Optional[Union[Error, PolicyView]]:
     """Set the organization's update policy
 
      The owner or an admin, with a step-up over `org:<org> / __set_upgrade_policy / { app: null, policy
     }`; `policy: null` (or left out) drops it (the defaults). `holdHours` outside 24 to 168 is `400
-    BAD_UPGRADE_POLICY` before the step-up. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+    BAD_UPGRADE_POLICY` before the step-up.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -226,7 +239,8 @@ async def asyncio(
 
     Args:
         org (str):
-        body (OrgPolicySetBody):
+        body (UpgradePolicyBody): A policy to set at one scope; `null` drops it (an app then
+            follows its organization's, an organization the defaults).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

@@ -152,20 +152,6 @@ data class UpgradeRun(
     val finished: Boolean = false,
 )
 
-/**
- * One of an app's blobs: [blobId] base58 (what apps print), [id] hex. A component app's sealed file
- * ([CalimeroClient.uploadFile]) has [sealed] set and [sha256], the plaintext's SHA-256 (hex): shown
- * only to the app's owner and its organization's members.
- */
-@Serializable
-data class BlobInfo(
-    val blobId: String,
-    val id: String = "",
-    val size: Long = 0,
-    val sealed: Boolean = false,
-    val sha256: String? = null,
-)
-
 /** One device present in an app (`publishPresence`); [state] hex, null once retracted. */
 @Serializable
 data class PresenceEntry(
@@ -293,6 +279,8 @@ data class ApiKeyInfo(
     val expiresAt: Long = 0,
     /** Set for an upgrade key: the one app it upgrades, its package and that package's pinned signer. */
     val upgrades: UpgradeKeyScope? = null,
+    /** Set for a pipeline key: the pipelines of [apps] it runs. */
+    val pipelines: List<String>? = null,
 )
 
 /**
@@ -322,6 +310,11 @@ data class ApiKeyOptions(
      * `403 UPGRADE_KEY_ONLY`. It takes no other scope field ([label] and [ttlSecs] aside).
      */
     val upgrades: UpgradeKeyScope? = null,
+    /**
+     * Makes a pipeline key (needs [apps]): it starts, reads and cancels runs of these pipelines,
+     * every start with a `maxUsage`, and calls only the [methods] it names.
+     */
+    val pipelines: List<String>? = null,
 )
 
 /** A new API key: [key] is shown once. */

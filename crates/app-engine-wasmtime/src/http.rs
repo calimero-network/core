@@ -1,17 +1,26 @@
-//! `wasi:http/types` and `wasi:http/outgoing-handler` (D12, S9), over `HostCore`.
+//! `wasi:http/types` and `wasi:http/outgoing-handler`, over `HostCore`.
 //!
 //! Every body is a bounded in-memory buffer (`MAX_HTTP_BODY_BYTES`): a write past it fails
 //! the stream instead of blocking, and every pollable is ready at once, so no guest can
 //! park a node thread past its epoch deadline (the reason wasmtime-wasi-http is not used).
 //! Building fields, requests and bodies works in every run; `outgoing-handler.handle`
 //! asks `HostCore::http_send`, which actions, calls, timers and deliveries pass (views,
-//! `init` and migrations trap `HostDenied`, S9, D76) and which hands the request to the
-//! node's outbound gate. The response
-//! is read whole before `handle` returns. The server side (incoming requests, outgoing
-//! responses) is not part of the world's use and traps.
+//! `init` and migrations trap `HostDenied`) and which hands the request to the
+//! node's outbound gate. The response is read whole before `handle` returns. The server
+//! side (incoming requests, outgoing responses) is not part of the world's use and traps.
+//!
+//! ```text
+//!  fields ─► outgoing-request ─► outgoing-body (MemoryOutputPipe, bounded)
+//!                │
+//!                ▼ outgoing-handler.handle ── HostCore::http_send ──► node's outbound gate
+//!  future-incoming-response (ready at once)
+//!                │
+//!                ▼
+//!  incoming-response ─► incoming-body (MemoryInputPipe) ─► future-trailers (always none)
+//! ```
+//!
+//! Spec: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run).
 
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -20,12 +29,12 @@ use calimero_app_host::{HostDenied, HttpRequest, MAX_HTTP_BODY_BYTES};
 use wasmtime::component::Resource;
 use wasmtime::Result;
 use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
-use wasmtime_wasi::p2::{DynInputStream, DynOutputStream, DynPollable, Pollable};
+use wasmtime_wasi::p2::{DynInputStream, DynOutputStream, DynPollable};
 
 use crate::bindings::wasi::http::outgoing_handler;
 use crate::bindings::wasi::http::types::{self as http, ErrorCode, HeaderError, Method, Scheme};
 use crate::errors::denied;
-use crate::StoreData;
+use crate::store::StoreData;
 
 /// Header entries one `fields` holds at most.
 pub const MAX_HEADERS: usize = 100;
@@ -41,6 +50,23 @@ pub struct Fields {
 }
 
 impl Fields {
+    /// Fields a guest may change.
+    fn new(entries: Entries) -> Self {
+        Self {
+            entries: Arc::new(Mutex::new(entries)),
+            immutable: false,
+        }
+    }
+
+    /// Fields a guest may only read: a response's headers.
+    fn immutable(entries: Entries) -> Self {
+        Self {
+            entries: Arc::new(Mutex::new(entries)),
+            immutable: true,
+        }
+    }
+
+    /// A copy of the entries.
     fn list(&self) -> Entries {
         self.entries
             .lock()
@@ -48,6 +74,8 @@ impl Fields {
             .clone()
     }
 
+    /// Applies `f` to the entries, unless they are immutable; past [`MAX_HEADERS`] the extra
+    /// entries are dropped and the change refused.
     fn change(
         &self,
         f: impl FnOnce(&mut Entries) -> std::result::Result<(), HeaderError>,
@@ -65,6 +93,7 @@ impl Fields {
     }
 }
 
+/// Whether `name` is an HTTP token (RFC 9110).
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name
@@ -83,11 +112,10 @@ pub struct OutgoingRequest {
     body_taken: bool,
 }
 
-/// A request's body: the buffer it writes into.
+/// A request's body: the buffer it writes into, shared with its request.
 pub struct OutgoingBody {
     pipe: MemoryOutputPipe,
     stream_taken: bool,
-    finished: Arc<AtomicBool>,
 }
 
 /// Timeouts a guest may set; the node's gate decides its own.
@@ -101,7 +129,7 @@ pub struct RequestOptions {
 /// A response, whole.
 pub struct IncomingResponse {
     status: u16,
-    headers: Vec<(String, Vec<u8>)>,
+    headers: Entries,
     body: Option<Vec<u8>>,
 }
 
@@ -120,23 +148,29 @@ pub struct FutureTrailers {
     taken: bool,
 }
 
-/// A pollable that is always ready.
-struct Ready;
-
-#[wasmtime_wasi::async_trait]
-impl Pollable for Ready {
-    async fn ready(&mut self) {}
-}
-
-fn ready(data: &mut StoreData) -> Result<Resource<DynPollable>> {
-    let ready = data.table.push(Ready)?;
-    wasmtime_wasi::p2::subscribe(&mut data.table, ready)
-}
-
+/// What every server-side function traps with.
 fn server_side() -> wasmtime::Error {
     denied(HostDenied(
         "the server side of wasi:http is not available".into(),
     ))
+}
+
+impl StoreData {
+    /// Sets a field of the resource `this` with `set`: the WIT setters, which never refuse.
+    fn set_field<T: 'static>(
+        &mut self,
+        this: &Resource<T>,
+        set: impl FnOnce(&mut T),
+    ) -> Result<std::result::Result<(), ()>> {
+        set(self.table.get_mut(this)?);
+        Ok(Ok(()))
+    }
+
+    /// Drops the resource `this`: the WIT destructors.
+    fn discard<T: 'static>(&mut self, this: Resource<T>) -> Result<()> {
+        let _gone = self.table.delete(this)?;
+        Ok(())
+    }
 }
 
 impl http::Host for StoreData {
@@ -163,11 +197,7 @@ impl http::HostFields for StoreData {
         if entries.iter().any(|(n, _)| !valid_name(n)) {
             return Ok(Err(HeaderError::InvalidSyntax));
         }
-        let fields = Fields {
-            entries: Arc::new(Mutex::new(entries)),
-            immutable: false,
-        };
-        Ok(Ok(self.table.push(fields)?))
+        Ok(Ok(self.table.push(Fields::new(entries))?))
     }
 
     fn get(&mut self, this: Resource<Fields>, name: String) -> Result<Vec<Vec<u8>>> {
@@ -234,16 +264,12 @@ impl http::HostFields for StoreData {
     }
 
     fn clone(&mut self, this: Resource<Fields>) -> Result<Resource<Fields>> {
-        let copy = Fields {
-            entries: Arc::new(Mutex::new(self.table.get(&this)?.list())),
-            immutable: false,
-        };
+        let copy = Fields::new(self.table.get(&this)?.list());
         Ok(self.table.push(copy)?)
     }
 
     fn drop(&mut self, rep: Resource<Fields>) -> Result<()> {
-        let _gone = self.table.delete(rep)?;
-        Ok(())
+        self.discard(rep)
     }
 }
 
@@ -274,7 +300,6 @@ impl http::HostOutgoingRequest for StoreData {
         let body = OutgoingBody {
             pipe: request.body.clone(),
             stream_taken: false,
-            finished: Arc::new(AtomicBool::new(false)),
         };
         Ok(Ok(self.table.push(body)?))
     }
@@ -288,8 +313,7 @@ impl http::HostOutgoingRequest for StoreData {
         this: Resource<OutgoingRequest>,
         method: Method,
     ) -> Result<std::result::Result<(), ()>> {
-        self.table.get_mut(&this)?.method = method;
-        Ok(Ok(()))
+        self.set_field(&this, |r| r.method = method)
     }
 
     fn path_with_query(&mut self, this: Resource<OutgoingRequest>) -> Result<Option<String>> {
@@ -301,8 +325,7 @@ impl http::HostOutgoingRequest for StoreData {
         this: Resource<OutgoingRequest>,
         path: Option<String>,
     ) -> Result<std::result::Result<(), ()>> {
-        self.table.get_mut(&this)?.path = path;
-        Ok(Ok(()))
+        self.set_field(&this, |r| r.path = path)
     }
 
     fn scheme(&mut self, this: Resource<OutgoingRequest>) -> Result<Option<Scheme>> {
@@ -314,8 +337,7 @@ impl http::HostOutgoingRequest for StoreData {
         this: Resource<OutgoingRequest>,
         scheme: Option<Scheme>,
     ) -> Result<std::result::Result<(), ()>> {
-        self.table.get_mut(&this)?.scheme = scheme;
-        Ok(Ok(()))
+        self.set_field(&this, |r| r.scheme = scheme)
     }
 
     fn authority(&mut self, this: Resource<OutgoingRequest>) -> Result<Option<String>> {
@@ -327,8 +349,7 @@ impl http::HostOutgoingRequest for StoreData {
         this: Resource<OutgoingRequest>,
         authority: Option<String>,
     ) -> Result<std::result::Result<(), ()>> {
-        self.table.get_mut(&this)?.authority = authority;
-        Ok(Ok(()))
+        self.set_field(&this, |r| r.authority = authority)
     }
 
     fn headers(&mut self, this: Resource<OutgoingRequest>) -> Result<Resource<Fields>> {
@@ -337,8 +358,7 @@ impl http::HostOutgoingRequest for StoreData {
     }
 
     fn drop(&mut self, rep: Resource<OutgoingRequest>) -> Result<()> {
-        let _gone = self.table.delete(rep)?;
-        Ok(())
+        self.discard(rep)
     }
 }
 
@@ -361,14 +381,13 @@ impl http::HostOutgoingBody for StoreData {
         this: Resource<OutgoingBody>,
         _trailers: Option<Resource<Fields>>,
     ) -> Result<std::result::Result<(), ErrorCode>> {
-        let body = self.table.delete(this)?;
-        body.finished.store(true, Ordering::Relaxed);
+        // The request already shares the buffer; finishing only gives up the handle.
+        self.discard(this)?;
         Ok(Ok(()))
     }
 
     fn drop(&mut self, rep: Resource<OutgoingBody>) -> Result<()> {
-        let _gone = self.table.delete(rep)?;
-        Ok(())
+        self.discard(rep)
     }
 }
 
@@ -386,8 +405,7 @@ impl http::HostRequestOptions for StoreData {
         this: Resource<RequestOptions>,
         duration: Option<u64>,
     ) -> Result<std::result::Result<(), ()>> {
-        self.table.get_mut(&this)?.connect = duration;
-        Ok(Ok(()))
+        self.set_field(&this, |r| r.connect = duration)
     }
 
     fn first_byte_timeout(&mut self, this: Resource<RequestOptions>) -> Result<Option<u64>> {
@@ -399,8 +417,7 @@ impl http::HostRequestOptions for StoreData {
         this: Resource<RequestOptions>,
         duration: Option<u64>,
     ) -> Result<std::result::Result<(), ()>> {
-        self.table.get_mut(&this)?.first_byte = duration;
-        Ok(Ok(()))
+        self.set_field(&this, |r| r.first_byte = duration)
     }
 
     fn between_bytes_timeout(&mut self, this: Resource<RequestOptions>) -> Result<Option<u64>> {
@@ -412,13 +429,11 @@ impl http::HostRequestOptions for StoreData {
         this: Resource<RequestOptions>,
         duration: Option<u64>,
     ) -> Result<std::result::Result<(), ()>> {
-        self.table.get_mut(&this)?.between_bytes = duration;
-        Ok(Ok(()))
+        self.set_field(&this, |r| r.between_bytes = duration)
     }
 
     fn drop(&mut self, rep: Resource<RequestOptions>) -> Result<()> {
-        let _gone = self.table.delete(rep)?;
-        Ok(())
+        self.discard(rep)
     }
 }
 
@@ -427,7 +442,7 @@ impl http::HostFutureIncomingResponse for StoreData {
         &mut self,
         _this: Resource<FutureIncomingResponse>,
     ) -> Result<Resource<DynPollable>> {
-        ready(self)
+        self.ready_pollable()
     }
 
     #[allow(clippy::type_complexity, reason = "the WIT signature")]
@@ -448,8 +463,7 @@ impl http::HostFutureIncomingResponse for StoreData {
     }
 
     fn drop(&mut self, rep: Resource<FutureIncomingResponse>) -> Result<()> {
-        let _gone = self.table.delete(rep)?;
-        Ok(())
+        self.discard(rep)
     }
 }
 
@@ -459,10 +473,7 @@ impl http::HostIncomingResponse for StoreData {
     }
 
     fn headers(&mut self, this: Resource<IncomingResponse>) -> Result<Resource<Fields>> {
-        let fields = Fields {
-            entries: Arc::new(Mutex::new(self.table.get(&this)?.headers.clone())),
-            immutable: true,
-        };
+        let fields = Fields::immutable(self.table.get(&this)?.headers.clone());
         Ok(self.table.push(fields)?)
     }
 
@@ -477,8 +488,7 @@ impl http::HostIncomingResponse for StoreData {
     }
 
     fn drop(&mut self, rep: Resource<IncomingResponse>) -> Result<()> {
-        let _gone = self.table.delete(rep)?;
-        Ok(())
+        self.discard(rep)
     }
 }
 
@@ -500,14 +510,13 @@ impl http::HostIncomingBody for StoreData {
     }
 
     fn drop(&mut self, rep: Resource<IncomingBody>) -> Result<()> {
-        let _gone = self.table.delete(rep)?;
-        Ok(())
+        self.discard(rep)
     }
 }
 
 impl http::HostFutureTrailers for StoreData {
     fn subscribe(&mut self, _this: Resource<FutureTrailers>) -> Result<Resource<DynPollable>> {
-        ready(self)
+        self.ready_pollable()
     }
 
     #[allow(clippy::type_complexity, reason = "the WIT signature")]
@@ -526,8 +535,7 @@ impl http::HostFutureTrailers for StoreData {
     }
 
     fn drop(&mut self, rep: Resource<FutureTrailers>) -> Result<()> {
-        let _gone = self.table.delete(rep)?;
-        Ok(())
+        self.discard(rep)
     }
 }
 
@@ -656,7 +664,7 @@ impl outgoing_handler::Host for StoreData {
             headers,
             body: request.body.contents().to_vec(),
         };
-        // Anything but an action traps here (S9).
+        // A view, `init` or migration traps here: `http_send` refuses it.
         let answer = match self.host.http_send(&outgoing).map_err(denied)? {
             Ok(response) => {
                 if response.body.len() > MAX_HTTP_BODY_BYTES {

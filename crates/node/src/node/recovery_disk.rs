@@ -7,7 +7,7 @@
 //! the app ([`SystemState::backup_holder`]); the bundles those apps run; and
 //! per holder its slice of the system state ([`SystemState::holder_slice`]),
 //! or for the operator the whole system state. Nothing is written for a
-//! holder with no key ([`SystemState::backup_keys`]); a subject whose state
+//! holder with no key ([`Recovery::backup_keys`](calimero_control_plane::system::Recovery::backup_keys)); a subject whose state
 //! did not move since the last file is not written again; the newest
 //! [`crate::recovery_disk::KEEP`] files of each subject are kept.
 
@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use eyre::Result as EyreResult;
 use serde_json::Value;
+use zeroize::Zeroizing;
 
 use super::Node;
 use crate::recovery_disk::{self as disk, Kind, NodeSigner, Subject};
@@ -30,13 +31,45 @@ pub const RECOVERY_EVERY: Duration = Duration::from_secs(300);
 /// file kept beside the newest (`KEEP`) may still name it.
 pub const SEGMENT_KEEP: Duration = Duration::from_secs(7 * 24 * 3600);
 
-/// The name of a sealed file's segment on the disk, beside its app's files.
-/// Segments are ciphertext under each file's own data key, which is wrapped
-/// under the app's file key, which only the sealed app file carries: they are
-/// copied as they are, and checked against their hash when read back.
+/// The name of an app's file segment on the disk, beside its app's files: one per app, since
+/// each is sealed under a key only that app's recovery file leads to ([`seal_segment`]).
 #[must_use]
-pub fn segment_file(hash: &str) -> String {
-    format!("seg-{hash}")
+pub fn segment_file(app_id: &str, hash: &str) -> String {
+    format!("seg-{}", segment_name(app_id, hash))
+}
+
+/// What [`segment_file`] names after its prefix, and what a pass keeps.
+fn segment_name(app_id: &str, hash: &str) -> String {
+    format!("{app_id}.{hash}")
+}
+
+/// The key segment `hash` of an app's files is sealed under on the recovery disk: derived from
+/// the app's file key, which only the app's sealed recovery file carries ([`disk::AppMeta`]), and
+/// from the segment, so each key seals one content.
+fn segment_key(file_key: &[u8; 32], hash: &str) -> [u8; 32] {
+    crate::backup::tag(file_key, format!("calimero.recovery.segment.v1|{hash}"))
+}
+
+/// Segment `hash`'s bytes sealed for the recovery disk, which lies outside the TD: a segment is
+/// stored in the clear on the TD's encrypted disk, so it is sealed before it leaves.
+pub fn seal_segment(file_key: &[u8; 32], hash: &str, bytes: &[u8]) -> EyreResult<Vec<u8>> {
+    let mut sealer = crate::files::FileSealer::with_key(segment_key(file_key, hash));
+    let mut sealed = sealer.write(bytes)?;
+    sealed.extend(sealer.finish()?.tail);
+    Ok(sealed)
+}
+
+/// Opens what [`seal_segment`] wrote, and only if it is segment `hash` of the app whose file key
+/// is `file_key`.
+pub fn open_segment(file_key: &[u8; 32], hash: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+    use crate::files::{FileOpener, CHUNK_BYTES, TAG_BYTES};
+    let want: [u8; 32] = hex::decode(hash).ok()?.try_into().ok()?;
+    let chunks = sealed.len().div_ceil(CHUNK_BYTES + TAG_BYTES).max(1);
+    let size = sealed.len().checked_sub(chunks * TAG_BYTES)? as u64;
+    let mut opener = FileOpener::new(&segment_key(file_key, hash));
+    let mut plain = opener.push(sealed).ok()?;
+    plain.extend(opener.finish_expecting(size, &want).ok()?);
+    Some(plain)
 }
 
 /// The segments a portable row of an app's state names: those of the sealed
@@ -49,42 +82,26 @@ pub fn segments_of_row(row: &calimero_log::PortableRow) -> EyreResult<Vec<String
         calimero_log::PortableRow::Hidden { tag, key, value }
             if *tag == rows::CBLOB && key.len() == 32 =>
         {
-            let record = serde_json::from_slice::<BlobRecord>(value)
+            let record = crate::stored::read::<BlobRecord>(value)
                 .map_err(|e| eyre::eyre!("blob record {} does not read: {e}", hex::encode(key)))?;
-            Ok(record.file.map(|f| f.segments).unwrap_or_default())
+            Ok(if record.file.scope.is_none() {
+                record.file.segments
+            } else {
+                Vec::new()
+            })
         }
         _ => Ok(Vec::new()),
     }
 }
 
-/// A portable row of `app_id`'s state for a cluster whose file key is `new`:
-/// a sealed file's data key, wrapped under the file key it was written
-/// under (`old`, from the app file's `AppMeta`), is wrapped again.
-pub fn rewrap_row(
-    row: calimero_log::PortableRow,
-    app_id: &str,
-    old: &[u8; 32],
-    new: &[u8; 32],
-) -> EyreResult<calimero_log::PortableRow> {
-    use crate::app::rows;
-    use crate::component::blobs::BlobRecord;
-    let calimero_log::PortableRow::Hidden { tag, key, value } = row else {
-        return Ok(row);
-    };
-    if tag != rows::CBLOB || key.len() != 32 || old == new {
-        return Ok(calimero_log::PortableRow::Hidden { tag, key, value });
-    }
-    let mut record: BlobRecord = serde_json::from_slice(&value)?;
-    let Some(file) = record.file.as_mut() else {
-        return Ok(calimero_log::PortableRow::Hidden { tag, key, value });
-    };
-    let data_key = crate::files::unwrap_key(old, app_id, &file.wrapped_key.0)?;
-    file.wrapped_key = calimero_log::Bytes(crate::files::wrap_key(new, app_id, &data_key)?);
-    Ok(calimero_log::PortableRow::Hidden {
-        tag,
-        key,
-        value: serde_json::to_vec(&record)?,
-    })
+/// Whether a recovery file carries `row`: every row but a run scope, so a restored run-scoped
+/// file reads as lost, as its bytes are not on the disk either.
+#[must_use]
+pub fn on_disk(row: &calimero_log::PortableRow) -> bool {
+    !matches!(
+        row,
+        calimero_log::PortableRow::Hidden { tag, .. } if *tag == crate::app::rows::CRUNSCOPE
+    )
 }
 
 /// What the writer keeps between passes.
@@ -124,7 +141,10 @@ impl Node {
             &self.config.cluster,
             self.config.node_id,
         ));
-        let quote = self.quoter.quote(report).await?;
+        let quote = self
+            .quoter
+            .quote_in(crate::attest::Lane::Peer, report)
+            .await?;
         let doc = crate::attest::AttestationDoc {
             quote: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, quote),
             transport_key: hex::encode(self.transport.public_key()),
@@ -139,6 +159,8 @@ impl Node {
             kms: None,
             job_key: None,
             cluster_identity: None,
+            interval: None,
+            scratch: None,
         };
         let v = serde_json::to_value(doc)?;
         let _set = self.recovery.attestation.set(v.clone());
@@ -171,7 +193,7 @@ impl Node {
         let Some(dir) = self.config.recovery_dir.clone() else {
             return Ok(pass);
         };
-        let keys = self.sys(|s| s.backup_keys.clone());
+        let keys = self.sys(|s| s.recovery.backup_keys.clone());
         if keys.is_empty() {
             pass.without_key = self.apps.read().map(|a| a.len()).unwrap_or_default();
             return Ok(pass);
@@ -198,7 +220,7 @@ impl Node {
         for g in groups {
             let app_id = g.read_local(|m, _| m.app_id.clone());
             let found = self.sys(|s| {
-                let app = s.apps.get(&app_id)?.clone();
+                let app = s.apps.records.get(&app_id)?.clone();
                 let holder = s.backup_holder(&app);
                 Some((app, holder))
             });
@@ -228,7 +250,10 @@ impl Node {
             subject.index = index;
             let meta = disk::AppMeta {
                 record: serde_json::to_value(&app)?,
-                file_key: hex::encode(crate::backup::file_key(&self.cluster_key, &app_id)),
+                file_key: hex::encode(Zeroizing::new(crate::backup::file_key(
+                    &self.cluster_key,
+                    &app_id,
+                ))),
             };
             let cluster_key = self.cluster_key;
             let group = g.id();
@@ -240,7 +265,13 @@ impl Node {
                         group,
                         &snapshot_id,
                         &file,
-                        |r| disk::write_row(out, &r),
+                        |r| {
+                            if on_disk(&r) {
+                                disk::write_row(out, &r)
+                            } else {
+                                Ok(())
+                            }
+                        },
                     )
                 })
             })?;
@@ -254,14 +285,20 @@ impl Node {
                     .blobs
                     .records
                     .values()
-                    .filter_map(|r| r.file.as_ref())
+                    .map(|r| &r.file)
+                    .filter(|f| f.scope.is_none())
                     .flat_map(|f| f.segments.clone())
                     .collect()
             });
+            let file_key = crate::backup::file_key(&self.cluster_key, &app_id);
             for hash in &segments {
-                pass.written += usize::from(self.write_recovery_segment(&at, hash)?);
+                pass.written +=
+                    usize::from(self.write_recovery_segment(&at, &app_id, &file_key, hash)?);
             }
-            listed.entry(at.clone()).or_default().extend(segments);
+            listed
+                .entry(at.clone())
+                .or_default()
+                .extend(segments.iter().map(|h| segment_name(&app_id, h)));
             for hash in std::iter::once(&app.bundle).chain(app.compute_bundle.as_ref()) {
                 pass.written +=
                     usize::from(self.write_recovery_code(&at, &holder, &to, &signer, hash)?);
@@ -283,7 +320,7 @@ impl Node {
                 if self.sys(|s| s.governance().app_upgrades) != crate::system::Authority::Operator {
                     continue;
                 }
-                (Kind::System, self.sys(serde_json::to_vec)?)
+                (Kind::System, serde_json::to_vec(&self.sys_with_sessions())?)
             } else {
                 let slice = self.sys(|s| s.holder_slice(&key.holder));
                 if slice.apps.is_empty() && slice.org.is_none() {
@@ -318,21 +355,29 @@ impl Node {
         Ok(pass)
     }
 
-    /// Copy segment `hash` of a sealed file into `at` once, as it is stored;
+    /// Write segment `hash` of `app_id`'s files into `at` once, sealed ([`seal_segment`]);
     /// answers whether it did (`false`: there already, or not held here yet).
-    fn write_recovery_segment(&self, at: &Path, hash: &str) -> EyreResult<bool> {
-        let path = at.join(segment_file(hash));
+    fn write_recovery_segment(
+        &self,
+        at: &Path,
+        app_id: &str,
+        file_key: &[u8; 32],
+        hash: &str,
+    ) -> EyreResult<bool> {
+        let path = at.join(segment_file(app_id, hash));
         if path.exists() {
             return Ok(false);
         }
         let Some(bytes) = self.engine.get_segment(hash)? else {
             return Ok(false);
         };
-        let tmp = at.join(format!(".{}.tmp", segment_file(hash)));
+        let tmp = at.join(format!(".{}.tmp", segment_file(app_id, hash)));
         super::off_workers(|| {
+            let sealed = seal_segment(file_key, hash, &bytes)?;
             std::fs::create_dir_all(at)?;
-            std::fs::write(&tmp, &bytes)?;
-            std::fs::rename(&tmp, &path)
+            std::fs::write(&tmp, &sealed)?;
+            std::fs::rename(&tmp, &path)?;
+            Ok::<_, eyre::Report>(())
         })?;
         Ok(true)
     }
@@ -370,10 +415,10 @@ fn prune_segments(at: &Path, keep: &std::collections::HashSet<String>) -> EyreRe
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(hash) = name.strip_prefix("seg-") else {
+        let Some(named) = name.strip_prefix("seg-") else {
             continue;
         };
-        if keep.contains(hash) {
+        if keep.contains(named) {
             continue;
         }
         let age = entry.metadata()?.modified()?.elapsed().unwrap_or_default();
@@ -390,7 +435,7 @@ mod segment_tests {
     use super::*;
     use crate::app::rows;
 
-    /// Review finding A6 audit: a blob record that did not read gave "no segments", so a
+    /// A blob record that did not read gave "no segments", so a
     /// restore went on without that file's bytes and the restored app silently lost them.
     #[test]
     fn a_blob_record_that_does_not_read_is_an_error_not_no_segments() {
@@ -402,12 +447,93 @@ mod segment_tests {
         let e = segments_of_row(&row).unwrap_err().to_string();
         assert!(e.contains("does not read"), "{e}");
 
-        let plain = serde_json::json!({ "size": 1, "mime": "", "refs": 0, "idleSinceMs": 0 });
+        let no_file = serde_json::json!({ "size": 1, "mime": "", "refs": 0, "idleSinceMs": 0 });
         let row = calimero_log::PortableRow::Hidden {
             tag: rows::CBLOB,
             key: vec![1; 32],
-            value: serde_json::to_vec(&plain).unwrap(),
+            value: crate::stored::row(&no_file).unwrap(),
         };
-        assert_eq!(segments_of_row(&row).unwrap(), Vec::<String>::new());
+        let e = segments_of_row(&row).unwrap_err().to_string();
+        assert!(e.contains("does not read"), "a record with no file: {e}");
+    }
+
+    /// A segment sealed for the recovery disk opens only as that segment of that app: another
+    /// app's key, another hash or an altered byte does not open it.
+    #[test]
+    fn a_sealed_segment_opens_only_for_its_app_and_hash() {
+        let bytes: Vec<u8> = (0..200_000).map(|i| (i % 251) as u8).collect();
+        let hash = hex::encode(calimero_identity::sha256(&bytes));
+        let sealed = seal_segment(&[1; 32], &hash, &bytes).unwrap();
+        assert!(
+            !sealed.windows(64).any(|w| w == &bytes[1000..1064]),
+            "sealed"
+        );
+        assert_eq!(open_segment(&[1; 32], &hash, &sealed), Some(bytes.clone()));
+        assert_eq!(open_segment(&[2; 32], &hash, &sealed), None, "another app");
+        let other = hex::encode([7; 32]);
+        assert_eq!(
+            open_segment(&[1; 32], &other, &sealed),
+            None,
+            "another hash"
+        );
+        let mut altered = sealed.clone();
+        altered[10] ^= 1;
+        assert_eq!(open_segment(&[1; 32], &hash, &altered), None, "altered");
+        let empty = hex::encode(calimero_identity::sha256(&[]));
+        let sealed_empty = seal_segment(&[1; 32], &empty, &[]).unwrap();
+        assert_eq!(
+            open_segment(&[1; 32], &empty, &sealed_empty),
+            Some(Vec::new())
+        );
+    }
+
+    fn blob_row(scope: Option<&str>) -> calimero_log::PortableRow {
+        let record = crate::component::blobs::BlobRecord {
+            size: 1,
+            mime: String::new(),
+            refs: 0,
+            idle_since_ms: 0,
+            file: crate::component::blobs::FileSeal {
+                sha256: calimero_log::Bytes(vec![9; 32]),
+                segments: vec![hex::encode([7; 32])],
+                output: false,
+                log: false,
+                held: false,
+                final_refs: 0,
+                uploader: None,
+                scope: scope.map(str::to_owned),
+                content_type: None,
+                sources: Vec::new(),
+            },
+        };
+        calimero_log::PortableRow::Hidden {
+            tag: rows::CBLOB,
+            key: vec![1; 32],
+            value: crate::stored::row(&record).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_run_scope_is_not_written_to_a_recovery_file_and_every_other_row_is() {
+        let hidden = |tag| calimero_log::PortableRow::Hidden {
+            tag,
+            key: b"run-1".to_vec(),
+            value: b"v".to_vec(),
+        };
+        assert!(!on_disk(&hidden(rows::CRUNSCOPE)));
+        assert!(on_disk(&hidden(rows::TABLES)));
+        assert!(on_disk(&hidden(rows::CBLOB)));
+        assert!(on_disk(&calimero_log::PortableRow::Plain {
+            key: b"h".to_vec(),
+            value: b"v".to_vec(),
+        }));
+    }
+
+    #[test]
+    fn a_run_scoped_file_has_no_segments_to_copy() {
+        assert_eq!(segments_of_row(&blob_row(None)).unwrap().len(), 1);
+        assert!(segments_of_row(&blob_row(Some("run-1")))
+            .unwrap()
+            .is_empty());
     }
 }

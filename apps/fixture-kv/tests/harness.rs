@@ -130,7 +130,7 @@ fn stamp_time_now_and_new_id_follow_the_entry() {
     let at = t.as_("owner").call("stamp", json!({})).unwrap();
     assert_eq!(at, json!("1700000005000"));
     t.advance(1_000);
-    // A view sees the last logged entry's time, not the clock (D19).
+    // A view sees the last logged entry's time, not the clock.
     let seen = t.as_("owner").view("timeNow", json!({})).unwrap();
     assert_eq!(seen, json!("1700000005000"));
     let a = t.as_("owner").call("newId", json!({})).unwrap();
@@ -177,9 +177,9 @@ fn beat_records_its_slot_and_fails_inside_a_fail_window() {
 }
 
 #[test]
-fn blobs_are_referenced_from_state_and_granted() {
+fn files_are_referenced_from_state() {
     let mut t = app();
-    let id = t.upload_blob(b"hello", "text/plain");
+    let id = t.add_file(b"hello").id();
     t.as_("owner")
         .call("attach", json!({ "name": "greeting", "blob": id }))
         .unwrap();
@@ -188,13 +188,8 @@ fn blobs_are_referenced_from_state_and_granted() {
         .as_("owner")
         .view("file", json!({ "name": "greeting" }))
         .unwrap();
-    assert_eq!(file, json!({ "id": id, "size": "5", "mime": "text/plain" }));
-    let grant = t
-        .as_("owner")
-        .view("share", json!({ "name": "greeting", "ttl": 60 }))
-        .unwrap();
-    assert!(grant.as_str().unwrap().starts_with(&id), "{grant}");
-    // A blob the app does not hold cannot be referenced.
+    assert_eq!(file, json!({ "id": id, "size": "5", "mime": "" }));
+    // A file the app does not hold cannot be referenced.
     let e = t
         .as_("owner")
         .call("attach", json!({ "name": "x", "blob": "00".repeat(32) }))
@@ -315,7 +310,7 @@ fn an_action_reads_through_views_fetches_and_writes_through_its_calls() {
     let ran = t.run_started_actions();
     assert_eq!(ran.len(), 1);
     assert!(ran[0].is_ok(), "{ran:?}");
-    // An app error fails an action at once (D22).
+    // An app error fails an action at once.
     let e = t.as_("owner").action("explode", json!({})).unwrap_err();
     assert!(
         matches!(e, Failure::App { ref code, .. } if code == "BeatFailed"),
@@ -594,7 +589,7 @@ fn a_visitor_calls_only_the_public_methods_and_is_named() {
         .is_err());
 }
 
-/// C10: a write past the run's 10,000 writes is the typed `RunLimit` the app passes on, with
+/// A write past the run's 10,000 writes is the typed `RunLimit` the app passes on, with
 /// the write's number, not a trap; nothing of the run is kept, on a node and here alike.
 #[test]
 fn a_write_past_the_runs_writes_is_a_typed_error() {
@@ -613,7 +608,7 @@ fn a_write_past_the_runs_writes_is_a_typed_error() {
     assert_eq!(t.as_("owner").view("len", json!({})).unwrap(), json!(0));
 }
 
-/// C10: past the run's 1 MiB of writes, a write or an event is the typed `RunLimit` with the
+/// Past the run's 1 MiB of writes, a write or an event is the typed `RunLimit` with the
 /// bytes the run would have reached, not a trap.
 #[test]
 fn bytes_past_the_runs_mib_are_a_typed_error() {
@@ -633,32 +628,34 @@ fn bytes_past_the_runs_mib_are_a_typed_error() {
     assert_eq!(t.as_("owner").view("len", json!({})).unwrap(), json!(0));
 }
 
-/// C10: within the run's 1 MiB, a value whose log entry (JSON, values in base64) passes the
-/// log's 1 MiB is refused as a node refuses it: `HostDenied`, nothing kept.
+/// Within the run's 1 MiB, a call whose log entry (its arguments and its writes, as CBOR)
+/// passes the log's 1 MiB is refused as a node refuses it: `HostDenied`, nothing kept.
+/// A value alone cannot pass it, so the value travels in the arguments too.
 #[test]
 fn a_run_whose_log_entry_passes_the_cap_is_host_denied() {
     let mut t = app();
     let e = t
         .as_("owner")
-        .call("fillQuiet", json!({ "n": 1, "size": 900 * 1024 }))
+        .call("put", json!({ "key": "big", "value": "x".repeat(524_200) }))
         .unwrap_err();
     assert_eq!(
         e,
         Failure::Trap(calimero_sdk::testing::TrapKind::HostDenied)
     );
     assert_eq!(
-        t.as_("owner")
-            .view("get", json!({ "key": "quiet-0" }))
-            .unwrap(),
+        t.as_("owner").view("get", json!({ "key": "big" })).unwrap(),
         json!(null)
     );
-    // Its encoding within the cap, the same kind of write commits.
+    // Its entry within the cap, the same kind of write commits.
     t.as_("owner")
-        .call("fillQuiet", json!({ "n": 1, "size": 600 * 1024 }))
+        .call(
+            "put",
+            json!({ "key": "big", "value": "x".repeat(400 * 1024) }),
+        )
         .unwrap();
 }
 
-/// C10: search is the node's ranked word index, not a substring scan: a word matches whole
+/// Search is the node's ranked word index, not a substring scan: a word matches whole
 /// words only, and a note naming it in its title and body ranks first.
 #[test]
 fn search_matches_words_and_ranks_as_a_node_does() {
@@ -683,5 +680,41 @@ fn search_matches_words_and_ranks_as_a_node_does() {
             .view("findNotes", json!({ "text": "egg" }))
             .unwrap(),
         json!([])
+    );
+}
+
+/// Free text matched against notes: the notes holding any of its words come back, the one
+/// holding the most of them (and the rarest) first; a note with none of them does not.
+/// With a minimum, a note needs that many of the words.
+#[test]
+fn search_any_ranks_notes_holding_some_of_the_words() {
+    let mut t = app();
+    for (id, title, body) in [
+        ("1", "Reset your password", "We email you a reset link"),
+        ("2", "Change your email", "Update the address we write to"),
+        ("3", "Billing", "Invoices and refunds"),
+    ] {
+        t.as_("owner")
+            .call("note", json!({ "id": id, "title": title, "body": body }))
+            .unwrap();
+    }
+    let text = "My password reset email never came";
+    assert_eq!(
+        t.as_("owner")
+            .view("findNotes", json!({ "text": text }))
+            .unwrap(),
+        json!([])
+    );
+    assert_eq!(
+        t.as_("owner")
+            .view("findAnyNotes", json!({ "text": text, "minMatch": 0 }))
+            .unwrap(),
+        json!(["1", "2"])
+    );
+    assert_eq!(
+        t.as_("owner")
+            .view("findAnyNotes", json!({ "text": text, "minMatch": 3 }))
+            .unwrap(),
+        json!(["1"])
     );
 }

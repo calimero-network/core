@@ -21,8 +21,9 @@ T = TypeVar("T", bound="QuotaChanges")
 @_attrs_define
 class QuotaChanges:
     """The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers,
-    `maxFuelPerDeveloperPerDay` a decimal string); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal
-    string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
+    `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with
+    `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs`
+    is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 
         Attributes:
             org (Union[Unset, str]):
@@ -38,9 +39,22 @@ class QuotaChanges:
             max_file_bytes_per_org (Union[Unset, int]):
             max_concurrent_runs_per_org (Union[Unset, int]):
             compute_fuel_per_org (Union[Unset, int]):
-            max_fuel_per_developer_per_day (Union[Unset, str]): an unsigned 64-bit integer as a decimal string (D20)
+            max_fuel_per_developer_per_day (Union[Unset, str]): an unsigned 64-bit integer as a decimal string, exact past
+                2^53
+            max_teams_per_org (Union[Unset, int]):
+            max_metadata_bytes_per_org (Union[Unset, int]):
+            max_metadata_bytes_per_account (Union[Unset, int]):
+            max_bodies_per_account (Union[Unset, int]):
+            max_view_streams_per_node (Union[Unset, int]):
+            max_view_streams_per_account (Union[Unset, int]):
+            max_view_streams_per_app (Union[Unset, int]):
+            max_anonymous_view_streams_per_app (Union[Unset, int]):
+            max_anonymous_view_streams_per_node (Union[Unset, int]):
+            max_egress_starts_per_minute (Union[Unset, int]):
+            max_export_streams_per_node (Union[Unset, int]):
+            max_ref_export_streams_per_node (Union[Unset, int]):
             max_concurrent_runs (Union[None, Unset, int]):
-            compute_fuel (Union[None, Unset, str]): an unsigned 64-bit integer as a decimal string (D20)
+            compute_fuel (Union[None, Unset, str]): an unsigned 64-bit integer as a decimal string, exact past 2^53
             max_file_bytes (Union[None, Unset, int]):
     """
 
@@ -56,6 +70,18 @@ class QuotaChanges:
     max_concurrent_runs_per_org: Union[Unset, int] = UNSET
     compute_fuel_per_org: Union[Unset, int] = UNSET
     max_fuel_per_developer_per_day: Union[Unset, str] = UNSET
+    max_teams_per_org: Union[Unset, int] = UNSET
+    max_metadata_bytes_per_org: Union[Unset, int] = UNSET
+    max_metadata_bytes_per_account: Union[Unset, int] = UNSET
+    max_bodies_per_account: Union[Unset, int] = UNSET
+    max_view_streams_per_node: Union[Unset, int] = UNSET
+    max_view_streams_per_account: Union[Unset, int] = UNSET
+    max_view_streams_per_app: Union[Unset, int] = UNSET
+    max_anonymous_view_streams_per_app: Union[Unset, int] = UNSET
+    max_anonymous_view_streams_per_node: Union[Unset, int] = UNSET
+    max_egress_starts_per_minute: Union[Unset, int] = UNSET
+    max_export_streams_per_node: Union[Unset, int] = UNSET
+    max_ref_export_streams_per_node: Union[Unset, int] = UNSET
     max_concurrent_runs: Union[None, Unset, int] = UNSET
     compute_fuel: Union[None, Unset, str] = UNSET
     max_file_bytes: Union[None, Unset, int] = UNSET
@@ -88,6 +114,30 @@ class QuotaChanges:
         compute_fuel_per_org = self.compute_fuel_per_org
 
         max_fuel_per_developer_per_day = self.max_fuel_per_developer_per_day
+
+        max_teams_per_org = self.max_teams_per_org
+
+        max_metadata_bytes_per_org = self.max_metadata_bytes_per_org
+
+        max_metadata_bytes_per_account = self.max_metadata_bytes_per_account
+
+        max_bodies_per_account = self.max_bodies_per_account
+
+        max_view_streams_per_node = self.max_view_streams_per_node
+
+        max_view_streams_per_account = self.max_view_streams_per_account
+
+        max_view_streams_per_app = self.max_view_streams_per_app
+
+        max_anonymous_view_streams_per_app = self.max_anonymous_view_streams_per_app
+
+        max_anonymous_view_streams_per_node = self.max_anonymous_view_streams_per_node
+
+        max_egress_starts_per_minute = self.max_egress_starts_per_minute
+
+        max_export_streams_per_node = self.max_export_streams_per_node
+
+        max_ref_export_streams_per_node = self.max_ref_export_streams_per_node
 
         max_concurrent_runs: Union[None, Unset, int]
         if isinstance(self.max_concurrent_runs, Unset):
@@ -134,6 +184,34 @@ class QuotaChanges:
             field_dict["computeFuelPerOrg"] = compute_fuel_per_org
         if max_fuel_per_developer_per_day is not UNSET:
             field_dict["maxFuelPerDeveloperPerDay"] = max_fuel_per_developer_per_day
+        if max_teams_per_org is not UNSET:
+            field_dict["maxTeamsPerOrg"] = max_teams_per_org
+        if max_metadata_bytes_per_org is not UNSET:
+            field_dict["maxMetadataBytesPerOrg"] = max_metadata_bytes_per_org
+        if max_metadata_bytes_per_account is not UNSET:
+            field_dict["maxMetadataBytesPerAccount"] = max_metadata_bytes_per_account
+        if max_bodies_per_account is not UNSET:
+            field_dict["maxBodiesPerAccount"] = max_bodies_per_account
+        if max_view_streams_per_node is not UNSET:
+            field_dict["maxViewStreamsPerNode"] = max_view_streams_per_node
+        if max_view_streams_per_account is not UNSET:
+            field_dict["maxViewStreamsPerAccount"] = max_view_streams_per_account
+        if max_view_streams_per_app is not UNSET:
+            field_dict["maxViewStreamsPerApp"] = max_view_streams_per_app
+        if max_anonymous_view_streams_per_app is not UNSET:
+            field_dict["maxAnonymousViewStreamsPerApp"] = (
+                max_anonymous_view_streams_per_app
+            )
+        if max_anonymous_view_streams_per_node is not UNSET:
+            field_dict["maxAnonymousViewStreamsPerNode"] = (
+                max_anonymous_view_streams_per_node
+            )
+        if max_egress_starts_per_minute is not UNSET:
+            field_dict["maxEgressStartsPerMinute"] = max_egress_starts_per_minute
+        if max_export_streams_per_node is not UNSET:
+            field_dict["maxExportStreamsPerNode"] = max_export_streams_per_node
+        if max_ref_export_streams_per_node is not UNSET:
+            field_dict["maxRefExportStreamsPerNode"] = max_ref_export_streams_per_node
         if max_concurrent_runs is not UNSET:
             field_dict["maxConcurrentRuns"] = max_concurrent_runs
         if compute_fuel is not UNSET:
@@ -177,6 +255,34 @@ class QuotaChanges:
 
         max_fuel_per_developer_per_day = d.pop("maxFuelPerDeveloperPerDay", UNSET)
 
+        max_teams_per_org = d.pop("maxTeamsPerOrg", UNSET)
+
+        max_metadata_bytes_per_org = d.pop("maxMetadataBytesPerOrg", UNSET)
+
+        max_metadata_bytes_per_account = d.pop("maxMetadataBytesPerAccount", UNSET)
+
+        max_bodies_per_account = d.pop("maxBodiesPerAccount", UNSET)
+
+        max_view_streams_per_node = d.pop("maxViewStreamsPerNode", UNSET)
+
+        max_view_streams_per_account = d.pop("maxViewStreamsPerAccount", UNSET)
+
+        max_view_streams_per_app = d.pop("maxViewStreamsPerApp", UNSET)
+
+        max_anonymous_view_streams_per_app = d.pop(
+            "maxAnonymousViewStreamsPerApp", UNSET
+        )
+
+        max_anonymous_view_streams_per_node = d.pop(
+            "maxAnonymousViewStreamsPerNode", UNSET
+        )
+
+        max_egress_starts_per_minute = d.pop("maxEgressStartsPerMinute", UNSET)
+
+        max_export_streams_per_node = d.pop("maxExportStreamsPerNode", UNSET)
+
+        max_ref_export_streams_per_node = d.pop("maxRefExportStreamsPerNode", UNSET)
+
         def _parse_max_concurrent_runs(data: object) -> Union[None, Unset, int]:
             if data is None:
                 return data
@@ -219,6 +325,18 @@ class QuotaChanges:
             max_concurrent_runs_per_org=max_concurrent_runs_per_org,
             compute_fuel_per_org=compute_fuel_per_org,
             max_fuel_per_developer_per_day=max_fuel_per_developer_per_day,
+            max_teams_per_org=max_teams_per_org,
+            max_metadata_bytes_per_org=max_metadata_bytes_per_org,
+            max_metadata_bytes_per_account=max_metadata_bytes_per_account,
+            max_bodies_per_account=max_bodies_per_account,
+            max_view_streams_per_node=max_view_streams_per_node,
+            max_view_streams_per_account=max_view_streams_per_account,
+            max_view_streams_per_app=max_view_streams_per_app,
+            max_anonymous_view_streams_per_app=max_anonymous_view_streams_per_app,
+            max_anonymous_view_streams_per_node=max_anonymous_view_streams_per_node,
+            max_egress_starts_per_minute=max_egress_starts_per_minute,
+            max_export_streams_per_node=max_export_streams_per_node,
+            max_ref_export_streams_per_node=max_ref_export_streams_per_node,
             max_concurrent_runs=max_concurrent_runs,
             compute_fuel=compute_fuel,
             max_file_bytes=max_file_bytes,

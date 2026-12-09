@@ -7,7 +7,7 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
-from ...models.app_delete_response_200 import AppDeleteResponse200
+from ...models.app_deleted import AppDeleted
 from ...models.error import Error
 from typing import cast
 
@@ -28,11 +28,16 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[AppDeleteResponse200, Error]]:
+) -> Optional[Union[AppDeleted, Error]]:
     if response.status_code == 200:
-        response_200 = AppDeleteResponse200.from_dict(response.json())
+        response_200 = AppDeleted.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
 
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
@@ -43,6 +48,11 @@ def _parse_response(
         response_403 = Error.from_dict(response.json())
 
         return response_403
+
+    if response.status_code == 404:
+        response_404 = Error.from_dict(response.json())
+
+        return response_404
 
     if response.status_code == 409:
         response_409 = Error.from_dict(response.json())
@@ -62,7 +72,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[AppDeleteResponse200, Error]]:
+) -> Response[Union[AppDeleted, Error]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -75,13 +85,12 @@ def sync_detailed(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[AppDeleteResponse200, Error]]:
+) -> Response[Union[AppDeleted, Error]]:
     """Delete an app
 
      The owner or an organization admin. An instance whose release created apps with it (`uses` with
     `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in
-    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), and an
-    instance with members waits for every node to run 1.0.0-rc.32 (`409 FEATURE_NOT_ACTIVE`).
+    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
 
     **Who:** a passkey session (an API key is refused).
 
@@ -93,7 +102,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppDeleteResponse200, Error]]
+        Response[Union[AppDeleted, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -111,13 +120,12 @@ def sync(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[AppDeleteResponse200, Error]]:
+) -> Optional[Union[AppDeleted, Error]]:
     """Delete an app
 
      The owner or an organization admin. An instance whose release created apps with it (`uses` with
     `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in
-    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), and an
-    instance with members waits for every node to run 1.0.0-rc.32 (`409 FEATURE_NOT_ACTIVE`).
+    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
 
     **Who:** a passkey session (an API key is refused).
 
@@ -129,7 +137,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppDeleteResponse200, Error]
+        Union[AppDeleted, Error]
     """
 
     return sync_detailed(
@@ -142,13 +150,12 @@ async def asyncio_detailed(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[AppDeleteResponse200, Error]]:
+) -> Response[Union[AppDeleted, Error]]:
     """Delete an app
 
      The owner or an organization admin. An instance whose release created apps with it (`uses` with
     `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in
-    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), and an
-    instance with members waits for every node to run 1.0.0-rc.32 (`409 FEATURE_NOT_ACTIVE`).
+    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
 
     **Who:** a passkey session (an API key is refused).
 
@@ -160,7 +167,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppDeleteResponse200, Error]]
+        Response[Union[AppDeleted, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -176,13 +183,12 @@ async def asyncio(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[AppDeleteResponse200, Error]]:
+) -> Optional[Union[AppDeleted, Error]]:
     """Delete an app
 
      The owner or an organization admin. An instance whose release created apps with it (`uses` with
     `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in
-    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), and an
-    instance with members waits for every node to run 1.0.0-rc.32 (`409 FEATURE_NOT_ACTIVE`).
+    `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
 
     **Who:** a passkey session (an API key is refused).
 
@@ -194,7 +200,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppDeleteResponse200, Error]
+        Union[AppDeleted, Error]
     """
 
     return (

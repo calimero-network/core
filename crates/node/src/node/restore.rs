@@ -20,9 +20,25 @@
 //! The old group is stopped on every replica once the directory names the new
 //! one (`Node::reconcile`), so nothing written to the old group after the
 //! backup survives: the restore is a rollback of that app to the backup, which
-//! is why it is the operator's signed decision. A seed that stops half way
-//! leaves the restore under way (calls answer `409 APP_RESTORING`); sending
-//! the restore again starts over in a newer group.
+//! is why it is the operator's signed decision.
+//!
+//! Before the restore is logged, the seed puts every segment the backup's files
+//! list in its own store ([`Node::fetch_backup_segments`]), from the nodes that
+//! host the app's current group: only a hosted group's files are served
+//! (`internal/segment`), and once the restore is logged no group lists them but
+//! the seed's. A segment no node gives refuses the restore
+//! (`409 RECOVERY_SEGMENTS_MISSING`) before anything changes, so a seed that
+//! held no replica of the app (it held one before the app moved) has what it
+//! hands over.
+//!
+//! A seed that stops half way leaves the restore under way (calls answer
+//! `409 APP_RESTORING`) until it is ended: every [`RESUME_AFTER`] the new
+//! group's leader takes the restore up again from where it stopped
+//! (`Node::resume_restore`), from step 3 once the group holds the backup's
+//! state, else, on the seed, from the backup it logged, in its `--backup-dir`
+//! or among its restore points. Sending the restore again starts over in a newer group.
+//! [Storage](https://calimero-network.github.io/core/protocol/storage/) has the
+//! backups' design.
 //!
 //! A cluster is founded again from its backups the same way, one level up
 //! ([`Node::refound`], `merod run --bootstrap --restore-from DIR`): the
@@ -33,12 +49,15 @@
 //! as registered learners, catching up from that snapshot. Every app then
 //! waits for its own backup (`PendingRestore::AWAITING_BACKUP`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use calimero_log::{Group, GroupId, NodeId};
-use serde_json::{json, Value};
-use tracing::info;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tracing::{info, warn};
+use zeroize::Zeroizing;
 
 use super::{Node, SYSTEM_GROUP};
 use crate::app::AppMachine;
@@ -58,6 +77,74 @@ pub const JOIN_WAIT: Duration = Duration::from_secs(120);
 /// What a call or view of an app under restore answers.
 pub const APP_RESTORING: &str = "APP_RESTORING";
 
+/// How long a restore stays stopped (or unseen, after a start) before the new group's
+/// leader takes it up again ([`Node::resume_restore`]).
+pub const RESUME_AFTER: Duration = Duration::from_secs(30);
+
+/// The restores under way on this node, by app: `None` while one is seeding, else when the last
+/// try ended or the restore was first seen, so a stopped one is taken up again after
+/// [`RESUME_AFTER`] and never while another try runs.
+#[derive(Default)]
+pub(crate) struct Seeding(Mutex<HashMap<String, Option<tokio::time::Instant>>>);
+
+impl Seeding {
+    /// Seeding `app` now, until the guard drops.
+    fn begin(&self, app: &str) -> SeedingGuard<'_> {
+        let _prev = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(app.to_owned(), None);
+        SeedingGuard {
+            seeding: self,
+            app: app.to_owned(),
+        }
+    }
+
+    /// Whether `app`'s restore is due to be taken up again: no try runs and none ended,
+    /// nor was it first seen, within `after`. A first sighting only starts the
+    /// wait, so the try that logged the restore seeds it.
+    fn due(&self, app: &str, after: Duration) -> bool {
+        let now = tokio::time::Instant::now();
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match all.get(app) {
+            None => {
+                let _prev = all.insert(app.to_owned(), Some(now));
+                false
+            }
+            Some(Some(at)) if now.duration_since(*at) >= after => {
+                let _prev = all.insert(app.to_owned(), Some(now));
+                true
+            }
+            Some(_) => false,
+        }
+    }
+
+    /// Forget every app but those under restore now on this node.
+    pub(crate) fn keep_only(&self, apps: &BTreeSet<String>) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|app, running| running.is_none() || apps.contains(app));
+    }
+}
+
+struct SeedingGuard<'a> {
+    seeding: &'a Seeding,
+    app: String,
+}
+
+impl Drop for SeedingGuard<'_> {
+    fn drop(&mut self) {
+        let _prev = self
+            .seeding
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(self.app.clone(), Some(tokio::time::Instant::now()));
+    }
+}
+
 impl Node {
     /// `409 APP_RESTORING` while `app` is being restored: its new group holds
     /// the backup on the seed alone, or not yet. Judged on fresh system state,
@@ -67,7 +154,12 @@ impl Node {
             return Ok(());
         }
         let _caught_up = self.sys_fresh().await;
-        if self.sys(|s| s.apps.get(&app.app_id).is_none_or(|a| a.restore.is_none())) {
+        if self.sys(|s| {
+            s.apps
+                .records
+                .get(&app.app_id)
+                .is_none_or(|a| a.restore.is_none())
+        }) {
             return Ok(());
         }
         Err(ApiError::new(
@@ -110,26 +202,53 @@ pub(crate) fn backup_code(
 /// at its old address, before founding the cluster again.
 pub const OLD_NODE_PROBE: Duration = Duration::from_secs(3);
 
-/// The system state a system backup holds: its in-memory machine's checkpoint.
+/// The system state a system backup holds: its rows, read into a state held whole.
 fn system_state_of(cluster_key: &[u8; 32], found: &Found) -> eyre::Result<SystemState> {
-    if found.group != SYSTEM_GROUP {
-        eyre::bail!("{} is not a backup of the system group", found.name);
+    state_of_group(cluster_key, found, SYSTEM_GROUP)
+}
+
+/// The state a backup of system-family group `group` (the system group, or a
+/// session group) holds: its rows, read into a state held whole.
+fn state_of_group(cluster_key: &[u8; 32], found: &Found, group: u64) -> eyre::Result<SystemState> {
+    if found.group != group {
+        eyre::bail!("{} is not a backup of group {group}", found.name);
     }
-    let mut data = None;
+    let mut rows = Vec::new();
     calimero_log::read_snapshot_file(
         cluster_key,
         found.group,
         &found.snapshot_id,
         &found.path,
         |key, value| {
-            if key == calimero_log::machine::CHECKPOINT_KEY {
-                data = Some(value.to_vec());
-            }
+            rows.push((key.to_vec(), value.to_vec()));
             Ok(())
         },
     )?;
-    let data = data.ok_or_else(|| eyre::eyre!("{} holds no system state", found.name))?;
-    Ok(serde_json::from_slice(&data)?)
+    if rows.is_empty() {
+        eyre::bail!("{} holds no system state", found.name);
+    }
+    SystemState::from_rows(rows.iter().map(|(k, v)| (k.as_slice(), v.as_slice())))
+}
+
+/// Refuse a system backup an earlier release than the sharded system group wrote: it holds
+/// organizations no tenant group holds, which no group of this release serves (their every
+/// write would wait and be refused as on the wrong shard). 1.0.0-rc.40 is a hard cutover
+/// ([Format versions](https://calimero-network.github.io/core/protocol/storage/#format-versions)).
+fn refuse_unsharded(state: &SystemState) -> eyre::Result<()> {
+    let unsharded = state
+        .orgs
+        .records
+        .keys()
+        .filter(|o| !state.tenant_groups.contains_key(*o))
+        .count();
+    if unsharded > 0 {
+        eyre::bail!(
+            "the system backup holds {unsharded} organization(s) with no tenant group: an earlier \
+             release than 1.0.0-rc.40 wrote it, before the system group was sharded (a hard \
+             cutover), and this release does not read it; recreate the cluster"
+        );
+    }
+    Ok(())
 }
 
 impl Node {
@@ -153,7 +272,54 @@ impl Node {
         let found =
             super::off_workers(|| crate::backup::find(&dir, &key, crate::backup::SYSTEM, None))?;
         found.check_release(env!("CARGO_PKG_VERSION"))?;
-        let state = super::off_workers(|| system_state_of(&key, &found))?;
+        let mut state = super::off_workers(|| system_state_of(&key, &found))?;
+        refuse_unsharded(&state)?;
+        // The sessions the session groups held, folded into root's state: each
+        // moves back into its group on its first refresh.
+        for k in 0..crate::system::shard::SESSION_SHARDS {
+            let subject = crate::backup::session_subject(k);
+            let group = crate::system::shard::session_group(k);
+            let Ok(session) = super::off_workers(|| {
+                crate::backup::find(&dir, &key, &subject, None)
+                    .map_err(|e| eyre::eyre!("{e}"))
+                    .and_then(|f| state_of_group(&key, &f, group))
+            }) else {
+                continue;
+            };
+            crate::system::fold_sessions(&mut state, &session);
+        }
+        // Each tenant group's pending invites and used proofs, put back once
+        // the new fleet has seeded it (`Node::restore_tenant`).
+        let tenants: Vec<(String, u64)> = state
+            .tenant_groups
+            .iter()
+            .map(|(o, g)| (o.clone(), *g))
+            .collect();
+        for (org, group) in tenants {
+            let subject = crate::backup::tenant_subject(&org);
+            let Ok(tenant) = super::off_workers(|| {
+                crate::backup::find(&dir, &key, &subject, None)
+                    .map_err(|e| eyre::eyre!("{e}"))
+                    .and_then(|f| state_of_group(&key, &f, group))
+            }) else {
+                continue;
+            };
+            let invites: Vec<(String, crate::types::Invite)> = tenant
+                .orgs
+                .invites
+                .into_inner()
+                .into_iter()
+                .filter(|(_, i)| i.org == org)
+                .collect();
+            let used: Vec<String> = tenant.used_proofs.keys().collect();
+            if !invites.is_empty() || !used.is_empty() {
+                let _prev = self
+                    .tenant_restores
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(org, (invites, used));
+            }
+        }
         self.check_same_deployment(&state)?;
         self.refuse_while_old_nodes_answer(&state).await?;
         let code = super::off_workers(|| crate::backup::code(&dir, &key))?;
@@ -182,11 +348,11 @@ impl Node {
             );
         }
         let operator = self.operator_key().map(|k| k.key);
-        if state.operator_key.as_ref().map(|k| &k.key) != operator.as_ref() {
+        if state.fleet.operator_key.as_ref().map(|k| &k.key) != operator.as_ref() {
             eyre::bail!(
                 "the backed-up cluster's operator key is {:?}; start the founder with that \
                  --operator-key",
-                state.operator_key.as_ref().map(|k| &k.key)
+                state.fleet.operator_key.as_ref().map(|k| &k.key)
             );
         }
         Ok(())
@@ -210,9 +376,16 @@ impl Node {
             })
             .collect();
         crate::system::refound(&mut state, &founders, self.config.replicas);
-        let counts = (state.apps.len(), state.accounts.len());
-        let data = serde_json::to_vec(&state)?;
-        super::off_workers(|| self.system.replace_machine_data(&data))?;
+        let counts = (state.apps.records.len(), state.accounts.records.len());
+        let rows = state.to_rows()?;
+        let _written = super::off_workers(|| {
+            self.system.replace_state_rows(|put| {
+                for (key, value) in rows {
+                    put(calimero_log::PortableRow::Plain { key, value })?;
+                }
+                Ok(())
+            })
+        })?;
         let index = self.system.applied();
         self.system.snapshot_through(index, SEED_WAIT).await?;
         self.system.purge_log_through(index, SEED_WAIT).await?;
@@ -230,7 +403,7 @@ impl Node {
         &self,
         system: (&str, &[u8; 32]),
         code: &[(String, [u8; 32])],
-    ) -> Result<Value, ApiError> {
+    ) -> Result<SystemRecovered, ApiError> {
         use crate::recovery_disk::{self as disk, Kind};
         use crate::system::BackupHolder;
         let refused =
@@ -242,7 +415,7 @@ impl Node {
                 "this node was not started with --bootstrap --recover-from",
             ));
         };
-        if !self.sys(|s| s.governance.is_none() && s.accounts.is_empty()) {
+        if !self.sys(|s| s.governance.is_none() && s.accounts.records.is_empty()) {
             return Err(ApiError::new(
                 409,
                 "NOT_RECOVERING",
@@ -305,7 +478,11 @@ impl Node {
             .await
             .map_err(|e| ApiError::unavailable(&format!("{e:#}")))?;
         info!(file = %name, index, apps, accounts, "founded the cluster again from its recovery disk; restore each app from its own file");
-        Ok(json!({ "apps": apps, "accounts": accounts, "index": index }))
+        Ok(SystemRecovered {
+            apps: apps as u64,
+            accounts: accounts as u64,
+            index,
+        })
     }
 
     /// A recovery file's header was written by attested hardware: its
@@ -329,19 +506,19 @@ impl Node {
     }
 
     /// Before a recovery file of `app_id` seeds its group: put every segment
-    /// its sealed files list, from beside it in `at`, into this node's store,
-    /// each checked against its hash; and answer how to wrap their data keys
-    /// again, `(old file key, this cluster's)`. Refused while a segment is
-    /// missing or altered: the restored app could not open that file, and its
-    /// replicas could not be handed it.
+    /// its files list, from beside it in `at`, into this node's store, each
+    /// opened with the app's file key the recovery file carries and checked
+    /// against its hash. Refused while a segment is missing or altered: the
+    /// restored app could not read that file, and its replicas could not be
+    /// handed it.
     pub(crate) fn load_recovery_segments(
         &self,
         at: &std::path::Path,
         app_id: &str,
         opened: &crate::recovery_disk::Opened,
         key: &[u8; 32],
-    ) -> Result<([u8; 32], [u8; 32]), ApiError> {
-        use crate::node::recovery_disk::{segment_file, segments_of_row};
+    ) -> Result<(), ApiError> {
+        use crate::node::recovery_disk::{open_segment, segment_file, segments_of_row};
         let bad = |e: eyre::Report| ApiError::bad_request("BAD_RECOVERY_FILE", &format!("{e:#}"));
         let mut segments = Vec::new();
         let meta = super::off_workers(|| {
@@ -351,10 +528,10 @@ impl Node {
             })
         })
         .map_err(bad)?;
-        let old: [u8; 32] = hex::decode(&meta.file_key)
-            .ok()
-            .and_then(|k| k.try_into().ok())
-            .ok_or_else(|| bad(eyre::eyre!("the app file names no file key")))?;
+        let decoded = Zeroizing::new(hex::decode(&meta.file_key).unwrap_or_default());
+        let old = <[u8; 32]>::try_from(decoded.as_slice())
+            .map(Zeroizing::new)
+            .map_err(|_| bad(eyre::eyre!("the app file names no file key")))?;
         // Each segment is read from the recovery disk and stored here, off the async workers.
         let missing = super::off_workers(|| {
             let mut missing = 0_usize;
@@ -362,14 +539,11 @@ impl Node {
                 if self.engine.get_segment(&hash).ok().flatten().is_some() {
                     continue;
                 }
-                let Ok(bytes) = std::fs::read(at.join(segment_file(&hash))) else {
+                let sealed = std::fs::read(at.join(segment_file(app_id, &hash)));
+                let Some(bytes) = sealed.ok().and_then(|s| open_segment(&old, &hash, &s)) else {
                     missing += 1;
                     continue;
                 };
-                if hex::encode(ring::digest::digest(&ring::digest::SHA256, &bytes)) != hash {
-                    missing += 1;
-                    continue;
-                }
                 self.disk()
                     .put_segment(&hash, &bytes)
                     .map_err(|e| ApiError::internal(&e.to_string()))?;
@@ -385,7 +559,7 @@ impl Node {
                 ),
             ));
         }
-        Ok((old, crate::backup::file_key(&self.cluster_key, app_id)))
+        Ok(())
     }
 
     /// Keep code a recovery file holds in this node's store, its hash checked
@@ -439,14 +613,14 @@ impl Node {
         app_id: &str,
         group: GroupId,
         found: &Found,
-    ) -> Result<Value, ApiError> {
-        let backup = json!({
-            "name": found.name,
-            "index": found.index,
-            "format": found.format(),
-            "merod": found.manifest.as_ref().map(|m| m.merod.clone()),
-            "release": found.manifest.as_ref().map(|m| m.release.clone()),
-        });
+    ) -> Result<AppRestored, ApiError> {
+        let backup = RestoredFrom {
+            name: Some(found.name.clone()),
+            index: found.index,
+            format: found.format(),
+            merod: found.manifest.as_ref().map(|m| m.merod.clone()),
+            release: found.manifest.as_ref().map(|m| m.release.clone()),
+        };
         self.seed_with(app_id, group, found.index, backup, |g| {
             g.replace_state(found.group, &found.snapshot_id, &found.path)
         })
@@ -461,12 +635,19 @@ impl Node {
         app_id: &str,
         group: GroupId,
         from_index: u64,
-        backup: Value,
+        backup: RestoredFrom,
         fill: impl FnOnce(&Group<AppMachine>) -> eyre::Result<u64>,
-    ) -> Result<Value, ApiError> {
+    ) -> Result<AppRestored, ApiError> {
+        let _seeding = self.seeding.begin(app_id);
         let _caught_up = self.sys_fresh().await;
         let app = self
-            .sys_until(|s| s.apps.get(app_id).filter(|a| a.group == group).cloned())
+            .sys_until(|s| {
+                s.apps
+                    .records
+                    .get(app_id)
+                    .filter(|a| a.group == group)
+                    .cloned()
+            })
             .await
             .ok_or_else(|| ApiError::unavailable("the restore is not in the directory yet"))?;
         let g = self
@@ -484,8 +665,28 @@ impl Node {
         }
         let rows = super::off_workers(|| fill(&g))
             .map_err(|e| ApiError::internal(&format!("cannot seed the new group: {e:#}")))?;
-        let marker = serde_json::to_vec(&ComponentCmd::Restored { from_index })
-            .map_err(|e| ApiError::internal(&e.to_string()))?;
+        let index = self.end_seeding(&app, &g, from_index).await?;
+        info!(app = %app_id, group, index, rows, from_index, "restored an app from its backup");
+        Ok(AppRestored {
+            app: app_id.to_owned(),
+            group,
+            rows,
+            backup,
+            status: g.status(),
+        })
+    }
+
+    /// Steps 3 to 6 of a restore (see the module docs), on the seed leading `g`, which holds
+    /// the backup's state at `from_index`: mark the restore, snapshot and purge through the
+    /// mark, add the other replicas and record the end. Taken again from the start, each step
+    /// keeps what an earlier try did. Answers the mark's index.
+    async fn end_seeding(
+        &self,
+        app: &AppRecord,
+        g: &Group<AppMachine>,
+        from_index: u64,
+    ) -> Result<u64, ApiError> {
+        let marker = crate::component::encode_entry(&ComponentCmd::Restored { from_index });
         let (index, _out) = g
             .write(marker)
             .await
@@ -497,21 +698,141 @@ impl Node {
         g.purge_log_through(index, SEED_WAIT)
             .await
             .map_err(unavailable)?;
-        self.grow_restored(&app, &g).await?;
+        self.grow_restored(app, g).await?;
         let _ok = self
             .sys_write(&SystemCmd::FinishRestore {
-                app_id: app_id.to_owned(),
-                group,
+                app_id: app.app_id.clone(),
+                group: app.group,
             })
             .await?;
-        info!(app = %app_id, group, index, rows, from_index, "restored an app from its backup");
-        Ok(json!({
-            "app": app_id,
-            "group": group,
-            "rows": rows,
-            "backup": backup,
-            "status": g.status(),
-        }))
+        Ok(index)
+    }
+
+    /// From `Node::reconcile`, for `app`, under restore, whose new group `g` this node hosts:
+    /// once the restore has stopped for [`RESUME_AFTER`] (a try that failed, a seed that
+    /// restarted), take it up again in a task of its own, while this node leads `g`. A group
+    /// that holds the backup's state ends its seeding; on the seed, one that does not is
+    /// seeded from the backup the restore logged, in this node's `--backup-dir` or among
+    /// its restore points.
+    pub(crate) fn resume_restore(&self, app: &AppRecord, g: &Arc<Group<AppMachine>>) {
+        #[cfg(feature = "testing")]
+        let after =
+            (crate::testing::RESTORE_RESUME.get(&self.config.data_dir)).unwrap_or(RESUME_AFTER);
+        #[cfg(not(feature = "testing"))]
+        let after = RESUME_AFTER;
+        if !g.status().is_leader || !self.seeding.due(&app.app_id, after) {
+            return;
+        }
+        let Some(me) = self.shared() else {
+            return;
+        };
+        let (app, g) = (app.clone(), Arc::clone(g));
+        drop(tokio::spawn(async move {
+            match me.resume_restore_here(&app, &g).await {
+                Ok(()) => {
+                    info!(app = %app.app_id, group = app.group, "ended a restore that had stopped")
+                }
+                Err(e) => warn!(
+                    app = %app.app_id,
+                    group = app.group,
+                    status = e.status,
+                    code = %e.code,
+                    "a restore that had stopped did not end; it is taken up again later"
+                ),
+            }
+        }));
+    }
+
+    async fn resume_restore_here(
+        &self,
+        app: &AppRecord,
+        g: &Group<AppMachine>,
+    ) -> Result<(), ApiError> {
+        let source = app.restore.as_ref().and_then(|r| r.source.clone());
+        if g.read_local(|m, _| m.state.bundle.is_some()) {
+            let _seeding = self.seeding.begin(&app.app_id);
+            let from_index = source.map_or(0, |s| s.index);
+            return self.end_seeding(app, g, from_index).await.map(|_index| ());
+        }
+        let seed = app.restore.as_ref().and_then(|r| r.seed);
+        let source = source
+            .filter(|_| seed == Some(self.config.node_id))
+            .ok_or_else(|| {
+                ApiError::conflict("the restore's group holds no state to end it with here")
+            })?;
+        let key = self.cluster_key;
+        let dirs = [
+            self.config.backup_dir.clone(),
+            Some(self.restore_points_dir()),
+        ];
+        let found = super::off_workers(|| {
+            dirs.iter().flatten().find_map(|dir| {
+                crate::backup::find(dir, &key, &app.app_id, Some(&source.name))
+                    .ok()
+                    .filter(|f| f.sha256 == source.sha256)
+            })
+        })
+        .ok_or_else(|| {
+            ApiError::conflict(
+                "this node no longer holds the backup the restore logged; send the restore again",
+            )
+        })?;
+        self.seed_restore(&app.app_id, app.group, &found)
+            .await
+            .map(|_restored| ())
+    }
+
+    /// Before a restore from `found` is logged: put every segment the backup's files list
+    /// into this node's store, from here or from the nodes hosting the app's current group,
+    /// which serve a segment only while a group they host lists it. Refused
+    /// `409 RECOVERY_SEGMENTS_MISSING`, before anything changes, while one is not to be had:
+    /// the seed could not hand it to the other replicas, and the restore would stop with the
+    /// app answering `409 APP_RESTORING`.
+    pub(crate) async fn fetch_backup_segments(&self, found: &Found) -> Result<(), ApiError> {
+        use crate::node::recovery_disk::segments_of_row;
+        let key = self.cluster_key;
+        let segments = super::off_workers(|| {
+            let mut all = BTreeSet::new();
+            calimero_log::read_snapshot_rows(
+                &key,
+                found.group,
+                &found.snapshot_id,
+                &found.path,
+                |row| {
+                    all.extend(segments_of_row(&row)?);
+                    Ok(())
+                },
+            )
+            .map(|()| all)
+        })
+        .map_err(|e| {
+            ApiError::bad_request(
+                "BAD_BACKUP",
+                &format!("the backup's files do not read: {e:#}"),
+            )
+        })?;
+        let peers = self.other_nodes();
+        let mut missing = 0_usize;
+        for hash in &segments {
+            if super::off_workers(|| self.engine.get_segment(hash).ok().flatten().is_some()) {
+                continue;
+            }
+            if self.segment_from(hash, &peers).await.is_err() {
+                missing += 1;
+            }
+        }
+        if missing > 0 {
+            return Err(ApiError::new(
+                409,
+                "RECOVERY_SEGMENTS_MISSING",
+                &format!(
+                    "{missing} of the {} segment(s) of the backup's files are on no node that \
+                     serves them: the restore could not hand them to the app's replicas",
+                    segments.len()
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Add the restored app's other replicas to its new group, from the
@@ -521,7 +842,7 @@ impl Node {
             app.replicas
                 .iter()
                 .skip(1)
-                .filter_map(|id| s.nodes.get(id).map(|n| (*id, n.addr.clone())))
+                .filter_map(|id| s.fleet.nodes.get(id).map(|n| (*id, n.addr.clone())))
                 .collect()
         });
         let _held = self
@@ -545,5 +866,58 @@ impl Node {
         g.change_voters(app.replicas.iter().copied().collect())
             .await
             .map_err(|e| ApiError::unavailable(&e.to_string()))
+    }
+}
+
+/// What `POST /ops/recover` answers: the apps and accounts the system state was founded with
+/// again, and the index of the `system` file it came from.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SystemRecovered {
+    apps: u64,
+    accounts: u64,
+    index: u64,
+}
+
+/// An app restored from a backup or a recovery file: its new group, the rows seeded, the
+/// backup it came from and the group's status once every replica holds it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AppRestored {
+    app: String,
+    group: u64,
+    rows: u64,
+    backup: RestoredFrom,
+    status: calimero_log::Status,
+}
+
+/// The backup an app was restored from: its file name, the app log's index it holds, its
+/// format, and the merod and release that wrote it (`null`: not recorded).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RestoredFrom {
+    pub name: Option<String>,
+    pub index: u64,
+    pub format: u32,
+    pub merod: Option<String>,
+    pub release: Option<String>,
+}
+
+#[cfg(test)]
+mod unsharded_tests {
+    use super::*;
+
+    /// A system backup from before the sharded system group (an organization no tenant group
+    /// holds) is refused, naming the cutover; one where every organization has its group is
+    /// read.
+    #[test]
+    fn a_system_backup_from_before_the_sharded_system_group_is_refused() {
+        let mut state = SystemState::default();
+        let org: crate::types::Org = serde_json::from_value(serde_json::json!({
+            "orgId": "acme", "name": "Acme", "members": {}, "teams": {},
+        }))
+        .unwrap();
+        let _prev = state.orgs.records.insert("acme".into(), org);
+        let e = refuse_unsharded(&state).unwrap_err();
+        assert!(e.to_string().contains("1.0.0-rc.40"), "{e}");
+        let _prev = state.tenant_groups.insert("acme".into(), 1 << 32);
+        refuse_unsharded(&state).unwrap();
     }
 }

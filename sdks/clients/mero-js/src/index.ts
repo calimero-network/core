@@ -20,11 +20,22 @@ export * from './routes/index.js';
 // attested, sealed channel, with the session, step-up and error mapping.
 export {
   DEFAULT_RETRY,
+  HOLDERS_HEADER,
+  LEADER_HEADER,
+  MAX_FOLLOWED_METHODS,
+  MAX_HOLDER_HINTS,
+  MAX_LEADER_HINTS,
+  PROBE_EVERY,
   NodeTransport,
   directoryTransport,
+  LeaderRoute,
+  leaderCall,
   newIdempotencyKey,
   queryString,
   refusal,
+  resendable,
+  safeToResend,
+  subjectOf,
   retryDelayMs,
   routePath,
   sseFrames,
@@ -39,11 +50,24 @@ export type {
   Transport,
 } from './runtime/transport.js';
 
+// The device key a session is bound to (`browserSessionHolder`), so a refresh
+// token copied off the device refreshes nothing.
+export {
+  browserSessionHolder,
+  forgetSessionHolder,
+  generateHolderKeyPair,
+  holderFromKeyPair,
+  holderMessage,
+} from './runtime/holder.js';
+export type { HolderKeyStoreOptions, HolderProof, SessionHolder } from './runtime/holder.js';
+
 // `Calimero.fromEnv().kv()`: the Confidential KV's client, generated from its ABI
 // (`KvClient`; its argument, answer and error types under `Kv`).
 export { Calimero } from './products/calimero.js';
 export type { CalimeroEnv } from './products/calimero.js';
+/** @deprecated Use `kv` from `@calimero-network/confidential-kv`. */
 export { KvClient } from './products/kv/client.js';
+/** @deprecated Use the types of `@calimero-network/confidential-kv`. */
 export * as Kv from './products/kv/client.js';
 
 // Sealed transport: requests encrypted end to end to a TEE node's attested key,

@@ -153,7 +153,7 @@ final class CoreRc10ParityTests: XCTestCase {
     func testRevokingAKeyIsApprovedAndAnUpgradeKeyNamesItsApp() async throws {
         let node = FakeCloudNode { request in
             if request.json?["confirm"] == nil { return .error(412, "CONFIRM_REQUIRED", details: Self.stepUp) }
-            return .json(["keyId": "k1", "key": "cal_up"])
+            return .json(["keyId": "k1", "key": "cal_up", "then": []])
         }
         node.install()
         let cloud = client()
@@ -236,7 +236,8 @@ final class CoreRc10ParityTests: XCTestCase {
             case "/auth/me":
                 return .json([
                     "accountId": "acc_new", "name": "new", "passkeys": [], "orgs": [], "via": "session",
-                    "passkeyId": .null, "approvedReleases": [], "outboundApprovals": [:],
+                    "passkeyId": .null, "approvedReleases": [], "outboundApprovals": [:], "app": .null,
+                    "origin": .null, "recoveryCode": false, "recoveryPending": .null,
                 ])
             case "/orgs/o1/recovery/start": return .json(["startedAt": 100, "readyAt": 259_300])
             case "/orgs/o1/recovery/finish":
@@ -322,110 +323,6 @@ final class CoreRc10ParityTests: XCTestCase {
         XCTAssertThrowsError(try RecoverySeed(text: String(s.text.dropLast())))
         XCTAssertThrowsError(try RecoverySeed(text: s.text.replacingOccurrences(of: "0", with: "g")))
         XCTAssertThrowsError(try RecoverySeed(bytes: Data(count: 31)))
-    }
-
-    func testUploadsASealedFileForAComponentApp() async throws {
-        let node = FakeCloudNode { _ in
-            .json(["blobId": "2Ab", "id": "ab", "size": 5, "sha256": "e3b0", "index": 7])
-        }
-        node.install()
-        let file = try await client().uploadFile("app1", Data("hello".utf8))
-        XCTAssertEqual(file, BlobInfo(blobId: "2Ab", id: "ab", size: 5, sha256: "e3b0", index: 7))
-        XCTAssertEqual(node.requests[0].method, "POST")
-        XCTAssertEqual(node.requests[0].path, "/apps/app1/files")
-        XCTAssertEqual(node.requests[0].body, Data("hello".utf8))
-    }
-
-    func testUploadsAFileLargerThanOnePartAsASessionResumingWhereTheNodeSays() async throws {
-        let part = CalimeroClient.filePartBytes
-        let size = part + 10
-        let node = FakeCloudNode { request in
-            switch (request.method, request.path) {
-            case ("POST", "/apps/app1/files/uploads"):
-                return .json(["uploadId": "u1", "partBytes": .number(Double(part)), "parts": 2, "expiresAt": 9])
-            case ("PUT", "/apps/app1/files/uploads/u1/parts/0"): return .json(["next": 1])
-            case ("PUT", "/apps/app1/files/uploads/u1/parts/1"): return .json(["next": 2])
-            case ("POST", "/apps/app1/files/uploads/u1/complete"):
-                return .json(["blobId": "2Ab", "id": "ab", "size": .number(Double(size)), "sha256": "e3", "index": 8])
-            default: return .error(404, "NOT_FOUND")
-            }
-        }
-        node.install()
-        let file = try await client().uploadFile("app1", Data(count: size))
-        XCTAssertEqual(file.index, 8)
-        XCTAssertEqual(
-            node.requests.map { "\($0.method) \($0.path)" },
-            [
-                "POST /apps/app1/files/uploads", "PUT /apps/app1/files/uploads/u1/parts/0",
-                "PUT /apps/app1/files/uploads/u1/parts/1", "POST /apps/app1/files/uploads/u1/complete",
-            ])
-        XCTAssertEqual(node.requests[2].body.count, 10)
-    }
-
-    func testAbortsAnUploadSessionThatFails() async throws {
-        let node = FakeCloudNode { request in
-            switch (request.method, request.path) {
-            case ("POST", "/apps/app1/files/uploads"):
-                return .json([
-                    "uploadId": "u1", "partBytes": .number(Double(CalimeroClient.filePartBytes)), "parts": 2,
-                    "expiresAt": 9,
-                ])
-            case ("DELETE", "/apps/app1/files/uploads/u1"): return .json([:])
-            default: return .error(403, "FORBIDDEN")
-            }
-        }
-        node.install()
-        do {
-            _ = try await client().uploadFile("app1", Data(count: CalimeroClient.filePartBytes + 1))
-            XCTFail("expected a refusal")
-        } catch let error as CalimeroError {
-            XCTAssertEqual(error.code, "FORBIDDEN")
-        }
-        XCTAssertEqual(node.requests.last.map { "\($0.method) \($0.path)" }, "DELETE /apps/app1/files/uploads/u1")
-    }
-
-    /// What the node says about a session's parts is checked before it slices the file
-    /// (mero-js `nextPart`): a part before the first, past the last, or a size no
-    /// `Int` holds is a refusal and the session is aborted, never a crash.
-    func testRefusesAnUploadPositionOutsideTheFile() async throws {
-        let part = CalimeroClient.filePartBytes
-        let begin: JSONValue = ["uploadId": "u1", "partBytes": .number(Double(part)), "parts": 2, "expiresAt": 9]
-        let answers: [(String, FakeCloudAnswer)] = [
-            (
-                "POST /apps/app1/files/uploads",
-                FakeCloudAnswer(
-                    status: 200, headers: [("content-type", "application/json")],
-                    chunks: [
-                        Data(#"{"uploadId":"u1","partBytes":9223372036854775807,"parts":2,"expiresAt":9}"#.utf8)
-                    ])
-            ),
-            ("PUT /apps/app1/files/uploads/u1/parts/0", .json(["next": -1])),
-            ("PUT /apps/app1/files/uploads/u1/parts/0", .json(["next": 3])),
-            (
-                "PUT /apps/app1/files/uploads/u1/parts/0",
-                .error(409, "PART_OUT_OF_ORDER", details: ["next": 1e300])
-            ),
-            ("PUT /apps/app1/files/uploads/u1/parts/0", .error(409, "PART_OUT_OF_ORDER", details: ["next": -5])),
-        ]
-        for (route, answer) in answers {
-            MockURLProtocol.reset()
-            let node = FakeCloudNode { request in
-                let key = "\(request.method) \(request.path)"
-                if key == route { return answer }
-                if key == "POST /apps/app1/files/uploads" { return .json(begin) }
-                if key == "DELETE /apps/app1/files/uploads/u1" { return .json([:]) }
-                return .error(404, "NOT_FOUND")
-            }
-            node.install()
-            do {
-                _ = try await client().uploadFile("app1", Data(count: part + 10))
-                XCTFail("expected a refusal for \(route)")
-            } catch let error as AccountError {
-                guard case .protocolViolation = error else { return XCTFail("\(route): \(error)") }
-            } catch {
-                XCTFail("\(route): \(error)")
-            }
-        }
     }
 }
 

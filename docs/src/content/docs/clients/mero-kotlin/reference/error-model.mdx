@@ -23,7 +23,9 @@ turns it into a typed exception, matching status **and** code. Every one extends
 | `OriginNotRegistered` | 403 `ORIGIN_NOT_REGISTERED` | A sign-in or sign-up named a web origin no package registered: `origin`, `package`. |
 | `BadOrigin` | 400 `BAD_ORIGIN` / `BAD_RP_ID` | The node does not take that origin (or rp-id) for a package. |
 | `OriginTaken` | 409 `ORIGIN_TAKEN` | The origin is registered already, or is one of the cluster's own. |
-| `QuotaExceeded` | 429 `QUOTA_EXCEEDED` | As many of something as allowed (origins, blobs, an organization's file bytes). |
+| `RateLimited` | 429 with a whole-second `Retry-After` | `retryAfter`; a byte-body call or streamed view waits it out first (at most 30 s, 4 sends), the rest reach you. |
+| `StreamError` | none (checked here) | A streamed view that failed a check: `code` `BAD_ANSWER` or `TAMPERED`. |
+| `QuotaExceeded` | 429 `QUOTA_EXCEEDED` | As many of something as allowed (origins, an organization's file bytes). |
 | `RecoveryNotReady` | 409 `RECOVERY_NOT_READY` | An organization's recovery may finish only at `readyAt` (Unix seconds). |
 | `AppError` | 422 `APP_ERROR` | The app refused: `appCode` and named `fields`. |
 | `TrapError` | 422 `TRAP` | The run trapped (`kind`: `OutOfFuel`, …). |

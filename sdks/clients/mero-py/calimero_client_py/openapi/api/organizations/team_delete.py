@@ -9,7 +9,7 @@ from ... import errors
 
 from ...models.error import Error
 from ...models.team_delete_body import TeamDeleteBody
-from ...models.team_delete_response_200 import TeamDeleteResponse200
+from ...models.team_deleted import TeamDeleted
 from typing import cast
 
 
@@ -39,9 +39,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, TeamDeleteResponse200]]:
+) -> Optional[Union[Error, TeamDeleted]]:
     if response.status_code == 200:
-        response_200 = TeamDeleteResponse200.from_dict(response.json())
+        response_200 = TeamDeleted.from_dict(response.json())
 
         return response_200
 
@@ -75,6 +75,16 @@ def _parse_response(
 
         return response_412
 
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
+
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
 
@@ -88,7 +98,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, TeamDeleteResponse200]]:
+) -> Response[Union[Error, TeamDeleted]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -103,19 +113,18 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: TeamDeleteBody,
-) -> Response[Union[Error, TeamDeleteResponse200]]:
+) -> Response[Union[Error, TeamDeleted]]:
     """Delete a team
 
      With the teams below it. The instances only those teams admit (each of whose team grants goes, with
     no grant to the organization) are deleted with it (`apps`), unless `keepApps: true`: then they stay
     (`keptApps`), each without those teams' grants and with its other grants (named members, guests,
-    `anyone`, public links), or, with none left, an empty grant list (only its owner reaches it);
-    `keepApps` needs cluster version 1.0.0-rc.33 (`409 FEATURE_NOT_ACTIVE`). An instance another team or
-    the organization admits only loses the deleted teams' grants either way. With such instances, the
-    passkey is over `{ team, apps }` (plus `keepApps: true` when set), and the `412`'s details list
-    `apps` and `keepApps`, so the approver sees what happens to them. A package-bound session: only its
-    own package's teams (its app team and the teams below it): a team below its app team whose apps are
-    all its package's.
+    `anyone`, public links), or, with none left, an empty grant list (only its owner reaches it). An
+    instance another team or the organization admits only loses the deleted teams' grants either way.
+    With such instances, the passkey is over `{ team, apps }` (plus `keepApps: true` when set), and the
+    `412`'s details list `apps` and `keepApps`, so the approver sees what happens to them. A package-
+    bound session: only its own package's teams (its app team and the teams below it): a team below its
+    app team whose apps are all its package's.
 
     **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED`
     first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
@@ -123,14 +132,15 @@ def sync_detailed(
     Args:
         org (str):
         team (str):
-        body (TeamDeleteBody):
+        body (TeamDeleteBody): `DELETE /orgs/{org}/teams/{team}`'s body: whether the instances
+            only the team admits stay, and the passkey confirmation after the `412`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, TeamDeleteResponse200]]
+        Response[Union[Error, TeamDeleted]]
     """
 
     kwargs = _get_kwargs(
@@ -152,19 +162,18 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: TeamDeleteBody,
-) -> Optional[Union[Error, TeamDeleteResponse200]]:
+) -> Optional[Union[Error, TeamDeleted]]:
     """Delete a team
 
      With the teams below it. The instances only those teams admit (each of whose team grants goes, with
     no grant to the organization) are deleted with it (`apps`), unless `keepApps: true`: then they stay
     (`keptApps`), each without those teams' grants and with its other grants (named members, guests,
-    `anyone`, public links), or, with none left, an empty grant list (only its owner reaches it);
-    `keepApps` needs cluster version 1.0.0-rc.33 (`409 FEATURE_NOT_ACTIVE`). An instance another team or
-    the organization admits only loses the deleted teams' grants either way. With such instances, the
-    passkey is over `{ team, apps }` (plus `keepApps: true` when set), and the `412`'s details list
-    `apps` and `keepApps`, so the approver sees what happens to them. A package-bound session: only its
-    own package's teams (its app team and the teams below it): a team below its app team whose apps are
-    all its package's.
+    `anyone`, public links), or, with none left, an empty grant list (only its owner reaches it). An
+    instance another team or the organization admits only loses the deleted teams' grants either way.
+    With such instances, the passkey is over `{ team, apps }` (plus `keepApps: true` when set), and the
+    `412`'s details list `apps` and `keepApps`, so the approver sees what happens to them. A package-
+    bound session: only its own package's teams (its app team and the teams below it): a team below its
+    app team whose apps are all its package's.
 
     **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED`
     first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
@@ -172,14 +181,15 @@ def sync(
     Args:
         org (str):
         team (str):
-        body (TeamDeleteBody):
+        body (TeamDeleteBody): `DELETE /orgs/{org}/teams/{team}`'s body: whether the instances
+            only the team admits stay, and the passkey confirmation after the `412`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, TeamDeleteResponse200]
+        Union[Error, TeamDeleted]
     """
 
     return sync_detailed(
@@ -196,19 +206,18 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: TeamDeleteBody,
-) -> Response[Union[Error, TeamDeleteResponse200]]:
+) -> Response[Union[Error, TeamDeleted]]:
     """Delete a team
 
      With the teams below it. The instances only those teams admit (each of whose team grants goes, with
     no grant to the organization) are deleted with it (`apps`), unless `keepApps: true`: then they stay
     (`keptApps`), each without those teams' grants and with its other grants (named members, guests,
-    `anyone`, public links), or, with none left, an empty grant list (only its owner reaches it);
-    `keepApps` needs cluster version 1.0.0-rc.33 (`409 FEATURE_NOT_ACTIVE`). An instance another team or
-    the organization admits only loses the deleted teams' grants either way. With such instances, the
-    passkey is over `{ team, apps }` (plus `keepApps: true` when set), and the `412`'s details list
-    `apps` and `keepApps`, so the approver sees what happens to them. A package-bound session: only its
-    own package's teams (its app team and the teams below it): a team below its app team whose apps are
-    all its package's.
+    `anyone`, public links), or, with none left, an empty grant list (only its owner reaches it). An
+    instance another team or the organization admits only loses the deleted teams' grants either way.
+    With such instances, the passkey is over `{ team, apps }` (plus `keepApps: true` when set), and the
+    `412`'s details list `apps` and `keepApps`, so the approver sees what happens to them. A package-
+    bound session: only its own package's teams (its app team and the teams below it): a team below its
+    app team whose apps are all its package's.
 
     **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED`
     first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
@@ -216,14 +225,15 @@ async def asyncio_detailed(
     Args:
         org (str):
         team (str):
-        body (TeamDeleteBody):
+        body (TeamDeleteBody): `DELETE /orgs/{org}/teams/{team}`'s body: whether the instances
+            only the team admits stay, and the passkey confirmation after the `412`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, TeamDeleteResponse200]]
+        Response[Union[Error, TeamDeleted]]
     """
 
     kwargs = _get_kwargs(
@@ -243,19 +253,18 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: TeamDeleteBody,
-) -> Optional[Union[Error, TeamDeleteResponse200]]:
+) -> Optional[Union[Error, TeamDeleted]]:
     """Delete a team
 
      With the teams below it. The instances only those teams admit (each of whose team grants goes, with
     no grant to the organization) are deleted with it (`apps`), unless `keepApps: true`: then they stay
     (`keptApps`), each without those teams' grants and with its other grants (named members, guests,
-    `anyone`, public links), or, with none left, an empty grant list (only its owner reaches it);
-    `keepApps` needs cluster version 1.0.0-rc.33 (`409 FEATURE_NOT_ACTIVE`). An instance another team or
-    the organization admits only loses the deleted teams' grants either way. With such instances, the
-    passkey is over `{ team, apps }` (plus `keepApps: true` when set), and the `412`'s details list
-    `apps` and `keepApps`, so the approver sees what happens to them. A package-bound session: only its
-    own package's teams (its app team and the teams below it): a team below its app team whose apps are
-    all its package's.
+    `anyone`, public links), or, with none left, an empty grant list (only its owner reaches it). An
+    instance another team or the organization admits only loses the deleted teams' grants either way.
+    With such instances, the passkey is over `{ team, apps }` (plus `keepApps: true` when set), and the
+    `412`'s details list `apps` and `keepApps`, so the approver sees what happens to them. A package-
+    bound session: only its own package's teams (its app team and the teams below it): a team below its
+    app team whose apps are all its package's.
 
     **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED`
     first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
@@ -263,14 +272,15 @@ async def asyncio(
     Args:
         org (str):
         team (str):
-        body (TeamDeleteBody):
+        body (TeamDeleteBody): `DELETE /orgs/{org}/teams/{team}`'s body: whether the instances
+            only the team admits stay, and the passkey confirmation after the `412`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, TeamDeleteResponse200]
+        Union[Error, TeamDeleted]
     """
 
     return (

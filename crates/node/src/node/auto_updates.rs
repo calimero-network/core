@@ -1,6 +1,6 @@
-//! Updates that apply on their own (C9; docs: protocol upgrades "Updates that apply on
-//! their own"): the system leader's pass, from `reconcile`, at most every
-//! [`AUTO_UPDATE_EVERY`].
+//! Updates that apply on their own: the system leader's pass, from `reconcile`, at most
+//! every [`AUTO_UPDATE_EVERY`]
+//! ([Updates that apply on their own](https://calimero-network.github.io/core/protocol/upgrades/#updates-that-apply-on-their-own)).
 //!
 //! Each pass finds the apps an update would apply to on its own now
 //! (`SystemState::auto_update_candidates`: a `noDestinations` policy, the newer releases
@@ -14,15 +14,21 @@
 //! try again a move that failed before it ran (a replica down, no snapshot yet), with a
 //! backoff, and which moves it found not green, for a while. Neither is replicated or
 //! judged at apply: a new leader starts without them and only does the work again.
+//!
+//! [`AutoUpdates`] owns the passes' state on this node: when the next timed pass is due,
+//! whether one runs, the turn passes take and the memory. Each lock is private and each
+//! operation takes it for one step. Whether this node leads, the candidates and the
+//! upgrades need the system state, so the pass stays a [`Node`] method
+//! ([`Node::auto_update`], [`Node::auto_update_once`]), which calls in here.
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use tracing::{info, warn};
 
 use super::Node;
-use crate::system::cluster_version::{self as cv, Feature};
 use crate::system::PackageRef;
 
 /// How often the system leader looks for updates to apply on their own.
@@ -121,25 +127,67 @@ fn retry_delay(failures: u32) -> u64 {
         .min(AUTO_UPDATE_RETRY_MAX_SECS)
 }
 
+/// The state of this node's passes of updates that apply on their own.
+#[derive(Debug, Default)]
+pub(super) struct AutoUpdates {
+    /// When the next timed pass is due ([`Node::auto_update`]).
+    due: Mutex<Option<tokio::time::Instant>>,
+    /// Whether a timed pass runs.
+    running: AtomicBool,
+    /// What the passes remember between them: backoffs and verdicts (in memory only).
+    memory: Mutex<AutoUpdateMemory>,
+    /// Held by each pass while it runs ([`Node::auto_update_once`]), so passes on this
+    /// node never overlap.
+    turn: tokio::sync::Mutex<()>,
+}
+
+impl AutoUpdates {
+    /// Whether a timed pass is due at `now`; if it is, the next is due
+    /// [`AUTO_UPDATE_EVERY`] later. `false` if the lock was poisoned.
+    fn take_due(&self, now: tokio::time::Instant) -> bool {
+        let Ok(mut due) = self.due.lock() else {
+            return false;
+        };
+        if due.is_some_and(|d| now < d) {
+            return false;
+        }
+        *due = Some(now + AUTO_UPDATE_EVERY);
+        true
+    }
+
+    /// Mark a timed pass as running; `false` if one already runs.
+    fn start(&self) -> bool {
+        !self.running.swap(true, Ordering::SeqCst)
+    }
+
+    /// Mark the timed pass [`Self::start`] marked as ended.
+    fn stop(&self) {
+        self.running.store(false, Ordering::SeqCst);
+    }
+
+    /// Wait for the passes' turn; held for the whole pass.
+    async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.turn.lock().await
+    }
+
+    /// Run `f` on the [`AutoUpdateMemory`]; `None` if its lock was poisoned.
+    fn with_memory<T>(&self, f: impl FnOnce(&mut AutoUpdateMemory) -> T) -> Option<T> {
+        self.memory.lock().ok().map(|mut m| f(&mut m))
+    }
+}
+
 impl Node {
     /// On the system leader: start a pass ([`Self::auto_update_once`]) in the
     /// background unless one runs or ran within [`AUTO_UPDATE_EVERY`].
     pub(super) fn auto_update(&self) {
-        let now = tokio::time::Instant::now();
-        {
-            let Ok(mut due) = self.auto_update_due.lock() else {
-                return;
-            };
-            if due.is_some_and(|d| now < d) {
-                return;
-            }
-            *due = Some(now + AUTO_UPDATE_EVERY);
+        if !self.auto_updates.take_due(tokio::time::Instant::now()) {
+            return;
         }
-        if self.auto_updating.swap(true, Ordering::SeqCst) {
+        if !self.auto_updates.start() {
             return;
         }
         let Some(me) = self.shared() else {
-            self.auto_updating.store(false, Ordering::SeqCst);
+            self.auto_updates.stop();
             return;
         };
         drop(tokio::spawn(async move {
@@ -147,7 +195,7 @@ impl Node {
             if applied > 0 {
                 info!(applied, "updates applied on their own");
             }
-            me.auto_updating.store(false, Ordering::SeqCst);
+            me.auto_updates.stop();
         }));
     }
 
@@ -158,7 +206,7 @@ impl Node {
         // called beside it: two at once would classify and upgrade the same app together,
         // and the one that lost would note the other's move as a failed upgrade. A pass
         // called while another runs waits for it, then judges the state it left.
-        let _turn = self.auto_update_turn.lock().await;
+        let _turn = self.auto_updates.turn().await;
         #[cfg(feature = "testing")]
         let _counted = crate::testing::AutoUpdatePass::start();
         // Only the system leader's pass moves anything: a node that lost the leadership
@@ -166,23 +214,9 @@ impl Node {
         if !self.leads_system() {
             return 0;
         }
-        let on = self.sys(|s| {
-            cv::check(
-                s.cluster_version.as_deref(),
-                &[
-                    Feature::UpgradeClasses,
-                    Feature::AutoUpdates,
-                    Feature::RestorePoints,
-                ],
-            )
-            .is_ok()
-        });
-        if !on {
-            return 0;
-        }
         let now = crate::types::update_now();
         let candidates = self.sys(|s| s.auto_update_candidates(now));
-        self.with_auto_update_memory(|m| {
+        self.auto_updates.with_memory(|m| {
             let moves: Vec<(String, Vec<PackageRef>)> = candidates
                 .iter()
                 .map(|(a, to)| (a.app_id.clone(), to.clone()))
@@ -198,11 +232,14 @@ impl Node {
             // leader finds red falls through to the next, down to the release it runs.
             for to in releases {
                 let m: Move = (app.app_id.clone(), to.version.clone());
-                if self.with_auto_update_memory(|mem| mem.not_green(&m, &app.bundle)) == Some(true)
+                if self
+                    .auto_updates
+                    .with_memory(|mem| mem.not_green(&m, &app.bundle))
+                    == Some(true)
                 {
                     continue;
                 }
-                if self.with_auto_update_memory(|mem| mem.waits(&m, now)) == Some(true) {
+                if self.auto_updates.with_memory(|mem| mem.waits(&m, now)) == Some(true) {
                     continue 'apps;
                 }
                 if classified >= MAX_AUTO_UPDATE_CLASSES_PER_PASS {
@@ -217,7 +254,7 @@ impl Node {
                     Some(c) if crate::egress::moves_on_its_own(c) => {}
                     // Red: remembered, so later passes reach the apps after it.
                     Some(_) => {
-                        let _r = self.with_auto_update_memory(|mem| {
+                        let _r = self.auto_updates.with_memory(|mem| {
                             mem.remember_not_green(m, &app.bundle, now);
                         });
                         continue;
@@ -235,13 +272,13 @@ impl Node {
                 match crate::api::upgrades::auto_upgrade(self, &app, &to).await {
                     Ok(_) => {
                         applied += 1;
-                        let _r = self.with_auto_update_memory(|mem| mem.applied(&m));
+                        let _r = self.auto_updates.with_memory(|mem| mem.applied(&m));
                         info!(app = %app.app_id, version = %to.version, "an update applied on its own");
                     }
                     Err(e) => {
                         // A failure of the release itself is noted on the app, which
                         // leaves the candidates; any other is tried again after a backoff.
-                        let _r = self.with_auto_update_memory(|mem| mem.failed(m, now));
+                        let _r = self.auto_updates.with_memory(|mem| mem.failed(m, now));
                         warn!(app = %app.app_id, version = %to.version, status = e.status, code = %e.code, "an update did not apply on its own");
                     }
                 }
@@ -254,11 +291,6 @@ impl Node {
     /// Whether this node leads the system group now.
     fn leads_system(&self) -> bool {
         self.system.status().is_leader
-    }
-
-    /// Run `f` on the leader's [`AutoUpdateMemory`]; `None` if its lock was poisoned.
-    fn with_auto_update_memory<T>(&self, f: impl FnOnce(&mut AutoUpdateMemory) -> T) -> Option<T> {
-        self.auto_update_memory.lock().ok().map(|mut m| f(&mut m))
     }
 }
 

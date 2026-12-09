@@ -38,7 +38,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use calimero_client::types::{
-    OutboundSelection, OutboundSelectionManifest, TeamJoin, ViewsRequestConsistency, ViewsResponse,
+    OutboundSelection, OutboundSelectionManifest, TeamJoin, ViewResult, ViewsRequestConsistency,
 };
 use calimero_client::{Client, Error as ClientError, Request, Session};
 use calimero_identity::testing::SoftAuthenticator;
@@ -121,11 +121,9 @@ fn app_dir_of_crate(krate: &str) -> Option<PathBuf> {
         .find(|d| crate_name(d).is_some_and(|n| n.replace('-', "_") == want))
 }
 
-/// Whether the crate at `dir` is a `calimero:app` component: it depends on `calimero-sdk`
-/// (or on `calimero-app-sdk`, the SDK's old name, kept while apps move over).
+/// Whether the crate at `dir` is a `calimero:app` component: it depends on `calimero-sdk`.
 fn is_component(dir: &Path) -> bool {
-    std::fs::read_to_string(dir.join("Cargo.toml"))
-        .is_ok_and(|t| t.contains("calimero-sdk") || t.contains("calimero-app-sdk"))
+    std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|t| t.contains("calimero-sdk"))
 }
 
 /// The app at `dir` (relative to the repository root or absolute) as WASM: a component built
@@ -148,23 +146,14 @@ pub fn build_app(dir: &Path) -> Result<Vec<u8>, String> {
             dir.display()
         ));
     }
-    let sdk = root.join("crates/sdk");
-    let macros = root.join("crates/sdk-macros");
-    let alias = root.join("crates/app-sdk");
-    let wit = root.join("crates/app-wit");
-    let target =
-        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
-    calimero_app_build::build_component_cached(
-        &dir,
-        &[&sdk, &macros, &alias, &wit],
-        &target.join("app-components"),
-    )
-    .map_err(|e| format!("build {}: {e}", dir.display()))
+    calimero_app_build::build_bytes_in_repo_cache(&dir)
+        .map(|built| built.app)
+        .map_err(|e| format!("build {}: {e}", dir.display()))
 }
 
 /// The bytes of a file a scenario names, made first when it is a fixture that is missing:
-/// `<CORE_WASM_DIR>/<crate>.wasm` (that app's component), or a random `static/generated/blob-<N>mib.bin` (what
-/// `apps/blobs/scripts/gen-blob-fixtures.sh` makes; random, so no node holds it already).
+/// `<CORE_WASM_DIR>/<crate>.wasm` (that app's component), or `static/generated/blob-<N>mib.bin`, `N` MiB
+/// of random bytes made here (random, so no node holds it already).
 pub fn fixture(path: &Path) -> Result<Vec<u8>, String> {
     if let Ok(b) = std::fs::read(path) {
         return Ok(b);
@@ -1013,11 +1002,6 @@ const STEP_TYPES: &[(&str, &[&str])] = &[
     ("add_device", &["account", "device"]),
     ("set_role", &["org", "member", "role"]),
     ("http", &["method", "path"]),
-    ("upload_blob", &["app", "file_path"]),
-    ("download_blob", &["app", "blob_id"]),
-    ("list_blobs", &["app"]),
-    ("blob_info", &["app", "blob_id"]),
-    ("delete_blob", &["app", "blob_id"]),
     ("publish_presence", &["app", "seq"]),
     ("presence", &["app"]),
     ("transfer_app", &["app", "to"]),
@@ -1719,7 +1703,7 @@ impl<'a> Runner<'a> {
                     .await;
             }
             "team_list" => {
-                let o = cl.orgs().get(&org).await.map(wire)?;
+                let o = cl.orgs().get(&org, None, None, None).await.map(wire)?;
                 let teams = o
                     .get("teams")
                     .and_then(Value::as_object)
@@ -1772,7 +1756,11 @@ impl<'a> Runner<'a> {
             .and_then(Value::as_array)
             .map(|a| {
                 a.iter()
-                    .map(|x| x.get("contextId").cloned().unwrap_or(Value::Null))
+                    .map(|x| {
+                        x.get("appId")
+                            .and_then(Value::as_str)
+                            .map_or(Value::Null, |a| Value::String(context_id(a)))
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -1850,7 +1838,7 @@ impl<'a> Runner<'a> {
         cl: &Client,
         step: &Map<String, Value>,
         args: Value,
-    ) -> Result<ViewsResponse, Box<ClientError>> {
+    ) -> Result<ViewResult, Box<ClientError>> {
         let (consistency, min_index) = if truthy(step.get("stale")) {
             let min_index = step
                 .get("min_index")
@@ -2010,7 +1998,11 @@ impl<'a> Runner<'a> {
                 let mpk = self.file(&s(step, "mpk"))?;
                 let (package, version) = self.registry.publish(mpk)?;
                 let cl = self.client(step).await?;
-                let out = cl.packages().install(&package, &version).await.map(wire)?;
+                let out = cl
+                    .packages()
+                    .install(&package, &version, None)
+                    .await
+                    .map(wire)?;
                 let mut o = out.as_object().cloned().unwrap_or_default();
                 let _p = o.insert("package".into(), json!(package));
                 let _p = o.insert("version".into(), json!(version));
@@ -2093,69 +2085,6 @@ impl<'a> Runner<'a> {
                 // v1 workflows read a call's JSON-RPC envelope: {"output": value}.
                 let _p = o.insert("rpc".into(), json!({ "output": result }));
                 Ok(Value::Object(o))
-            }
-            "upload_blob" => {
-                let data = self.file(&s(step, "file_path"))?;
-                let cl = self.client(step).await?;
-                let up = cl
-                    .apps()
-                    .blob_upload(&s(step, "app"), data, None)
-                    .await
-                    .map(wire)?;
-                let mut o = up.as_object().cloned().unwrap_or_default();
-                let id = o.get("blobId").cloned().unwrap_or(Value::Null);
-                let _p = o.insert("blob_id".into(), id);
-                Ok(Value::Object(o))
-            }
-            "download_blob" => {
-                let cl = self.client(step).await?;
-                let data = cl
-                    .apps()
-                    .blob_download(&s(step, "app"), &s(step, "blob_id"), None)
-                    .await?;
-                let label = opt_s(step, "name").unwrap_or_else(|| "download_blob".into());
-                if let Some(want) = step.get("expected_size").filter(|v| !v.is_null()) {
-                    let want = as_int(want)?;
-                    if data.len() as i64 != want {
-                        return Err(Fail::Workflow(format!(
-                            "{label}: expected {want} bytes, got {}",
-                            data.len()
-                        )));
-                    }
-                }
-                let digest = hex::encode(sha2::Sha256::digest(&data));
-                if let Some(want) = opt_s(step, "expected_sha256") {
-                    if want.to_lowercase() != digest {
-                        return Err(Fail::Workflow(format!(
-                            "{label}: expected sha256 {want}, got {digest}"
-                        )));
-                    }
-                }
-                Ok(json!({
-                    "size": data.len(),
-                    "sha256": digest,
-                    "data": String::from_utf8_lossy(&data),
-                }))
-            }
-            "list_blobs" => {
-                let cl = self.client(step).await?;
-                Ok(cl.apps().blob_list(&s(step, "app")).await.map(wire)?)
-            }
-            "blob_info" => {
-                let cl = self.client(step).await?;
-                Ok(cl
-                    .apps()
-                    .blob_info(&s(step, "app"), &s(step, "blob_id"))
-                    .await
-                    .map(wire)?)
-            }
-            "delete_blob" => {
-                let cl = self.client(step).await?;
-                Ok(cl
-                    .apps()
-                    .blob_delete(&s(step, "app"), &s(step, "blob_id"))
-                    .await
-                    .map(wire)?)
             }
             "publish_presence" => {
                 let cl = self.client(step).await?;
@@ -2346,7 +2275,7 @@ impl<'a> Runner<'a> {
                     };
                     return Ok(json!({ "capabilities": row["capabilities"] }));
                 }
-                let o = cl.orgs().get(&org).await.map(wire)?;
+                let o = cl.orgs().get(&org, None, None, None).await.map(wire)?;
                 if !o["members"]
                     .as_object()
                     .is_some_and(|m| m.contains_key(&who))

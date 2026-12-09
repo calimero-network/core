@@ -24,6 +24,17 @@ pub fn release_apply(dir: &Path, group: GroupId) {
     }
 }
 
+/// Whether an apply of `group` on the node at `dir` is waiting at a hold
+/// ([`hold_apply`]) now: openraft hands a batch to the state machine only after it
+/// saved the commit index, so every write before the apply has been made.
+#[must_use]
+pub fn apply_waiting(dir: &Path, group: GroupId) -> bool {
+    crate::store::APPLY_WAITING
+        .lock()
+        .map(|w| w.iter().any(|(d, g)| *g == group && d == dir))
+        .unwrap_or(false)
+}
+
 /// Make the next `n` applied batches of `group` on the node at `dir` fail to
 /// commit, as a disk that answers EIO or ENOSPC would: each stops the group's
 /// Raft core on that batch.

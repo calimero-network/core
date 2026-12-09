@@ -8,25 +8,51 @@ publish = false
 cargo-fuzz = true
 
 # Shared dependencies resolve to the root Cargo.lock, which scripts/fuzz.sh copies in.
+# Each target builds only its own dependencies (its feature, which scripts/fuzz.sh
+# turns on): `system_apply` needs only calimero-control-plane, the system's rules with no
+# log engine, so no target compiles calimero-node (wasmtime, rocksdb).
 [dependencies]
-axum = "*"
-calimero-bundle = { path = "../crates/bundle" }
-calimero-identity = { path = "../crates/identity", features = ["testing"] }
-calimero-sealed = { path = "../crates/sealed" }
-calimero-tee-attestation = { path = "../crates/tee-attestation" }
-flate2 = "*"
-hex = "*"
+axum = { version = "*", optional = true }
+calimero-bundle = { path = "../crates/bundle", optional = true }
+calimero-control-plane = { path = "../crates/control-plane", optional = true }
+calimero-identity = { path = "../crates/identity", features = ["testing"], optional = true }
+calimero-sealed = { path = "../crates/sealed", optional = true }
+calimero-tee-attestation = { path = "../crates/tee-attestation", optional = true }
+flate2 = { version = "*", optional = true }
+hex = { version = "*", optional = true }
 libfuzzer-sys = "0.4"
-meroctl-sign = { path = "../crates/meroctl/sign" }
-semver = "*"
-serde_json = "*"
-sha2 = "*"
-tar = "*"
-tokio = { version = "*", features = ["rt"] }
-tower = { version = "*", features = ["util"] }
+meroctl-sign = { path = "../crates/meroctl/sign", optional = true }
+semver = { version = "*", optional = true }
+serde_json = { version = "*", optional = true }
+sha2 = { version = "*", optional = true }
+tar = { version = "*", optional = true }
+tokio = { version = "*", features = ["rt"], optional = true }
+tower = { version = "*", features = ["util"], optional = true }
+
+[features]
+bundle_open = [
+    "dep:calimero-bundle",
+    "dep:flate2",
+    "dep:hex",
+    "dep:meroctl-sign",
+    "dep:semver",
+    "dep:serde_json",
+    "dep:sha2",
+    "dep:tar",
+]
+sealed_request = ["dep:axum", "dep:calimero-sealed", "dep:tokio", "dep:tower"]
+passkey_verify = ["dep:calimero-identity"]
+session_token = ["dep:calimero-identity"]
+quote_parse = ["dep:calimero-tee-attestation"]
+system_apply = [
+    "dep:calimero-control-plane",
+    "dep:calimero-identity",
+    "dep:serde_json",
+]
 
 [[bin]]
 name = "bundle_open"
+required-features = ["bundle_open"]
 path = "fuzz_targets/bundle_open.rs"
 test = false
 doc = false
@@ -34,6 +60,7 @@ bench = false
 
 [[bin]]
 name = "sealed_request"
+required-features = ["sealed_request"]
 path = "fuzz_targets/sealed_request.rs"
 test = false
 doc = false
@@ -41,6 +68,7 @@ bench = false
 
 [[bin]]
 name = "passkey_verify"
+required-features = ["passkey_verify"]
 path = "fuzz_targets/passkey_verify.rs"
 test = false
 doc = false
@@ -48,6 +76,7 @@ bench = false
 
 [[bin]]
 name = "session_token"
+required-features = ["session_token"]
 path = "fuzz_targets/session_token.rs"
 test = false
 doc = false
@@ -55,7 +84,16 @@ bench = false
 
 [[bin]]
 name = "quote_parse"
+required-features = ["quote_parse"]
 path = "fuzz_targets/quote_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "system_apply"
+required-features = ["system_apply"]
+path = "fuzz_targets/system_apply.rs"
 test = false
 doc = false
 bench = false

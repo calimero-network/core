@@ -10,6 +10,7 @@ from upgrade_path import case
 @case
 class Teams(DeepCase):
     name = "teams"
+    since = "1.0.0-rc.42"
     area = "Teams"
     seeds = ("an open team; a closed team with a lead, a member, a read-only member and a removed member; a "
              "private child team; an app on each")
@@ -83,6 +84,7 @@ class Teams(DeepCase):
 @case
 class AppTeams(DeepCase):
     name = "app-teams"
+    since = "1.0.0-rc.42"
     area = "Teams"
     seeds = ("two packages' instances in an organization given app teams (ScopeApps): one closed keeping "
              "one member, one open")
@@ -134,7 +136,7 @@ class AppTeams(DeepCase):
 class AppChannels(DeepCase):
     name = "app-channels"
     area = "Teams"
-    since = "1.0.0-rc.20"
+    since = "1.0.0-rc.42"
     seeds = ("two packages' app teams in an organization; a channel an unbound session made under one; a "
              "session bound to that package's frontend makes a channel under its app team, renames it, adds a "
              "member, and makes and deletes another")

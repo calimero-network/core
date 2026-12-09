@@ -1,5 +1,5 @@
 //! A node refuses a store older than its rollback counter has seen
-//! (`calimero_node::rollback`, `docs/specs/rollback-protection.md`).
+//! (`calimero_node::rollback`, [Rollback protection](https://calimero-network.github.io/core/protocol/encryption/#rollback-protection)).
 //!
 //! The host's attack, as a host does it: stop the node, copy its data
 //! directory, let it run on, stop it, put the copy back, start it again.
@@ -14,13 +14,7 @@ use calimero_node::attest::Mode;
 use calimero_node::rollback::{Counter, MemoryCounter, CHECKPOINT_EVERY};
 use calimero_node::{run, Config, Running};
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+use crate::harness::free_port;
 
 fn config(dir: &Path, node_id: u64, counter: Option<Arc<MemoryCounter>>) -> Config {
     let port = free_port();
@@ -53,9 +47,18 @@ fn config(dir: &Path, node_id: u64, counter: Option<Arc<MemoryCounter>>) -> Conf
             election_min_ms: 500,
             election_max_ms: 1000,
             snapshot_every: 200,
+            snapshot_scale_bytes: None,
+            ..calimero_log::Config::default()
         },
         read_wait: Duration::from_secs(2),
+        // Shorter than production's `TENANT_DROP_GRACE`, so a test of placement waits less.
+        tenant_drop_grace: Duration::from_secs(3),
+        sys_read_lease: Duration::ZERO,
+        app_read_lease: Some(true),
         refresh_rotate_after: calimero_node::api::REFRESH_ROTATE_AFTER,
+        sign_ups_per_minute: calimero_node::api::SIGN_UPS_PER_MINUTE,
+        sealed_handshakes_per_second: None,
+        max_inflight_requests: 0,
         tee_release: None,
         tee_profile: None,
         peer_measurements: calimero_client::Measurements::None,

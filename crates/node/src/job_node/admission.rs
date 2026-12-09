@@ -4,7 +4,7 @@
 use super::JobConfig;
 use crate::api::ct_eq;
 use crate::error::ApiError;
-use crate::job_wire::{verify_assignment, verify_bundle, Assignment};
+use crate::job_wire::{verify_assignment, verify_bundle, verify_load, Assignment};
 
 fn forbid_unless(ok: bool, what: &str) -> Result<(), ApiError> {
     if ok {
@@ -37,6 +37,19 @@ pub(super) fn admit_bundle(
     forbid_unless(
         verify_bundle(&config.cluster_identity, hash, signature),
         "component",
+    )
+}
+
+/// Accepts a load request that carries no signature, which a leader of the release before this
+/// one sends, or one the cluster identity signed for this node.
+pub(super) fn admit_load(config: &JobConfig, signature: Option<&str>) -> Result<(), ApiError> {
+    let Some(signature) = signature else {
+        // shortcut: an unsigned request is answered for N-1 leaders; refuse it once no leader of the previous release remains.
+        return Ok(());
+    };
+    forbid_unless(
+        verify_load(&config.cluster_identity, config.node_id, signature),
+        "load request",
     )
 }
 

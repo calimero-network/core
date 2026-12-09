@@ -13,6 +13,7 @@ from typing import cast, Union
 from typing import Union
 
 if TYPE_CHECKING:
+    from ..models.update_reason_type_8 import UpdateReasonType8
     from ..models.update_reason_type_4 import UpdateReasonType4
     from ..models.update_reason_type_3 import UpdateReasonType3
     from ..models.update_reason_type_7 import UpdateReasonType7
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
     from ..models.update_reason_type_0 import UpdateReasonType0
     from ..models.update_reason_type_5 import UpdateReasonType5
     from ..models.update_reason_type_2 import UpdateReasonType2
+    from ..models.update_reason_type_9 import UpdateReasonType9
 
 
 T = TypeVar("T", bound="Upgrade")
@@ -31,10 +33,10 @@ T = TypeVar("T", bound="Upgrade")
 class Upgrade:
     """The last upgrade tried on an app, done or failed: `from` and `to` are bundle hashes, `by` the account (or
     `operator`), `run` the organization-wide run it was part of, `apiKey` the upgrade key that made it. `class` and
-    `reasons`: what the update classifier said of it, judged again where it applied (absent before cluster version
-    1.0.0-rc.34, for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose policy
-    asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-update`);
-    `undo`: it undid the upgrade before it (`fromRelease` the release undone).
+    `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a
+    failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied
+    on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it
+    (`fromRelease` the release undone).
 
         Attributes:
             from_ (str):
@@ -52,7 +54,8 @@ class Upgrade:
                 service bundle, `compute` (absent: false) marks the service's compute component.
             class_ (Union[Unset, UpgradeClass]):
             reasons (Union[Unset, list[Union['UpdateReasonType0', 'UpdateReasonType1', 'UpdateReasonType2',
-                'UpdateReasonType3', 'UpdateReasonType4', 'UpdateReasonType5', 'UpdateReasonType6', 'UpdateReasonType7']]]):
+                'UpdateReasonType3', 'UpdateReasonType4', 'UpdateReasonType5', 'UpdateReasonType6', 'UpdateReasonType7',
+                'UpdateReasonType8', 'UpdateReasonType9']]]):
             approved_by (Union[Unset, str]):
             auto (Union[Unset, bool]):
             undo (Union[Unset, bool]):
@@ -81,6 +84,8 @@ class Upgrade:
                 "UpdateReasonType5",
                 "UpdateReasonType6",
                 "UpdateReasonType7",
+                "UpdateReasonType8",
+                "UpdateReasonType9",
             ]
         ],
     ] = UNSET
@@ -90,6 +95,7 @@ class Upgrade:
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.update_reason_type_8 import UpdateReasonType8
         from ..models.update_reason_type_4 import UpdateReasonType4
         from ..models.update_reason_type_3 import UpdateReasonType3
         from ..models.update_reason_type_7 import UpdateReasonType7
@@ -99,6 +105,7 @@ class Upgrade:
         from ..models.update_reason_type_0 import UpdateReasonType0
         from ..models.update_reason_type_5 import UpdateReasonType5
         from ..models.update_reason_type_2 import UpdateReasonType2
+        from ..models.update_reason_type_9 import UpdateReasonType9
 
         from_ = self.from_
 
@@ -147,6 +154,10 @@ class Upgrade:
                     reasons_item = reasons_item_data.to_dict()
                 elif isinstance(reasons_item_data, UpdateReasonType6):
                     reasons_item = reasons_item_data.to_dict()
+                elif isinstance(reasons_item_data, UpdateReasonType7):
+                    reasons_item = reasons_item_data.to_dict()
+                elif isinstance(reasons_item_data, UpdateReasonType8):
+                    reasons_item = reasons_item_data.to_dict()
                 else:
                     reasons_item = reasons_item_data.to_dict()
 
@@ -194,6 +205,7 @@ class Upgrade:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.update_reason_type_8 import UpdateReasonType8
         from ..models.update_reason_type_4 import UpdateReasonType4
         from ..models.update_reason_type_3 import UpdateReasonType3
         from ..models.update_reason_type_7 import UpdateReasonType7
@@ -203,6 +215,7 @@ class Upgrade:
         from ..models.update_reason_type_0 import UpdateReasonType0
         from ..models.update_reason_type_5 import UpdateReasonType5
         from ..models.update_reason_type_2 import UpdateReasonType2
+        from ..models.update_reason_type_9 import UpdateReasonType9
 
         d = dict(src_dict)
         from_ = d.pop("from")
@@ -257,6 +270,8 @@ class Upgrade:
                 "UpdateReasonType5",
                 "UpdateReasonType6",
                 "UpdateReasonType7",
+                "UpdateReasonType8",
+                "UpdateReasonType9",
             ]:
                 try:
                     if not isinstance(data, dict):
@@ -328,13 +343,33 @@ class Upgrade:
                     return componentsschemas_update_reason_type_6
                 except:  # noqa: E722
                     pass
+                try:
+                    if not isinstance(data, dict):
+                        raise TypeError()
+                    componentsschemas_update_reason_type_7 = (
+                        UpdateReasonType7.from_dict(data)
+                    )
+
+                    return componentsschemas_update_reason_type_7
+                except:  # noqa: E722
+                    pass
+                try:
+                    if not isinstance(data, dict):
+                        raise TypeError()
+                    componentsschemas_update_reason_type_8 = (
+                        UpdateReasonType8.from_dict(data)
+                    )
+
+                    return componentsschemas_update_reason_type_8
+                except:  # noqa: E722
+                    pass
                 if not isinstance(data, dict):
                     raise TypeError()
-                componentsschemas_update_reason_type_7 = UpdateReasonType7.from_dict(
+                componentsschemas_update_reason_type_9 = UpdateReasonType9.from_dict(
                     data
                 )
 
-                return componentsschemas_update_reason_type_7
+                return componentsschemas_update_reason_type_9
 
             reasons_item = _parse_reasons_item(reasons_item_data)
 

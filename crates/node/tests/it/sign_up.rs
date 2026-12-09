@@ -115,7 +115,12 @@ async fn an_open_cluster_takes_anyone() {
     );
     let (org, token) = org_invite(&alice, &mut a).await;
     let (bob, _b) = sign_up(&c, 2, "bob", Some(&token)).await.unwrap();
-    let orgs = bob.orgs().get(&org).await.map(wire).unwrap();
+    let orgs = bob
+        .orgs()
+        .get(&org, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(orgs["members"][account_of(&bob).await], "member", "{orgs}");
 }
 
@@ -173,7 +178,12 @@ async fn an_invite_only_cluster_takes_invited_people() {
 
     let (org, token) = org_invite(&alice, &mut a).await;
     let (bob, _b) = sign_up(&c, 2, "bob", Some(&token)).await.unwrap();
-    let o = bob.orgs().get(&org).await.map(wire).unwrap();
+    let o = bob
+        .orgs()
+        .get(&org, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(o["members"][account_of(&bob).await], "member", "{o}");
     refused(
         sign_up(&c, 0, "eve", Some(&token)).await,
@@ -198,10 +208,79 @@ async fn an_invite_only_cluster_takes_invited_people() {
             registration,
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("SIGN_UP_REFUSED"), "{e}");
+}
+
+/// An organization invite made through one node is taken at once on another whose replica of
+/// the organization's tenant group has not applied it yet: the sign-up's check judges the
+/// invite again once that replica caught up, as it does root's, instead of refusing it as gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_org_invite_is_taken_on_a_node_whose_tenant_is_behind() {
+    let c = Cluster::start_with(3, |cfg| cfg.governance.sign_up = SignUp::Invite).await;
+    let ops = ops(&c).await;
+    let _i = operator_invite(&ops, "sup_alice_000000000", 1).await;
+    let (alice, mut a) = sign_up(&c, 0, "alice", Some("sup_alice_000000000"))
+        .await
+        .unwrap();
+    let org = alice
+        .orgs()
+        .create("Docs", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A node other than Alice's that hosts the tenant group and does not lead it.
+    let node = |i: usize| &c.nodes[i].as_ref().unwrap().node;
+    let mut behind = None;
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "a follower of the tenant group",
+        || {
+            behind = (1..3).find(|&i| {
+                node(i)
+                    .tenant_status(&org)
+                    .is_some_and(|s| !s.is_leader && s.leader.is_some())
+                    && node(i).org_of(&org).is_some()
+            });
+            behind.is_some()
+        },
+    )
+    .await;
+    let behind = behind.unwrap();
+    let (dir, tenant) = (
+        node(behind).config.data_dir.clone(),
+        node(behind).sys(|s| s.tenant_groups[&org]),
+    );
+    calimero_log::testing::hold_apply(&dir, tenant);
+    let token = alice
+        .orgs()
+        .invite_create(&org, typed(json!({ "role": "member" })), Some(&mut a))
+        .await
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bob = tokio::spawn({
+        let cl = c.client(behind);
+        async move {
+            let mut pk = SoftAuthenticator::new("localhost", ORIGIN);
+            cl.sign_up_invited(&mut pk, "bob", Some(&token))
+                .await
+                .map(|_| ())
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    calimero_log::testing::release_apply(&dir, tenant);
+    bob.await
+        .unwrap()
+        .expect("the invite, once the tenant replica applied it");
 }
 
 /// Closed: only someone the operator pre-authorized gets in; an
@@ -309,7 +388,7 @@ async fn a_policy_change_needs_the_operators_signature() {
     let (_i, out) = leader
         .node
         .system
-        .write(serde_json::to_vec(&forged).unwrap())
+        .write(calimero_node::stored::entry(&forged).unwrap())
         .await
         .unwrap();
     assert!(calimero_node::system::output(&out).is_err());
@@ -363,7 +442,7 @@ async fn a_passkey_from_another_cluster_is_named_for_its_own_and_refused_here() 
     // identity, so a cluster made again under its old name gets another tag
     // (`backup::tests`: another cluster key, another identity key).
     assert_eq!(tag, passkey_tag(&away).await);
-    let shown = format!("alice · {} · {tag}", home.name);
+    let shown = format!("{} · alice · {tag}", home.name);
     let begin = home
         .client(0)
         .auth()
@@ -430,5 +509,274 @@ async fn each_added_passkey_gets_a_user_handle_of_its_own() {
     let (a, b) = (&first["options"]["user"], &second["options"]["user"]);
     assert!(a["id"].as_str().is_some_and(|id| !id.is_empty()), "{first}");
     assert_ne!(a["id"], b["id"], "{first} {second}");
-    assert_eq!(a["name"], format!("alice · {} · {tag}", c.name), "{first}");
+    assert_eq!(a["name"], format!("{} · alice · {tag}", c.name), "{first}");
+}
+
+/// A node creates a minute's accounts at once, then paces them (`SIGN_UPS_PER_MINUTE`, 30 at
+/// once, then one per 2 s): past that a sign-up is refused `429 RATE_LIMITED`
+/// before its ceremony and creates nothing, while another node of the cluster still takes
+/// one; once the wait has passed the node takes one again. Invited sign-ups count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_paces_the_accounts_it_creates() {
+    const BURST: usize = calimero_node::api::SIGN_UPS_PER_MINUTE as usize;
+    // The harness lifts the pace for other tests; this one runs on the default.
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.sign_ups_per_minute = calimero_node::api::SIGN_UPS_PER_MINUTE;
+    })
+    .await;
+    let ops = ops(&c).await;
+    // Every sign-up on node 0 redeems this invite, so the ones counted are invited.
+    let _invite = operator_invite(&ops, "inv_many_sign_ups", 2 * BURST as u32).await;
+    let accounts = || {
+        c.nodes[0]
+            .as_ref()
+            .unwrap()
+            .node
+            .sys(|s| s.accounts.records.len())
+    };
+    let first = accounts();
+    let started = std::time::Instant::now();
+    let mut taken = 0;
+    let refusal = loop {
+        match sign_up(&c, 0, &format!("p{taken}"), Some("inv_many_sign_ups")).await {
+            Ok(_) => taken += 1,
+            Err(e) => break e,
+        }
+        assert!(taken <= 2 * BURST, "never refused");
+    };
+    assert_eq!(refusal.code(), Some("RATE_LIMITED"), "{refusal}");
+    // The bucket refills while the burst signs up, one token per 2 s.
+    let refilled = started.elapsed().as_secs() as usize / 2 + 1;
+    assert!(
+        (BURST..=BURST + refilled).contains(&taken),
+        "{taken} sign-ups before the refusal"
+    );
+    // Another node's bucket is its own; the refused sign-up made no account.
+    let _elsewhere = sign_up(&c, 1, "elsewhere", None).await.unwrap();
+    harness::poll::until(harness::poll::EVENTUALLY, "the accounts made", || {
+        accounts() == first + taken + 1
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(
+        accounts(),
+        first + taken + 1,
+        "a refused sign-up made an account"
+    );
+
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let _later = sign_up(&c, 0, "later", None).await.unwrap();
+}
+
+/// A single-use organization invite presented by several sign-ups at once admits exactly
+/// one account: its use is spent on the organization's tenant group for that account before
+/// root creates it, and root admits a sign-up through it only for the account the use was
+/// spent for. Before, root admitted every one on its routing directory alone, and the spend
+/// came after, so each made an account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_single_use_org_invite_admits_one_of_many_sign_ups_at_once() {
+    let c = Cluster::start(3).await;
+    let (alice, mut a) = sign_up(&c, 0, "alice", None).await.unwrap();
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let token = alice
+        .orgs()
+        .invite_create(
+            &org,
+            typed(json!({ "role": "member", "uses": 1 })),
+            Some(&mut a),
+        )
+        .await
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tries: Vec<_> = (0..6)
+        .map(|i| {
+            let cl = c.client(i % 3);
+            let token = token.clone();
+            tokio::spawn(async move {
+                let mut pk = SoftAuthenticator::new("localhost", ORIGIN);
+                cl.sign_up_invited(&mut pk, &format!("p{i}"), Some(&token))
+                    .await
+                    .is_ok()
+            })
+        })
+        .collect();
+    let mut admitted = 0;
+    for t in tries {
+        admitted += usize::from(t.await.unwrap());
+    }
+    assert_eq!(admitted, 1, "one use, one account");
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let _fresh = node.sys_fresh().await;
+    assert_eq!(
+        node.sys(|s| s.accounts.records.len()),
+        2,
+        "alice and the one invited"
+    );
+}
+
+/// Every person an organization invite admitted gets their account, however the sign-ups
+/// interleave: root's routing directory keeps the invite until the last of them has its
+/// account, even when another redeemer finishes, and spends the last use, while one waits
+/// between its redemption on the tenant and its `CreateAccount` on root. Once both have
+/// their accounts the spent invite leaves the directory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_org_invite_redeemer_still_waiting_gets_its_account_after_the_last_use() {
+    let c = Cluster::start(3).await;
+    let (alice, mut a) = sign_up(&c, 0, "alice", None).await.unwrap();
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let token = alice
+        .orgs()
+        .invite_create(
+            &org,
+            typed(json!({ "role": "member", "uses": 2 })),
+            Some(&mut a),
+        )
+        .await
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let url = c.nodes[1].as_ref().unwrap().node.config.public_url.clone();
+    let held = "held_unbind_race";
+    calimero_node::testing::hold_sign_up(&url, held, true);
+    let first = {
+        let cl = c.client(1);
+        let token = token.clone();
+        tokio::spawn(async move {
+            let mut pk = SoftAuthenticator::new("localhost", ORIGIN);
+            cl.sign_up_invited(&mut pk, held, Some(&token))
+                .await
+                .map(|_| ())
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !calimero_node::testing::sign_up_waiting(&url, held) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first sign-up never redeemed its use"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // The second takes the last use and finishes while the first still waits.
+    let (_second, _s) = sign_up(&c, 2, "second", Some(&token)).await.unwrap();
+    let key = calimero_node::proof::invite_key(&token);
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let _fresh = node.sys_fresh().await;
+    assert!(
+        node.sys(|s| s.orgs.invite_org.contains_key(&key)),
+        "the invite stays bound while a member it admitted waits for an account"
+    );
+    assert_eq!(
+        node.sys(|s| s
+            .orgs
+            .waiting
+            .get(&org)
+            .map(std::collections::BTreeSet::len)),
+        Some(1),
+        "root knows the one member still waiting"
+    );
+    calimero_node::testing::hold_sign_up(&url, held, false);
+    first
+        .await
+        .unwrap()
+        .expect("the first redeemer's sign-up, its use already spent");
+
+    let _fresh = node.sys_fresh().await;
+    assert_eq!(
+        node.sys(|s| s.accounts.records.len()),
+        3,
+        "alice and both invited"
+    );
+    assert!(
+        node.sys(|s| !s.orgs.invite_org.contains_key(&key)),
+        "the spent invite left the routing directory"
+    );
+    assert!(node.sys(|s| s.orgs.none_waiting(&org)), "no one waits");
+}
+
+/// An invited sign-up is a recorded flow: once its account commits, root records that its
+/// invite may leave the routing directory (`Orgs::unbinding`), and root's leader takes that
+/// last step even when the sign-up's own node never does, as one that failed right after the
+/// account would.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn root_unbinds_a_spent_invite_the_sign_ups_node_left_bound() {
+    let c = Cluster::start(3).await;
+    let (alice, mut a) = sign_up(&c, 0, "alice", None).await.unwrap();
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let token = alice
+        .orgs()
+        .invite_create(
+            &org,
+            typed(json!({ "role": "member", "uses": 1 })),
+            Some(&mut a),
+        )
+        .await
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let url = c.nodes[1].as_ref().unwrap().node.config.public_url.clone();
+    calimero_node::testing::skip_request_unbind(&url, true);
+    let (_bob, _b) = sign_up(&c, 1, "bob", Some(&token)).await.unwrap();
+    calimero_node::testing::skip_request_unbind(&url, false);
+
+    let key = calimero_node::proof::invite_key(&token);
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let _fresh = node.sys_fresh().await;
+    assert_eq!(
+        node.sys(|s| s.orgs.unbinding.get(&key).cloned()),
+        Some(org.clone()),
+        "the account recorded the unbind still to take"
+    );
+    assert!(
+        node.sys(|s| s.orgs.invite_org.contains_key(&key)),
+        "the sign-up's node left the spent invite bound"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let _fresh = node.sys_fresh().await;
+        let (bound, recorded) = node.sys(|s| {
+            (
+                s.orgs.invite_org.contains_key(&key),
+                s.orgs.unbinding.contains_key(&key),
+            )
+        });
+        if !bound && !recorded {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "root's leader never unbound the spent invite"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }

@@ -1,9 +1,24 @@
-//! Serializable TDX quote types (mirroring `tdx_quote::Quote`), as attestation
-//! documents carry them. Unchanged on the wire from v1's
-//! `calimero-server-primitives` (`admin::Quote`).
+//! TDX quotes: the serializable `Quote` attestation documents carry, and the
+//! parsing every other module reads raw quote bytes through.
+//!
+//! `Quote` holds a parsed quote's fields (`raw`) with every byte field hex-encoded. Its
+//! JSON shape is a wire format: unchanged from v1's `calimero-server-primitives`
+//! (`admin::Quote`), and read by mero-kms and mero-tee.
+//!
+//! Spec: [The attestation document](https://calimero-network.github.io/core/protocol/tee-attestation/#the-attestation-document).
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::AttestationError;
+
+mod raw;
+#[cfg(test)]
+mod tests;
+
+use raw::RawCertification;
+pub(crate) use raw::RawQuote;
+
+/// A TDX quote, hex-encoded for transport.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Quote {
@@ -24,45 +39,47 @@ pub struct QuoteHeader {
     pub user_data: String,
 }
 
+/// The TD report: who the TD is (measurements) and what it committed to
+/// (`reportdata`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuoteBody {
-    /// TDX version
+    /// TDX version: `"1.0"` or `"1.5"`.
     pub tdx_version: String,
-    /// TEE Trusted Computing Base Security Version Number (16 bytes)
+    /// TEE Trusted Computing Base Security Version Number (16 bytes).
     pub tee_tcb_svn: String,
-    /// Measurement of SEAM module (48 bytes)
+    /// Measurement of the SEAM module (48 bytes).
     pub mrseam: String,
-    /// Measurement of SEAM signer (48 bytes)
+    /// Measurement of the SEAM signer (48 bytes).
     pub mrsignerseam: String,
-    /// SEAM attributes (8 bytes)
+    /// SEAM attributes (8 bytes).
     pub seamattributes: String,
-    /// Trust Domain attributes (8 bytes)
+    /// TD attributes (8 bytes); bit 0 is `DEBUG`.
     pub tdattributes: String,
-    /// Extended features available mask (8 bytes)
+    /// Extended features available mask (8 bytes).
     pub xfam: String,
-    /// Measurement Register of Trust Domain (48 bytes) - hash of kernel + initrd + app
+    /// Measurement of the TD's initial contents: the firmware (48 bytes).
     pub mrtd: String,
-    /// Measurement of configuration (48 bytes)
+    /// Measurement of configuration (48 bytes).
     pub mrconfigid: String,
-    /// Measurement of owner (48 bytes)
+    /// Measurement of owner (48 bytes).
     pub mrowner: String,
-    /// Measurement of owner configuration (48 bytes)
+    /// Measurement of owner configuration (48 bytes).
     pub mrownerconfig: String,
-    /// Runtime Measurement Register 0 (48 bytes)
+    /// Runtime measurement register 0: firmware configuration (48 bytes).
     pub rtmr0: String,
-    /// Runtime Measurement Register 1 (48 bytes)
+    /// Runtime measurement register 1: kernel (48 bytes).
     pub rtmr1: String,
-    /// Runtime Measurement Register 2 (48 bytes)
+    /// Runtime measurement register 2: kernel command line and initrd (48 bytes).
     pub rtmr2: String,
-    /// Runtime Measurement Register 3 (48 bytes)
+    /// Runtime measurement register 3: the image's runtime role (48 bytes).
     pub rtmr3: String,
-    /// Report data (64 bytes): `nonce[32] || app_hash[32]`
+    /// Report data (64 bytes): `nonce[32] || binding[32]`.
     pub reportdata: String,
-    /// Optional second TEE TCB SVN (16 bytes) - TDX 1.5+
+    /// Second TEE TCB SVN (16 bytes), TDX 1.5+.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tee_tcb_svn_2: Option<String>,
-    /// Optional measurement of service TD (48 bytes) - TDX 1.5+
+    /// Measurement of the service TD (48 bytes), TDX 1.5+.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mrservicetd: Option<String>,
 }
@@ -70,15 +87,15 @@ pub struct QuoteBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QeReportCertificationDataInfo {
-    /// QE report (384 bytes hex)
+    /// QE report (384 bytes).
     pub qe_report: String,
-    /// ECDSA signature (hex)
+    /// ECDSA signature.
     pub signature: String,
-    /// QE authentication data (hex)
+    /// QE authentication data.
     pub qe_authentication_data: String,
-    /// Inner certification data type
+    /// The inner certification data's type, e.g. `PckCertChain`.
     pub certification_data_type: String,
-    /// Inner certification data (hex)
+    /// The inner certification data.
     pub certification_data: String,
 }
 
@@ -101,106 +118,156 @@ pub enum CertificationData {
     PlatformManifest(String),
 }
 
-// Conversion from tdx_quote::Quote to our serializable Quote type
-impl TryFrom<tdx_quote::Quote> for Quote {
+impl TryFrom<RawQuote> for Quote {
     type Error = String;
 
-    fn try_from(quote: tdx_quote::Quote) -> Result<Self, Self::Error> {
-        use tdx_quote::CertificationData as TdxCert;
-        use tdx_quote::CertificationDataInner;
-
-        // Extract method results first to avoid borrow issues
-        let mrtd = hex::encode(quote.mrtd());
-        let rtmr0 = hex::encode(quote.rtmr0());
-        let rtmr1 = hex::encode(quote.rtmr1());
-        let rtmr2 = hex::encode(quote.rtmr2());
-        let rtmr3 = hex::encode(quote.rtmr3());
-        let reportdata = hex::encode(quote.report_input_data());
-
+    fn try_from(quote: RawQuote) -> Result<Self, Self::Error> {
+        let b = &quote.body;
+        let [rtmr0, rtmr1, rtmr2, rtmr3] = &b.rtmr;
+        let body = QuoteBody {
+            tdx_version: if b.td15 { "1.5" } else { "1.0" }.to_owned(),
+            tee_tcb_svn: hex::encode(b.tee_tcb_svn),
+            mrseam: hex::encode(b.mrseam),
+            mrsignerseam: hex::encode(b.mrsignerseam),
+            seamattributes: hex::encode(b.seamattributes),
+            tdattributes: hex::encode(b.tdattributes),
+            xfam: hex::encode(b.xfam),
+            mrtd: hex::encode(b.mrtd),
+            mrconfigid: hex::encode(b.mrconfigid),
+            mrowner: hex::encode(b.mrowner),
+            mrownerconfig: hex::encode(b.mrownerconfig),
+            rtmr0: hex::encode(rtmr0),
+            rtmr1: hex::encode(rtmr1),
+            rtmr2: hex::encode(rtmr2),
+            rtmr3: hex::encode(rtmr3),
+            reportdata: hex::encode(b.reportdata),
+            tee_tcb_svn_2: b.tee_tcb_svn_2.map(hex::encode),
+            mrservicetd: b.mrservicetd.map(hex::encode),
+        };
+        let h = &quote.header;
+        let header = QuoteHeader {
+            version: h.version,
+            attestation_key_type: h.attestation_key_type,
+            tee_type: h.tee_type,
+            qe_vendor_id: hex::encode(h.qe_vendor_id),
+            user_data: hex::encode(h.user_data),
+        };
         Ok(Self {
-            header: QuoteHeader {
-                version: quote.header.version,
-                attestation_key_type: quote.header.attestation_key_type as u16,
-                tee_type: quote.header.tee_type as u32,
-                qe_vendor_id: hex::encode(quote.header.qe_vendor_id),
-                user_data: hex::encode(quote.header.user_data),
-            },
-            body: QuoteBody {
-                tdx_version: match quote.body.tdx_version {
-                    tdx_quote::TDXVersion::One => "1.0".to_string(),
-                    tdx_quote::TDXVersion::OnePointFive => "1.5".to_string(),
-                },
-                tee_tcb_svn: hex::encode(quote.body.tee_tcb_svn),
-                mrseam: hex::encode(quote.body.mrseam),
-                mrsignerseam: hex::encode(quote.body.mrsignerseam),
-                seamattributes: hex::encode(quote.body.seamattributes),
-                tdattributes: hex::encode(quote.body.tdattributes),
-                xfam: hex::encode(quote.body.xfam),
-                mrtd,
-                mrconfigid: hex::encode(quote.body.mrconfigid),
-                mrowner: hex::encode(quote.body.mrowner),
-                mrownerconfig: hex::encode(quote.body.mrownerconfig),
-                rtmr0,
-                rtmr1,
-                rtmr2,
-                rtmr3,
-                reportdata,
-                tee_tcb_svn_2: quote.body.tee_tcb_svn_2.map(hex::encode),
-                mrservicetd: quote.body.mrservicetd.map(hex::encode),
-            },
-            signature: hex::encode(quote.signature.to_bytes()),
-            attestation_key: hex::encode(quote.attestation_key.to_sec1_bytes()),
-            certification_data: match quote.certification_data {
-                TdxCert::PckIdPpidPlainCpusvnPcesvn(data) => {
-                    CertificationData::PckIdPpidPlainCpusvnPcesvn(hex::encode(&data))
-                }
-                TdxCert::PckIdPpidRSA2048CpusvnPcesvn(data) => {
-                    CertificationData::PckIdPpidRSA2048CpusvnPcesvn(hex::encode(&data))
-                }
-                TdxCert::PckIdPpidRSA3072CpusvnPcesvn(data) => {
-                    CertificationData::PckIdPpidRSA3072CpusvnPcesvn(hex::encode(&data))
-                }
-                TdxCert::PckLeafCert(data) => CertificationData::PckLeafCert(hex::encode(&data)),
-                TdxCert::PckCertChain(data) => CertificationData::PckCertChain(hex::encode(&data)),
-                TdxCert::QeReportCertificationData(data) => {
-                    // Properly serialize the nested QeReportCertificationData structure
-                    let (cert_type, cert_data) = match &data.certification_data {
-                        CertificationDataInner::PckIdPpidPlainCpusvnPcesvn(d) => {
-                            ("PckIdPpidPlainCpusvnPcesvn", hex::encode(d))
-                        }
-                        CertificationDataInner::PckIdPpidRSA2048CpusvnPcesvn(d) => {
-                            ("PckIdPpidRSA2048CpusvnPcesvn", hex::encode(d))
-                        }
-                        CertificationDataInner::PckIdPpidRSA3072CpusvnPcesvn(d) => {
-                            ("PckIdPpidRSA3072CpusvnPcesvn", hex::encode(d))
-                        }
-                        CertificationDataInner::PckLeafCert(d) => ("PckLeafCert", hex::encode(d)),
-                        CertificationDataInner::PckCertChain(d) => ("PckCertChain", hex::encode(d)),
-                        CertificationDataInner::PlatformManifest(d) => {
-                            ("PlatformManifest", hex::encode(d))
-                        }
-                        // Return error for unknown inner certification data variants
-                        _ => {
-                            return Err(
-                                "Unknown CertificationDataInner variant encountered".to_string()
-                            );
-                        }
-                    };
-
-                    CertificationData::QeReportCertificationData(QeReportCertificationDataInfo {
-                        qe_report: hex::encode(&data.qe_report),
-                        signature: hex::encode(data.signature.to_bytes()),
-                        qe_authentication_data: hex::encode(&data.qe_authentication_data),
-                        certification_data_type: cert_type.to_string(),
-                        certification_data: cert_data,
-                    })
-                }
-                TdxCert::PlatformManifest(data) => {
-                    CertificationData::PlatformManifest(hex::encode(&data))
-                }
-                // Return error for unknown certification data variants
-                _ => return Err("Unknown CertificationData variant encountered".to_string()),
-            },
+            header,
+            body,
+            signature: hex::encode(quote.signature),
+            // SEC1 uncompressed: the `04` tag, then `x || y`.
+            attestation_key: format!("04{}", hex::encode(quote.attestation_key)),
+            certification_data: certification_data(&quote.certification_data)?,
         })
     }
+}
+
+fn certification_data(data: &RawCertification) -> Result<CertificationData, String> {
+    let unknown = |kind| format!("certification data type {kind} is unknown");
+    Ok(match data {
+        RawCertification::Plain { kind, data } => {
+            let data = hex::encode(data);
+            match raw::certification_kind_name(*kind).ok_or_else(|| unknown(*kind))? {
+                "PckIdPpidPlainCpusvnPcesvn" => CertificationData::PckIdPpidPlainCpusvnPcesvn(data),
+                "PckIdPpidRSA2048CpusvnPcesvn" => {
+                    CertificationData::PckIdPpidRSA2048CpusvnPcesvn(data)
+                }
+                "PckIdPpidRSA3072CpusvnPcesvn" => {
+                    CertificationData::PckIdPpidRSA3072CpusvnPcesvn(data)
+                }
+                "PckLeafCert" => CertificationData::PckLeafCert(data),
+                "PckCertChain" => CertificationData::PckCertChain(data),
+                "PlatformManifest" => CertificationData::PlatformManifest(data),
+                _ => return Err(unknown(*kind)),
+            }
+        }
+        RawCertification::QeReport {
+            qe_report,
+            signature,
+            qe_authentication_data,
+            inner_kind,
+            inner_data,
+        } => CertificationData::QeReportCertificationData(QeReportCertificationDataInfo {
+            qe_report: hex::encode(qe_report),
+            signature: hex::encode(signature),
+            qe_authentication_data: hex::encode(qe_authentication_data),
+            certification_data_type: raw::certification_kind_name(*inner_kind)
+                .ok_or_else(|| unknown(*inner_kind))?
+                .to_owned(),
+            certification_data: hex::encode(inner_data),
+        }),
+    })
+}
+
+impl Quote {
+    /// A quote with every field zeroed except `reportdata`: the shape a mock
+    /// quote reports, and a fixture for tests that only read measurements.
+    #[cfg(any(test, feature = "mock-attestation"))]
+    pub(crate) fn placeholder(report_data: &[u8; 64]) -> Self {
+        let zeros = |bytes: usize| "0".repeat(bytes * 2);
+        let measurement = zeros(48);
+        Self {
+            header: QuoteHeader {
+                version: 4,
+                attestation_key_type: 2, // ECDSA-256 with P-256
+                tee_type: 0x81,          // TDX
+                qe_vendor_id: "939a7233f79c4ca9940a0db3957f0607".to_owned(), // Intel's QE
+                user_data: zeros(16),
+            },
+            body: QuoteBody {
+                tdx_version: "1.0".to_owned(),
+                tee_tcb_svn: zeros(16),
+                mrseam: measurement.clone(),
+                mrsignerseam: measurement.clone(),
+                seamattributes: zeros(8),
+                tdattributes: zeros(8),
+                xfam: zeros(8),
+                mrtd: measurement.clone(),
+                mrconfigid: measurement.clone(),
+                mrowner: measurement.clone(),
+                mrownerconfig: measurement.clone(),
+                rtmr0: measurement.clone(),
+                rtmr1: measurement.clone(),
+                rtmr2: measurement.clone(),
+                rtmr3: measurement,
+                reportdata: hex::encode(report_data),
+                tee_tcb_svn_2: None,
+                mrservicetd: None,
+            },
+            signature: zeros(64),
+            attestation_key: "04".to_owned() + &zeros(64), // uncompressed P-256 point
+            certification_data: CertificationData::QeReportCertificationData(
+                QeReportCertificationDataInfo {
+                    qe_report: zeros(384),
+                    signature: zeros(64),
+                    qe_authentication_data: zeros(32),
+                    certification_data_type: "PckCertChain".to_owned(),
+                    certification_data: zeros(100),
+                },
+            ),
+        }
+    }
+}
+
+/// Parse a TDX quote from bytes a peer chose.
+///
+/// Every length in the quote is checked against the bytes before it is read
+/// (`raw`), so a short or malformed quote is refused, never sliced past.
+pub(crate) fn parse_tdx_quote(quote_bytes: &[u8]) -> Result<RawQuote, AttestationError> {
+    raw::parse(quote_bytes).map_err(AttestationError::QuoteParsingFailed)
+}
+
+/// [`Quote::try_from`], as an [`AttestationError`].
+pub(crate) fn to_quote(quote: RawQuote) -> Result<Quote, AttestationError> {
+    Quote::try_from(quote).map_err(AttestationError::QuoteConversionFailed)
+}
+
+/// Whether `TDATTRIBUTES.DEBUG` (bit 0 of the little-endian field) is set.
+///
+/// A debug TD reports the same measurements as the production TD it was
+/// launched from, but its host can read and write its memory, so no
+/// measurement allowlist can tell them apart. Every verification refuses one.
+pub(crate) fn is_debug_td(tdattributes: &[u8; 8]) -> bool {
+    tdattributes[0] & 1 == 1
 }

@@ -3,12 +3,10 @@ package com.calimero.mero.tee
 import com.calimero.mero.AppError
 import com.calimero.mero.BadOrigin
 import com.calimero.mero.CalimeroClient
-import com.calimero.mero.CalimeroClientOptions
 import com.calimero.mero.CalimeroConnectOptions
 import com.calimero.mero.CalimeroSession
 import com.calimero.mero.CloudPolicy
 import com.calimero.mero.CloudReleasePolicy
-import com.calimero.mero.CloudRetryOptions
 import com.calimero.mero.Committed
 import com.calimero.mero.ConfirmCancelled
 import com.calimero.mero.ConfirmRequired
@@ -42,7 +40,6 @@ import com.calimero.mero.UnavailableError
 import com.calimero.mero.WebAuthenticationCancelled
 import com.calimero.mero.WrongNode
 import com.calimero.mero.api.models.ApikeyCreateRequestUpgrades
-import com.calimero.mero.api.models.ConsentPageResult200Response
 import com.calimero.mero.api.models.SignUp
 import com.calimero.mero.app.CalimeroAppBackend
 import com.calimero.mero.app.OrgConsentNotApproved
@@ -83,9 +80,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import okhttp3.Request
-import okhttp3.Response
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -95,9 +89,11 @@ import org.junit.Test
 import java.security.KeyFactory
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import com.calimero.mero.api.models.ConsentResult as ConsentResultAnswer
 import com.calimero.mero.api.models.OrgRole as ApiOrgRole
 import com.calimero.mero.api.models.TeamRole as ApiTeamRole
 
@@ -129,49 +125,6 @@ class CalimeroClientTest {
             ?.content
 
     private fun path(head: JsonObject) = head["path"]!!.jsonPrimitive.content
-
-    /** A cluster of stand-in nodes on one fake network; each attests with a mock quote. */
-    private class Cluster(
-        vararg answers: (JsonObject, String) -> Answer,
-        /** Hosts other than the nodes (a node directory, say). */
-        val extra: (Request) -> Response? = { null },
-    ) {
-        val nodes = answers.mapIndexed { i, answer -> StandInNode("https://node$i.example", answer) }
-        val net =
-            FakeNet { request, body ->
-                nodes.firstOrNull { request.url.toString().startsWith(it.base) }?.let { node ->
-                    if (request.url.encodedPath == "/attestation") attest(node, request) else node.handle(request, body)
-                } ?: extra(request)
-            }
-
-        private fun attest(
-            node: StandInNode,
-            request: Request,
-        ): Response {
-            val nonce = Hex.decode(request.url.queryParameter("nonce")!!, "nonce", 32)
-            val binding = transportKeyBinding(ByteArray(32), node.transportKey)
-            val quote = concat(MOCK_QUOTE_HEADER.encodeToByteArray(), nonce, binding)
-            return FakeNet.respond(
-                request,
-                200,
-                """{"quote":"${base64(quote)}","transportKey":"${Hex.encode(node.transportKey)}","mock":true,"release":{"version":"0.0.0","profile":"dev"}}""",
-            )
-        }
-
-        fun client(
-            allowMock: Boolean = true,
-            onSession: ((CalimeroSession?) -> Unit)? = null,
-        ) = CalimeroClient(
-            CalimeroClientOptions(
-                baseUrl = nodes[0].base,
-                nodes = nodes.drop(1).map { it.base },
-                policy = CloudPolicy(allowMock = allowMock),
-                httpClient = net.client,
-                retry = CloudRetryOptions(baseDelayMs = 1),
-                onSession = onSession,
-            ),
-        )
-    }
 
     @Test
     fun `refuses a mock quote unless the client allowed mock attestation`() =
@@ -358,6 +311,44 @@ class CalimeroClientTest {
                 assertEquals("https://leader.example", e.leaderUrl)
             }
             assertEquals(0, follower.nodes[1].requests.size)
+        }
+
+    @Test
+    fun `sends a request about an app to the holder a relay named, and back when the holder refuses`() =
+        runBlocking {
+            val holderUp = AtomicBoolean(true)
+            val relayed =
+                Answer(
+                    200,
+                    listOf("content-type" to "application/json", "x-calimero-holders" to "https://node1.example/, https://node2.example"),
+                    listOf("""{"index":1,"result":"relayed"}"""),
+                )
+            val cluster =
+                Cluster(
+                    { _, _ -> relayed },
+                    { _, _ -> if (holderUp.get()) json(200, """{"index":1,"result":"held"}""") else refused(421, "WRONG_NODE") },
+                )
+            val client = cluster.client()
+            val result: suspend (String) -> String = { app ->
+                client
+                    .view(app, "get")
+                    .result.jsonPrimitive.content
+            }
+            assertEquals("relayed", result("app-1"))
+            assertEquals("held", result("app-1"))
+            assertEquals(1, cluster.nodes[0].requests.size)
+            assertEquals(1, cluster.nodes[1].requests.size)
+
+            // What the hint was about only: another app goes to the node in use first.
+            assertEquals("relayed", result("app-2"))
+            assertEquals(2, cluster.nodes[0].requests.size)
+
+            // A holder that answers 421 is forgotten; the node in use answers, and the client stays on it.
+            holderUp.set(false)
+            assertEquals("relayed", result("app-1"))
+            assertEquals(3, cluster.nodes[0].requests.size)
+            assertEquals(2, cluster.nodes[1].requests.size)
+            assertEquals(cluster.nodes[0].base, client.nodeUrl)
         }
 
     @Test
@@ -716,7 +707,7 @@ class CalimeroClientTest {
 
     @Test
     fun `types the facade's consent result outcome`() {
-        fun answer(text: String) = Json.decodeFromString(ConsentPageResult200Response.serializer(), text)
+        fun answer(text: String) = Json.decodeFromString(ConsentResultAnswer.serializer(), text)
         val renamed = ConsentResult.from(answer("""{"requestId":"r","kind":"renameOrg","status":"approved","decidedAt":1,"outcome":{"orgId":"o","name":"n"}}"""))
         assertEquals(ConsentOutcome.OrgRenamed("o", "n"), renamed.outcome)
         val deleted = ConsentResult.from(answer("""{"requestId":"r","kind":"deleteOrg","status":"approved","decidedAt":1,"outcome":{"apps":["a"]}}"""))
@@ -1249,7 +1240,7 @@ class CalimeroClientTest {
     fun `answers the passkey step-ups on invites, members and API keys`() =
         runBlocking {
             val passkey = softPasskey()
-            val cluster = Cluster(stepUp("""{"token":"inv_1","keyId":"k1","key":"cal_x"}"""))
+            val cluster = Cluster(stepUp("""{"token":"inv_1","keyId":"k1","key":"cal_x","then":[]}"""))
             val client = cluster.client()
             assertEquals("inv_1", client.orgs.inviteCreate(org = "org-1", role = ApiOrgRole.MEMBER, teams = listOf("t1"), passkey = passkey).token)
             assertEquals("/orgs/org-1/invites", path(cluster.nodes[0].requests[1].first))
@@ -1292,26 +1283,13 @@ class CalimeroClientTest {
         }
 
     @Test
-    fun `sends a blob's content type and reads it back, with a grant when given`() =
+    fun `downloads one exported file's bytes`() =
         runBlocking {
-            val cluster =
-                Cluster({ head, _ ->
-                    if (head["method"]!!.jsonPrimitive.content == "POST") {
-                        json(200, """{"blobId":"B58","id":"ab","size":3}""")
-                    } else {
-                        Answer(200, listOf("content-type" to "image/png"), listOf("png"))
-                    }
-                })
-            val client = cluster.client()
-            client.uploadBlob("app-1", byteArrayOf(1, 2, 3), "image/png")
-            client.uploadBlob("app-1", byteArrayOf(1))
-            assertEquals("image/png", header(cluster.nodes[0].requests[0].first, "content-type"))
-            assertEquals("application/octet-stream", header(cluster.nodes[0].requests[1].first, "content-type"))
-            val content = client.blobContent("app-1", "B58", grant = "g+1/2")
-            assertEquals("image/png", content.contentType)
-            assertEquals("png", content.data.decodeToString())
-            assertEquals("/apps/app-1/blobs/B58?grant=g%2B1%2F2", path(cluster.nodes[0].requests[2].first))
-            assertEquals("png", client.apps.blobDownload(app = "app-1", id = "B58", grant = "g").decodeToString())
+            val cluster = Cluster({ _, _ -> Answer(200, listOf("content-type" to "image/png"), listOf("png")) })
+            val bytes = cluster.client().apps.exportRef(app = "app-1", reference = "r-1")
+            assertEquals("png", bytes.decodeToString())
+            val head = cluster.nodes[0].requests[0].first
+            assertEquals("POST /apps/app-1/export/r-1", "${head["method"]!!.jsonPrimitive.content} ${path(head)}")
         }
 
     @Test
@@ -1323,18 +1301,18 @@ class CalimeroClientTest {
                     when (path(head)) {
                         "/apps/app-1/xcalls" -> json(200, """{"pending":2,"deadLetters":[{"seq":4,"app":"app-2","method":"ping","reason":"gone","atMs":9}]}""")
                         "/deployments/d1" ->
-                            json(200, """{"id":"d1","name":"Chat","owner":{"kind":"org","name":"Acme"},"apps":[{"app":"chat","package":"com.calimero.chat","version":"1.0.0"}]}""")
+                            json(200, """{"id":"d1","host":null,"name":"Chat","owner":{"kind":"org","name":"Acme"},"apps":[{"app":"chat","package":"com.calimero.chat","version":"1.0.0"}]}""")
                         "/deployers" ->
                             if (head["method"]!!.jsonPrimitive.content == "GET") {
                                 json(200, """{"deployments":"granted","deployers":"owner","owner":{"account":"acc-1"},"grants":[{"key":"org:o1","deployer":{"org":"o1"},"until":null,"untilSecs":null,"grantedAt":"t","grantedBy":"acc-1"}]}""")
                             } else {
                                 stepUp("""{"key":"org:o1","deployer":{"org":"o1"},"grant":{"grantedAt":1,"grantedBy":"acc-1"}}""")(head, body)
                             }
-                        "/apps" -> json(200, """{"appId":"a1","contextId":"c1","group":1,"replicas":[0],"compute":false}""")
+                        "/apps" -> json(200, """{"appId":"a1","group":1,"replicas":[0],"compute":false,"links":{}}""")
                         "/deployers/org%3Ao1" -> stepUp("""{"key":"org:o1"}""")(head, body)
                         else ->
                             stepUp(
-                                """{"id":"d2","deployment":{"id":"d2","name":"Chat","owner":{"account":"acc-1"},"apps":{},"createdBy":"acc-1","createdAt":1},"host":null}""",
+                                """{"id":"d2","deployment":{"id":"d2","host":null,"name":"Chat","owner":{"account":"acc-1"},"apps":{},"createdBy":"acc-1","createdAt":1},"host":null}""",
                             )(head, body)
                     }
                 })
@@ -1442,7 +1420,7 @@ class CalimeroClientTest {
     fun `revokes API keys with the passkey and makes upgrade keys`() =
         runBlocking {
             val passkey = softPasskey()
-            val cluster = Cluster(stepUp("""{"keyId":"k1","key":"cal_x"}"""))
+            val cluster = Cluster(stepUp("""{"keyId":"k1","key":"cal_x","then":[]}"""))
             val client = cluster.client()
             client.auth.apikeyRevoke(key = "k 1", passkey = passkey)
             assertEquals("/auth/apikeys/k%201", path(cluster.nodes[0].requests[1].first))
@@ -1521,7 +1499,7 @@ class CalimeroClientTest {
             val cluster =
                 Cluster({ head, body ->
                     when (path(head)) {
-                        "/auth/me" -> json(200, """{"accountId":"acc-2","name":"b","passkeys":[],"orgs":[],"via":"session","passkeyId":null,"approvedReleases":[],"outboundApprovals":{},"app":"com.x","origin":"https://x.example"}""")
+                        "/auth/me" -> json(200, """{"accountId":"acc-2","name":"b","passkeys":[],"orgs":[],"via":"session","passkeyId":null,"approvedReleases":[],"outboundApprovals":{},"app":"com.x","origin":"https://x.example","recoveryCode":false,"recoveryPending":null}""")
                         "/orgs/o1/recovery/start" -> json(200, """{"startedAt":10,"readyAt":20}""")
                         "/orgs/o1" -> json(200, """{"orgId":"o1","name":"Acme","recovery":{"publicKey":"pk","setAt":3,"pending":{"account":"acc-2","startedAt":10,"readyAt":20}}}""")
                         "/orgs" -> json(200, """{"orgId":"o1"}""")
@@ -1557,116 +1535,6 @@ class CalimeroClientTest {
             val me = client.auth.me()
             assertEquals("com.x", me.app)
             assertEquals("https://x.example", me.origin)
-        }
-
-    @Test
-    fun `exports a sealed file through the sealed channel, segment bytes streamed`() =
-        runBlocking {
-            val v = SealedFileTest.three
-            val answer =
-                buildJsonObject {
-                    put("app", v.app)
-                    put("id", v.id)
-                    put("size", v.size)
-                    put("sha256", v.plaintextSha256)
-                    put("segments", JsonArray(v.segments.map(::JsonPrimitive)))
-                    put("ephemeral", Hex.encode(v.ephemeral))
-                    put("wrapped", Hex.encode(v.wrapped))
-                }.toString()
-            val pieces = (v.segment0.indices step 60_000).map { v.segment0.copyOfRange(it, minOf(v.segment0.size, it + 60_000)) }
-            val cluster =
-                Cluster({ head, _ ->
-                    if (path(head).endsWith("/export")) {
-                        json(200, answer)
-                    } else {
-                        Answer(200, listOf("content-type" to "application/octet-stream"), emptyList(), bytes = pieces)
-                    }
-                })
-            val out = java.io.ByteArrayOutputStream()
-            val done = cluster.client().exportFileTo(v.app, v.id, { out.write(it) }, v.recipientSecret)
-            assertEquals(com.calimero.mero.ExportedFile(v.size, v.plaintextSha256), done)
-            assertArrayEquals(SealedFileTest.plain(v.plaintextLen), out.toByteArray())
-            val requests = cluster.nodes[0].requests
-            assertEquals(listOf("/apps/${v.app}/files/${v.id}/export", "/apps/${v.app}/files/${v.id}/segments/0"), requests.map { path(it.first) })
-            assertEquals(
-                64,
-                Json
-                    .parseToJsonElement(requests[0].second)
-                    .jsonObject["recipient"]!!
-                    .jsonPrimitive.content.length,
-            )
-            // A fresh export key cannot open the vector's wrap: the check runs on the client's own key.
-            val refused = runCatching { cluster.client().exportFile(v.app, v.id) }.exceptionOrNull()
-            assertTrue("$refused", refused is com.calimero.mero.ExportError && "does not open" in refused.message.orEmpty())
-        }
-
-    @Test
-    fun `uploads a small sealed file in one request`() =
-        runBlocking {
-            val cluster = Cluster({ _, _ -> json(200, """{"id":"${"ab".repeat(32)}","blobId":"B58","size":3,"sha256":"${"cd".repeat(32)}","index":4}""") })
-            val info = cluster.client().uploadFile("app-1", byteArrayOf(1, 2, 3))
-            assertEquals(com.calimero.mero.FileInfo("ab".repeat(32), "B58", 3, "cd".repeat(32), 4), info)
-            assertEquals(
-                "/apps/app-1/files",
-                path(
-                    cluster.nodes[0]
-                        .requests
-                        .single()
-                        .first,
-                ),
-            )
-            assertEquals("application/octet-stream", header(cluster.nodes[0].requests[0].first, "content-type"))
-        }
-
-    @Test
-    fun `uploads a large sealed file as a session of parts, resending after a 503 and following the node`() =
-        runBlocking {
-            val part = 8L * 1024 * 1024
-            val size = com.calimero.mero.FILE_PART_BYTES + 1L
-            val failedOnce = AtomicInteger()
-            val cluster =
-                Cluster({ head, text ->
-                    val p = path(head)
-                    when {
-                        p == "/apps/app-1/files/uploads" -> json(200, """{"uploadId":"u1","partBytes":$part,"parts":3,"expiresAt":0}""")
-                        p == "/apps/app-1/files/uploads/u1/parts/0" -> {
-                            assertEquals(part.toInt(), text.length)
-                            json(200, """{"next":1}""")
-                        }
-                        // The first send of part 1 is lost to a 503; the second says part 2 is next already.
-                        p == "/apps/app-1/files/uploads/u1/parts/1" && failedOnce.getAndIncrement() == 0 -> refused(503, "UNAVAILABLE")
-                        p == "/apps/app-1/files/uploads/u1/parts/1" -> refused(409, "PART_OUT_OF_ORDER", """{"next":2}""")
-                        p == "/apps/app-1/files/uploads/u1/parts/2" -> {
-                            assertEquals(1, text.length)
-                            json(200, """{"next":3}""")
-                        }
-                        p == "/apps/app-1/files/uploads/u1/complete" ->
-                            json(200, """{"id":"${"ab".repeat(32)}","blobId":"B58","size":$size,"sha256":"${"cd".repeat(32)}","index":9}""")
-                        else -> refused(404, "NOT_FOUND")
-                    }
-                })
-            val info = cluster.client().uploadFile("app-1", ByteArray(size.toInt()))
-            assertEquals(size, info.size)
-            assertEquals(
-                listOf("uploads", "uploads/u1/parts/0", "uploads/u1/parts/1", "uploads/u1/parts/1", "uploads/u1/parts/2", "uploads/u1/complete"),
-                cluster.nodes[0].requests.map { path(it.first).removePrefix("/apps/app-1/files/") },
-            )
-        }
-
-    @Test
-    fun `aborts an upload session that fails for good`() =
-        runBlocking {
-            val cluster =
-                Cluster({ head, _ ->
-                    when (path(head)) {
-                        "/apps/app-1/files/uploads" -> json(200, """{"uploadId":"u1","partBytes":${16 * 1024 * 1024},"parts":2,"expiresAt":0}""")
-                        "/apps/app-1/files/uploads/u1" -> json(200, "{}")
-                        else -> refused(429, "QUOTA_EXCEEDED")
-                    }
-                })
-            val e = runCatching { cluster.client().uploadFile("app-1", ByteArray(com.calimero.mero.FILE_PART_BYTES + 5)) }.exceptionOrNull()
-            assertTrue("$e", e is QuotaExceeded)
-            assertEquals(listOf("POST /apps/app-1/files/uploads", "PUT /apps/app-1/files/uploads/u1/parts/0", "DELETE /apps/app-1/files/uploads/u1"), cluster.nodes[0].requests.map { "${it.first["method"]!!.jsonPrimitive.content} ${path(it.first)}" })
         }
 
     @Test
@@ -1717,17 +1585,6 @@ class CalimeroClientTest {
                 )
             val e = runCatching { cluster.client().verifyPipelineReceipt("app-1", "run-1", answer) }.exceptionOrNull()
             assertTrue("$e", e is com.calimero.mero.ReceiptVerificationException && "the receipt is version 1" in e.message.orEmpty())
-        }
-
-    @Test
-    fun `uploads a blob's bytes as they are`() =
-        runBlocking {
-            val cluster = Cluster({ _, _ -> json(200, """{"blobId":"B58","id":"ab","size":3,"index":4}""") })
-            val blob = cluster.client().apps.blobUpload(app = "app-1", body = byteArrayOf(1, 2, 3))
-            assertEquals("B58", blob.blobId)
-            assertEquals(3L, blob.propertySize)
-            assertEquals("/apps/app-1/blobs", path(cluster.nodes[0].requests[0].first))
-            assertEquals("application/octet-stream", header(cluster.nodes[0].requests[0].first, "content-type"))
         }
 
     @Test
@@ -1785,6 +1642,24 @@ class CalimeroClientTest {
         }
 
     @Test
+    fun `a whole app export answers its 412 with the passkey and returns the stream`() =
+        runBlocking {
+            val cluster =
+                Cluster({ _, body ->
+                    if (body.contains("\"confirm\"")) {
+                        Answer(200, listOf("content-type" to "application/vnd.calimero.stream"), listOf("stream"))
+                    } else {
+                        refused(412, "CONFIRM_REQUIRED", """{"challengeId":"c1","challenge":"AQID","rpId":"localhost"}""")
+                    }
+                })
+            val client = cluster.client()
+            client.passkey = softPasskey()
+            assertEquals("stream", client.apps.exportApp(app = "app 1").decodeToString())
+            assertEquals("/apps/app%201/export", path(cluster.nodes[0].requests[1].first))
+            assertEquals("c1", sent(cluster, 1)["confirm"]!!.jsonObject["challengeId"]!!.jsonPrimitive.content)
+        }
+
+    @Test
     fun `the generated facade throws the typed refusal, and a 412 without a passkey reaches the caller`() =
         runBlocking {
             val cluster = Cluster({ head, _ -> if (path(head).startsWith("/apps/")) refused(404, "NOT_FOUND") else refused(412, "CONFIRM_REQUIRED", "{}") })
@@ -1838,6 +1713,29 @@ class CalimeroClientTest {
         }
 
     @Test
+    fun `a signed retry sends the integer version its statement names and leaves a string one alone`() =
+        runBlocking {
+            for ((version, expected) in listOf("7" to "7", "\\\"2.3.0\\\"" to null)) {
+                val cluster =
+                    Cluster({ _, body ->
+                        if (body.contains("\"operatorProof\"")) {
+                            json(200, """{"name":"K"}""")
+                        } else {
+                            refused(
+                                428,
+                                "OPERATOR_SIGNATURE_REQUIRED",
+                                """{"subject":"s","method":"m","args":"{\"name\":\"K\",\"version\":$version}","nonce":"n1","cluster":"c","message":"${base64("m".encodeToByteArray())}"}""",
+                            )
+                        }
+                    })
+                val client = cluster.client()
+                client.operator = SeedSigner(Hex.encode(ByteArray(32) { it.toByte() }))
+                client.ops.secretClear(name = "K")
+                assertEquals(expected, sent(cluster, 1)["version"]?.jsonPrimitive?.content)
+            }
+        }
+
+    @Test
     fun `a generated route takes an id as one path segment and refuses a dot segment before sending`() =
         runBlocking {
             val org =
@@ -1874,11 +1772,9 @@ class CalimeroClientTest {
     @Test
     fun `the facade sends a binary body with the spec's media type`() =
         runBlocking {
-            val cluster = Cluster({ _, _ -> json(200, """{"blobId":"B58","id":"ab","size":3,"index":4,"hash":"h"}""") })
+            val cluster = Cluster({ _, _ -> json(200, """{"hash":"h"}""") })
             val client = cluster.client()
-            assertEquals("B58", client.apps.blobUpload(app = "app-1", body = byteArrayOf(1, 2, 3)).blobId)
-            assertEquals("application/octet-stream", header(cluster.nodes[0].requests[0].first, "content-type"))
             assertEquals("h", client.packages.bundlePut(body = byteArrayOf(0, 0x61, 0x73, 0x6d)).hash)
-            assertEquals("application/wasm", header(cluster.nodes[0].requests[1].first, "content-type"))
+            assertEquals("application/wasm", header(cluster.nodes[0].requests[0].first, "content-type"))
         }
 }

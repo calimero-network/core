@@ -82,7 +82,7 @@ arguments mean what they do for the constructor.
 | Group | What it holds |
 | --- | --- |
 | `client.auth` | The signed-in account: `me`, sessions, passkeys, API keys, aliases, recovery codes, usage, activity, the account's own approvals. |
-| `client.apps` | App instances: `create`, `get`, `list`, `call`, `view`, `upgrade`, `access`, `move`, `transfer`, blobs, sealed files and uploads, presence, runs. |
+| `client.apps` | App instances: `create`, `get`, `list`, `call`, `view`, `upgrade`, `access`, `move`, `transfer`, presence, runs. |
 | `client.orgs` | Organizations: members and roles, invites, teams, app teams, capabilities, recovery, approvals, upgrade runs. |
 | `client.packages` | Bundles (`bundle_put`), signed packages (`upload`, `install`), and the web origins a package's frontends sign in from. |
 | `client.deployments` | Deployments and deployers, and the cluster's sign-up policy and invites. |
@@ -115,10 +115,7 @@ client.orgs.invite_create(org=org, role="member", teams=[team], ttl_secs=3600)
 - **Enums take their value.** An argument the document types as an enum takes
   the string (`consistency="stale"`) or the generated enum member.
 - **Raw bodies.** A route that takes bytes takes them as `body=`:
-  `packages.bundle_put(body=wasm)`, `packages.upload(body=mpk)`,
-  `apps.files_upload(app=..., body=data)`. `apps.blob_upload` also takes
-  `content_type=`, the media type the blob is stored and served with
-  (default `application/octet-stream`).
+  `packages.bundle_put(body=wasm)`, `packages.upload(body=mpk)`.
 - **Open bodies.** A body that takes fields the document does not name takes
   them as further keyword arguments, by their JSON names. The current document
   has none: `POST /ops/quotas` lists every limit, so `quotas_set` takes each by
@@ -169,6 +166,14 @@ The [method reference](/clients/mero-py/reference/methods/) marks each method th
 one. A decision that runs on a group's leader follows a `421 NOT_LEADER` to the
 leader the node names, attested under the same policy, and signs again there.
 
+A request about an organization or app (a route under `orgs/{org}` or
+`apps/{app}`, or `apps.create` naming its `org`) goes to the node that holds it
+once a node has relayed one and named the holders (`x-calimero-holders`): the
+relay only adds a hop. The holder is attested under the same policy and takes
+the client's credential. One that cannot be reached or answers `421` is
+forgotten, and the request goes to the node in use when sending it twice is safe
+([Clients are sent to a holder](/protocol/write-path/#clients-are-sent-to-a-holder)).
+
 ## Answers: models and `client.json`
 
 A method returns the **generated model** of the route's success answer: an
@@ -206,6 +211,29 @@ The event streams are long requests, so they are not generated:
 
 `client.apps.presence_get` reads the presence snapshot once, and
 `client.apps.presence_publish` publishes the caller's.
+
+## Byte bodies and streamed views
+
+A file reaches an app as the byte body of a call, and a view that answers byte parts is read as each part verifies:
+
+| Method | Returns |
+| --- | --- |
+| `call_with_body(app, method, args, data, idempotency_key=None)` | The method's result. `data` (`bytes`, up to 16 MiB) is the body; `args` travel in the `X-Calimero-Args` header as base64url JSON. A `503` and a `429` that carries `Retry-After` (at most 30 seconds, four sends in all) are sent again under one `Idempotency-Key`, yours or one made on the first send; a `429` without `Retry-After` is raised at once. |
+| `view_stream(app, method, args, min_index=None)` | An iterator of `bytes`, each part yielded once it verifies; `size` and `sha256` (hex) are set when the iteration ends. `min_index` reads on a node that applied it, else `503 NOT_CAUGHT_UP`. |
+
+```python
+client.call_with_body(app, "put", {"name": "notes.txt"}, data)
+
+view = client.view_stream(app, "read", {"name": "notes.txt"})
+for part in view:
+    sink.write(part)
+print(view.size, view.sha256)
+```
+
+The answer is read as it arrives and verified in the native extension, so memory stays at one segment (at most 16 MiB) however long the stream.
+A whole segment is checked against its stored hash and ranged bytes only by the closing hash, so the parts yielded are a prefix until the iteration ends: discard them if it raises.
+`StreamError` (`code` `BAD_ANSWER` or `TAMPERED`) is raised for a bad segment hash, a bad or missing trailer, a stream cut short or continued past its trailer, a bad record and an answer that is not a stream.
+The node's own refusal (`400 NO_BODY_EXPECTED`, `413`, `503 BUSY`, ...) is a `CloudError`.
 
 ## Sign-in and sessions
 
@@ -298,20 +326,6 @@ client.orgs.recovery_finish(org=org)            # approved with that account's p
 | --- | --- |
 | A bundle | `client.packages.bundle_put(body=wasm).hash_` |
 | A signed package | `client.packages.upload(body=mpk)`, or from the registry: `client.packages.install(package=..., version=...)` |
-| A blob | `client.apps.blob_upload(app=..., body=data, content_type="image/png")` |
-| A sealed file, up to 16 MiB | `client.apps.files_upload(app=..., body=data)` |
-| A larger sealed file | In parts, below |
-
-```python
-begun = client.apps.upload_begin(app=app, size=len(data))
-for k in range(begun.parts):
-    part = data[k * begun.part_bytes:(k + 1) * begun.part_bytes]
-    client.apps.upload_part(app=app, upload=begun.upload_id, k=k, body=part)
-client.apps.upload_complete(app=app, upload=begun.upload_id)
-```
-
-A part sent out of order is refused with the next part expected in
-`details.next`. `upload_status` and `upload_abort` read and drop an upload.
 
 ## Any other path
 

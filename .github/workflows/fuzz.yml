@@ -16,6 +16,22 @@ on:
       - "!**/*.md"
       - "!**/*.mdx"
       - "crates/meroctl/sign/README.md"
+  # system_apply runs here once a change reaches master, and nightly, not on pull requests:
+  # it builds calimero-control-plane, which most pull requests change.
+  push:
+    branches: [master]
+    paths:
+      - "crates/control-plane/**"
+      - "crates/collections/src/**"
+      - "fuzz/Cargo.toml"
+      - "fuzz/fuzz_targets/system_apply.rs"
+      - "fuzz/seeds/system_apply/**"
+      - "scripts/fuzz.sh"
+      - "scripts/fuzz-ci.sh"
+      - ".github/workflows/fuzz.yml"
+      # Documentation builds nothing (scripts/tests/ci-paths-test.py).
+      - "!**/*.md"
+      - "!**/*.mdx"
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
@@ -23,9 +39,13 @@ on:
 permissions:
   contents: read
 
+# By event too: a push to master would otherwise cancel the nightly run on master.
+# Only a pull request's newer push cancels its older run: a push to master is a
+# different commit, and its post-merge run (about 50 minutes) would otherwise be
+# cancelled by the next merge before it finished.
 concurrency:
-  group: fuzz-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: fuzz-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changed:
@@ -35,7 +55,7 @@ jobs:
     permissions:
       pull-requests: read
     outputs:
-      targets: ${{ steps.filter.outputs.changes }}
+      targets: ${{ steps.smoke.outputs.targets }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
@@ -69,18 +89,24 @@ jobs:
               - *shared
               - "crates/tee-attestation/**"
               - "fuzz/fuzz_targets/quote_parse.rs"
+      # system_apply has no filter: it runs after merge (`post-merge`). `shared` is a
+      # filter only; dropped here, since a matrix whose every entry is excluded fails.
+      - name: Targets to smoke
+        id: smoke
+        env:
+          CHANGES: ${{ steps.filter.outputs.changes }}
+        run: echo "targets=$(jq -c 'map(select(. != "shared"))' <<<"$CHANGES")" >> "$GITHUB_OUTPUT"
 
   smoke:
     name: Smoke (${{ matrix.target }})
     needs: changed
     if: needs.changed.outputs.targets != '[]' && needs.changed.outputs.targets != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         target: ${{ fromJSON(needs.changed.outputs.targets) }}
-        exclude:
-          - target: shared
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,16 +114,58 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           toolchain: nightly
+      - name: Add swap
+        # The sanitized build of the control plane peaks near the runner's memory, and a runner
+        # out of memory is shut down mid-build with no error of the build's own. Only
+        # system_apply builds it (fuzz/Cargo.toml).
+        if: matrix.target == 'system_apply'
+        run: |
+          sudo swapoff -a
+          sudo rm -f /swapfile
+          sudo fallocate -l 8G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile >/dev/null
+          sudo swapon /swapfile
+          free -m
       - name: Fuzz for a minute
         env:
           TARGET: ${{ matrix.target }}
         run: scripts/fuzz-ci.sh "$TARGET" 60
 
-  nightly:
-    name: Nightly (${{ matrix.target }})
-    if: github.event_name != 'pull_request'
+  post-merge:
+    name: Post-merge (system_apply)
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: nightly
+      - name: Add swap
+        # The sanitized build of the control plane peaks near the runner's memory (about
+        # 10.5 GB), and a runner out of memory is shut down mid-build with no error of
+        # the build's own.
+        run: |
+          sudo swapoff -a
+          sudo rm -f /swapfile
+          sudo fallocate -l 8G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile >/dev/null
+          sudo swapon /swapfile
+          free -m
+      - name: Fuzz for a minute
+        run: scripts/fuzz-ci.sh system_apply 60
+
+  nightly:
+    name: Nightly (${{ matrix.target }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    # 30 minutes of fuzzing after a build that, for system_apply,
+    # takes most of an hour.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -107,6 +175,7 @@ jobs:
           - passkey_verify
           - session_token
           - quote_parse
+          - system_apply
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -114,6 +183,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           toolchain: nightly
+      - name: Add swap
+        # The sanitized build of the control plane peaks near the runner's memory, and a runner
+        # out of memory is shut down mid-build with no error of the build's own. Only
+        # system_apply builds it (fuzz/Cargo.toml).
+        if: matrix.target == 'system_apply'
+        run: |
+          sudo swapoff -a
+          sudo rm -f /swapfile
+          sudo fallocate -l 8G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile >/dev/null
+          sudo swapon /swapfile
+          free -m
       - name: Restore the corpus
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

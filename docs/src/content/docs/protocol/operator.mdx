@@ -39,13 +39,15 @@ The signed bytes are, with `0` a zero byte and every field UTF-8:
 quotas, pools, prices, deployers, sign-up, a holder's recovery), the app id (an
 app's upgrade, replica move or restore), `org:<id>` (an organization's run) or
 `operator` (its own backup key); `method` names the decision, among them
-`__approve_release`, `__withdraw_release`, `__approve_outbound`, `__upgrade`,
+`__approve_release`, `__withdraw_release`, `__approve_outbound`,
+`__manage_package` (`{ package, signer, managed }`), `__upgrade`,
 `__upgrade_org`, `__upgrade_org_retry`, `__release_deadline`,
 `__register_node` (`{ id, addr, zone }`), `__remove_node` (`{ id }`),
 `__set_quotas` (`{ quotas }`, every limit after the change),
 `__set_org_quotas` (`{ payer, quotas }`), `__set_pools`, `__set_price_table`,
 `__set_replicas` (`{ replicas }`, the target set sorted; one signature covers
-both writes of the move), `__restore_app` (`{ backup, sha256 }`),
+both writes of the move), `__restore_app` (`{ backup, sha256 }`, with `bundle` and
+`computeBundle` for a pinned instance),
 `__set_backup_key` (`{ publicKey }`) and `__recover_holder`
 (`{ holder, slice, apps }`); `args` is the exact JSON text the
 node states; `nonce` is base64url, used once. A decision sent without a proof
@@ -96,7 +98,7 @@ the operator that decision:
 | `POST /ops/releases { version, approved }` | Release approvals, for every app |
 | `POST /ops/apps/{app}/upgrade`, `POST /ops/orgs/{org}/upgrade` | App upgrades, to a release it installed or one the app's owner may see |
 | `POST /ops/packages`, `/ops/packages/install`, `GET /ops/packages`, `DELETE /ops/packages/{p}[/{v}]` | Installing the releases it upgrades to (it lists and removes only what it installed) |
-| `POST /ops/outbound { package, prefixes, replace }` | Outbound approvals, for every app |
+| `POST /ops/outbound { package, prefixes, replace }` | Outbound approvals, for every app (in any governance for a package the operator manages: [Packages the operator manages](/protocol/governance/#packages-the-operator-manages)) |
 
 Elsewhere, the operator configures the node: the outbound policy (which hosts
 any app may reach, and the secrets requests may carry), the registry releases
@@ -267,6 +269,22 @@ backup format and the `merod` and mero-tee release that wrote it, sealed under
 file name. Only a node holding the cluster's K_c can open either
 (`backup::find`, `backup::latest`). The directory stands in for object storage.
 
+A backup lists the groups it takes, then backs each up in turn, and answers
+what it did with each (`backup::BackupReport`): `backedUp`, the groups whose
+backup the directory now holds; `skipped`, the groups the node stopped holding
+while the backup ran; `behind`, the groups whose fresh snapshot did not come
+within 5 seconds, backed up from the one before (`index`, or `null` when there
+was none) of what the node had applied (`applied`). A group leaves a node
+while a backup runs when an app is deleted or moves off it, and, on more than
+three nodes, when the node is no longer meant to hold an organization's tenant
+group and drops it: that group's snapshot fails, the group is skipped and
+named, and the rest are still backed up. Any other group's failure fails the
+backup. A group named in `behind` misses what the node applied since its
+snapshot; asked again, the backup takes the fresh one once it is there. A node
+runs one backup at a time: one the operator asks for while the 60-second one
+runs waits for it, rather than both copying a snapshot into the same file. A
+backup that fails answers `500` naming the group and why.
+
 ### Restore
 
 `POST /ops/apps/{app}/restore` puts an app back to a backup the receiving node
@@ -313,10 +331,11 @@ node holds a private half.
 | `POST /ops/apps/{app}/restore { recovery: { file, key } }` | Restore one app from its recovery file, signed |
 | `POST /recover/holder { holder, slice, apps, code }` | An organization's apps on a cluster that does not hold them: the holder's own device sends the data keys, and the operator admits the import with its signature (`cluster / __recover_holder / { holder, slice, apps }`; `SystemCmd::ImportHolder`) |
 
-Sealed files come back with their apps: their segments are copied to the disk
-as stored, checked against their hash when read back (`409
-RECOVERY_SEGMENTS_MISSING` while one is missing), and each file's data key is
-wrapped again under the new cluster's file key. Every file a recovery uses
+App files come back with their apps: their segments are written to the disk
+per app (`seg-{app}.{hash}`), each sealed under a key derived from the app's
+file key, which the app's recovery file carries; a restore opens them with
+the old cluster's file key, checks each against its hash and stores it as it
+is (`409 RECOVERY_SEGMENTS_MISSING` while one is missing or altered). Every file a recovery uses
 must carry an attestation the node accepts under its peer policy (`400
 UNATTESTED_RECOVERY_FILE`). `meroctl ops recovery-keygen`, `ops backup-key`,
 `ops recover` and `ops restore --recovery-key-file` drive the operator's side

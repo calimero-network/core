@@ -100,8 +100,11 @@ public enum TransportKeySource: Sendable {
 ///
 /// One session is opened for many requests, concurrent ones included, and
 /// renewed a minute before the node would drop it. A session the node has
-/// forgotten (`unknown_session`) is reopened and the request sent again — the
-/// node refused it before running anything, so that is safe.
+/// forgotten (`unknown_session`) is reopened and the request sent again, once,
+/// marked as a resend of the original (``resendOfHeader``): that refusal comes
+/// in the clear, so a relay can forge it after the node ran the request, and the
+/// node runs the resend only if the original cannot have run. A request whose
+/// session may have lapsed is not sent again at all.
 public actor SealedTransport {
     /// Where a session is opened, relative to the node's base URL (nodes from 1.0.0-rc.25 on).
     /// (== mero-js `HANDSHAKE_PATH`.)
@@ -125,6 +128,13 @@ public actor SealedTransport {
     /// Open a new session this long before the node would drop the current one.
     static let renewBefore: TimeInterval = 60
     static let nullBodyStatuses: Set<Int> = [101, 204, 205, 304]
+    /// The inner header that marks a resend after `unknown_session` and names
+    /// the request it repeats. (== core's `calimero_sealed::RESEND_OF_HEADER`;
+    /// [The sealed channel](https://calimero-network.github.io/core/protocol/networking/#the-sealed-channel).)
+    static let resendOfHeader = "x-calimero-sealed-resend-of"
+    static let resendLabel = Data("calimero.sealed.resend.v1\0".utf8)
+    /// The nonce index a resend proof uses: no request or frame does.
+    static let resendIndex = UInt32.max
 
     /// The node's base URL.
     public nonisolated let baseURL: URL
@@ -232,13 +242,32 @@ public actor SealedTransport {
 
     private func sealedSend(_ head: SealedRequestHead, body: Data) async throws -> SealedResponse {
         let (open, generation) = try await currentSession()
+        let sealed = try Self.sealRequest(open, head: head, body: body)
         do {
-            return try await Self.exchange(carrier, nodeURL: nodeURL, session: open, head: head, body: body)
+            return try await Self.exchange(carrier, nodeURL: nodeURL, session: open, sealed: sealed)
         } catch let error as SealedTransportError where error.code == "unknown_session" {
-            // The node refused the envelope before running anything in it,
-            // so the request can be sent again safely under a new session.
+            // The node forgot the session (it restarted, or dropped it to make
+            // room), so the request did not run. But that refusal travels in the
+            // clear: a relay can forge it after the node ran the request. So the
+            // resend names the request it repeats, and the node runs it only if
+            // the original cannot have run; and once the original session's
+            // lifetime may be over, when the node keeps nothing of it, it is not
+            // sent again at all. (== core's `calimero_sealed::client`.)
+            guard Date() < open.expires else {
+                throw SealedTransportError(
+                    status: error.status, code: error.code,
+                    message: "The sealed session lapsed with a request in it, which may have run; "
+                        + "it was not sent again",
+                    retryAfter: error.retryAfter)
+            }
+            let proof = try open.resendOf(sealed.requestId)
+            let resent = SealedRequestHead(
+                method: head.method, path: head.path,
+                headers: head.headers.filter { $0.0.lowercased() != Self.resendOfHeader }
+                    + [(Self.resendOfHeader, proof)])
             let renewed = try await awaitSession(renew(stale: generation))
-            return try await Self.exchange(carrier, nodeURL: nodeURL, session: renewed.0, head: head, body: body)
+            let again = try Self.sealRequest(renewed.0, head: resent, body: body)
+            return try await Self.exchange(carrier, nodeURL: nodeURL, session: renewed.0, sealed: again)
         }
     }
 
@@ -316,6 +345,7 @@ public actor SealedTransport {
 
     static func handshakeOnce(_ carrier: URLSession, nodeURL: String, key: Data) async throws -> SealedSession {
         let noise = try NoiseInitiator(remoteStatic: key, prologue: prologue)
+        let sent = Date()
         let request = try envelopeRequest(nodeURL + handshakePath, body: Data([version]) + key + noise.message1)
         let (data, response) = try await carrier.data(for: request)
         let http = response as? HTTPURLResponse
@@ -326,11 +356,14 @@ public actor SealedTransport {
         guard data.count <= maxHandshakeReply else {
             throw TeeTrustError("The handshake reply is malformed: it is too long")
         }
-        return try sessionFrom(noise, reply: data)
+        return try sessionFrom(noise, reply: data, sent: sent)
     }
 
     /// Finish the handshake with the node's reply. (== mero-js `sessionFrom`, for the published vectors.)
-    static func sessionFrom(_ noise: NoiseInitiator, reply: Data, now: Date = Date()) throws -> SealedSession {
+    /// `sent` is when the handshake was sent: the node's lifetime for the session started no earlier.
+    static func sessionFrom(
+        _ noise: NoiseInitiator, reply: Data, now: Date = Date(), sent: Date? = nil
+    ) throws -> SealedSession {
         let reply = Data(reply)
         guard reply.first == version else { throw TeeTrustError("The handshake reply is malformed") }
         let finished: (payload: Data, split: (Data, Data))
@@ -345,7 +378,8 @@ public actor SealedTransport {
         return SealedSession(
             requestKey: SymmetricKey(data: finished.split.0), responseKey: SymmetricKey(data: finished.split.1),
             sessionId: Data(payload.prefix(sessionIdLength)),
-            renewAt: now.addingTimeInterval(TimeInterval(lifetime) - renewBefore))
+            renewAt: now.addingTimeInterval(TimeInterval(lifetime) - renewBefore),
+            expires: (sent ?? now).addingTimeInterval(TimeInterval(lifetime)))
     }
 
     /// Seal one request under the session's next request id. (== mero-js `sealRequest`.)
@@ -361,9 +395,8 @@ public actor SealedTransport {
     }
 
     static func exchange(
-        _ carrier: URLSession, nodeURL: String, session: SealedSession, head: SealedRequestHead, body: Data
+        _ carrier: URLSession, nodeURL: String, session: SealedSession, sealed: SealedFrameEnvelope
     ) async throws -> SealedResponse {
-        let sealed = try sealRequest(session, head: head, body: body)
         let request = try envelopeRequest(nodeURL + sealedPath, body: sealed.envelope)
         let opener = SealedFrameOpener(key: session.responseKey, header: sealed.header, requestId: sealed.requestId)
         return try await streamed { emitHead, continuation in
@@ -594,14 +627,26 @@ final class SealedSession: @unchecked Sendable {
     let responseKey: SymmetricKey
     let sessionId: Data
     let renewAt: Date
+    /// No later than the node ends the session's lifetime.
+    let expires: Date
     private let lock = NSLock()
     private var next: UInt64 = 1
 
-    init(requestKey: SymmetricKey, responseKey: SymmetricKey, sessionId: Data, renewAt: Date) {
+    init(requestKey: SymmetricKey, responseKey: SymmetricKey, sessionId: Data, renewAt: Date, expires: Date) {
         self.requestKey = requestKey
         self.responseKey = responseKey
         self.sessionId = sessionId
         self.renewAt = renewAt
+        self.expires = expires
+    }
+
+    /// The ``SealedTransport/resendOfHeader`` value of a resend of `requestId`, sent in this session:
+    /// `hex(session_id) "." request_id "." hex(AES-256-GCM tag of nothing)`.
+    func resendOf(_ requestId: UInt64) throws -> String {
+        let proof = try AES.GCM.seal(
+            Data(), using: requestKey, nonce: try SealedTransport.nonce(requestId, SealedTransport.resendIndex),
+            authenticating: SealedTransport.resendLabel + sessionId)
+        return "\(Hex.encode(sessionId)).\(requestId).\(Hex.encode(proof.tag))"
     }
 
     /// From 1, each used once.

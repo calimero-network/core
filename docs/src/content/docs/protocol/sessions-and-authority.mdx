@@ -28,7 +28,7 @@ layers side by side; the detail of each is in the pages it links to.
 
 1. **Who.** A person is an **account**. Each of its passkeys is one of its
    **devices**. Its apps are in organizations it creates or joins (a sign-up
-   makes none from cluster version 1.0.0-rc.32). See
+   makes none). See
    [Accounts, passkeys & sessions](/protocol/identities/).
 2. **Session.** Signing in (or signing up) with a passkey opens a **session**.
    Its kind is set by the origin the ceremony ran on, as the passkey's
@@ -135,11 +135,13 @@ may call, and which check lets it through:
 | --- | --- | --- |
 | `GET /auth/me`, `GET /auth/apps`, `POST /auth/logout` | signed in (`GET /auth/apps` lists `chat`'s apps only) | — |
 | `GET /apps`, `GET /apps/{app}` | `chat`'s apps only | the app's grants |
-| `POST /apps/{app}/intents`, `/views`, `GET .../events`, presence, blobs, files, runs | `within` (other apps: `404`) | the app's grants; a read-only row runs views only |
+| `POST /apps/{app}/intents`, `/views`, `GET .../events`, presence, export, runs | `within` (other apps: `404`) | the app's grants; a read-only row runs views only |
 | `POST /apps { package: "chat", org? }` | its own package, installed; no bundle | `CREATE_APP` in the org; in an org with app teams, a package without one is an admin's to add |
 | `POST /apps/{app}/metadata` | `within` | the owner or an org admin |
 | `POST /apps/{app}/access` | `within`, and both teams `chat`'s | `SetAccess`'s rules |
-| `GET /orgs/{org}`, `GET /orgs/{org}/teams/{team}`, `GET /orgs/{org}/app-teams`, `GET /orgs/{org}/apps`, `GET /orgs/{org}/invites` | signed in | membership; what the member sees (`sees_team`, `sees_member`, `sees_invite`) |
+| `GET /orgs/{org}`, `GET /orgs/{org}/app-teams`, `GET /orgs/{org}/invites` | an organization holding `chat` (an app team for it, or an instance of it; any other: `404`), and there only `chat`'s app team and the teams below it, and the invites naming only those (`reads_org`, `reads_team`) | membership; what the member sees (`sees_team`, `sees_member`, `sees_invite`) |
+| `GET /orgs/{org}/teams/{team}` | `chat`'s app team or a team below it (any other: `404`) | membership; `sees_team`, `sees_member` |
+| `GET /orgs/{org}/apps` | signed in; `chat`'s apps only | membership; the app's grants |
 | `POST /orgs/{org}/metadata` | signed in | an admin, or `MANAGE_METADATA` |
 | `POST /orgs/{org}/members/{account}/metadata` | signed in | the member themself, or an admin |
 | `POST /orgs/{org}/teams { parent }` | `parent` is `chat`'s app team or below it; no `parent`: `403` | `CreateTeam`'s rules (`CREATE_CHILD_TEAM` below a team one writes) |
@@ -148,7 +150,14 @@ may call, and which check lets it through:
 | `POST /orgs/{org}/teams/{team}/members`, `DELETE .../members/{account}` | the app team or below it | a lead, or `MANAGE_MEMBERS`; passkey `__set_team_member` / `__remove_team_member` from `chat`'s origin |
 | `POST /consent/requests`, `GET /consent/{id}/result` | signed in; `/result` answers only `chat`'s own requests | the route the page runs |
 
-Every other route answers `403` (or `404` for another package's app). The
+Every other route answers `403` (or `404` for another package's app).
+
+The organization reads keep to `chat` too. The person's other organizations,
+those with neither an app team for `chat` nor an instance of it, answer `404`
+as one they are not in, so one app's frontend does not learn their members,
+teams, approvers and invites. In an organization that holds `chat`, the
+frontend reads every member the person sees (a chat lists them), but no team of
+another package's and no organization-wide team. The
 channel routes need an app team for `chat` in the organization. An organization
 the frontend creates through the consent page comes with one (since
 1.0.0-rc.22); in one that has none, `within_team` finds no team of `chat`'s, so
@@ -226,8 +235,7 @@ below).
    app team (`POST /orgs/{org}/teams { parent: teamId }`, `within_team`), and
    manages their members, with Ann's authority as the team's lead.
 
-On a cluster whose version is below 1.0.0-rc.22 (`Feature::OrgAppTeam`), or
-when the asking app's package is not installed on the cluster, the approval
+When the asking app's package is not installed on the cluster, the approval
 makes Acme bare, as earlier releases did, and `outcome` has no `teamId`. Chat
 then cannot make channels: `POST /orgs/{org}/teams` without a parent is `403`,
 and there is no app team of `chat`'s to put one under. An admin gives Chat its
@@ -323,7 +331,9 @@ Not keyed on the peer IP: the node serves plain HTTP behind the operator's TLS f
 client has the front's address, and `X-Forwarded-For` is written outside the TD.
 Those of a known account (step-ups, passkey add, a recovery's start) draw on
 `MAX_CHALLENGES_PER_ACCOUNT` within `MAX_ACCOUNT_CHALLENGES`, so a full anonymous pool never blocks
-a step-up.
+a step-up, and are never refused either: an account past its share displaces its own oldest, and a
+full pool displaces the oldest of the account holding the most (indexed and ranked as sessions
+are), so accounts made to fill it never lock another account's step-up out.
 
 ### Sessions are node-signed
 
@@ -357,3 +367,56 @@ A refresh token younger than that mints a session from the system state at a rea
 (`sys_fresh`), live, its session not revoked, its passkey still the account's, and writes nothing;
 older, unkeyed, not caught up or not held fresh, it goes through `UseRefresh` as above.
 Every active session then writes once per rotation, not once per `SESSION_TTL`.
+
+### Session state, indexed
+
+Code: the sessions area, `crates/control-plane/src/system/sessions.rs`: `SystemState::note_rotated`,
+`MAX_ROTATED_PER_SESSION` (8), `Sessions::insert`, `Sessions::remove`, `Sessions::tokens_of`,
+`system::RefreshRows`, `system::RotatedRows`.
+
+**Live tokens.** The live tokens (`refresh`) are a table indexed by account and by session
+([The system group's tables](/protocol/storage/#the-system-groups-tables)). Revoking a session
+(`RevokeSession`, a reused token, a removed passkey's sessions) removes its own tokens through the
+session index, revoking an account's sessions reads its own through the account index, and
+`RevokeSession`'s check that the session is the caller's reads only that session's tokens. Each was
+a pass over every live token of the group before: about 50 ms at 200,000 live tokens, 8 µs through
+an index (debug build).
+
+**Exchanged tokens.** An exchanged token's record stays in `rotated_refresh`, a table indexed by
+session (in the order they were exchanged) and by expiry, until the token would have expired, so a
+second use of it is told from an unknown token and revokes its session (`RefreshReused`). A prune
+reads only what expired, through the expiry index. Once the cluster version brings
+`indexedSessions`:
+
+- **It keeps only what that judgement reads:** the account, the session, its expiry and its holder
+  key. The passkey, package, origin, registration, signing key and opening time stay with the live
+  token.
+- **A session keeps its latest 8.** An older one, presented again, is refused as an unknown token,
+  and its session is not revoked: it is refused either way. Reuse in the case that matters (a copied
+  token used by the thief and its holder in turn, one exchange apart) still revokes.
+
+A session's tokens exchanged before the mark are kept whole until its next exchange past it, which
+trims them to its latest 8, the same on every replica. Before the mark, a session refreshed hourly
+kept a whole record per exchange for 30 days: about 700 for one in steady use, on every replica of
+its group.
+Tests: `system::tests::accounts::a_session_keeps_its_latest_exchanged_tokens_and_only_what_reuse_reads`,
+`a_prune_forgets_the_expired_exchanged_tokens_by_their_expiry`,
+`tokens_exchanged_before_the_mark_are_trimmed_by_the_next_exchange_past_it`,
+`reuse_of_a_kept_token_revokes_and_an_older_one_is_unknown`,
+`the_session_index_follows_the_live_tokens_and_a_revocation_reads_only_its_own`,
+`system::rows_tests::revoking_an_accounts_sessions_reads_only_its_sessions`.
+
+### Holder-bound refresh tokens
+
+Code: `RefreshRecord::holder` (`types::HOLDER_REFRESH_TTL_SECS`, 7 days, against
+`REFRESH_TTL_SECS`; `RefreshRecord::ttl` and `issued_at` read the record's own),
+`api::auth::holder_for` (`400 BAD_HOLDER_KEY`), `NewSession::new(holder)` and `system::sign_in_args`
+(which names `holder` only when set, so an unbound sign-in signs the bytes it did),
+`api::auth::check_holder` before `kept_refresh` and `UseRefresh`, and
+`proof::verify_refresh_holder` (ECDSA P-256 `r ‖ s`, `HOLDER_PROOF_SKEW_SECS`).
+`accounts::authorize_exchange` refuses an exchange whose record changes `holder`.
+A reused bound token revokes its session only with the holder's proof: `api::auth::refresh`
+checks it against the exchanged record (`check_holder`) before it logs `RefreshReused`,
+which carries the proof (`holder_proof`), and
+`sessions::authorize_reuse` checks it again at apply at the entry's time, so a replica that
+could not see the exchanged record cannot revoke without it either.

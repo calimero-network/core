@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 use crate::harness;
 
-use harness::{kv_wasm, ops_signed, signed_up, typed, wire, Cluster};
+use harness::{home_org, kv_wasm, ops_signed, signed_up, typed, wire, Cluster};
 
 const MANAGE_APPLICATION: u32 = 1 << 4;
 
@@ -64,16 +64,21 @@ fn mpk_using(
         frontend: (!frontend.is_empty()).then(|| calimero_bundle::BundleFrontend {
             entry: frontend[0].0.to_owned(),
             files: frontend.iter().map(|(p, b)| artifact(p, b)).collect(),
+            connect: Vec::new(),
         }),
         frontend_aliases: Vec::new(),
         upgrades: None,
         instance_org: None,
         guests: None,
+        files: None,
+        bytes: None,
+        lineage: None,
         outbound: Vec::new(),
         secrets: None,
         uses: serde_json::from_value(uses).unwrap(),
         services: None,
         pipelines: Vec::new(),
+        recipes: Vec::new(),
         signature: None,
     };
     let mut manifest = serde_json::to_value(&manifest).unwrap();
@@ -131,24 +136,7 @@ async fn account_of(client: &Client) -> String {
 /// Append `cmd` to the system log as the system leader's own code would,
 /// and read what `apply` answered: a command no API checked first.
 async fn append(c: &Cluster, cmd: &Value) -> Result<Value, String> {
-    for _ in 0..100 {
-        let leader = c
-            .nodes
-            .iter()
-            .flatten()
-            .find(|r| r.node.system.status().is_leader);
-        if let Some(r) = leader {
-            let (_index, out) = r
-                .node
-                .system
-                .write(serde_json::to_vec(cmd).unwrap())
-                .await
-                .unwrap();
-            return calimero_node::system::output(&out).map_err(|e| e.to_string());
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("no system leader");
+    crate::harness::append_routed(c, cmd).await
 }
 
 /// `pk`'s holder's consent to `method` on `subject` with `args`, as the log
@@ -175,14 +163,14 @@ fn forged_offer(
 ) -> Value {
     let args = json!({ "app": app, "package": package, "version": version });
     json!({
-        "op": "offerApp",
+        "op": "offerApp", "args": {
         "deployment": deployment,
         "app": app,
         "package": package,
         "version": version,
         "actor": actor,
         "at": 1_900_000_000u64,
-        "consent": consent_of(pk, &format!("deployment:{deployment}"), "__offer_app", &args),
+        "consent": consent_of(pk, &format!("deployment:{deployment}"), "__offer_app", &args) }
     })
 }
 
@@ -197,6 +185,17 @@ async fn org(owner: &Client, name: &str) -> String {
         .as_str()
         .unwrap()
         .to_owned()
+}
+
+/// `owner` gives `org` the recovery key of `seed`: an organization owns a deployment only
+/// with one.
+async fn recoverable(owner: &Client, pk: &mut SoftAuthenticator, org: &str, seed: [u8; 32]) {
+    let key = calimero_identity::recovery::recovery_public(&seed);
+    let _ok = owner
+        .orgs()
+        .recovery_set(org, Some(Some(&key)), Some(pk))
+        .await
+        .unwrap();
 }
 
 /// `who` joins `org` as a member, invited by `admin`.
@@ -295,6 +294,227 @@ fn forbidden(e: &calimero_client::Error) {
     assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
 }
 
+/// An organization creates a deployment only holding a recovery key, so a lost passkey
+/// never locks its deployment, and keeps the key while it owns one: rotating it is
+/// allowed, removing it is not. An account's deployment needs none. Each refusal comes
+/// before the passkey.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_organization_deploys_only_holding_a_recovery_key() {
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let alice_id = account_of(&alice).await;
+    let acme = org(&alice, "Acme").await;
+    let refused = |e: calimero_client::Error| {
+        assert_eq!(e.code(), Some("RECOVERY_KEY_REQUIRED"), "{e}");
+    };
+
+    refused(
+        alice
+            .deployments()
+            .create("acme", typed(json!({ "org": acme })), None)
+            .await
+            .unwrap_err(),
+    );
+    let _mine = deploy(
+        &alice,
+        &mut alice_pk,
+        "mine",
+        json!({ "account": alice_id }),
+    )
+    .await;
+
+    recoverable(&alice, &mut alice_pk, &acme, [5; 32]).await;
+    let d = deploy(&alice, &mut alice_pk, "acme", json!({ "org": acme })).await;
+    refused(
+        alice
+            .orgs()
+            .recovery_set(&acme, Some(None), None)
+            .await
+            .unwrap_err(),
+    );
+    recoverable(&alice, &mut alice_pk, &acme, [6; 32]).await;
+    let o = alice
+        .orgs()
+        .get(&acme, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(
+        o["recovery"]["publicKey"],
+        json!(calimero_identity::recovery::recovery_public(&[6; 32])),
+        "{o}"
+    );
+
+    // Once it owns none, the key may go.
+    let _ok = alice
+        .deployments()
+        .delete(&d, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let _ok = alice
+        .orgs()
+        .recovery_set(&acme, Some(None), Some(&mut alice_pk))
+        .await
+        .unwrap();
+}
+
+/// A deployment changes hands in two steps: its owner offers it, a manager of the
+/// receiving owner accepts it. Only the receiver's managers accept, an organization only
+/// with a recovery key; afterwards only the new owner's managers change it, its offers and
+/// customers' instances stay, and a customer's update names the new owner and whom it
+/// came from. The old owner may cancel an offer, and a cancelled offer is not accepted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_deployment_changes_hands_when_its_receiver_accepts() {
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let alice_id = account_of(&alice).await;
+    let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
+    let (carol, mut carol_pk) = signed_up(&c, 2, "carol").await;
+    let _ok = alice
+        .packages()
+        .upload(release("com.test.notes", "1.0.0"), None)
+        .await
+        .unwrap();
+    let d = deploy(
+        &alice,
+        &mut alice_pk,
+        "acme",
+        json!({ "account": alice_id }),
+    )
+    .await;
+    let _ok = offer(
+        &alice,
+        &mut alice_pk,
+        &d,
+        "notes",
+        "com.test.notes",
+        "1.0.0",
+    )
+    .await
+    .unwrap();
+    let globex = org(&carol, "Globex").await;
+    let inst = instance(&carol, &d, "com.test.notes", None, Some(&globex))
+        .await
+        .unwrap();
+    let bee = org(&bob, "Bee Labs").await;
+    let to_bee = || typed(json!({ "org": bee }));
+
+    // Offered, then cancelled by its owner: nothing to accept.
+    let _ok = alice
+        .deployments()
+        .transfer_offer(&d, to_bee(), Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let e = alice
+        .deployments()
+        .transfer_offer(&d, to_bee(), Some(&mut alice_pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("TRANSFER_PENDING"), "{e}");
+    let _ok = alice
+        .deployments()
+        .transfer_cancel(&d, Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let e = bob
+        .deployments()
+        .transfer_accept(&d, to_bee(), Some(&mut bob_pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("NO_TRANSFER"), "{e}");
+
+    // Offered again: the receiver lists it; a stranger does not accept it, and an
+    // organization without a recovery key is refused before the passkey.
+    let _ok = alice
+        .deployments()
+        .transfer_offer(&d, to_bee(), Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let listed = bob.deployments().list().await.map(wire).unwrap();
+    assert_eq!(listed["offered"][0]["id"], json!(d), "{listed}");
+    assert_eq!(listed["deployments"], json!([]), "{listed}");
+    forbidden(
+        &carol
+            .deployments()
+            .transfer_accept(&d, to_bee(), Some(&mut carol_pk))
+            .await
+            .unwrap_err(),
+    );
+    let e = bob
+        .deployments()
+        .transfer_accept(&d, to_bee(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("RECOVERY_KEY_REQUIRED"), "{e}");
+    recoverable(&bob, &mut bob_pk, &bee, [7; 32]).await;
+    // The offered release is alice's own: Bee Labs installs it before taking over.
+    let e = bob
+        .deployments()
+        .transfer_accept(&d, to_bee(), Some(&mut bob_pk))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("OFFERS_NOT_USABLE"), "{e}");
+    let _ok = bob
+        .packages()
+        .upload(release("com.test.notes", "1.0.0"), Some(&bee))
+        .await
+        .unwrap();
+    let _ok = bob
+        .deployments()
+        .transfer_accept(&d, to_bee(), Some(&mut bob_pk))
+        .await
+        .unwrap();
+
+    // Bee Labs owns it now: its offers and the customer's instance stay.
+    let got = carol.deployments().get(&d).await.map(wire).unwrap();
+    assert_eq!(
+        got["owner"],
+        json!({ "kind": "org", "name": "Bee Labs" }),
+        "{got}"
+    );
+    assert_eq!(got["apps"][0]["version"], json!("1.0.0"), "{got}");
+    forbidden(
+        &offer(
+            &alice,
+            &mut alice_pk,
+            &d,
+            "notes",
+            "com.test.notes",
+            "1.0.0",
+        )
+        .await
+        .unwrap_err(),
+    );
+    let listed = bob.deployments().list().await.map(wire).unwrap();
+    assert_eq!(listed["deployments"][0]["id"], json!(d), "{listed}");
+    assert_eq!(
+        listed["deployments"][0]["transferred"]["from"],
+        json!({ "account": alice_id }),
+        "{listed}"
+    );
+    let u = update_of(&carol, &inst).await;
+    assert_eq!(
+        u["deployment"]["owner"],
+        json!({ "kind": "org", "name": "Bee Labs" }),
+        "{u}"
+    );
+    assert_eq!(
+        u["deployment"]["transferred"]["from"],
+        json!({ "kind": "account", "name": "alice" }),
+        "{u}"
+    );
+
+    // Bee Labs offers it on: the account it is offered to lists it before accepting, its
+    // offerer judged as a manager of the organization that owns it.
+    let _ok = bob
+        .deployments()
+        .transfer_offer(&d, typed(json!({ "account": alice_id })), Some(&mut bob_pk))
+        .await
+        .unwrap();
+    let listed = alice.deployments().list().await.map(wire).unwrap();
+    assert_eq!(listed["offered"][0]["id"], json!(d), "{listed}");
+}
+
 /// An account owns a deployment it alone changes; an organization owns one
 /// its `MANAGE_APPLICATION` holders change, each with their own passkey.
 /// Anyone else, a member without the capability, and a manager whose
@@ -305,6 +525,7 @@ fn forbidden(e: &calimero_client::Error) {
 async fn accounts_and_organizations_own_deployments_their_managers_change() {
     let c = Cluster::start(3).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
     let alice_id = account_of(&alice).await;
     let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
     let bob_id = account_of(&bob).await;
@@ -312,7 +533,7 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
     let carol_id = account_of(&carol).await;
     let _ok = alice
         .packages()
-        .upload(release("com.test.notes", "1.0.0"))
+        .upload(release("com.test.notes", "1.0.0"), None)
         .await
         .unwrap();
 
@@ -379,7 +600,7 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
         "com.test.notes",
         "1.0.0",
     );
-    bare["consent"] = Value::Null;
+    bare["args"]["consent"] = Value::Null;
     assert!(append(&c, &bare).await.is_err());
 
     // Public by id: the name, the owner's kind and name, the offers.
@@ -426,8 +647,13 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
     join(&alice, &mut alice_pk, &acme, &bob).await;
     join(&alice, &mut alice_pk, &acme, &carol).await;
     set_caps(&alice, &mut alice_pk, &acme, &carol_id, MANAGE_APPLICATION).await;
-    // carol needs to see the release to offer it: she shares the org with
-    // its installer.
+    recoverable(&alice, &mut alice_pk, &acme, [3; 32]).await;
+    // carol needs to see the release to offer it: alice installs it for Acme too.
+    let _ok = alice
+        .packages()
+        .upload(release("com.test.notes", "1.0.0"), Some(&acme))
+        .await
+        .unwrap();
     forbidden(
         &bob.deployments()
             .create("acme", typed(json!({ "org": acme })), Some(&mut bob_pk))
@@ -552,6 +778,7 @@ async fn accounts_and_organizations_own_deployments_their_managers_change() {
 async fn deployments_of_one_release_are_independent() {
     let c = Cluster::start(3).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
     let alice_id = account_of(&alice).await;
     let (dave, mut dave_pk) = signed_up(&c, 1, "dave").await;
     let dave_id = account_of(&dave).await;
@@ -560,17 +787,26 @@ async fn deployments_of_one_release_are_independent() {
     let (bob, _bob_pk) = signed_up(&c, 1, "bob").await;
 
     let notes = release("com.test.notes", "1.0.0");
-    let _ok = alice.packages().upload(notes.clone()).await.unwrap();
-    // Dave installs the same release: it is his to offer too.
-    let _ok = dave.packages().upload(notes).await.map(wire).unwrap();
     let _ok = alice
         .packages()
-        .upload(release("com.test.notes", "2.0.0"))
+        .upload(notes.clone(), Some(&home_org(&alice).await))
+        .await
+        .unwrap();
+    // Dave installs the same release: it is his to offer too.
+    let _ok = dave
+        .packages()
+        .upload(notes, Some(&home_org(&dave).await))
+        .await
+        .map(wire)
+        .unwrap();
+    let _ok = alice
+        .packages()
+        .upload(release("com.test.notes", "2.0.0"), None)
         .await
         .unwrap();
     let _ok = alice
         .packages()
-        .upload(release("com.test.board", "1.0.0"))
+        .upload(release("com.test.board", "1.0.0"), None)
         .await
         .unwrap();
 
@@ -693,6 +929,7 @@ async fn deployments_of_one_release_are_independent() {
 async fn frontends_open_the_deployed_release() {
     let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
     let alice_id = account_of(&alice).await;
     let (carol, _carol_pk) = signed_up(&c, 1, "carol").await;
     let site = |version: &str, html: &'static [u8]| {
@@ -705,12 +942,12 @@ async fn frontends_open_the_deployed_release() {
     };
     let _ok = alice
         .packages()
-        .upload(site("1.0.0", b"<p>one"))
+        .upload(site("1.0.0", b"<p>one"), None)
         .await
         .unwrap();
     let _ok = alice
         .packages()
-        .upload(release("com.test.other", "1.0.0"))
+        .upload(release("com.test.other", "1.0.0"), None)
         .await
         .unwrap();
     let d = deploy(
@@ -738,7 +975,7 @@ async fn frontends_open_the_deployed_release() {
     // A newer release is installed: `/` moves to it.
     let _ok = alice
         .packages()
-        .upload(site("1.1.0", b"<p>two"))
+        .upload(site("1.1.0", b"<p>two"), None)
         .await
         .map(wire)
         .unwrap();
@@ -800,15 +1037,19 @@ async fn frontends_open_the_deployed_release() {
     // Served from this node's state, which applies the change a moment
     // after the leader committed it.
     let moved = format!("/1.1.0/?deployment={d}");
-    let mut seen = String::new();
-    for _ in 0..50 {
-        seen = location(&get(format!("/d/{d}/")).await.unwrap());
-        if seen == moved {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(seen, moved);
+    crate::harness::poll::eventually(
+        crate::harness::poll::EVENTUALLY,
+        "the deployment link moved",
+        || async {
+            let seen = location(&get(format!("/d/{d}/")).await.unwrap());
+            if seen == moved {
+                Ok(())
+            } else {
+                Err(seen)
+            }
+        },
+    )
+    .await;
     assert_eq!(
         location(&get(format!("/app/{app}/")).await.unwrap()),
         "/1.0.0/"
@@ -827,6 +1068,7 @@ async fn frontends_open_the_deployed_release() {
 async fn each_deployment_serves_its_frontend_on_its_own_host() {
     let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
     let alice_id = account_of(&alice).await;
     let site = |version: &str, html: &'static [u8]| {
         mpk(
@@ -838,17 +1080,17 @@ async fn each_deployment_serves_its_frontend_on_its_own_host() {
     };
     let _ok = alice
         .packages()
-        .upload(site("1.0.0", b"<p>one"))
+        .upload(site("1.0.0", b"<p>one"), None)
         .await
         .unwrap();
     let _ok = alice
         .packages()
-        .upload(site("1.1.0", b"<p>two"))
+        .upload(site("1.1.0", b"<p>two"), None)
         .await
         .unwrap();
     let _ok = alice
         .packages()
-        .upload(release("com.test.other", "1.0.0"))
+        .upload(release("com.test.other", "1.0.0"), None)
         .await
         .unwrap();
     let created = alice
@@ -1058,6 +1300,14 @@ async fn each_deployment_serves_its_frontend_on_its_own_host() {
         )
         .await
         .unwrap();
+    // Its passkey is the deployment's: another deployment's host of the same package, or the
+    // package's own host, refuses it.
+    for host in [&beta_host, &package_host] {
+        let mut there =
+            SoftAuthenticator::with_key(&again_pk, "localhost", &format!("http://{host}:{port}"));
+        let e = c.client(0).sign_in(&mut there).await.unwrap_err();
+        assert_eq!(crate::package_origins::status(&e), 401, "{host}: {e}");
+    }
     // CORS admits the deployment's host as an origin.
     let pre = reqwest::Client::new()
         .request(reqwest::Method::OPTIONS, format!("{}/health", c.urls[0]))
@@ -1072,6 +1322,29 @@ async fn each_deployment_serves_its_frontend_on_its_own_host() {
             .map(|v| v.to_str().unwrap().to_owned()),
         Some(origin.clone())
     );
+
+    // A passkey made on beta's host is beta's while beta serves that package: beta serving
+    // another package is another site.
+    let beta_origin = format!("http://{beta_host}:{port}");
+    let mut erin_pk = SoftAuthenticator::new("localhost", &beta_origin);
+    let _s = c.client(2).sign_up(&mut erin_pk, "erin").await.unwrap();
+    let _ok = alice
+        .deployments()
+        .withdraw(&beta, "site", Some(&mut alice_pk))
+        .await
+        .unwrap();
+    let _ok = offer(
+        &alice,
+        &mut alice_pk,
+        &beta,
+        "other",
+        "com.test.other",
+        "1.0.0",
+    )
+    .await
+    .unwrap();
+    let e = c.client(0).sign_in(&mut erin_pk).await.unwrap_err();
+    assert_eq!(crate::package_origins::status(&e), 401, "{e}");
 }
 
 /// Every redirect a frontend host answers keeps the request's query: an
@@ -1082,15 +1355,19 @@ async fn each_deployment_serves_its_frontend_on_its_own_host() {
 async fn frontend_redirects_keep_the_query() {
     let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
     let alice_id = account_of(&alice).await;
     let _ok = alice
         .packages()
-        .upload(mpk(
-            "com.test.site",
-            "1.0.0",
-            &variant(&kv_wasm(), "1.0.0"),
-            &[("frontend/index.html", b"<p>one")],
-        ))
+        .upload(
+            mpk(
+                "com.test.site",
+                "1.0.0",
+                &variant(&kv_wasm(), "1.0.0"),
+                &[("frontend/index.html", b"<p>one")],
+            ),
+            None,
+        )
         .await
         .unwrap();
     let d = deploy(
@@ -1187,6 +1464,7 @@ async fn frontend_redirects_keep_the_query() {
 async fn an_instance_link_opens_the_release_that_instance_runs() {
     let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
     let alice_id = account_of(&alice).await;
     // One WASM in three releases; by string "1.0.0" < "10.0.0" < "9.0.0".
     let wasm = variant(&kv_wasm(), "shared");
@@ -1194,12 +1472,15 @@ async fn an_instance_link_opens_the_release_that_instance_runs() {
         let page = format!("<p>{version}");
         let _ok = alice
             .packages()
-            .upload(mpk(
-                "com.test.site",
-                version,
-                &wasm,
-                &[("frontend/index.html", page.as_bytes())],
-            ))
+            .upload(
+                mpk(
+                    "com.test.site",
+                    version,
+                    &wasm,
+                    &[("frontend/index.html", page.as_bytes())],
+                ),
+                None,
+            )
             .await
             .unwrap();
     }
@@ -1280,6 +1561,7 @@ async fn on_a_granted_cluster_deploying_needs_a_grant() {
     let ops = c.client(0);
     ops.use_api_key("ops-secret").await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
     let alice_id = account_of(&alice).await;
     let (bob, _bob_pk) = signed_up(&c, 1, "bob").await;
     let not_granted = |e: &calimero_client::Error| {
@@ -1306,12 +1588,12 @@ async fn on_a_granted_cluster_deploying_needs_a_grant() {
     .unwrap();
     let _ok = alice
         .packages()
-        .upload(release("com.test.notes", "1.0.0"))
+        .upload(release("com.test.notes", "1.0.0"), None)
         .await
         .unwrap();
     let _ok = alice
         .packages()
-        .upload(release("com.test.notes", "1.1.0"))
+        .upload(release("com.test.notes", "1.1.0"), None)
         .await
         .unwrap();
     let d = deploy(
@@ -1419,7 +1701,7 @@ async fn on_a_granted_cluster_a_customer_creates_only_from_an_offer() {
     .unwrap();
     let _ok = alice
         .packages()
-        .upload(release("com.test.notes", "1.0.0"))
+        .upload(release("com.test.notes", "1.0.0"), None)
         .await
         .unwrap();
     let _ok = ops
@@ -1479,15 +1761,37 @@ async fn on_a_granted_cluster_a_customer_creates_only_from_an_offer() {
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("DEPLOY_NOT_GRANTED"), "{e}");
-    // Refused before the app's group ran anything: every replica runs what it did.
+    // Refused before the app's group ran anything: every replica runs what it did. The
+    // app's `init` entry, which names its bundle, is proposed after the create answers, so
+    // each replica is read once it applied what the app's leader had once `init` applied.
     let bundle = bob.apps().get(&catalog).await.map(wire).unwrap()["bundle"].clone();
+    let target = harness::poll::found(
+        harness::poll::EVENTUALLY,
+        &format!("{catalog}'s leader applied its init"),
+        || {
+            let g = c.nodes[c.app_leader(&catalog)?]
+                .as_ref()?
+                .node
+                .hosted(&catalog)?;
+            g.read_local(|m, _| m.state.initialized || m.state.init_error.is_some())
+                .then(|| g.applied())
+        },
+    )
+    .await;
     for (i, n) in c.nodes.iter().enumerate() {
-        let running = n
-            .as_ref()
-            .unwrap()
-            .node
-            .hosted(&catalog)
-            .map(|g| g.read_local(|m, _| m.state.bundle.clone()));
+        let g = harness::poll::found(
+            harness::poll::EVENTUALLY,
+            &format!("node {i} hosts {catalog}"),
+            || n.as_ref().unwrap().node.hosted(&catalog),
+        )
+        .await;
+        harness::poll::until(
+            harness::poll::EVENTUALLY,
+            &format!("node {i} never applied {target}"),
+            || g.applied() >= target,
+        )
+        .await;
+        let running = Some(g.read_local(|m, _| m.state.bundle.clone()));
         assert_eq!(
             running,
             Some(bundle.as_str().map(str::to_owned)),
@@ -1516,6 +1820,7 @@ async fn an_instances_usage_is_billed_to_its_deployments_developer() {
     })
     .await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
     let alice_id = account_of(&alice).await;
     let (dave, mut dave_pk) = signed_up(&c, 1, "dave").await;
     let (carol, _carol_pk) = signed_up(&c, 2, "carol").await;
@@ -1523,16 +1828,17 @@ async fn an_instances_usage_is_billed_to_its_deployments_developer() {
     // Developer A is alice's account; developer B is dave's organization.
     let _ok = alice
         .packages()
-        .upload(release("com.test.notes", "1.0.0"))
+        .upload(release("com.test.notes", "1.0.0"), None)
         .await
         .map(wire)
         .unwrap();
+    let dev_b = org(&dave, "Bee Labs").await;
     let _ok = dave
         .packages()
-        .upload(release("com.test.board", "1.0.0"))
+        .upload(release("com.test.board", "1.0.0"), Some(&dev_b))
         .await
         .unwrap();
-    let dev_b = org(&dave, "Bee Labs").await;
+    recoverable(&dave, &mut dave_pk, &dev_b, [4; 32]).await;
     let da = deploy(
         &alice,
         &mut alice_pk,
@@ -1648,13 +1954,14 @@ async fn a_units_members_are_billed_to_its_deployments_developer() {
     })
     .await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
     let alice_id = account_of(&alice).await;
     let (carol, _carol_pk) = signed_up(&c, 2, "carol").await;
 
     // The developer installs the member's release and the instance's, which creates it.
     let _ok = alice
         .packages()
-        .upload(release("com.test.unit-kv", "0.1.0"))
+        .upload(release("com.test.unit-kv", "0.1.0"), None)
         .await
         .unwrap();
     let uses = json!({
@@ -1662,13 +1969,16 @@ async fn a_units_members_are_billed_to_its_deployments_developer() {
     });
     let _ok = alice
         .packages()
-        .upload(mpk_using(
-            "com.test.unit-notes",
-            "1.0.0",
-            &variant(&kv_wasm(), "com.test.unit-notes@1.0.0"),
-            &[],
-            uses,
-        ))
+        .upload(
+            mpk_using(
+                "com.test.unit-notes",
+                "1.0.0",
+                &variant(&kv_wasm(), "com.test.unit-notes@1.0.0"),
+                &[],
+                uses,
+            ),
+            None,
+        )
         .await
         .unwrap();
     let da = deploy(
@@ -1772,6 +2082,7 @@ async fn a_units_members_are_billed_to_its_deployments_developer() {
 async fn a_unit_from_a_deployment_moves_only_to_its_offer() {
     let c = Cluster::start(3).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
     let alice_id = account_of(&alice).await;
     let (carol, mut carol_pk) = signed_up(&c, 2, "carol").await;
 
@@ -1779,20 +2090,23 @@ async fn a_unit_from_a_deployment_moves_only_to_its_offer() {
     for version in ["0.1.0", "0.1.1"] {
         let _ok = alice
             .packages()
-            .upload(release("com.test.dunit-kv", version))
+            .upload(release("com.test.dunit-kv", version), None)
             .await
             .unwrap();
     }
     for (version, kv) in [("1.0.0", "0.1.0"), ("1.1.0", "0.1.1")] {
         let _ok = alice
             .packages()
-            .upload(mpk_using(
-                "com.test.dunit-notes",
-                version,
-                &variant(&kv_wasm(), &format!("com.test.dunit-notes@{version}")),
-                &[],
-                uses(kv),
-            ))
+            .upload(
+                mpk_using(
+                    "com.test.dunit-notes",
+                    version,
+                    &variant(&kv_wasm(), &format!("com.test.dunit-notes@{version}")),
+                    &[],
+                    uses(kv),
+                ),
+                None,
+            )
             .await
             .unwrap();
     }
@@ -1874,26 +2188,34 @@ async fn a_unit_from_a_deployment_moves_only_to_its_offer() {
     }
 }
 
+/// How long a unit's upgrade run of two apps may take. The run upgrades its apps one
+/// after another, with no wait between them, and each step compiles the app's target
+/// component on its group's leader before `__upgrade` runs (`Node::prepared_for`). That
+/// compile is CPU-bound: about 0.1 s alone, but up to 5 s each while the `it` binary runs
+/// hundreds of cluster tests at once (measured), so two steps outlast
+/// `EVENTUALLY`. Still under nextest's 30 s kill (docs: contribute/testing, "No test runs
+/// past 15 seconds"), so a run that never finishes fails with its own message.
+const UNIT_RUN: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// An organization's upgrade run, once it finished.
 async fn finished(client: &Client, org: &str, run: &str) -> Value {
-    let mut status = Value::Null;
-    for _ in 0..100 {
-        status = client
+    crate::harness::poll::eventually(UNIT_RUN, "the upgrade run finished", || async {
+        let status = client
             .orgs()
             .upgrade_status(org, run)
             .await
             .map(wire)
             .unwrap();
         if status["finished"] == json!(true) {
-            break;
+            Ok(status)
+        } else {
+            Err(status)
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(status["finished"], json!(true), "{status}");
-    status
+    })
+    .await
 }
 
-/// D78 (Xabi, 11-09): the daily fuel cap follows the developer, the identity an
+/// The daily fuel cap follows the developer, the identity an
 /// instance's usage is billed to (`usage::developer`). Two customers' instances of
 /// one developer's deployment are two payers, but one developer: their fuel adds up
 /// against one cap. An instance whose own payer has burned almost nothing is refused
@@ -1903,6 +2225,7 @@ async fn finished(client: &Client, org: &str, run: &str) -> Value {
 async fn two_payers_of_one_developers_apps_share_its_fuel_cap() {
     let c = Cluster::start(3).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
     let alice_id = account_of(&alice).await;
     let (carol, _carol_pk) = signed_up(&c, 1, "carol").await;
     let (erin, _erin_pk) = signed_up(&c, 2, "erin").await;
@@ -1911,7 +2234,7 @@ async fn two_payers_of_one_developers_apps_share_its_fuel_cap() {
 
     let _ok = alice
         .packages()
-        .upload(release("com.test.notes", "1.0.0"))
+        .upload(release("com.test.notes", "1.0.0"), None)
         .await
         .unwrap();
     let alpha = deploy(
@@ -2003,12 +2326,16 @@ async fn two_payers_of_one_developers_apps_share_its_fuel_cap() {
     .await
     .unwrap();
     for r in c.nodes.iter().flatten() {
-        for _ in 0..100 {
-            if r.node.sys(|s| s.quotas.max_fuel_per_developer_per_day) == developer {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            "every node applied the developer quota",
+            || {
+                r.node
+                    .sys(|s| s.fleet.quotas.max_fuel_per_developer_per_day)
+                    == developer
+            },
+        )
+        .await;
     }
     let err = erin
         .apps()
@@ -2067,13 +2394,14 @@ async fn an_instance_shows_its_update_and_who_may_approve_it() {
     const CREATE_APP: u32 = 1 << 0;
     let c = Cluster::start(3).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
     let alice_id = account_of(&alice).await;
     let (carol, mut carol_pk) = signed_up(&c, 1, "carol").await;
     let (bob, mut bob_pk) = signed_up(&c, 2, "bob").await;
     for version in ["1.0.0", "2.0.0"] {
         let _ok = alice
             .packages()
-            .upload(release("com.test.notes", version))
+            .upload(release("com.test.notes", version), None)
             .await
             .unwrap();
     }
@@ -2121,6 +2449,7 @@ async fn an_instance_shows_its_update_and_who_may_approve_it() {
             "policy": { "autoApply": "never", "holdHours": 24, "secondApprover": false,
                 "source": "default" },
             "pendingApprovals": [],
+            "deployment": { "id": d, "name": "alpha", "owner": { "kind": "account", "name": "alice" } },
         })
     );
     let u = update_of(&bob, &inst).await;
@@ -2214,4 +2543,267 @@ async fn an_instance_shows_its_update_and_who_may_approve_it() {
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+}
+
+/// A customer of a deployment offering a private release creates from the offer, and its
+/// report names the release its instance runs, while the release is not the customer's to
+/// list or create from otherwise.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_customer_creates_from_an_offered_private_release_and_reads_its_name() {
+    let c = Cluster::start(3).await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let _acme = org(&alice, "Acme").await;
+    let alice_id = account_of(&alice).await;
+    let (carol, _carol_pk) = signed_up(&c, 1, "carol").await;
+    let globex = org(&carol, "Globex").await;
+    let _ok = alice
+        .packages()
+        .upload(release("com.test.notes", "1.0.0"), None)
+        .await
+        .unwrap();
+    let d = deploy(
+        &alice,
+        &mut alice_pk,
+        "alpha",
+        json!({ "account": alice_id }),
+    )
+    .await;
+    let _ok = offer(
+        &alice,
+        &mut alice_pk,
+        &d,
+        "notes",
+        "com.test.notes",
+        "1.0.0",
+    )
+    .await
+    .unwrap();
+
+    let app = instance(&carol, &d, "com.test.notes", None, Some(&globex))
+        .await
+        .unwrap();
+    let report = carol
+        .auth()
+        .account_apps(None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let entry = report["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["app"] == json!(app))
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        entry["package"],
+        json!({ "package": "com.test.notes", "version": "1.0.0", "service": null }),
+        "{report}"
+    );
+    let e = carol.packages().get("com.test.notes").await.unwrap_err();
+    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
+    let e = carol
+        .apps()
+        .create(typed(
+            json!({ "name": "own", "package": "com.test.notes", "version": "1.0.0" }),
+        ))
+        .await
+        .unwrap_err();
+    // As for a release the cluster lacks: this cluster has no registry to install it from.
+    assert_eq!(e.code(), Some("NO_REGISTRY"), "{e}");
+}
+
+/// An offer serves only while someone who acts for its deployment's owner may still use the
+/// release: Mal offers Bobco's private release from his own deployment, is removed from
+/// Bobco, and neither he nor a customer creates from that offer any more (answered as a
+/// package the deployment does not offer); the instance made before keeps running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_offer_outlives_no_offerer_who_may_no_longer_use_its_release() {
+    let c = Cluster::start(3).await;
+    let (bob, mut bob_pk) = signed_up(&c, 0, "bob").await;
+    let bobco = org(&bob, "Bobco").await;
+    let (mal, mut mal_pk) = signed_up(&c, 1, "mal").await;
+    let mal_id = account_of(&mal).await;
+    let (carol, _carol_pk) = signed_up(&c, 2, "carol").await;
+    let globex = org(&carol, "Globex").await;
+    join(&bob, &mut bob_pk, &bobco, &mal).await;
+    let _ok = bob
+        .packages()
+        .upload(release("com.test.notes", "1.0.0"), None)
+        .await
+        .unwrap();
+    let d = deploy(&mal, &mut mal_pk, "mals", json!({ "account": mal_id })).await;
+    let _ok = offer(&mal, &mut mal_pk, &d, "notes", "com.test.notes", "1.0.0")
+        .await
+        .unwrap();
+    let before = instance(&carol, &d, "com.test.notes", None, Some(&globex))
+        .await
+        .unwrap();
+
+    let _ok = bob
+        .orgs()
+        .remove_member(&bobco, &mal_id, Some(&mut bob_pk))
+        .await
+        .unwrap();
+    let missing = instance(&carol, &d, "com.test.other", None, Some(&globex))
+        .await
+        .unwrap_err();
+    let e = instance(&carol, &d, "com.test.notes", None, Some(&globex))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.to_string().replace("com.test.notes", "com.test.other"),
+        missing.to_string()
+    );
+    let e = instance(&mal, &d, "com.test.notes", None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), missing.code(), "{e}");
+    let _still = carol.apps().get(&before).await.unwrap();
+}
+
+/// Served pages count their body bytes as `calimero_app_egress_bytes_total{via="frontend"}`
+/// (`usage::egress`), as the browser received them, error answers included. On a
+/// deployment's own host every page counts to the deployment (`org` empty, its owner
+/// the developer). On the package's shared host the entry page reached with
+/// `?deployment=` counts to the deployment, and the rest counts to the package
+/// (`package:{name}`, `org` empty, the account that installed it the developer): that
+/// page's assets, which carry no query, and every page of an instance link after its
+/// redirect. A `/app/{app}/` link itself only answers the redirect, so the instance's
+/// series counts that empty body alone. A host that is no package's counts for nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn served_pages_count_their_bytes_under_whoever_the_request_names() {
+    let c = Cluster::start_with(1, |cfg| {
+        cfg.apps_domain = Some("localhost".into());
+        cfg.metrics_listen = Some("127.0.0.1:0".parse().unwrap());
+    })
+    .await;
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
+    let alice_id = account_of(&alice).await;
+    let script = vec![b'x'; 1234];
+    let _ok = alice
+        .packages()
+        .upload(
+            mpk(
+                "com.test.site",
+                "1.0.0",
+                &variant(&kv_wasm(), "1.0.0"),
+                &[
+                    ("frontend/index.html", b"<p>one"),
+                    ("frontend/app.js", &script),
+                ],
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    let d = deploy(
+        &alice,
+        &mut alice_pk,
+        "alpha",
+        json!({ "account": alice_id }),
+    )
+    .await;
+    let _ok = offer(&alice, &mut alice_pk, &d, "site", "com.test.site", "1.0.0")
+        .await
+        .unwrap();
+    let app = instance(&alice, &d, "com.test.site", None, None)
+        .await
+        .unwrap();
+
+    let port = url::Url::parse(&c.urls[0]).unwrap().port().unwrap();
+    let package_host = format!(
+        "{}.localhost",
+        calimero_node::app_host::label("com.test.site")
+    );
+    let deployment_host = format!(
+        "{}.localhost",
+        calimero_node::app_host::deployment_label(&d)
+    );
+    let fetch = |host: String, path: String| async move {
+        let r = reqwest::Client::builder()
+            .resolve(&host, ([127, 0, 0, 1], port).into())
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+            .get(format!("http://{host}:{port}{path}"))
+            .send()
+            .await
+            .unwrap();
+        let status = r.status().as_u16();
+        let location = r
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .map(|l| l.to_str().unwrap().to_owned());
+        (status, r.bytes().await.unwrap().len() as u64, location)
+    };
+    let js = script.len() as u64;
+    let page = |host: &String, path: String| fetch(host.clone(), path);
+    let (status, n, _) = page(&package_host, "/1.0.0/app.js".into()).await;
+    assert_eq!((status, n), (200, js));
+    let (status, missing, _) = page(&package_host, "/1.0.0/missing.png".into()).await;
+    assert_eq!(status, 404);
+    // An instance link answers a redirect, empty, that does not name the instance:
+    // the page it lands on and that page's assets are the package's.
+    let (status, redirect, location) = page(&package_host, format!("/app/{app}/")).await;
+    assert_eq!((status, redirect), (302, 0));
+    let location = location.expect("a redirect names where to go");
+    assert!(!location.contains(&app), "{location}");
+    let (status, landed, _) = page(&package_host, location).await;
+    assert_eq!((status, landed), (200, 6));
+    let (status, n, _) = page(&package_host, "/1.0.0/app.js".into()).await;
+    assert_eq!((status, n), (200, js));
+    // A deployment's own host: every page is the deployment's.
+    let (status, entry, _) = page(&deployment_host, "/1.0.0/".into()).await;
+    assert_eq!((status, entry), (200, 6));
+    let (status, n, _) = page(&deployment_host, "/1.0.0/app.js".into()).await;
+    assert_eq!((status, n), (200, js));
+    // A deployment link on the package's host: its entry page is the deployment's,
+    // the assets that page loads (no query) the package's.
+    let (status, linked, _) = page(&package_host, format!("/1.0.0/?deployment={d}")).await;
+    assert_eq!((status, linked), (200, 6));
+    let (status, n, _) = page(&package_host, "/1.0.0/app.js".into()).await;
+    assert_eq!((status, n), (200, js));
+    // No package's host: nobody's bytes.
+    let (status, _, _) = fetch("nobody.localhost".into(), "/".into()).await;
+    assert_eq!(status, 404);
+
+    let at = c.nodes[0].as_ref().unwrap().metrics_addr.unwrap();
+    let text = reqwest::get(format!("http://{at}/metrics"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let dev = format!("account:{alice_id}");
+    for line in [
+        format!("calimero_app_egress_bytes_total{{app=\"package:com.test.site\",org=\"\",developer=\"{dev}\",via=\"frontend\",status=\"2xx\"}} {}", 3 * js + landed),
+        format!("calimero_app_egress_bytes_total{{app=\"package:com.test.site\",org=\"\",developer=\"{dev}\",via=\"frontend\",status=\"4xx\"}} {missing}"),
+        format!("calimero_app_egress_bytes_total{{app=\"{d}\",org=\"\",developer=\"{dev}\",via=\"frontend\",status=\"2xx\"}} {}", entry + js + linked),
+    ] {
+        assert!(text.lines().any(|l| l == line), "no `{line}` in\n{text}");
+    }
+    // The instance's only series: the redirect's empty body.
+    let instance: Vec<&str> = text
+        .lines()
+        .filter(|l| l.starts_with(&format!("calimero_app_egress_bytes_total{{app=\"{app}\",")))
+        .collect();
+    let [instance] = instance.as_slice() else {
+        panic!("one instance series in\n{text}");
+    };
+    assert!(
+        instance.contains(&format!(
+            "developer=\"{dev}\",via=\"frontend\",status=\"3xx\"}}"
+        )),
+        "{instance}"
+    );
+    assert!(instance.ends_with(&format!(" {redirect}")), "{instance}");
+    assert_eq!(
+        text.lines()
+            .filter(|l| l.starts_with("calimero_app_egress_bytes_total{"))
+            .count(),
+        4,
+        "{text}"
+    );
 }

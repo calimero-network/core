@@ -1,5 +1,5 @@
 """
-Account recovery (core `docs/specs/account-recovery.md`, core #4844): a
+Account recovery ([Account recovery](https://calimero-network.github.io/core/protocol/identities/#account-recovery)): a
 person who lost every passkey gets back in with the recovery code they made
 while signed in. The code and a new passkey start a recovery that waits 72
 hours; a passkey the account still has cancels it; after, the new passkey
@@ -21,7 +21,7 @@ from calimero_client_py import CloudClient, CloudError, LoginRequired, SoftPassk
 from test_cloud_v2 import ORIGIN, Cluster, code, person
 from test_cloud_v2 import pytestmark as needs_merod
 
-# core: crates/node/src/proof.rs, `RECOVERY_CODE_DOMAIN`.
+# core: crates/control-plane/src/proof.rs, `RECOVERY_CODE_DOMAIN`.
 RECOVERY_CODE_DOMAIN = b"calimero.account-recovery-code.v1\0"
 
 

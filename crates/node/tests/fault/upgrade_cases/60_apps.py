@@ -8,8 +8,9 @@ import time
 
 import ed25519_sign
 from upgrade_deep import (VOLATILE, _http, DeepCase, Failed, anyone, check, decision, decisions, eq, events, host,
-                          hosts, join, kv_wasm, new_org, people, person, same_decisions, same_read, scrub, snap, subset,
+                          hosts, install, join, kv_wasm, new_org, people, person, same_decisions, same_read, scrub, snap, subset,
                           team_id, until)
+from upgrade_deep import not_covered
 from upgrade_path import case
 
 
@@ -27,6 +28,7 @@ def settled_days(old, new):
 @case
 class History(DeepCase):
     name = "app-state-history"
+    since = "1.0.0-rc.42"
     area = "Apps"
     seeds = "an app with 40 writes (sets, overwrites, removals) and app metadata"
     verifies = ("every entry through each node, the length, the full event history from index 0 (the event "
@@ -81,7 +83,7 @@ class History(DeepCase):
 class AccessKinds(DeepCase):
     name = "app-access-kinds"
     area = "Apps"
-    since = "1.0.0-rc.33"
+    since = "1.0.0-rc.42"
     seeds = "an organization's app with each kind of grant alone: none (the owner), the organization, a named account, anyone, a team"
     verifies = ("who reads and writes each (the owner, a member, the named account, an outsider, no credential), "
                 "allowed and refused as before (`anyone` admits the outsider, never a caller without an account); "
@@ -141,31 +143,29 @@ class AccessKinds(DeepCase):
 class AccessGrants(DeepCase):
     name = "app-access-grants"
     area = "Apps"
-    since = "1.0.0-rc.33"
+    since = "1.0.0-rc.42"
     seeds = ("an organization's instance whose access is a list of grants: a team, a member outside it named with "
-             "an app-defined scope, and an outsider named (a guest, whom the release does not allow); grants "
-             "wait for the cluster version that brings them, so they are set after the roll")
+             "an app-defined scope, and an outsider named (a guest, whom the release does not allow)")
     verifies = ("who reads and writes it (the owner, the team's member, the named member, the guest, a member "
                 "neither in the team nor named, no credential) and the grants with their scope as the owner reads "
                 "them; a guest sees nothing of it; on the new release the team's grant goes and the organization's "
                 "takes its place")
 
     def populate(self, w):
-        gil, gus, gia, gow, gem = people(w, "gil", "gus", "gia", "gow", "gem")
-        org = new_org(gil, "Grants Org")
-        team = team_id(gil.raw("post", f"orgs/{org}/teams", {"name": "deal", "join": "invite"}))
-        join(gil, org, gus, teams=(team,))
-        join(gil, org, gia, gem)
-        app = gil.deploy(kv_wasm(w), "grants", org=org)
-        gil.call(app, "set", {"key": "k", "value": "grants"})
+        gib, gaz, gia, gow, gem = people(w, "gib", "gaz", "gia", "gow", "gem")
+        org = new_org(gib, "Grants Org")
+        team = team_id(gib.raw("post", f"orgs/{org}/teams", {"name": "deal", "join": "invite"}))
+        join(gib, org, gaz, teams=(team,))
+        join(gib, org, gia, gem)
+        app = gib.deploy(kv_wasm(w), "grants", org=org)
+        gib.call(app, "set", {"key": "k", "value": "grants"})
         grants = [{"kind": "team", "team": team},
                   {"kind": "account", "account": gia.id, "scope": {"channel": "partners"}},
                   {"kind": "account", "account": gow.id}]
-        until("the cluster version takes grants", lambda: gil.raw(
-            "post", f"apps/{app}/access", {"grants": grants}), timeout=120)
+        gib.raw("post", f"apps/{app}/access", {"grants": grants})
         s = {"org": org, "team": team, "app": app, "grants": grants}
         s["decisions"] = self._decide(w, s)
-        for want in ("gus reads", "gia reads"):
+        for want in ("gaz reads", "gia reads"):
             check(s["decisions"][want] == "ok", f"{want}: {s['decisions'][want]}")
         for want in ("gow reads", "anonymous reads"):
             check(s["decisions"][want] != "ok", f"{want} was allowed")
@@ -173,7 +173,7 @@ class AccessGrants(DeepCase):
 
     def _decide(self, w, s):
         out, app = {}, s["app"]
-        for who in ("gil", "gus", "gia", "gow", "gem"):
+        for who in ("gib", "gaz", "gia", "gow", "gem"):
             p = person(w, who)
             out[f"{who} reads"] = decision(lambda p=p: p.view(app, "get", {"key": "k"}))
             out[f"{who} writes"] = decision(lambda p=p: p.call(app, "set", {"key": "w", "value": p.name}))
@@ -182,16 +182,16 @@ class AccessGrants(DeepCase):
         return out
 
     def check(self, w, s):
-        eq(person(w, "gil").get(f"apps/{s['app']}").get("grants"), s["grants"], "the grants as the owner reads them")
+        eq(person(w, "gib").get(f"apps/{s['app']}").get("grants"), s["grants"], "the grants as the owner reads them")
         same_decisions(self._decide(w, s), s["decisions"], "access grants")
 
     def exercise(self, w, s):
-        gil, gus = people(w, "gil", "gus")
+        gib, gaz = people(w, "gib", "gaz")
         s["grants"] = [{"kind": "org"}] + s["grants"][1:]
-        gil.raw("post", f"apps/{s['app']}/access", {"grants": s["grants"]})
+        gib.raw("post", f"apps/{s['app']}/access", {"grants": s["grants"]})
         until("the organization's members read once it is granted",
               lambda: person(w, "gem").view(s["app"], "get", {"key": "k"}))
-        gus.view(s["app"], "get", {"key": "k"})
+        gaz.view(s["app"], "get", {"key": "k"})
         s["decisions"] = self._decide(w, s)
 
 
@@ -199,10 +199,9 @@ class AccessGrants(DeepCase):
 class TeamDeletedKeepingApps(DeepCase):
     name = "team-deleted-keeping-apps"
     area = "Teams"
-    since = "1.0.0-rc.33"
+    since = "1.0.0-rc.42"
     seeds = ("an organization's two instances only a team admits, one also naming a member outside the team; the "
-             "team deleted with `keepApps`, which waits for the cluster version that brings it, so it is done "
-             "after the roll")
+             "team deleted with `keepApps`")
     verifies = ("both instances kept with their data: the one naming a member keeps that grant alone, the other an "
                 "empty grant list; who reads each (the owner, the named member, the team's former member, no "
                 "credential); on the new release another team deleted without the flag takes its instance")
@@ -217,8 +216,8 @@ class TeamDeletedKeepingApps(DeepCase):
         alone = kora.deploy(kv_wasm(w), "kept-alone", org=org)
         for app in (named, alone):
             kora.call(app, "set", {"key": "k", "value": "kept"})
-        until("the cluster version takes grants", lambda: kora.raw("post", f"apps/{named}/access", {
-            "grants": [{"kind": "team", "team": team}, {"kind": "account", "account": kobi.id}]}), timeout=120)
+        kora.raw("post", f"apps/{named}/access", {
+            "grants": [{"kind": "team", "team": team}, {"kind": "account", "account": kobi.id}]})
         kora.raw("post", f"apps/{alone}/access", {"grants": [{"kind": "team", "team": team}]})
         out = kora.raw("delete", f"orgs/{org}/teams/{team}", {"keepApps": True})
         eq(sorted(out.get("keptApps") or []), sorted([named, alone]), "the instances kept")
@@ -294,7 +293,7 @@ class Visitor:
 class PublicLinks(DeepCase):
     name = "public-links"
     area = "Apps"
-    since = "1.0.0-rc.33"
+    since = "1.0.0-rc.42"
     seeds = ("an organization's private instance with a public link (label, rate) and a revoked one; a visitor "
              "with a key of its own signed the guestbook (a `#[app::public]` method) through the link")
     verifies = ("the instance's links as its owner lists them (never the token); the visitor, named by link and key "
@@ -352,7 +351,7 @@ class PublicLinks(DeepCase):
 
 def _xcalls(w, s, node=None):
     """`GET /apps/{a}/xcalls`, from a node that holds the app (only one answers it)."""
-    return scrub(person(w, "xia").get(f"apps/{s['a']}/xcalls", node=node or host(w, s["a"])))
+    return scrub(person(w, "xan").get(f"apps/{s['a']}/xcalls", node=node or host(w, s["a"])))
 
 
 def _nonempty(v):
@@ -364,6 +363,7 @@ def _nonempty(v):
 @case
 class Xcall(DeepCase):
     name = "xcall"
+    since = "1.0.0-rc.42"
     area = "Apps"
     seeds = ("two apps of an organization; writes relayed from one to the other (xcall), one refused by the "
              "callee, one dead-lettered")
@@ -372,33 +372,33 @@ class Xcall(DeepCase):
                 "ones) and on the new release")
 
     def populate(self, w):
-        xia = person(w, "xia")
-        org = new_org(xia, "Xcall Org")
-        s = {"org": org, "a": xia.deploy(kv_wasm(w), "xc-a", org=org), "b": xia.deploy(kv_wasm(w), "xc-b", org=org),
+        xan = person(w, "xan")
+        org = new_org(xan, "Xcall Org")
+        s = {"org": org, "a": xan.deploy(kv_wasm(w), "xc-a", org=org), "b": xan.deploy(kv_wasm(w), "xc-b", org=org),
              "relayed": {}}
         self._relay(w, s, "seed")
         # A method that allows no app: refused, a final answer. A missing target: dead-lettered,
         # and the source's onXcallFailed hears of it.
-        xia.call(s["a"], "relayToSet", {"app": s["b"], "key": "nope", "value": "x"})
-        xia.call(s["a"], "relay", {"app": "no-such-app", "key": "lost", "value": "x"})
-        s["failures"] = until("the dead letter is reported", lambda: _nonempty(xia.result(s["a"], "xcallFailures")))
-        check(xia.result(s["b"], "get", {"key": "nope"}) is None, "a method that allows no app ran")
+        xan.call(s["a"], "relayToSet", {"app": s["b"], "key": "nope", "value": "x"})
+        xan.call(s["a"], "relay", {"app": "no-such-app", "key": "lost", "value": "x"})
+        s["failures"] = until("the dead letter is reported", lambda: _nonempty(xan.result(s["a"], "xcallFailures")))
+        check(xan.result(s["b"], "get", {"key": "nope"}) is None, "a method that allows no app ran")
         s["dead"] = _xcalls(w, s)["deadLetters"]
         check(len(s["dead"]) == 1 and s["dead"][0]["app"] == "no-such-app", f"the dead letter: {s['dead']}")
         return s
 
     def _relay(self, w, s, tag):
-        xia = person(w, "xia")
+        xan = person(w, "xan")
         key = f"relay-{tag}"
-        xia.call(s["a"], "relay", {"app": s["b"], "key": key, "value": tag})
-        until(f"the {tag} relay lands", lambda: eq(xia.result(s["b"], "get", {"key": key}), tag, key))
+        xan.call(s["a"], "relay", {"app": s["b"], "key": key, "value": tag})
+        until(f"the {tag} relay lands", lambda: eq(xan.result(s["b"], "get", {"key": key}), tag, key))
         s["relayed"][key] = tag
 
     def check(self, w, s):
-        xia = person(w, "xia")
+        xan = person(w, "xan")
         for k, v in s["relayed"].items():
-            eq(xia.result(s["b"], "get", {"key": k}), v, f"relayed {k}")
-        eq(xia.result(s["a"], "xcallFailures"), s["failures"], "xcall failures")
+            eq(xan.result(s["b"], "get", {"key": k}), v, f"relayed {k}")
+        eq(xan.result(s["a"], "xcallFailures"), s["failures"], "xcall failures")
         # Every replica answers it from its own state: each keeps the dead letters the old
         # release recorded (a replica that caught up by replaying the log included).
         for n in hosts(w, s["a"]):
@@ -418,7 +418,7 @@ class Xcall(DeepCase):
 class XcallBatch(DeepCase):
     name = "xcall-batch"
     area = "Apps"
-    since = "1.0.0-rc.31"
+    since = "1.0.0-rc.42"
     seeds = ("three apps of an organization; a run that calls two of them together (`app::join!`, one `xcall.batch`) "
              "twice")
     verifies = ("each target's count and the answers of the joined calls; the batch runs again in the mixed cluster "
@@ -455,6 +455,7 @@ class XcallBatch(DeepCase):
 @case
 class Search(DeepCase):
     name = "full-text-search"
+    since = "1.0.0-rc.42"
     area = "Apps"
     seeds = "notes in an app's full-text index (title and body), one dropped"
     verifies = ("each search answers the same notes through every node (each rebuilds its index); a note "
@@ -486,8 +487,48 @@ class Search(DeepCase):
 
 
 @case
+class SearchAny(DeepCase):
+    name = "full-text-search-any-words"
+    area = "Apps"
+    seeds = "notes in an app's full-text index, searched with free text for any of its words (`SearchMode::Any`)"
+    verifies = ("each any-word search answers the same notes in the same order through every node, with and "
+                "without a minimum of words; a note added on the new release is found")
+
+    TEXT = "my password reset email never came"
+
+    def populate(self, w):
+        quinn = person(w, "quinn")
+        app = quinn.deploy(kv_wasm(w, self.since), "search-any")
+        for i, (t, b) in {"a1": ("Reset your password", "we email you a reset link"),
+                          "a2": ("Change your email", "update the address we write to"),
+                          "a3": ("Billing", "invoices and refunds")}.items():
+            quinn.call(app, "note", {"id": i, "title": t, "body": b})
+        # Keys are strings: a case's seed survives a JSON round trip.
+        found = {str(m): quinn.result(app, "findAnyNotes", {"text": self.TEXT, "minMatch": m}) for m in (1, 3)}
+        eq(found, {"1": ["a1", "a2"], "3": ["a1"]}, "any-word search as seeded")
+        return {"app": app, "found": found}
+
+    def check(self, w, s):
+        quinn = person(w, "quinn")
+        for n in w.members():
+            for m, want in s["found"].items():
+                got = quinn.result(s["app"], "findAnyNotes", {"text": self.TEXT, "minMatch": int(m)}, node=n)
+                eq(got, want, f"any-word search (at least {m}) on node {n}")
+
+    def exercise(self, w, s):
+        quinn = person(w, "quinn")
+        quinn.call(s["app"], "note", {"id": "a4", "title": "Email never came?", "body": "check spam"})
+        # "email", "never" and "came": three of the query's words, so both searches find it.
+        s["found"] = {m: quinn.result(s["app"], "findAnyNotes", {"text": self.TEXT, "minMatch": int(m)})
+                      for m in s["found"]}
+        check(all("a4" in got for got in s["found"].values()), f"the new note is found: {s['found']}")
+        self.check(w, s)
+
+
+@case
 class Presence(DeepCase):
     name = "presence"
+    since = "1.0.0-rc.42"
     area = "Apps"
     seeds = "presence published in an app (ephemeral: it expires by design, so nothing is carried)"
     verifies = "presence publishes and reads back through every node, in the mixed cluster and after"
@@ -510,6 +551,7 @@ class Presence(DeepCase):
 @case
 class TransferMove(DeepCase):
     name = "app-transfer-move"
+    since = "1.0.0-rc.42"
     area = "Apps"
     seeds = ("an app handed to another member of its organization (transfer); an app moved to another "
              "organization with its members")
@@ -519,8 +561,7 @@ class TransferMove(DeepCase):
     def populate(self, w):
         tess, ted, mae = people(w, "tess", "ted", "mae")
         home = new_org(tess, "Home Org")
-        # Organizations are ordinary (1.0.0-rc.32): an app goes only to a member of its
-        # organization, so ted joins tess's first.
+        # An app goes only to a member of its organization, so ted joins tess's first.
         join(tess, home, ted)
         given = tess.deploy(kv_wasm(w), "given", org=home)
         tess.call(given, "set", {"key": "k", "value": "given"})
@@ -578,6 +619,7 @@ USAGE_VOLATILE = VOLATILE | {"developerFuelToday", "developerWritesToday", "toda
 @case
 class Usage(DeepCase):
     name = "usage-and-storage"
+    since = "1.0.0-rc.42"
     area = "Metering"
     seeds = "an organization's app with writes; the account's and the organization's usage"
     verifies = ("the app's per-day usage history (earlier days unchanged, today's figures only grow), the "
@@ -607,3 +649,167 @@ class Usage(DeepCase):
         same_read(una, "auth/usage", s["me"], "the account's usage", USAGE_VOLATILE)
         same_read(una, f"orgs/{s['org']}/usage", s["org_usage"], "the organization's usage", USAGE_VOLATILE | {"apps"})
         subset(una.result(s["app"], "len"), 10, "the metered app")
+
+
+# What no case in this file seeds yet, and why (the matrix lists it as not covered).
+
+@case
+class AppOrigins(DeepCase):
+    name = "app-origins"
+    area = "Apps"
+    since = "1.0.0-rc.42"
+    seeds = "a web origin registered for one instance by its owner"
+    verifies = ("the owner's list as they read it; a stranger refused the list and the registration; on every "
+                "node a sign-in begun from the origin names its host as its rp-id; on the new release the origin "
+                "removed and another registered, after a restart too; a removed origin is refused "
+                "`ORIGIN_NOT_REGISTERED`. The assertion itself is not signed")
+
+    def _path(self, s):
+        return f"apps/{s['app']}/origins"
+
+    def _decisions(self, w, s):
+        zola = person(w, "zola")
+        return decisions({"stranger lists": lambda: zola.get(self._path(s)),
+                          "stranger registers": lambda: zola.raw("post", self._path(s),
+                                                                 {"origin": "https://zola-app.example.test"})})
+
+    def _begin(self, w, origin, node):
+        got = decision(lambda: anyone(w, "POST", "auth/passkey/login/begin", {"origin": origin}, node=node))
+        if got != "ok":
+            return got
+        return anyone(w, "POST", "auth/passkey/login/begin", {"origin": origin}, node=node)["options"]["rpId"]
+
+    def _ceremonies(self, w, s):
+        for node in w.members():
+            eq(self._begin(w, s["origin"], node), s["origin"].split("://", 1)[1], f"{s['origin']}'s rp-id on node {node}")
+            for origin in s["gone"]:
+                eq(self._begin(w, origin, node), "ORIGIN_NOT_REGISTERED", f"{origin} on node {node}")
+
+    def _read(self, w, s):
+        s["read"] = snap(person(w, "yara"), self._path(s))
+        eq([o["origin"] for o in s["read"]["origins"]], [s["origin"]], "the instance's origins")
+
+    def populate(self, w):
+        yara = person(w, "yara")
+        package, version = install(yara, w, "kv-b-1.0.0.mpk")
+        app = yara.raw("post", "apps", {"name": "origins", "package": package, "version": version})["appId"]
+        s = {"app": app, "origin": "https://store-yara.example.test",
+             "gone": ["https://never-yara.example.test"]}
+        yara.raw("post", self._path(s), {"origin": s["origin"]})
+        s["decisions"] = self._decisions(w, s)
+        check("ok" not in s["decisions"].values(), f"a stranger handled the origins: {s['decisions']}")
+        self._read(w, s)
+        self._ceremonies(w, s)
+        return s
+
+    def check(self, w, s):
+        yara = person(w, "yara")
+        until("the origins read back", lambda: same_read(yara, self._path(s), s["read"], "the instance's origins"), 15)
+        same_decisions(self._decisions(w, s), s["decisions"], "a stranger and the origins")
+        self._ceremonies(w, s)
+
+    def exercise(self, w, s):
+        yara = person(w, "yara")
+        yara.raw("delete", self._path(s), {"origin": s["origin"]})
+        s["gone"].append(s["origin"])
+        s["origin"] = "https://store-yara-2.example.test"
+        yara.raw("post", self._path(s), {"origin": s["origin"]})
+        self._read(w, s)
+        self.check(w, s)
+
+
+not_covered("Apps", "Watching an action's live answer (`GET /apps/{app}/actions/{id}/stream`)",
+            "it is held in memory on the node running the action and never logged, stored or replicated, so a roll "
+            "has nothing to carry: the restart closes the streams and the subscriber opens them again. "
+            "`action_streams::tests` and the `it` tests `action_streams::` cover it on one build")
+
+not_covered("Apps", "Only an owner or admin of an app's organization approves its upgrades, runs and upgrade keys "
+            "(`SystemState::approves_upgrades`, `owner_approves` on `UpgradeApp`, `StartUpgradeRun` and `CreateApiKey`)",
+            "it changes who may, not a stored shape, and the owner's upgrade after the roll is already the `kv-package` case's (`extend`: the organization's owner upgrades on the new release). "
+            "`system::tests::apps::only_an_organizations_owner_and_admins_approve_its_upgrades` covers the rule at apply, and "
+            "`a_member_needs_the_capability_to_create_apps_or_invite`, `the_leader_checks_upgrade_authority_again` and "
+            "`an_upgrade_key_is_an_owners_or_admins_of_the_apps_organization` the refusals on one build")
+
+not_covered("Apps", "A green update applying on its own after its hold (`UpgradeApp::auto`, `lastUpgrade.auto`)",
+            "the hold is at least a day (`MIN_HOLD_HOURS`) of logged time from the release's install, which a deep run "
+            "cannot wait on either release (the tests move the update clock with a testing hook a release `merod` "
+            "lacks), so no automatic update is seeded or made; the policy that asks for one is the "
+            "`upgrade-policies` case's, and the restore point every upgrade takes and its undo are "
+            "`restore-points-undo`'s. An upgrade entry and a record without `auto` read and replay as before. "
+            "`system::tests` (`a_green_update_applies_on_its_own_after_its_hold_under_the_policy`, "
+            "`a_deployment_instances_hold_runs_from_its_offer`) and `tests/auto_updates.rs` cover it on one build")
+
+not_covered("Apps", "An undo refused to a release no longer installed (`UndoUpgrade::release_installed`, `UNDO_RELEASE_GONE`)",
+            "it adds a refusal, not a stored shape, and the undo itself is `restore-points-undo`'s. "
+            "The refusal needs a release uninstalled while another release's WASM keeps the bundle, which the case's "
+            "single-WASM releases do not make. `system::tests::updates::an_undo_never_returns_to_a_release_that_is_no_longer_installed` "
+            "and `tests/auto_updates.rs::an_undo_is_refused_to_a_release_that_was_uninstalled` cover it on one build")
+
+not_covered("Apps", "An instance's outbound audit (`GET /apps/{app}/outbound-log`, `meroctl instance outbound-log`)",
+            "it stores nothing: each node keeps its runs' requests in memory (`calimero_outbound::OutboundAudit`), which "
+            "a restart or a roll empties by design, so there is no data to carry across releases; the suite's clusters "
+            "also run with outbound off. `an_instances_owner_reads_its_outbound_requests_without_values` "
+            "(`component_cluster/outbound.rs`) and `calimero_outbound`'s audit tests cover it on one build")
+
+not_covered("Apps", "Host work charged to fuel, and at most `MAX_SEARCHES_PER_RUN` searches per request (`calimero_app_host`'s fuel table)",
+            "it changes what a run may spend, not a stored shape: followers apply a call's diff and never run it, so "
+            "the log replays alike on either release, and a search cap answers a view, which is never logged. The "
+            "deep cases' calls and searches run far within the default fuel on both releases. `tests/engine.rs` "
+            "(`reading_megabytes_of_state_costs_fuel`, `a_view_makes_at_most_max_searches_per_run`, "
+            "`a_guest_cannot_spend_fuel_its_host_calls_already_owe`, `refused_xcall_arguments_cost_fuel`, "
+            "`stdout_costs_fuel_after_the_log_is_full`) covers it on one build")
+
+not_covered("Apps", "Timers (`#[app::every]`) firing across the roll",
+            "the only timer the suite's apps carry is the kv fixture's `beat`, declared `#[app::every(\"1h\")]` and run on "
+            "the nodes' wall clock: one tick needs an hour, and a roll takes minutes, so no tick falls in any phase and "
+            "there is nothing to seed or read. The tests move the app clock with a test-only clock "
+            "that a release `merod` lacks, and no flag or route moves it; `ticks_run_once_per_slot`, "
+            "`a_tick_runs_once_across_failover` and `missed_ticks_collapse_into_one` (`component_cluster/timers.rs`) cover ticks "
+            "on one build")
+
+not_covered("Apps", "The consent page's install sheet (`install`), update sheets with their class, policy and "
+            "approval step (\"Approve (1 of 2)\", \"Approve and update (2 of 2)\"), an update policy changed on the page "
+            "(`updatePolicy`), the node's updates page (`updates`, `/updates/{id}`, `POST /consent/{id}/open`) and "
+            "`GET /apps/{app}/update`'s `summary`",
+            "pages and reads that store nothing of their own: a consent request lives in one node's memory for minutes, "
+            "and what the pages approve is logged by the routes they run (`POST /apps`, `SetUpgradePolicy`, "
+            "`ApproveUpgrade`, `UpgradeApp`), whose stored shapes are the `upgrade-policies` and "
+            "`update-classes-approvals` cases'. "
+            "`an_install_sheet_shows_what_gets_created_and_where_data_can_go` (`consent_page/install.rs`) and "
+            "`an_update_shows_its_class_and_takes_two_approvers_on_the_pages` (`consent_page/update_classes.rs`) "
+            "cover them on one build")
+not_covered("Apps", "A view's arguments held to `MAX_ARGS_BYTES` (`413 ARGS_TOO_LARGE` before it runs, as a call's)",
+            "it adds a refusal of a request, not a stored shape: a view logs nothing, and the API refuses before any "
+            "node runs it, so there is no data to carry across releases. "
+            "`oversized_view_args_are_refused_before_running` (`component_cluster/limits.rs`) covers it on one build")
+
+not_covered("Apps", "An xcall chain ending at its budget (`MAX_XCALL_CHAIN`): a message sent "
+            "with none left is dead-lettered",
+            "no case drives a chain to its budget yet (the kv fixture's `hop` and `bounce` make one); what a "
+            "chain stores is an outbox row and a dead letter, whose shapes the `xcall` case reads back. `an_app_that_xcalls_itself_stops_at_the_chain_budget` and "
+            "`xcalls_sent_from_on_xcall_failed_share_the_chain_budget` (`component_cluster/xcalls.rs`) cover it on one "
+            "build")
+not_covered("Apps", "A full outbox keeping its queue (`MAX_OUTBOX`): an xcall past it is "
+            "dead-lettered alone",
+            "filling an outbox takes 10,000 undelivered messages, which the published kv fixture the old release seeds "
+            "with cannot hold back from delivery; what it stores is an outbox row and a dead letter, whose shapes the "
+            "`xcall` case reads back. `a_full_outbox_keeps_its_queued_messages` and "
+            "`a_full_outbox_entry_logged_before_replays_as_it_applied` (`component.rs`) cover it on one build")
+not_covered("Apps", "A pinned instance (`lineage: pinned`, `AppRecord::lineage`) held to its package, publisher and "
+            "forward order",
+            "no case seeds a pinned instance yet; `tests/it/lineage.rs` covers the refusals end to end and `system/tests/apps.rs` the rule at apply")
+
+not_covered("Apps", "An action's declared wall clock (`#[app::action(wall_secs = N)]`, the ABI's `action.wallSecs`), "
+            "its outbound requests' timeout and the runner's caps on running actions (`MAX_RUNNING_PER_OWNER`, `MAX_RUNNING_LONG`, `MAX_ACTION_SECS_PER_OWNER_HOUR`)",
+            "the budget is read from the signed ABI at each run, the caps are the leader's in-memory counts, and a "
+            "pending action's row keeps its shape, so nothing new is stored. The kv fixture's action with a declared wall clock reaches the echo host, "
+            "which a release `merod` does not have, so a deep run cannot run it. "
+            "`actions_run_on_the_leader_and_reach_only_declared_approved_hosts` (`component_cluster/outbound.rs`) covers it on "
+            "one build")
+
+not_covered("Apps", "An action started by a delivered xcall (`env::start_action` in `XcallDeliver`), run as the "
+            "sending app",
+            "the delivery's entry and the pending action's row are the shapes a call writes, so nothing new is "
+            "stored, and no case seeds one yet (the kv fixture's `relayStart` asks another app to start one). "
+            "`a_delivered_xcall_starts_an_action_whose_failure_its_target_hears` (`component_cluster/xcalls.rs`) "
+            "covers it on one build")

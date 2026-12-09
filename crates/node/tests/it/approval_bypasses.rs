@@ -1,13 +1,13 @@
-//! Phase 0 of gating the system group (`docs/specs/gate-system-group.md`):
-//! what a node on a release an owner has not approved could do before, tried
-//! the way such a node would: with the cluster secret, over its own sealed
-//! channel, by proposing system commands, by minting sessions.
+//! The inbound gate ([Between nodes](https://calimero-network.github.io/core/protocol/networking/#between-nodes)):
+//! what a node on a release an owner has not approved must not be able to do,
+//! tried the way such a node would: with the cluster secret, over its own
+//! sealed channel, by proposing system commands, by minting sessions.
 //!
-//! - F2: the internal routes judge which node calls and its release.
-//! - F3: a decision carries its maker's proof, checked where it applies.
-//! - F4: a Raft message's sender is the node that sent it, a group member.
-//! - F1: sessions are signed by the node that issued them, not by a key
-//!   every node holds.
+//! - The internal routes judge which node calls and its release.
+//! - A decision carries its maker's proof, checked where it applies.
+//! - A Raft message's sender is the node that sent it, a group member.
+//! - Sessions are signed by the node that issued them, not by a key every
+//!   node holds.
 //!
 //! Builds the component kv fixture `apps/fixture-kv` from this checkout
 //! (see `harness/cluster.rs`).
@@ -53,6 +53,7 @@ fn as_node(c: &Cluster, from: usize, to: usize) -> SealedClient {
             seen_release: Arc::default(),
         }),
         running(c, from).node.transport.static_key(),
+        running(c, from).node.sealed_peer_proof(),
     )
 }
 
@@ -151,13 +152,13 @@ async fn alices_app(c: &Cluster) -> (Client, SoftAuthenticator, String, String, 
     (alice, key, account, app, bundle)
 }
 
-// ---------------------------------------------------------------- F2, F4
+// -------------------------------------------- internal routes and Raft senders
 
 /// A node on an unapproved release holds the cluster secret and opens sealed
-/// channels like any node. Before, `/internal/view`, `call`, `events`,
-/// `storage`, `blob/held`, `app-ready`, `blob/get` and `raft` answered it
-/// for any app (they checked only the secret). Now each judges the caller:
-/// its key, the node whose address attests that key, and that node's release.
+/// channels like any node, so the cluster secret alone must not open
+/// `/internal/view`, `call`, `events`, `storage`, `blob/held`, `app-ready`,
+/// `blob/get` or `raft` to it: each judges the caller: its key, the node
+/// whose address attests that key, and that node's release.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_node_on_an_unapproved_release_reaches_no_app_through_internal_routes() {
     let c = split_cluster().await;
@@ -166,20 +167,20 @@ async fn a_node_on_an_unapproved_release_reaches_no_app_through_internal_routes(
         account: account.clone(),
     };
     let view = serde_json::to_value(ViewRequest {
-        app_id: app.clone(),
-        method: "get".into(),
-        args: json!({ "key": "k" }),
-        caller: caller.clone(),
         strong: false,
-        min_index: 0,
-        via: None,
+        ..ViewRequest::new(
+            app.clone(),
+            "get".into(),
+            json!({ "key": "k" }),
+            caller.clone(),
+        )
     })
     .unwrap();
     let call = json!({
         "appId": app, "method": "set", "args": { "key": "k", "value": "x" },
         "caller": serde_json::to_value(&caller).unwrap(),
     });
-    let group = running(&c, 0).node.sys(|s| s.apps[&app].group);
+    let group = running(&c, 0).node.sys(|s| s.apps.records[&app].group);
 
     // Node 2 runs an approved release: it is answered.
     let approved = as_node(&c, 1, 0);
@@ -220,7 +221,7 @@ async fn a_node_on_an_unapproved_release_reaches_no_app_through_internal_routes(
     let (status, v) = peer_send(&c, &node3, 0, false, "internal/view", &view, 2).await;
     assert_eq!(status, 403, "{v}");
 
-    // F4: a Raft append for the app's group, from node 3, is refused, whether
+    // A Raft append for the app's group, from node 3, is refused, whether
     // it names node 3 or node 1 (the app's leader) as its sender.
     for sender in [3, 1] {
         let rpc = json!({
@@ -233,7 +234,7 @@ async fn a_node_on_an_unapproved_release_reaches_no_app_through_internal_routes(
         let (status, v) = peer_send(&c, &node3, 0, false, "internal/raft", &rpc, 3).await;
         assert_eq!(status, 403, "sender {sender}: {v}");
     }
-    // Nor in a batch of heartbeats (B6): the batch is taken, the app group's
+    // Nor in a batch of heartbeats: the batch is taken, the app group's
     // item is answered with the same refusal and reaches no group.
     let batch = json!({
         "target": 1,
@@ -303,35 +304,42 @@ async fn the_usage_routes_answer_identified_peers_only() {
     }
 }
 
-// ---------------------------------------------------------------- F3
+/// A consent request's result is read by an identified peer only: the cluster secret over an
+/// anonymous channel, which anyone who ever held the secret can open, reads none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_consent_result_route_answers_identified_peers_only() {
+    let c = split_cluster().await;
+    let ask = json!({ "id": "no-such-request", "account": "no-such-account" });
+    let path = "internal/consent/result";
+    let (status, v) = peer_send(&c, &anonymous(&c, 0), 0, false, path, &ask, 2).await;
+    assert_eq!(status, 403, "over an anonymous channel: {v}");
+    let (status, v) = peer_send(&c, &as_node(&c, 1, 0), 0, false, path, &ask, 3).await;
+    assert_eq!(status, 403, "claiming node 3: {v}");
+    // An identified peer is judged on what it asks: no such request.
+    let (status, v) = peer_send(&c, &as_node(&c, 1, 0), 0, false, path, &ask, 2).await;
+    assert_ne!(status, 403, "{v}");
+}
 
-/// The system leader, by index.
-async fn system_leader(c: &Cluster) -> usize {
+// ---------------------------------------------------------- decision proofs
+
+/// The node that leads organization `org`'s tenant group.
+async fn org_leader(c: &Cluster, org: &str) -> usize {
     for _ in 0..100 {
-        if let Some(i) = (0..c.nodes.len()).find(|i| {
-            c.nodes[*i]
-                .as_ref()
-                .is_some_and(|r| r.node.system.status().is_leader)
-        }) {
+        if let Some(i) =
+            (0..c.nodes.len()).find(|i| c.nodes[*i].as_ref().is_some_and(|r| r.node.leads_org(org)))
+        {
             return i;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("no system leader");
+    panic!("no leader of the organization's group");
 }
 
 /// Append `cmd` to the system log directly, as a system leader's own code
 /// would (decision 7: an unapproved node may lead the system group), and read
 /// what `apply` answered.
 async fn append(c: &Cluster, cmd: &Value) -> Result<Value, String> {
-    let leader = system_leader(c).await;
-    let (_index, out) = running(c, leader)
-        .node
-        .system
-        .write(serde_json::to_vec(cmd).unwrap())
-        .await
-        .unwrap();
-    calimero_node::system::output(&out).map_err(|e| e.to_string())
+    crate::harness::append_routed(c, cmd).await
 }
 
 /// A consent as the API logs it: `pk`'s assertion over the statement.
@@ -355,10 +363,10 @@ async fn settled(c: &Cluster, app: &str) -> Vec<(Value, String)> {
         .flatten()
         .map(|r| {
             r.node.sys(|s| {
-                let mine = &s.apps[app].org;
+                let mine = &s.apps.records[app].org;
                 (
-                    json!(s.orgs[mine].approved_releases),
-                    s.apps[app].owner.clone(),
+                    json!(s.orgs.records[mine].approved_releases),
+                    s.apps.records[app].owner.clone(),
                 )
             })
         })
@@ -386,11 +394,11 @@ async fn forged_decisions_are_refused_where_they_apply_on_every_node() {
         .as_ref()
         .unwrap()
         .node
-        .sys(|s| s.apps[&app].org.clone());
+        .sys(|s| s.apps.records[&app].org.clone());
     let approve = |consent: Value| {
         json!({
-            "op": "setReleaseApproval", "scope": { "kind": "org", "org": mine },
-            "version": "2.0.0", "approved": true, "actor": alice, "consent": consent,
+            "op": "setReleaseApproval", "args": { "scope": { "kind": "org", "org": mine },
+            "version": "2.0.0", "approved": true, "actor": alice, "consent": consent }
         })
     };
     let subject = format!("org:{mine}");
@@ -422,19 +430,19 @@ async fn forged_decisions_are_refused_where_they_apply_on_every_node() {
         (
             "an upgrade without consent",
             json!({
-                "op": "upgradeApp", "app_id": app, "bundle": bundle, "by_operator": false,
-                "actor": alice, "consent": null,
+                "op": "upgradeApp", "args": { "app_id": app, "bundle": bundle, "by_operator": false,
+                "actor": alice, "consent": null }
             }),
         ),
         (
             "a transfer without consent",
-            json!({ "op": "transferApp", "app_id": app, "to": bob, "actor": alice, "consent": null }),
+            json!({ "op": "transferApp", "args": { "app_id": app, "to": bob, "actor": alice, "consent": null } }),
         ),
         (
             "a transfer with bob's passkey",
             json!({
-                "op": "transferApp", "app_id": app, "to": bob, "actor": alice,
-                "consent": consent(&mut bob_pk, &app, "__transfer", &json!({ "to": bob })),
+                "op": "transferApp", "args": { "app_id": app, "to": bob, "actor": alice,
+                "consent": consent(&mut bob_pk, &app, "__transfer", &json!({ "to": bob })) }
             }),
         ),
     ];
@@ -442,12 +450,14 @@ async fn forged_decisions_are_refused_where_they_apply_on_every_node() {
         let e = append(&c, cmd).await.unwrap_err();
         assert!(!e.is_empty(), "{what}");
     }
-    // Proposed by node 3 through a peer's route: refused where it applies.
-    let node3 = as_node(&c, 2, system_leader(&c).await);
+    // Proposed by node 3 through a peer's route to the leader of the organization's group,
+    // where it applies (the groups' leaders spread over the voters): refused there.
+    let org_leader = org_leader(&c, &mine).await;
+    let node3 = as_node(&c, 2, org_leader);
     let (status, v) = peer_send(
         &c,
         &node3,
-        system_leader(&c).await,
+        org_leader,
         false,
         "internal/system",
         &approve(Value::Null),
@@ -478,8 +488,8 @@ async fn credentials_and_members(c: &Cluster, account: &str, org: &str) -> Vec<(
         .map(|r| {
             r.node.sys(|s| {
                 (
-                    s.accounts[account].passkeys.len(),
-                    json!(s.orgs[org].members),
+                    s.accounts.records.get(account).unwrap().passkeys.len(),
+                    json!(s.orgs.records[org].members),
                 )
             })
         })
@@ -526,12 +536,18 @@ async fn forged_credentials_memberships_and_redemptions_are_refused() {
         .unwrap()
         .to_owned();
     let invite_key = calimero_node::proof::invite_key(&token);
-    assert!(
-        running(&c, 0)
-            .node
-            .sys(|s| s.invites.contains_key(&invite_key)),
-        "the log keeps the token's public key"
-    );
+    // Node 0 reads its own replica of the organization's tenant group, which applies the
+    // invite once the tenant's leader replicates it to it.
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the log keeps the token's public key",
+        || {
+            running(&c, 0)
+                .node
+                .sys_org(&org, |s| s.orgs.invites.contains_key(&invite_key))
+        },
+    )
+    .await;
     let before = credentials_and_members(&c, &alice, &org).await;
     assert_eq!(before[0].0, 1);
 
@@ -560,6 +576,7 @@ async fn forged_credentials_memberships_and_redemptions_are_refused() {
         role: calimero_node::types::OrgRole::Owner,
         actor: alice.clone(),
         consent,
+        member: None,
     };
     let owner_args = json!({ "account": bob, "role": "owner" });
     let now = calimero_node::types::now_secs();
@@ -568,8 +585,8 @@ async fn forged_credentials_memberships_and_redemptions_are_refused() {
         account: bob.clone(),
         now,
         signature,
-        free_when_unchanged: true,
-        clamp_grants: true,
+        org: None,
+        redeemer: None,
     };
     let refused = [
         ("a passkey without consent", add(Value::Null)),
@@ -638,7 +655,7 @@ async fn forged_credentials_memberships_and_redemptions_are_refused() {
 async fn sign_ins(
     c: &Cluster,
     alice: &str,
-    hashes: &[String],
+    tokens: &[&str],
     key_id: &str,
     account: &str,
 ) -> Vec<Value> {
@@ -647,12 +664,24 @@ async fn sign_ins(
         .iter()
         .flatten()
         .map(|r| {
+            // A session lives in its session group, which the token names; root keeps none.
+            let refresh: Vec<_> = tokens
+                .iter()
+                .map(|t| {
+                    r.node.refresh_sys(t, |s| {
+                        s.sessions
+                            .refresh
+                            .get(&refresh_hash(t))
+                            .map(|r| r.account.clone())
+                    })
+                })
+                .collect();
             r.node.sys(|s| {
                 json!({
-                    "counter": s.accounts[alice].passkeys[0].sign_count,
-                    "refresh": hashes.iter().map(|h| s.refresh.get(h).map(|r| r.account.clone())).collect::<Vec<_>>(),
-                    "key": s.api_keys.values().any(|k| k.key_id == key_id),
-                    "account": s.accounts.contains_key(account),
+                    "counter": s.accounts.records.get(alice).unwrap().passkeys[0].sign_count,
+                    "refresh": refresh,
+                    "key": s.accounts.api_keys.values().any(|k| k.key_id == key_id),
+                    "account": s.accounts.records.contains_key(account),
                 })
             })
         })
@@ -690,9 +719,14 @@ async fn forged_sessions_counters_key_revocations_and_accounts_are_refused() {
         .map(|k| (k.key_id, k.key))
         .unwrap();
     let alices_refresh = alice_client.session().await.unwrap().refresh_token;
-    let session = running(&c, 0)
-        .node
-        .sys(|s| s.refresh[&refresh_hash(&alices_refresh)].session.clone());
+    let session = running(&c, 0).node.refresh_sys(&alices_refresh, |s| {
+        s.sessions
+            .refresh
+            .get(&refresh_hash(&alices_refresh))
+            .unwrap()
+            .session
+            .clone()
+    });
     let theirs = "rt_the_leaders_own";
     let also_theirs = "rt_the_leaders_next";
     let mut victim = SoftAuthenticator::new("localhost", harness::ORIGIN);
@@ -705,12 +739,8 @@ async fn forged_sessions_counters_key_revocations_and_accounts_are_refused() {
     let victims =
         calimero_identity::verify_registration(&rp, &challenge, &victim.register(&challenge))
             .unwrap();
-    let hashes = [
-        refresh_hash(theirs),
-        refresh_hash(also_theirs),
-        refresh_hash(&alices_refresh),
-    ];
-    let before = sign_ins(&c, &alice, &hashes, &key_id, "made-by-the-leader").await;
+    let tokens = [theirs, also_theirs, alices_refresh.as_str()];
+    let before = sign_ins(&c, &alice, &tokens, &key_id, "made-by-the-leader").await;
     assert_eq!(before[0]["key"], json!(true));
     assert_eq!(before[0]["refresh"][2], json!(alice));
 
@@ -722,30 +752,30 @@ async fn forged_sessions_counters_key_revocations_and_accounts_are_refused() {
     let forged = [
         (
             "a refresh token of the leader's own for alice",
-            json!({ "op": "createRefresh", "hash": refresh_hash(theirs), "record": record }),
+            json!({ "op": "createRefresh", "args": { "hash": refresh_hash(theirs), "record": record } }),
         ),
         (
             "alice's refresh token exchanged for the leader's",
             json!({
-                "op": "useRefresh", "old_hash": refresh_hash(&alices_refresh),
+                "op": "useRefresh", "args": { "old_hash": refresh_hash(&alices_refresh),
                 "new_hash": refresh_hash(also_theirs), "record": record,
-                "now": calimero_node::types::now_secs(),
+                "now": calimero_node::types::now_secs() }
             }),
         ),
         (
             "alice's passkey counter at its maximum",
-            json!({ "op": "setSignCount", "credential_id": alice_pk.credential_id(), "count": u32::MAX }),
+            json!({ "op": "setSignCount", "args": { "credential_id": alice_pk.credential_id(), "count": u32::MAX } }),
         ),
         (
             "alice's API key revoked",
-            json!({ "op": "revokeApiKey", "key_id": key_id, "actor": alice }),
+            json!({ "op": "revokeApiKey", "args": { "key_id": key_id, "actor": alice } }),
         ),
         (
             "an account for the victim's new passkey, on the leader's release",
-            json!({ "op": "createAccount", "account": {
+            json!({ "op": "createAccount", "args": { "account": {
                 "accountId": "made-by-the-leader", "name": "victim", "createdAt": 0,
                 "passkeys": [victims], "approvedReleases": ["2.0.0"],
-            } }),
+            } } }),
         ),
     ];
     for (what, cmd) in &forged {
@@ -753,7 +783,7 @@ async fn forged_sessions_counters_key_revocations_and_accounts_are_refused() {
         assert!(!e.starts_with("malformed"), "{what}: {e}");
     }
     assert_eq!(
-        sign_ins(&c, &alice, &hashes, &key_id, "made-by-the-leader").await,
+        sign_ins(&c, &alice, &tokens, &key_id, "made-by-the-leader").await,
         before,
         "nothing applied anywhere"
     );
@@ -761,7 +791,7 @@ async fn forged_sessions_counters_key_revocations_and_accounts_are_refused() {
     // The leader's tokens open nothing; alice's own still refreshes, her
     // passkey still signs in, and the victim's sign-up goes through.
     for token in [theirs, also_theirs] {
-        let e = c.client(0).auth().refresh(token).await.unwrap_err();
+        let e = c.client(0).auth().refresh(token, None).await.unwrap_err();
         assert_eq!(e.code(), Some("UNAUTHENTICATED"), "{e}");
     }
     let _s = alice_client.refresh().await.unwrap();
@@ -769,7 +799,7 @@ async fn forged_sessions_counters_key_revocations_and_accounts_are_refused() {
     let _s = c.client(1).sign_up(&mut victim, "victim").await.unwrap();
 }
 
-/// The decisions master added since (#4771) carry their proofs too, checked
+/// The later decisions carry their proofs too, checked
 /// where they apply: binding a package's key to an organization needs a
 /// passkey consent of an `APPROVE_RELEASES` holder over that key's binding
 /// generation; a release deadline needs the operator's signature; a
@@ -845,7 +875,9 @@ async fn forged_bindings_deadlines_and_publisher_runs_are_refused() {
         assert!(!e.is_empty(), "{what}");
     }
     assert!(
-        running(&c, 0).node.sys(|s| s.publishers.is_empty()),
+        running(&c, 0)
+            .node
+            .sys(|s| s.packages.publishers.is_empty()),
         "nothing bound"
     );
     let real = bind(consent(&mut alice_pk, &subject, "__bind_publisher", &args));
@@ -881,7 +913,9 @@ async fn forged_bindings_deadlines_and_publisher_runs_are_refused() {
     assert!(append(&c, &deadline(Some(1), signed(Some(2))))
         .await
         .is_err());
-    assert!(running(&c, 0).node.sys(|s| s.release_deadlines.is_empty()));
+    assert!(running(&c, 0)
+        .node
+        .sys(|s| s.approvals.release_deadlines.is_empty()));
     // Through the Ops API: the token alone gets the bytes to sign.
     let ops = c.client(0);
     ops.use_api_key("ops-secret").await;
@@ -903,12 +937,12 @@ async fn forged_bindings_deadlines_and_publisher_runs_are_refused() {
     // the publisher's consent or with one over another version: refused.
     let run = |version: &str, consent: Value| {
         json!({
-            "op": "startUpgradeRun", "org": org, "consent": consent,
+            "op": "startUpgradeRun", "args": { "org": org, "consent": consent,
             "run": {
                 "runId": format!("r-{version}"), "package": "com.test.p", "version": version,
                 "team": null, "cascade": false, "by": alice, "startedAt": 1,
                 "apps": [], "done": [], "failed": {}, "finished": false,
-            },
+            } }
         })
     };
     let published =
@@ -945,7 +979,10 @@ async fn operator_decisions_need_the_operator_signature() {
         cfg.operator_key = Some(public.clone());
     })
     .await;
-    let recorded = running(&c, 0).node.sys(|s| s.operator_key.clone()).unwrap();
+    let recorded = running(&c, 0)
+        .node
+        .sys(|s| s.fleet.operator_key.clone())
+        .unwrap();
     assert_eq!(recorded.key, public);
     let ops = c.client(0);
     ops.use_api_key("ops-secret").await;
@@ -985,7 +1022,7 @@ async fn operator_decisions_need_the_operator_signature() {
     assert_eq!(e.code(), Some("BAD_OPERATOR_SIGNATURE"), "{e}");
 
     // Logged directly, without or with a wrong proof: refused at apply.
-    let forged = |proof: Value| json!({ "op": "setOperatorRelease", "version": "2.0.0", "approved": true, "proof": proof });
+    let forged = |proof: Value| json!({ "op": "setOperatorRelease", "args": { "version": "2.0.0", "approved": true, "proof": proof } });
     assert!(append(&c, &forged(Value::Null)).await.is_err());
     let wrong = json!({
         "subject": "cluster", "method": "__approve_release", "args": d["args"],
@@ -994,7 +1031,7 @@ async fn operator_decisions_need_the_operator_signature() {
     assert!(append(&c, &forged(wrong)).await.is_err());
     assert!(running(&c, 0)
         .node
-        .sys(|s| !s.operator_releases.contains("2.0.0")));
+        .sys(|s| !s.approvals.operator_releases.contains("2.0.0")));
 
     // Signed by the operator: applied, once.
     let proof = json!({ "nonce": d["nonce"], "signature": hex::encode(operator.sign(&message).to_bytes()) });
@@ -1023,7 +1060,10 @@ async fn operator_decisions_need_the_operator_signature() {
                 .nodes
                 .iter()
                 .flatten()
-                .map(|r| r.node.sys(|s| s.operator_releases.contains("2.0.0")))
+                .map(|r| {
+                    r.node
+                        .sys(|s| s.approvals.operator_releases.contains("2.0.0"))
+                })
                 .collect();
             if applied.iter().all(|a| *a) {
                 Ok(())
@@ -1035,13 +1075,12 @@ async fn operator_decisions_need_the_operator_signature() {
     .await;
 }
 
-// ---------------------------------------------------------------- F1
+// ------------------------------------------------------------- session issuers
 
-/// Before, every node held the session key K_s and could mint a session for
-/// any account. Now
-/// a node signs the sessions it issues with its attested receipt key, and
-/// other nodes accept one only where the issuer's release may serve the
-/// account and, for an app, hold the app's data.
+/// No key every node holds can mint a session: a node signs the sessions it
+/// issues with its attested receipt key, and other nodes accept one only
+/// where the issuer's release may serve the account and, for an app, hold the
+/// app's data.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn sessions_signed_by_an_unapproved_node_reach_nothing() {
     let c = split_cluster().await;
@@ -1068,6 +1107,7 @@ async fn sessions_signed_by_an_unapproved_node_reach_nothing() {
             passkey: None,
             app: None,
             origin: None,
+            registration: String::new(),
             node: 0,
             key: String::new(),
         });
@@ -1109,7 +1149,12 @@ async fn sessions_signed_by_an_unapproved_node_reach_nothing() {
     let fresh = alice.refresh().await.unwrap();
     // A sign-in node 3 may not serve is refused before its challenge is spent:
     // the same ceremony then finishes on an approved node.
-    let begin = on3.auth().login_begin(None).await.map(wire).unwrap();
+    let begin = on3
+        .auth()
+        .login_begin(None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     let challenge =
         calimero_identity::from_b64url(begin["options"]["challenge"].as_str().unwrap()).unwrap();
     let finish = json!({
@@ -1143,4 +1188,150 @@ async fn sessions_signed_by_an_unapproved_node_reach_nothing() {
         on2.auth().me().await.map(wire).unwrap()["accountId"],
         json!(account)
     );
+}
+
+/// Node 1 or 2 (node 3 runs the release the withdrawal excludes) that does not lead the group
+/// `held` names: holding it holds back no leader.
+async fn follower_of(c: &Cluster, org: &str, held: Held) -> usize {
+    let mut found = None;
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "the organization's group has a leader",
+        || {
+            let leads = |i: usize| match held {
+                Held::Root => running(c, i).node.system.status().is_leader,
+                Held::Tenant => running(c, i).node.leads_org(org),
+            };
+            found = (0..3)
+                .any(|i| running(c, i).node.leads_org(org))
+                .then(|| (0..2).find(|i| !leads(*i)))
+                .flatten();
+            found.is_some()
+        },
+    )
+    .await;
+    found.expect("a node that does not lead the group")
+}
+
+/// Which group a node's applies are held back on.
+#[derive(Clone, Copy)]
+enum Held {
+    Root,
+    Tenant,
+}
+
+/// An organization approving 1.0.0 and 2.0.0 (node 3 runs 2.0.0) withdraws 2.0.0 while one
+/// node, leading neither group, has not applied it. An app created through that node is
+/// refused (503) and placed nowhere, never put on node 3 by what the node still holds; once
+/// it catches up the app lands on nodes 1 and 2.
+async fn create_through_a_lagging_node(held: Held) {
+    let c = Cluster::start_with(3, |cfg| {
+        cfg.tee_release = Some(if cfg.node_id == 3 { "2.0.0" } else { "1.0.0" }.into());
+        cfg.read_wait = Duration::from_millis(500);
+    })
+    .await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ok = alice
+        .orgs()
+        .release_approval(&org, "2.0.0", Some(true), Some(&mut pk))
+        .await
+        .unwrap();
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let lagging = follower_of(&c, &org, held).await;
+    let writer = (0..2).find(|i| *i != lagging).unwrap();
+    let (at_lagging, at_writer) = (c.client(lagging), c.client(writer));
+    let _s = at_lagging.sign_in(&mut pk).await.unwrap();
+    let _s = at_writer.sign_in(&mut pk).await.unwrap();
+
+    let node = &running(&c, lagging).node;
+    let approves_2 = |n: &calimero_node::Node| match held {
+        Held::Root => n.sys(|s| s.approved_for(&org).is_some_and(|a| a.contains("2.0.0"))),
+        Held::Tenant => n.sys_org(&org, |s| {
+            s.orgs.records[&org].approved_releases.contains("2.0.0")
+        }),
+    };
+    harness::poll::until(
+        harness::poll::EVENTUALLY,
+        "the node holds 2.0.0 as approved",
+        || approves_2(node),
+    )
+    .await;
+    let dir = node.config.data_dir.clone();
+    let group = match held {
+        Held::Root => SYSTEM_GROUP,
+        Held::Tenant => node.sys(|s| s.tenant_groups[&org]),
+    };
+    calimero_log::testing::hold_apply(&dir, group);
+    let _ok = at_writer
+        .orgs()
+        .release_approval(&org, "2.0.0", Some(false), Some(&mut pk))
+        .await
+        .unwrap();
+    assert!(
+        approves_2(node),
+        "the node must still hold 2.0.0 as approved"
+    );
+
+    let body = || typed(json!({ "name": "kv", "bundle": bundle, "org": org }));
+    let refused = at_lagging.apps().create(body()).await;
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.to_string().starts_with("503")),
+        "{:?}",
+        refused.map(wire)
+    );
+    // A record the refused create wrote would reach the other nodes within this window.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for i in (0..3).filter(|i| *i != lagging) {
+        let placed: Vec<_> = running(&c, i).node.sys_org(&org, |s| {
+            s.apps
+                .records
+                .values()
+                .map(|a| a.replicas.clone())
+                .collect()
+        });
+        assert!(
+            placed.is_empty(),
+            "node {i} holds app records on {placed:?}"
+        );
+    }
+
+    calimero_log::testing::release_apply(&dir, group);
+    let made = harness::poll::eventually(harness::poll::EVENTUALLY, "the create succeeds", || {
+        let create = at_lagging.apps().create(body());
+        async { create.await.map(wire) }
+    })
+    .await;
+    let mut replicas: Vec<u64> = serde_json::from_value(made["replicas"].clone()).unwrap();
+    replicas.sort_unstable();
+    assert_eq!(
+        replicas,
+        vec![1, 2],
+        "the unapproved node is placed nothing"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_is_not_placed_from_a_root_replica_that_cannot_catch_up() {
+    create_through_a_lagging_node(Held::Root).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_is_not_placed_from_a_tenant_replica_that_cannot_catch_up() {
+    create_through_a_lagging_node(Held::Tenant).await;
 }

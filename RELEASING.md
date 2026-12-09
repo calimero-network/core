@@ -150,12 +150,14 @@ check lints them) and to what counts as breaking.
 ### How a release is cut
 
 - **Version.** The one version of every public crate, `merod` and `meroctl` is `version` under `[workspace.metadata.workspaces]` in the root
-  `Cargo.toml` (`1.0.0-rc.37` at the time of writing). Nothing else holds it.
+  `Cargo.toml` (`1.0.0-rc.44` at the time of writing). Nothing else holds it.
 - **Release pull request.** `chore(release): cut X` sets that version to `X`,
   and the SDKs' root `VERSION` to the same (`python3 scripts/sdks.py version-sync`
   then writes it into every SDK's version files; the `SDK scope` job fails while
   they differ), and nothing else. Deciding to cut a release and merging this pull request is
-  a human's call; an agent drafts one only when asked.
+  a human's call; an agent drafts one only when asked. It runs `e2e.yml` in full
+  before it merges (any other PR runs it after, on master): the merge publishes. Cut
+  it from a green master, with no open `master is red` issue.
 - **Release notes, not a changelog file.** Core keeps no `CHANGELOG.md`: a
   hand-written one conflicted in nearly every pull request. The release's notes
   are generated when it is created (`gh release create --generate-notes`): every
@@ -227,7 +229,8 @@ above. No other image tags are pushed: there is no `edge` or per-commit image.
 
 - The GitHub Release `X` exists with every asset above and `SHA256SUMS`.
 - `docker pull ghcr.io/calimero-network/merod:X` works.
-- crates.io lists the crates at `X`.
+- crates.io lists the crates at `X`: `Release Crates` fails unless it serves every
+  publishable crate at `X` (`scripts/check-publishable-crates.py --published X`).
 - The homebrew-tap pull request and the fleet-bump pull requests are open, and
   the `Release` run on the merge commit is green.
 

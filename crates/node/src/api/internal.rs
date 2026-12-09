@@ -38,7 +38,7 @@ async fn internal_presence(
     Ok(Json(json!({})))
 }
 
-pub(crate) fn peer_only(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
+fn peer_only(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
     let ok = headers
         .get("x-cluster-auth")
         .and_then(|v| v.to_str().ok())
@@ -57,7 +57,7 @@ pub type PeerCaller = crate::node::PeerIdentity;
 /// whose proven key the claimed node's address attests (`x-calimero-node`
 /// names it); an anonymous session is refused. The cluster secret alone
 /// authorizes no data access: each route judges the caller.
-async fn peer(
+pub(crate) async fn peer(
     node: &Node,
     headers: &HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
@@ -96,13 +96,13 @@ fn caller_may_hold(
 const NOT_APPROVED: &str = "the calling node's release is not approved for this app's data";
 
 /// [`caller_may_hold`] for an app named by id.
-async fn caller_may_hold_app(
+pub(super) async fn caller_may_hold_app(
     node: &Node,
     caller: &PeerCaller,
     app_id: &str,
 ) -> Result<(), ApiError> {
     let app = node
-        .sys_until(|s| s.apps.get(app_id).cloned())
+        .sys_until(|s| s.apps.records.get(app_id).cloned())
         .await
         .ok_or_else(|| ApiError::forbidden("no such app"))?;
     caller_may_hold(node, caller, &app)
@@ -116,7 +116,8 @@ fn hosted_holders(node: &Node, hash: &str) -> Vec<crate::types::AppRecord> {
     else {
         return Vec::new();
     };
-    let apps: Vec<crate::types::AppRecord> = node.sys(|s| s.apps.values().cloned().collect());
+    let apps: Vec<crate::types::AppRecord> =
+        node.sys(|s| s.apps.records.values().cloned().collect());
     apps.into_iter()
         .filter(|a| {
             node.hosted(&a.app_id)
@@ -127,7 +128,8 @@ fn hosted_holders(node: &Node, hash: &str) -> Vec<crate::types::AppRecord> {
 
 /// The apps hosted here whose sealed files list segment `hash`.
 fn hosted_segment_holders(node: &Node, hash: &str) -> Vec<crate::types::AppRecord> {
-    let apps: Vec<crate::types::AppRecord> = node.sys(|s| s.apps.values().cloned().collect());
+    let apps: Vec<crate::types::AppRecord> =
+        node.sys(|s| s.apps.records.values().cloned().collect());
     apps.into_iter()
         .filter(|a| {
             node.hosted(&a.app_id)
@@ -223,7 +225,23 @@ async fn internal_raft(
             }
         }
     }
-    admit_raft(&node, &caller, body.group, &body.rpc)?;
+    #[cfg(feature = "testing")]
+    if crate::testing::raft_held(&node.config.public_url, body.group) {
+        return Err(ApiError::unavailable(
+            "a test holds this group's Raft messages",
+        ));
+    }
+    if let calimero_log::RpcRequest::Alive(alive) = &body.rpc {
+        // A node's alive notice names no group (calimero_log's `quiet` module): only who
+        // sends it is checked, as every Raft message's sender is.
+        if alive.from != caller.node {
+            return Err(ApiError::forbidden(
+                "a Raft message names another node than the one that sent it",
+            ));
+        }
+    } else {
+        admit_raft(&node, &caller, body.group, &body.rpc)?;
+    }
     let r = node.engine.handle_rpc(body.group, body.rpc).await;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
 }
@@ -252,13 +270,27 @@ fn admit_raft(
 ) -> Result<(), ApiError> {
     // openraft takes the sender an RPC names on trust, and a follower takes
     // an append from any node with a higher term: the sender must be the
-    // caller, and a member of the group (F4).
+    // caller, and a member of the group.
     if rpc.sender() != Some(caller.node) {
         return Err(ApiError::forbidden(
             "a Raft message names another node than the one that sent it",
         ));
     }
-    if group != crate::node::SYSTEM_GROUP {
+    if crate::system::shard::is_tenant_group(group) || crate::system::shard::is_session_group(group)
+    {
+        // A tenant system group (its id is in the dedicated high range) is
+        // placed on the system voters, so its members are the system group's.
+        // Admit a fellow system member by that authoritative list — known
+        // before the tenant group's own Raft membership has synced, as an app
+        // group admits by its `replicas` — with no lock on the app-group path.
+        let status = node.system.status();
+        let member = status.voters.contains(&caller.node) || status.learners.contains(&caller.node);
+        if !member {
+            return Err(ApiError::forbidden(
+                "the calling node is not a member of that tenant group",
+            ));
+        }
+    } else if group != crate::node::SYSTEM_GROUP {
         // Every heartbeat of every app group comes through here: an index
         // probe and a cached decision, no scan of the apps and no clone.
         let (approved, replica) = node
@@ -304,8 +336,8 @@ struct RaftItem {
     rpc: calimero_log::RpcRequest,
 }
 
-/// Heartbeats of several groups from one peer (`PeerTransport::send_batch`,
-/// B6), answered in order. Each item passes the checks a message alone does
+/// Heartbeats of several groups from one peer (`PeerTransport::send_batch`),
+/// answered in order. Each item passes the checks a message alone does
 /// ([`admit_raft`]) and only a heartbeat (an append with no entries) travels
 /// in one; an item that fails is answered with its error, and the others
 /// still go to their groups.
@@ -333,8 +365,15 @@ async fn internal_raft_batch(
     let mut answers: Vec<Option<calimero_log::RpcResponse>> = Vec::new();
     let mut admitted = Vec::new();
     for item in body.items {
-        let heartbeat =
-            matches!(&item.rpc, calimero_log::RpcRequest::Append(r) if r.entries.is_empty());
+        // A heartbeat, or a leader's quiet or wake notice for its group, each judged as a
+        // heartbeat of that group is.
+        let heartbeat = matches!(
+            &item.rpc,
+            calimero_log::RpcRequest::Append(r) if r.entries.is_empty()
+        ) || matches!(
+            &item.rpc,
+            calimero_log::RpcRequest::Quiet(_) | calimero_log::RpcRequest::Wake(_)
+        );
         let refused = if heartbeat {
             admit_raft(&node, &caller, item.group, &item.rpc).err()
         } else {
@@ -362,23 +401,65 @@ async fn internal_raft_batch(
     Ok(Json(serde_json::to_value(answers).unwrap_or_default()))
 }
 
+/// A system command another node forwarded to this node, the leader of its shard's group. The
+/// body answers the command's output, as the node's own propose would; the headers
+/// `x-calimero-applied-group` and `x-calimero-applied-index` (`node::APPLIED_GROUP_HEADER`,
+/// `node::APPLIED_INDEX_HEADER`) name the group and log index it committed at, so the forwarding
+/// node answers its client once its own replica applied it. A forwarding node of an earlier
+/// release ignores them
+/// (<https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>).
 async fn internal_system(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     key: Option<Extension<calimero_sealed::PeerKey>>,
     Json(cmd): Json<SystemCmd>,
-) -> ApiResult {
+) -> ApiResult<Response> {
     // Any node of the cluster may propose; what it proposes is judged where
     // it applies (`system::authorize` and each command's own checks).
     let _caller = peer(&node, &headers, key).await?;
+    // Route to the command's shard, as the local propose path does, so a
+    // tenant-scoped command forwarded here from another node's propose lands on
+    // this node's tenant group, not the root group (which would refuse it as the
+    // wrong shard)
+    // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    let shard = node.shard_of(&cmd);
+    let bytes = crate::system::encode_cmd(&cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
     // Only the leader answers; a follower refuses rather than forwarding again.
-    let bytes = serde_json::to_vec(&cmd).map_err(|e| ApiError::internal(&e.to_string()))?;
-    match node.system.write(bytes).await {
-        Ok((_i, out)) => crate::system::output(&out)
-            .map(Json)
-            .map_err(|e| crate::node::rejected(&e)),
+    let group = node.system_shard(&shard);
+    match group.write(bytes).await {
+        Ok((index, out)) => {
+            // This node leads the tenant group: mirror what the command changed
+            // to root before answering, as the local propose path does.
+            if let crate::system::shard::ShardId::Tenant(org) = &shard {
+                if !crate::node::keeps_shards_in_step(&cmd) {
+                    node.mirror_tenant(org, index).await;
+                }
+            }
+            let out = crate::system::output(&out).map_err(|e| crate::node::rejected(&e))?;
+            Ok((
+                [
+                    (crate::node::APPLIED_GROUP_HEADER, group.id().to_string()),
+                    (crate::node::APPLIED_INDEX_HEADER, index.to_string()),
+                ],
+                Json(out),
+            )
+                .into_response())
+        }
         Err(e) => Err(ApiError::unavailable(&e.to_string())),
     }
+}
+
+/// A system command another node passed on because it holds no copy of the organization the
+/// command is about (`Node::sys_write`): judged and written here as this node's own write,
+/// never passed on again.
+async fn internal_system_write(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(cmd): Json<SystemCmd>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    node.sys_write_here(&cmd).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -500,6 +581,10 @@ async fn internal_segment_get(
     if !crate::job_wire::is_hash(&hash) {
         return Err(ApiError::bad_request("BAD_REQUEST", "not a segment hash"));
     }
+    #[cfg(feature = "testing")]
+    if let Some(delay) = crate::testing::segment_read_delay(&node.config.public_url) {
+        tokio::time::sleep(delay).await;
+    }
     let holders = hosted_segment_holders(&node, &hash);
     if holders.is_empty() {
         return Err(ApiError::not_found("no such segment here"));
@@ -512,9 +597,19 @@ async fn internal_segment_get(
             "the calling node's release is not approved for an app that holds this segment here",
         ));
     }
+    #[cfg(feature = "testing")]
+    if let crate::node::PeerBlobs::DelayServe(ms) = node.peer_blobs_mode() {
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    }
     let bytes = node
         .local_segment(&hash)
         .ok_or_else(|| ApiError::not_found("no such segment here"))?;
+    #[cfg(feature = "testing")]
+    let bytes = if node.peer_blobs_mode() == crate::node::PeerBlobs::ServeWrong {
+        vec![0; bytes.len()]
+    } else {
+        bytes
+    };
     Ok((
         [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
         bytes,
@@ -538,16 +633,6 @@ async fn internal_upload(
     Ok(Json(node.upload_op_here(&app_id, &account, op).await?))
 }
 
-async fn internal_upload_begin(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    key: Option<Extension<calimero_sealed::PeerKey>>,
-    Path((app_id, account, size)): Path<(String, String, u64)>,
-) -> ApiResult {
-    let op = crate::node::UploadOp::Begin { size };
-    internal_upload(&node, &headers, key, (app_id, account), op).await
-}
-
 async fn internal_upload_part(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -559,16 +644,6 @@ async fn internal_upload_part(
     internal_upload(&node, &headers, key, (app_id, account), op).await
 }
 
-async fn internal_upload_status(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    key: Option<Extension<calimero_sealed::PeerKey>>,
-    Path((app_id, account, upload)): Path<(String, String, String)>,
-) -> ApiResult {
-    let op = crate::node::UploadOp::Status { upload };
-    internal_upload(&node, &headers, key, (app_id, account), op).await
-}
-
 async fn internal_upload_complete(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -576,6 +651,28 @@ async fn internal_upload_complete(
     Path((app_id, account, upload)): Path<(String, String, String)>,
 ) -> ApiResult {
     let op = crate::node::UploadOp::Complete { upload };
+    internal_upload(&node, &headers, key, (app_id, account), op).await
+}
+
+/// The content type a forwarded body began with.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BeginQuery {
+    #[serde(default)]
+    content_type: Option<String>,
+}
+
+async fn internal_upload_begin_body(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Path((app_id, account, size)): Path<(String, String, u64)>,
+    Query(q): Query<BeginQuery>,
+) -> ApiResult {
+    let content_type = q
+        .content_type
+        .filter(|c| calimero_app_host::is_content_type(c));
+    let op = crate::node::UploadOp::BeginBody { size, content_type };
     internal_upload(&node, &headers, key, (app_id, account), op).await
 }
 
@@ -591,7 +688,10 @@ async fn internal_upload_abort(
 
 /// An app's usage book on this replica, for a peer ([`Node::app_usage`]): only
 /// from a node that is one of the app's replicas, never from a group it still has
-/// after the app moved away.
+/// after the app moved away. Read at the app group's read index
+/// ([`Node::usage_fresh_here`]), `fresh: true`; a replica that cannot catch up
+/// answers its applied state, `fresh: false`, for the peer to use only when no
+/// replica answers fresh.
 async fn internal_usage(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -600,12 +700,18 @@ async fn internal_usage(
 ) -> ApiResult {
     let _caller = peer(&node, &headers, key).await?;
     let app_id = body["app"].as_str().unwrap_or_default();
-    let g = node
-        .sys(|s| s.apps.get(app_id).cloned())
-        .and_then(|app| node.replica_group(&app))
+    let (app, g) = node
+        .sys(|s| s.apps.records.get(app_id).cloned())
+        .and_then(|app| node.replica_group(&app).map(|g| (app, g)))
         .ok_or_else(|| ApiError::unavailable("not a replica of the app"))?;
-    let book = g.read_local(|m, _| m.state.component.head.usage.clone());
-    Ok(Json(json!({ "usage": book })))
+    let (book, fresh) = match node.usage_fresh_here(&app, &g).await {
+        Ok(book) => (book, true),
+        Err(_) => (
+            g.read_local(|m, _| m.state.component.head.usage.clone()),
+            false,
+        ),
+    };
+    Ok(Json(json!({ "usage": book, "fresh": fresh })))
 }
 
 /// What every component app this node replicates used on `{ day }`, by app id, for
@@ -635,6 +741,15 @@ async fn internal_storage(
     let g = node
         .hosted(app)
         .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
+    // `egress`: the app's bytes egress switch and, with `log`, its egress log instead.
+    if body["egress"].as_bool().unwrap_or(false) {
+        let log = body["log"].as_bool().unwrap_or(false);
+        let state = g
+            .read_strong(|m, _| m.bytes_egress(log))
+            .await
+            .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+        return Ok(Json(json!(state)));
+    }
     // `strong`: answered only by the app's leader, after it confirmed it leads.
     let stats = if body["strong"].as_bool().unwrap_or(false) {
         g.read_strong(|m, _| m.storage_stats())
@@ -647,8 +762,9 @@ async fn internal_storage(
         "keys": stats.keys,
         "bytes": stats.bytes,
         "blobBytes": stats.blob_bytes,
-        "blobs": stats.blobs.iter().map(|(id, s)| (hex::encode(id), *s)).collect::<Vec<_>>(),
+        "hiddenFiles": stats.hidden_files,
         "files": stats.files.iter().map(|(id, s, h)| (hex::encode(id), *s, hex::encode(h))).collect::<Vec<_>>(),
+        "contentTypes": stats.content_types,
     })))
 }
 
@@ -686,6 +802,22 @@ async fn internal_xcalls(
         .hosted(&body.app)
         .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
     Ok(Json(g.read_local(|m, _| m.xcalls_report())))
+}
+
+/// `internal/outbound-log`: the outbound requests this node's runs of `app` made
+/// ([`Node::outbound_log`]), for a peer whose caller may read them. Only to a
+/// node approved to hold the app, as its xcalls are.
+async fn internal_outbound_log(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(body): Json<LastWriteBody>,
+) -> ApiResult {
+    let caller = peer(&node, &headers, key).await?;
+    caller_may_hold_app(&node, &caller, &body.app).await?;
+    Ok(Json(
+        json!({ "entries": node.outbound_audit.entries(&body.app) }),
+    ))
 }
 
 /// `internal/restore-point`: a peer asks this replica of `app` to take a restore point
@@ -775,9 +907,6 @@ struct HeldBody {
     /// Ask whether it is held as a sealed file, not whether it is held at all.
     #[serde(default)]
     file: bool,
-    /// Count bytes an entry stored here and has not committed yet as held (strong reads only).
-    #[serde(default)]
-    pinned: bool,
     /// Answer a sealed file's size and seal too (`record`).
     #[serde(default)]
     record: bool,
@@ -801,7 +930,7 @@ async fn internal_blob_held(
         if body.file {
             m.is_sealed_file(&raw)
         } else {
-            m.holds_blob(&raw) || (body.pinned && node.blob_guards.is_pinned(&body.id))
+            m.holds_blob(&raw)
         }
     };
     let read = |m: &AppMachine| {
@@ -810,70 +939,24 @@ async fn internal_blob_held(
         } else {
             None
         };
-        (asks(m), m.blob_standing(&raw), record)
+        (asks(m), record)
     };
-    let (held, standing, record) = if body.strong {
+    let (held, record) = if body.strong {
         g.read_strong(|m, _| read(m))
             .await
             .map_err(|e| ApiError::unavailable(&e.to_string()))?
     } else {
         g.read_local(|m, _| read(m))
     };
-    let (published, epoch) = standing.unwrap_or_default();
-    let mut answer = json!({ "held": held, "published": published, "epoch": epoch });
+    let mut answer = json!({ "held": held });
     if let Some((size, seal)) = record {
         answer["record"] = json!({ "size": size, "seal": seal });
     }
     Ok(Json(answer))
 }
 
-/// Pins ids on this node, the app's leader, for a peer that is about to store their bytes
-/// (`ids`), or releases such a pin (`release`).
-#[derive(Deserialize)]
-struct PinBody {
-    #[serde(default)]
-    app: String,
-    #[serde(default)]
-    ids: Vec<String>,
-    release: Option<u64>,
-}
-
-async fn internal_blob_pin(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    key: Option<Extension<calimero_sealed::PeerKey>>,
-    Json(body): Json<PinBody>,
-) -> ApiResult {
-    let caller = peer(&node, &headers, key).await?;
-    let app = node.app(&body.app).await?;
-    caller_may_hold(&node, &caller, &app)?;
-    if let Some(token) = body.release {
-        node.blob_guards.release_lease(&app.app_id, token);
-        return Ok(Json(json!({})));
-    }
-    if body.ids.is_empty() || body.ids.len() > MAX_LEASE_IDS {
-        return Err(ApiError::bad_request(
-            "BAD_REQUEST",
-            "a pin names 1 to 16 blobs",
-        ));
-    }
-    for id in &body.ids {
-        parse_blob_id(id)?;
-    }
-    let g = node
-        .hosted(&app.app_id)
-        .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
-    g.read_strong(|_, _| ())
-        .await
-        .map_err(|e| ApiError::unavailable(&e.to_string()))?;
-    let token = node
-        .blob_guards
-        .lease(&app.app_id, body.ids)
-        .ok_or_else(|| ApiError::new(429, "TOO_MANY_PINS", "too many blob pins are open"))?;
-    Ok(Json(json!({ "token": token })))
-}
-
-/// The system leader's applied index, once it confirmed it leads.
+/// The system leader's applied index, once it confirmed it leads (`Node::system_read_index`:
+/// peers asking at the same moment share one confirmation).
 async fn internal_system_index(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -881,11 +964,120 @@ async fn internal_system_index(
 ) -> ApiResult {
     let _caller = peer(&node, &headers, key).await?;
     let index = node
-        .system
-        .read_strong(|_, applied| applied)
+        .system_read_index()
         .await
         .map_err(|e| ApiError::unavailable(&e.to_string()))?;
     Ok(Json(json!({ "index": index })))
+}
+
+#[derive(Deserialize)]
+struct SessionIndexBody {
+    shard: u32,
+}
+
+/// A session group's leader's applied index, once it confirmed it leads
+/// (`Node::session_group_fresh`), as `internal/system/index` answers root's.
+async fn internal_session_index(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(body): Json<SessionIndexBody>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    if node.hosted_session(body.shard).is_none() {
+        return Err(ApiError::not_found("no such session group here"));
+    }
+    let index = node
+        .session_read_index(body.shard)
+        .await
+        .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+    Ok(Json(json!({ "index": index })))
+}
+
+#[derive(Deserialize)]
+struct TenantIndexBody {
+    org: String,
+}
+
+/// An organization's tenant group leader's applied index, once it confirmed it leads
+/// (`Node::tenant_group_fresh`), as `internal/session/index` answers a session group's.
+async fn internal_tenant_index(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(body): Json<TenantIndexBody>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    let index = node
+        .tenant_read_index(&body.org)
+        .await
+        .map_err(|e| ApiError::unavailable(&e.to_string()))?;
+    Ok(Json(json!({ "index": index })))
+}
+
+/// Organization `org` as some accounts see it (`types::Org::as_seen_by`), from this node as
+/// its tenant group's leader, at a read index begun after the request arrived
+/// (`Node::org_read_here`), for a node that holds no copy of it (`node/org_read.rs`). At most
+/// `org_read::MAX_ORG_READ_ACCOUNTS` accounts; `421 NOT_LEADER` naming the leader this node
+/// knows when it does not lead the group.
+async fn internal_org_read(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(body): Json<crate::node::org_read::OrgReadRequest>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    if body.accounts.len() > crate::node::org_read::MAX_ORG_READ_ACCOUNTS {
+        return Err(ApiError::new(
+            413,
+            "TOO_MANY_ACCOUNTS",
+            &format!(
+                "{} accounts in one organization read; at most {}",
+                body.accounts.len(),
+                crate::node::org_read::MAX_ORG_READ_ACCOUNTS
+            ),
+        ));
+    }
+    let answer = node
+        .org_read_here(
+            &body.org,
+            &body.accounts,
+            body.invite.as_deref(),
+            body.members,
+        )
+        .await?;
+    Ok(Json(json!(answer)))
+}
+
+/// Several system-family groups' read indexes in one request, from a follower that asks this
+/// node about all of them at once (`Node::leader_index`): each from a round begun after the
+/// request arrived, `null` for a group this node does not lead. At most
+/// `read_index::MAX_READ_INDEXES` groups.
+async fn internal_read_index(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Json(body): Json<crate::node::read_index::ReadIndexRequest>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    if node.read_index_route_gone() {
+        return Err(ApiError::new(404, "NOT_FOUND", "no such route"));
+    }
+    if body.groups.len() > crate::node::read_index::MAX_READ_INDEXES {
+        return Err(ApiError::new(
+            413,
+            "TOO_MANY_GROUPS",
+            &format!(
+                "{} groups in one request; at most {}",
+                body.groups.len(),
+                crate::node::read_index::MAX_READ_INDEXES
+            ),
+        ));
+    }
+    let indexes = node.read_indexes_here(&body.groups).await;
+    Ok(Json(json!(crate::node::read_index::ReadIndexAnswer {
+        indexes
+    })))
 }
 
 #[derive(Deserialize)]
@@ -908,6 +1100,19 @@ async fn internal_app_index(
     caller_may_hold_app(&node, &caller, &b.app_id).await?;
     let index = node.app_read_index_here(&b.app_id).await?;
     Ok(Json(json!({ "index": index })))
+}
+
+/// Whether this node's clock source is the CPU's own counter (`tsc`), whose rate its host
+/// cannot change: what a peer's `auto` read lease needs of every node (`Node::clocks_trusted`).
+async fn internal_clock(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+) -> ApiResult {
+    let _caller = peer(&node, &headers, key).await?;
+    Ok(Json(
+        json!({ "tsc": crate::node::trusted_clock(&node.config.public_url) }),
+    ))
 }
 
 /// This node's state digests of the app groups a peer leads
@@ -966,7 +1171,7 @@ async fn internal_view(
     let req: ViewRequest = serde_json::from_value(body)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &format!("malformed view: {e}")))?;
     caller_may_hold_app(&node, &caller, &req.app_id).await?;
-    let a = node.view_searching(&req, searches.as_ref()).await?;
+    let a = node.view_answering(&req, searches.as_ref()).await?;
     Ok(Json(serde_json::to_value(a).unwrap_or_default()))
 }
 
@@ -1002,6 +1207,20 @@ struct InternalEvents {
     /// The account a component's events are filtered for; empty: anonymous.
     #[serde(default)]
     subscriber: String,
+    /// The asking node judges the subscriber's reach on all it passes on
+    /// (`still_admitted`), as for a site's session: only the audience is judged here.
+    #[serde(default)]
+    reached: bool,
+    /// A watch stream for `holder` (base64url JSON of `watch::Holder`), resuming `stream`
+    /// after the entry `last` (`api::watches`).
+    #[serde(default)]
+    watch: bool,
+    #[serde(default)]
+    holder: String,
+    #[serde(default)]
+    stream: Option<String>,
+    #[serde(default)]
+    last: Option<u64>,
 }
 
 async fn internal_events(
@@ -1012,12 +1231,32 @@ async fn internal_events(
 ) -> Result<Response, ApiError> {
     let caller = peer(&node, &headers, key).await?;
     caller_may_hold_app(&node, &caller, &q.app).await?;
+    if q.watch {
+        let holder = super::watches::holder_from_param(&q.holder)?;
+        let stream =
+            super::watches::local_stream(&node, &q.app, holder, q.stream.as_deref(), q.last)?
+                .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
+        return Ok(Sse::new(stream)
+            .keep_alive(KeepAlive::default())
+            .into_response());
+    }
     let subscriber = Some(q.subscriber).filter(|s| !s.is_empty());
-    let stream = local_events(&node, &q.app, q.from, subscriber, None)
+    let stream = local_events(&node, &q.app, q.from, subscriber, None, q.reached)
         .ok_or_else(|| ApiError::unavailable("app not hosted here"))?;
     Ok(Sse::new(stream)
         .keep_alive(KeepAlive::default())
         .into_response())
+}
+
+async fn internal_action_stream(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
+    Query(q): Query<super::actions::InternalStream>,
+) -> Result<Response, ApiError> {
+    let caller = peer(&node, &headers, key).await?;
+    caller_may_hold_app(&node, &caller, &q.app).await?;
+    super::actions::internal(&node, q).await
 }
 
 /// This area's routes, merged into [`super::router`].
@@ -1027,18 +1266,20 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/raft", post(internal_raft))
         .route("/internal/raft-batch", post(internal_raft_batch))
         .route("/internal/system", post(internal_system))
+        .route("/internal/system/write", post(internal_system_write))
         .route("/internal/system/index", post(internal_system_index))
+        .route("/internal/session/index", post(internal_session_index))
+        .route("/internal/tenant/index", post(internal_tenant_index))
+        .route("/internal/read-index", post(internal_read_index))
+        .route("/internal/org-read", post(internal_org_read))
         .route("/internal/app/index", post(internal_app_index))
+        .route("/internal/clock", post(internal_clock))
         .route("/internal/runtime", post(internal_runtime))
         .route("/internal/digests", post(internal_digests))
         .route("/internal/call", post(internal_call))
         .route(
-            "/internal/upload-begin/{app}/{account}/{size}",
-            post(internal_upload_begin),
-        )
-        .route(
             "/internal/upload/{app}/{account}/{upload}",
-            get(internal_upload_status).delete(internal_upload_abort),
+            delete(internal_upload_abort),
         )
         .route(
             "/internal/upload/{app}/{account}/{upload}/{k}",
@@ -1047,6 +1288,10 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route(
             "/internal/upload/{app}/{account}/{upload}/complete",
             post(internal_upload_complete),
+        )
+        .route(
+            "/internal/upload-begin-body/{app}/{account}/{size}",
+            post(internal_upload_begin_body),
         )
         .route("/internal/blob", post(internal_blob_put))
         .route("/internal/challenge/take", post(internal_challenge_take))
@@ -1057,15 +1302,16 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/internal/blob/get", post(internal_blob_get))
         .route("/internal/blob/held", post(internal_blob_held))
         .route("/internal/blob/delete", post(internal_blob_delete))
-        .route("/internal/blob/pin", post(internal_blob_pin))
         .route("/internal/storage", post(internal_storage))
         .route("/internal/usage", post(internal_usage))
         .route("/internal/usage/today", post(internal_usage_today))
         .route("/internal/last-write", post(internal_last_write))
         .route("/internal/restore-point", post(internal_restore_point))
         .route("/internal/xcalls", post(internal_xcalls))
+        .route("/internal/outbound-log", post(internal_outbound_log))
         .route("/internal/presence", post(internal_presence))
         .route("/internal/view", post(internal_view))
         .route("/internal/app-ready", post(internal_app_ready))
         .route("/internal/events", get(internal_events))
+        .route("/internal/action-stream", get(internal_action_stream))
 }

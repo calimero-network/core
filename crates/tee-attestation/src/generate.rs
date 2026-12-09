@@ -1,250 +1,73 @@
-//! TDX quote generation (Linux) and mock attestation for non-Linux platforms.
-
-use crate::quote::Quote;
-#[cfg(feature = "mock-attestation")]
-use crate::quote::{CertificationData, QeReportCertificationDataInfo, QuoteBody, QuoteHeader};
-#[cfg(any(target_os = "linux", feature = "mock-attestation"))]
-use base64::{engine::general_purpose::STANDARD as base64_engine, Engine};
-#[cfg(target_os = "linux")]
-use configfs_tsm::create_tdx_quote;
-#[cfg(target_os = "linux")]
-use tdx_quote::Quote as TdxQuote;
-#[cfg(target_os = "linux")]
-use tracing::error;
-#[cfg(all(not(target_os = "linux"), feature = "mock-attestation"))]
-use tracing::warn;
+//! Quote generation: the TD asking the TDX module to sign its report data.
+//!
+//! Only the machine being attested runs this. On Linux it goes through the
+//! kernel's TSM configfs interface (`tsm`); elsewhere there is no TDX,
+//! so it falls back to a mock quote under `mock-attestation` and fails without.
+//!
+//! Spec: [Generating quotes](https://calimero-network.github.io/core/protocol/tee-attestation/#generating-quotes).
 
 use crate::error::AttestationError;
+use crate::quote::Quote;
 
-/// Magic header for mock quotes - used to identify mock attestations.
-#[cfg(feature = "mock-attestation")]
-pub const MOCK_QUOTE_HEADER: &[u8] = b"MOCK_TDX_QUOTE_V1";
+#[cfg(target_os = "linux")]
+mod tsm;
 
-/// Result of generating a TEE attestation.
+/// A generated attestation.
 #[derive(Debug, Clone)]
 pub struct AttestationResult {
-    /// Raw quote bytes.
+    /// The raw quote.
     pub quote_bytes: Vec<u8>,
-    /// Base64-encoded quote string.
+    /// `quote_bytes`, base64-encoded.
     pub quote_b64: String,
-    /// Parsed and serializable quote structure.
+    /// The quote, parsed and hex-encoded.
     pub quote: Quote,
-    /// Whether this is a mock attestation (for development/testing).
+    /// A mock quote, which proves nothing. Every caller checks it: under
+    /// `mock-attestation`, a non-Linux build returns one instead of failing.
     pub is_mock: bool,
 }
 
-/// Generate a TDX attestation with the given report data.
-///
-/// The report data is typically constructed as: `nonce[32] || app_hash[32]`
-///
-/// # Arguments
-/// * `report_data` - 64 bytes of data to include in the attestation.
-///
-/// # Returns
-/// An `AttestationResult` containing the quote bytes, base64 encoding, and parsed quote.
+/// Ask the TDX module for a quote over `report_data` (`nonce || binding`).
 ///
 /// # Errors
-/// Returns an error if quote generation fails.
-///
-/// # Platform Behavior
-/// - On Linux with TDX: Generates a real TDX attestation quote.
-/// - On non-Linux platforms: Returns a mock attestation for development/testing.
+/// `QuoteGenerationFailed` when the TDX module does not answer, and the
+/// parsing errors when what it answers is not a quote.
 #[cfg(target_os = "linux")]
 pub fn generate_attestation(report_data: [u8; 64]) -> Result<AttestationResult, AttestationError> {
-    // Generate TDX quote using configfs-tsm
-    let quote_bytes = create_tdx_quote(report_data).map_err(|err| {
-        error!(error=?err, "Failed to generate TDX quote");
-        AttestationError::QuoteGenerationFailed(format!("{err:?}"))
-    })?;
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use base64::Engine;
+    use tracing::error;
 
-    // Parse the generated quote
-    let tdx_quote = TdxQuote::from_bytes(&quote_bytes).map_err(|err| {
-        error!(error=?err, "Failed to parse generated TDX quote");
-        AttestationError::QuoteParsingFailed(format!("{err:?}"))
-    })?;
+    use crate::quote::{parse_tdx_quote, to_quote};
 
-    // Convert to serializable format
-    let quote = Quote::try_from(tdx_quote).map_err(|err| {
-        error!(error=%err, "Failed to convert TDX quote to serializable format");
-        AttestationError::QuoteConversionFailed(err.to_string())
+    let quote_bytes = tsm::create_tdx_quote(&report_data).map_err(|err| {
+        error!(error = %err, "Failed to generate TDX quote");
+        AttestationError::QuoteGenerationFailed(err)
     })?;
-
-    let quote_b64 = base64_engine.encode(&quote_bytes);
+    let quote = parse_tdx_quote(&quote_bytes)
+        .and_then(to_quote)
+        .inspect_err(|err| error!(error = %err, "The TDX module answered with no usable quote"))?;
 
     Ok(AttestationResult {
+        quote_b64: BASE64.encode(&quote_bytes),
         quote_bytes,
-        quote_b64,
         quote,
         is_mock: false,
     })
 }
 
-/// Generate a mock TEE attestation on non-Linux platforms.
-///
-/// This function creates a syntactically valid but cryptographically unverifiable
-/// attestation for development and testing purposes.
-///
-/// # Security Warning
-/// Mock attestations bypass all TEE security guarantees. The quote signature is
-/// invalid and will fail cryptographic verification. This is only suitable for
-/// testing attestation protocol flow on non-TEE platforms.
+/// Without TDX, a mock quote. Not for production: it proves nothing.
 #[cfg(all(not(target_os = "linux"), feature = "mock-attestation"))]
 pub fn generate_attestation(report_data: [u8; 64]) -> Result<AttestationResult, AttestationError> {
-    warn!("Generating MOCK attestation on non-Linux platform - NOT FOR PRODUCTION USE");
-    Ok(generate_mock_attestation(report_data))
+    tracing::warn!("Generating MOCK attestation on non-Linux platform - NOT FOR PRODUCTION USE");
+    Ok(crate::mock::generate_mock_attestation(report_data))
 }
 
-/// Non-Linux platforms without the `mock-attestation` feature have no way to
-/// produce a quote: real TDX generation is Linux-only and the mock fallback is
-/// compiled out. Fail explicitly rather than silently returning an unverifiable
-/// quote.
+/// Without TDX and without the mock path there is no quote to give: fail
+/// rather than return something unverifiable.
 #[cfg(all(not(target_os = "linux"), not(feature = "mock-attestation")))]
 pub fn generate_attestation(_report_data: [u8; 64]) -> Result<AttestationResult, AttestationError> {
     Err(AttestationError::QuoteGenerationFailed(
         "mock attestation not compiled in; build with --features mock-attestation on non-TDX platforms"
             .to_owned(),
     ))
-}
-
-/// Build a mock attestation result on ANY platform. Dev/test only — the quote
-/// is cryptographically invalid and must only be accepted by an `accept_mock`
-/// policy. Used by `merod --mock-tee`.
-#[cfg(feature = "mock-attestation")]
-pub fn generate_mock_attestation(report_data: [u8; 64]) -> AttestationResult {
-    let quote = create_mock_quote(&report_data);
-    let mut quote_bytes = Vec::with_capacity(256);
-    quote_bytes.extend_from_slice(MOCK_QUOTE_HEADER);
-    quote_bytes.extend_from_slice(&report_data);
-    quote_bytes.resize(256, 0);
-    let quote_b64 = base64_engine.encode(&quote_bytes);
-    AttestationResult {
-        quote_bytes,
-        quote_b64,
-        quote,
-        is_mock: true,
-    }
-}
-
-/// Check if the given quote bytes represent a mock attestation.
-#[cfg(feature = "mock-attestation")]
-pub fn is_mock_quote(quote_bytes: &[u8]) -> bool {
-    quote_bytes.len() >= MOCK_QUOTE_HEADER.len()
-        && &quote_bytes[..MOCK_QUOTE_HEADER.len()] == MOCK_QUOTE_HEADER
-}
-
-/// Create a mock Quote structure with the given report data.
-#[cfg(feature = "mock-attestation")]
-pub fn create_mock_quote(report_data: &[u8; 64]) -> Quote {
-    // Standard mock values - 48-byte measurements as hex (96 chars)
-    let mock_measurement_48 =
-        "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
-    // 16-byte values as hex (32 chars)
-    let mock_16_bytes = "00000000000000000000000000000000";
-    // 8-byte values as hex (16 chars)
-    let mock_8_bytes = "0000000000000000";
-
-    Quote {
-        header: QuoteHeader {
-            version: 4,
-            attestation_key_type: 2, // ECDSA-256-with-P-256
-            tee_type: 0x81,          // TDX
-            qe_vendor_id: "939a7233f79c4ca9940a0db3957f0607".to_owned(), // Intel QE vendor ID
-            user_data: "00000000000000000000000000000000".to_owned(), // 16 bytes of zeros
-        },
-        body: QuoteBody {
-            tdx_version: "1.0".to_owned(),
-            tee_tcb_svn: mock_16_bytes.to_owned(),
-            mrseam: mock_measurement_48.to_owned(),
-            mrsignerseam: mock_measurement_48.to_owned(),
-            seamattributes: mock_8_bytes.to_owned(),
-            tdattributes: mock_8_bytes.to_owned(),
-            xfam: mock_8_bytes.to_owned(),
-            mrtd: mock_measurement_48.to_owned(),
-            mrconfigid: mock_measurement_48.to_owned(),
-            mrowner: mock_measurement_48.to_owned(),
-            mrownerconfig: mock_measurement_48.to_owned(),
-            rtmr0: mock_measurement_48.to_owned(),
-            rtmr1: mock_measurement_48.to_owned(),
-            rtmr2: mock_measurement_48.to_owned(),
-            rtmr3: mock_measurement_48.to_owned(),
-            reportdata: hex::encode(report_data), // 64 bytes = 128 hex chars
-            tee_tcb_svn_2: None,
-            mrservicetd: None,
-        },
-        // Mock signature (64 bytes for ECDSA-256)
-        signature: "0".repeat(128),
-        // Mock attestation key (65 bytes for uncompressed P-256 public key)
-        attestation_key: "04".to_owned() + &"0".repeat(128),
-        // Mock certification data
-        certification_data: CertificationData::QeReportCertificationData(
-            QeReportCertificationDataInfo {
-                qe_report: "0".repeat(768),             // 384 bytes
-                signature: "0".repeat(128),             // 64 bytes
-                qe_authentication_data: "0".repeat(64), // 32 bytes
-                certification_data_type: "PckCertChain".to_owned(),
-                certification_data: "0".repeat(200), // Placeholder
-            },
-        ),
-    }
-}
-
-/// Domain separator for [`attest_transport_binding`].
-pub const ATTEST_TRANSPORT_BINDING_DOMAIN: &[u8] = b"calimero.tee-attest.transport-key.v1";
-
-/// The value the attest endpoint puts in report data bytes `32..64` when a
-/// client asks it to bind the node's X25519 transport key: SHA-256 over the
-/// domain, the 32 bytes that would have been there otherwise (`inner`: the app
-/// hash, else zeros), and the transport key.
-///
-/// The transport key is what a client encrypts its requests to (the server's
-/// sealed transport). TLS in front of a node ends wherever the operator points
-/// it, so a proxy there reads everything; a request sealed to a key that only
-/// the attested TD holds is unreadable to it. Binding the key into the quote is
-/// what makes "only the attested TD holds it" something a client can check.
-/// Client and node must compute this identically, so both use this function.
-#[must_use]
-pub fn attest_transport_binding(inner: &[u8; 32], transport_key: &[u8; 32]) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(ATTEST_TRANSPORT_BINDING_DOMAIN);
-    hasher.update(inner);
-    hasher.update(transport_key);
-    hasher.finalize().into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::attest_transport_binding;
-
-    #[test]
-    fn the_transport_binding_commits_to_the_key_and_what_it_wraps() {
-        let transport = [0x44; 32];
-        let inner = [0x22; 32];
-        let bound = attest_transport_binding(&inner, &transport);
-
-        assert_ne!(
-            bound,
-            attest_transport_binding(&inner, &[0x45; 32]),
-            "another key"
-        );
-        assert_ne!(
-            bound,
-            attest_transport_binding(&[0u8; 32], &transport),
-            "the binding it wraps"
-        );
-        assert_ne!(bound, inner, "never the unwrapped binding");
-    }
-
-    /// Fixed vector, repeated verbatim in mero-js: the two sides are separate
-    /// implementations of one binding, and this keeps them the same one.
-    #[test]
-    fn the_transport_binding_matches_the_published_vector() {
-        assert_eq!(
-            hex::encode(attest_transport_binding(&[0x11; 32], &[0x22; 32])),
-            TRANSPORT_BINDING_VECTOR
-        );
-    }
-
-    const TRANSPORT_BINDING_VECTOR: &str =
-        "30274595433e8afc5d4035e30a2b599d93caf0d470867527f13dc6af92fa12a8";
 }

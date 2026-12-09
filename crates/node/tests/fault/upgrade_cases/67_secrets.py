@@ -20,7 +20,7 @@ def _row(p, app):
 class InstanceSecrets(DeepCase):
     name = "instance-secrets"
     area = "Apps"
-    since = "1.0.0-rc.31"
+    since = "1.0.0-rc.42"
     seeds = ("a release that binds a secret to a header of its outbound host (`secrets`), an instance of it whose "
              "owner set its own value, and one with none")
     verifies = ("each instance's secret as its owner reads it: the declared name, its binding in words, `source` (`app` with the value's "
@@ -79,7 +79,7 @@ class InstanceSecrets(DeepCase):
 class DeploymentUnitSecrets(DeepCase):
     name = "deployment-unit-secrets"
     area = "Deployments"
-    since = "1.0.0-rc.32"
+    since = "1.0.0-rc.42"
     seeds = ("a deployment offering a release that declares a secret and one that creates (`uses`, "
              "`mode = \"create\"`) an app of the first, the deployment's value of that secret, and a customer's "
              "instance of each from the deployment, the unit with its member")

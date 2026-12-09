@@ -23,6 +23,7 @@ use calimero_node::recovery_disk::{self as disk, Kind};
 use calimero_node::system::{Authority, BackupHolder};
 use serde_json::{json, Value};
 
+use crate::common::ExportFile;
 use crate::harness;
 
 use harness::{home_org, kv_wasm, operator_sign, signed_up, typed, wire, Cluster};
@@ -130,13 +131,6 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
         .unwrap();
     assert_eq!(set["holder"], json!({ "kind": "operator" }));
     assert_eq!(set["apps"], 1);
-    // An owner cannot set a key where the operator upgrades apps.
-    let e = alice
-        .auth()
-        .account_set_backup_key(&hex::encode(public), None)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
 
     // The survivor's recovery disk, once it knows the key.
     let mut written = 0;
@@ -228,12 +222,16 @@ async fn a_cluster_comes_back_from_its_recovery_disk_after_every_kms_is_gone() {
     for id in [2, 3] {
         others.push(calimero_node::run(config(id)).await.unwrap());
     }
-    for _ in 0..300 {
-        if others.iter().all(|r| r.node.sys(|s| s.nodes.len() == 3)) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    crate::harness::poll::until(
+        Duration::from_millis(30000),
+        "the restarted nodes know all three nodes",
+        || {
+            others
+                .iter()
+                .all(|r| r.node.sys(|s| s.fleet.nodes.len() == 3))
+        },
+    )
+    .await;
 
     // Alice is back with her refresh token; her app waits for its file.
     let cl = Client::connect(
@@ -282,7 +280,7 @@ async fn recover_holder(
     cl: &Client,
     body: &Value,
     signed: bool,
-) -> Result<calimero_client::types::RestoreRecoverHolderResponse, calimero_client::Error> {
+) -> Result<calimero_client::types::HolderRecovered, calimero_client::Error> {
     cl.public()
         .restore_recover_holder(
             body["holder"].as_str().unwrap(),
@@ -324,14 +322,14 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
         .to_owned();
     let mine = home_org(&alice).await;
     let holder = BackupHolder::Org(mine.clone());
-    // A sealed file of the app: its segments go to the disk beside the app's
-    // file, and its data key comes back wrapped under the new cluster's key.
+    // A file of the app: its segments go to the disk beside the app's file,
+    // each sealed under a key of the app's.
     let plain: Vec<u8> = (0..5_000_u32).map(|i| (i % 251) as u8).collect();
     let uploaded = alice
-        .upload_file(&kv, std::io::Cursor::new(plain.clone()), plain.len() as u64)
+        .call_with_body(&kv, "putBody", &json!({}), None, plain.clone())
         .await
         .unwrap();
-    let file_id = uploaded["id"].as_str().unwrap().to_owned();
+    let file_id = uploaded.result.as_str().unwrap().to_owned();
 
     let (secret, public) = disk::new_keypair();
     let set = alice
@@ -411,28 +409,17 @@ async fn an_accounts_apps_come_back_with_its_own_key_on_a_new_cluster() {
     let e = recover_holder(&device, &body, true).await.unwrap_err();
     assert!(e.to_string().contains("holds that"), "{e}");
 
-    // The file is back, its segment handed to every replica, and its data
-    // key opens under this cluster's file key.
-    let founder = new.nodes[0].as_ref().unwrap().node.clone();
-    let wrapped = founder
-        .hosted(&kv)
-        .unwrap()
-        .read_local(|m, _| {
-            m.state
-                .component
-                .blobs
-                .records
-                .values()
-                .find_map(|r| r.file.as_ref().map(|f| f.wrapped_key.0.clone()))
-        })
-        .expect("the restored app holds its file");
-    let file_key = calimero_node::backup::file_key(founder.cluster_key(), &kv);
-    assert!(calimero_node::files::unwrap_key(&file_key, &kv, &wrapped).is_ok());
-
     let cl = new.client(1);
     let _session = cl.sign_in(&mut pk).await.unwrap();
-    let info = cl.apps().file_info(&kv, &file_id).await.map(wire).unwrap();
-    assert_eq!(info["size"], json!(5_000));
+    let info = cl
+        .apps()
+        .view(&kv, "file", Some(json!({ "name": file_id })), None, None)
+        .await
+        .map(|v| v.result)
+        .unwrap();
+    assert_eq!(info["size"], json!("5000"));
+    // Its segment came back off the disk, opened under the old cluster's key.
+    assert!(cl.export_file(&kv, &file_id).await.unwrap() == plain);
     assert_eq!(
         cl.auth().me().await.map(wire).unwrap()["accountId"],
         account

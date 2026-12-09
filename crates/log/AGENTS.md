@@ -1,7 +1,8 @@
 # calimero-log
 
 Replicated log for the node: one Raft group per
-app instance plus a system group per cluster, on [openraft](https://docs.rs/openraft) 0.9.
+app instance plus a system group per cluster, on [openraft](https://docs.rs/openraft) 0.10 (storage, state machine and network v2; `Raft<M>` is
+`openraft::Raft<TypeConfig, StateMachine<M>>`).
 
 - `Engine` hosts every group of one node; `Group<M>` is one group with state machine `M: Machine`.
 - `Group::propose` serializes proposals per group and builds on the applied state
@@ -13,6 +14,13 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `ensure_linearizable` and built again if entries committed meanwhile, so the
   builder may run twice (`FnMut`). Regression:
   `a_stale_build_by_a_deposed_leader_never_applies`.
+- Read leases (`Group::set_read_lease`, off by default): after a majority round that confirmed it
+  leads, a leader serves `read_strong` at its commit index without a round until the round's start
+  plus `lease_len` (the shortest election timeout less a tenth, at least 50 ms), while it still
+  leads the same term with the same membership. It rests on openraft's followers refusing to vote
+  within their leader lease, a restarted one too (openraft 0.10 reloads the stored vote with the
+  time it loaded it): `a_core_that_just_restarted_does_not_grant_a_vote_while_its_leader_lease_may_run`
+  guards that. Regressions: `tests/lease.rs`.
 - Every leadership confirmation (`confirm_leader`: `read_strong`, a `Reply`, a build's term)
   retries a round that missed a majority once per heartbeat, up to `election_max_ms`: one
   slow heartbeat round (each waits one `heartbeat_ms`) is not a lost leader. Regression:
@@ -24,8 +32,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `CATCH_UP`, then `Unavailable`) until it has applied its whole log: a leader
   restored into its old term (a restart, no election) can hold entries it
   appended past the commit index it saved, which is not synced. The node's
-  component apps take their unique ids (D52, `term.seq.n`) from it.
-- `Group::propose_led_staged` (C2) is `propose_led` in two steps, for a build that is slow
+  component apps take their unique ids (`term.seq.n`) from it.
+- `Group::propose_led_staged` is `propose_led` in two steps, for a build that is slow
   (the node's logged runs: a guest that may wait in its host calls). The builder gets
   `Stage::Read(&M, applied)` under the applied state's read lock and answers
   `Staged::Done(Proposal)` or `Staged::Run(P)`; the lock is released and it gets
@@ -40,6 +48,30 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   group's readers (std's `RwLock` queued every read behind a waiting apply). `propose` and
   `propose_led` are the one-step form (`at_once`). Regression:
   `a_staged_build_runs_off_the_read_lock_and_the_next_proposal_sees_it_applied`.
+- `Group::propose_pipelined` is `propose_led_staged` without waiting for the commit before the
+  next proposal builds: the proposal lock is released once the entry is handed to Raft
+  (`client_write_ff`), and the next proposal builds on a copy of the machine
+  (`Machine::fork`, default `None`: no pipelining) with the entries in flight applied ahead of
+  the log, over the group's rows with their writes as an overlay (`GroupState::with_overlay`).
+  The overlay is one persistent map (`Ahead`, an `imbl::OrdMap`): each entry built ahead adds
+  its rows and each entry the group applied takes out the keys no later entry in flight wrote
+  again, so a build reads it with no copy of the rows in flight. Regressions (`lib.rs`,
+  `ahead_rows`):
+  `a_key_a_later_entry_in_flight_rewrote_outlives_the_earlier_ones_apply`,
+  `a_view_taken_earlier_is_unchanged_by_later_adds_and_applies`. The builder gets `Basis::digest`,
+  the digest of the state it reads (`StateTx::digest`: the batch's base digest plus its
+  writes so far), and must put it in the entry; the machine refuses the entry at apply on any
+  other digest. An entry that took another index than predicted, failed, or answered
+  otherwise than ahead of the log marks the chain broken, so the next proposal waits for the
+  entries in flight and builds on the applied state; a `Reply` built ahead waits likewise and
+  builds again. `propose`, `propose_led` and `propose_led_staged` wait for the entries in
+  flight first. `Basis::ahead` tells a build that it reads entries in flight (a state that
+  may never exist): one with an effect outside the group answers a `Reply` instead, and is
+  built again on the applied state (the node's runs: another app's call, an outbound
+  request). At most `MAX_PIPELINE_DEPTH` (32) entries are in flight; the next proposal
+  waits for one to answer. Regressions (`tests/pipeline.rs`): `pipelined_increments_lose_none`,
+  `an_entry_from_elsewhere_between_pipelined_ones_loses_no_increment`,
+  `an_effect_outside_the_group_is_never_made_from_a_build_ahead_of_the_log`.
 - A stopped Raft core restarts (`supervise`, one task per group, ended with it):
   openraft stops a group's core for good on a storage error, a failed apply or a
   panic, so as it stops `StateMachine::apply` drops what it applied in memory and
@@ -62,7 +94,8 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   batches from then on, as a crash before they reach the disk would;
   `testing::hold_apply(dir, group)` / `release_apply` hold every apply of a group
   on the node opened at `dir` (from its next start), so a test decides when a
-  restarted leader catches up. Used by the node's
+  restarted leader catches up; `testing::apply_waiting(dir, group)` says an apply
+  waits at that hold now (its commit index already saved). Used by the node's
   `unique_ids_survive_a_crash_before_the_commit_index_reaches_the_disk`;
   `testing::slow_close(dir, delay)` makes closing that node's store wait first,
   as a stalled last holder would (`tests/store_close.rs`);
@@ -78,13 +111,17 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
 - Disk work never runs on an async worker: every group of a node shares them, so
   a slow fsync or a long apply there would hold up the other groups' heartbeats
   and start elections across the cluster. `RaftLogStorage`'s append, `save_vote`,
-  `truncate`, `purge` and `save_committed`, and the state machine's `apply` (the
+  `truncate_after`, `purge` and `save_committed`, and the state machine's `apply` (the
   machine, its commit, the `shared` write lock that waits for a proposal's build),
   snapshot build and install, `applied_state`, `StateMachine::open` in
   `start_group` and a restart's `reload` run on tokio's blocking pool
-  (`store::off_workers`); each is still awaited, so an append is durable before
-  its callback, a vote before the reply, and the commit index saved before the
-  entries apply. An unsynced write waits for the disk too: RocksDB writes in
+  (`store::off_workers`); each is still awaited, so a vote is durable before the
+  reply and the commit index saved before the entries apply. An append returns once
+  its entries are written unsynced (readable, so a leader replicates them while its
+  own fsync runs) and calls its `IOFlushed` callback only after `Db::sync`, one fsync of
+  the write-ahead log on the blocking pool: openraft counts the entries as this node's
+  (a follower's answer, the leader's share of a commit) only then. Regression:
+  `an_append_is_acknowledged_only_once_synced` (`tests/slow_disk.rs`). An unsynced write waits for the disk too: RocksDB writes in
   groups, and one that arrives while another group's synced write is in its
   fsync joins or queues behind it (`save_committed` left inline stalled CI's
   one worker 357 ms). Log reads and the small snapshot file opens stay inline
@@ -112,11 +149,11 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
 - Storage (`store.rs`): one RocksDB per node (`<data-dir>/store`), opened with
   `tuning`'s column and table options (one bounded block cache,
   `BLOCK_CACHE_BYTES`). Column families `log`, `meta`, `state`, `blobs`. Rows are
-  stored as they are (store format 2): the data directory is on the data disk the TD
+  stored as they are, every value CBOR (`calimero-cbor`): the data directory is on the data disk the TD
   encrypts itself (mero-tee's LUKS2 volume with integrity, keyed by mero-kms), which
   merod requires of a node whose storage key comes from mero-kms (`--kms-disk-evidence`,
   else a data directory on tmpfs). Sealed with AES-256-GCM under the storage key, bound
-  to column, group and key, are only the node's own rows (`NODE_ROWS`: format, rollback
+  to column, group and key, are only the node's own rows (`NODE_ROWS`: store format, rollback
   counter; a store opened under another key is refused by them) and a snapshot file's
   rows (`Db::seal_state` as it is built, `open_state` as it is installed), so snapshots
   keep the shape every release reads. A machine can hide a key (`StateTx::put_hidden`):
@@ -135,19 +172,28 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   the applied index stays where it was, and the batch's error stops the group's
   Raft core there (stop rather than diverge); restarted, it stops there again, with backoff. Regression:
   `a_failed_batch_stops_that_nodes_group_on_the_entry`,
-  `a_row_a_replica_cannot_read_stops_it_rather_than_applying_differently` (B3; the
+  `a_row_a_replica_cannot_read_stops_it_rather_than_applying_differently` (the
   `testing::fail_state_reads` hook makes a node's reads of a group fail).
   `GroupState::get` (views, routes) still reads a fault as absent and logs it; a
   machine's `restore` reads with `GroupState::try_get`, and `scan_hidden` fails on a
-  malformed row. `Machine::IN_MEMORY` machines (the system
-  group) keep state in memory and are checkpointed with each snapshot instead.
+  malformed row. `Machine::IN_MEMORY` machines keep state in memory and are
+  checkpointed with each snapshot instead (only test machines now: the node's system
+  machine keeps its state as rows). `Machine::committed` tells a
+  machine its last applies' batch committed: one that keeps an entry's writes in memory for
+  the later entries of its batch to read (the node's system machine) lets them go there; a
+  batch that fails to commit is followed by `restore` instead.
   `Machine::snapshot` answers a `Result`: a state that does not serialize fails the
   build (logged with the group) and keeps the last checkpoint, never an empty one that
   a receiving node fails to restore. Regression:
   `a_state_that_does_not_serialize_builds_no_snapshot_and_keeps_the_checkpoint`.
 - Snapshots: files of sealed frames under `<data-dir>/snapshots`, streamed from a
-  RocksDB snapshot (never the whole state in memory), sent in `SNAPSHOT_CHUNK_BYTES`
-  chunks. Every node of a cluster shares K_r, so a follower opens a leader's file.
+  RocksDB snapshot (never the whole state in memory). openraft hands the network the
+  whole snapshot (`RaftNetworkV2::full_snapshot`, its data a `SnapshotFile`: the path and
+  the id the frames are sealed under); `network::Connection` sends the file in
+  `SNAPSHOT_CHUNK_BYTES` pieces (`RpcRequest::Snapshot`, a `SnapshotChunk`), each answered
+  before the next, and the receiver writes them in order to `g<group>-recv-*.snap` and
+  installs the file whole on the last (`Raft::install_full_snapshot`); a piece out of
+  order is refused and the leader starts again (`a_snapshot_of_several_pieces_reaches_a_new_node_whole`). Every node of a cluster shares K_r, so a follower opens a leader's file.
   Installing writes the next state generation (`group ‖ generation ‖ key`) and
   switches in one batch: a crash mid-install keeps the old state. openraft runs
   a build beside installs: a build reads its generation, index and view under
@@ -166,9 +212,29 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   being deleted, a removed group's), before any group starts
   (`machine::clean_snapshot_dir`). Regressions: `tests/snapshot_files.rs`.
   A group builds a full snapshot every `Config::snapshot_every` (1,000) applied
-  entries whatever the state's size: openraft 0.9's `SnapshotPolicy` knows only
-  `LogsSinceLast(n)` and `Never`, so a size-aware policy would mean `Never` and
-  triggering builds from the engine (not done).
+  entries whatever the state's size (`openraft::SnapshotPolicy::LogsSinceLast`).
+  A whole snapshot re-seals the whole state, so a large app re-seals hundreds of
+  MB for a few MB of new log. `Config::snapshot_scale_bytes` (on by default,
+  `DEFAULT_SNAPSHOT_SCALE_BYTES` = 16 MiB; `None` is the fixed cadence, merod's
+  `--snapshot-scale-bytes 0`) makes the cadence size-aware: openraft's policy
+  becomes `Never` and the engine drives builds itself (`snapshot_supervisor`, a
+  per-engine 1 s loop; spawned only when the option is set). A group then snapshots every
+  `snapshot_every * clamp(state_bytes / scale, 1, MAX_SNAPSHOT_SCALE)` applied
+  entries, where `state_bytes` is its last snapshot file's size (a disk machine
+  streams its snapshot from RocksDB, never holding it in memory, so the file is
+  the cheapest size estimate): a small state keeps the base cadence, a `k`-unit
+  state re-seals every `k` intervals (so `k` times less often, capped), at the
+  cost of a longer log between snapshots. `snapshot_due` decides it; every
+  replica triggers its own builds (a snapshot and the log purge after it are each
+  replica's, as under `LogsSinceLast`, so replicas may differ in this setting)
+  and openraft serializes builds, so an extra trigger while one runs is a no-op.
+  The 16 MiB default keeps a small state at the base cadence and bounds the
+  re-seal to about 16 KiB per applied entry above it (the measurement behind it:
+  [docs/design/core-performance.md](../../docs/design/core-performance.md), item 14).
+  Regressions: `snapshot_cadence` (the policy math and the default),
+  `the_engine_drives_snapshots_when_the_cadence_is_size_aware`,
+  `every_replica_snapshots_when_the_cadence_is_size_aware`,
+  `snapshot_amplification` (the re-seal count, fixed vs size-aware).
 - State digests (`digest.rs`): a disk machine's state has a digest, the sum mod 2^256 of
   `SHA-256(label ‖ len(key) ‖ key ‖ value)` over its rows (`StateDigest`), so it depends on
   the rows alone. `StateTx::put`/`delete` move it by the row written less the row replaced
@@ -187,32 +253,46 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   synced like a vote: the node's rollback counter lives in the same store as the
   data, so a copy of the store carries the counter it had.
 - Format versions (`format.rs`, `machine::SNAPSHOT_FORMAT`): the store keeps its format in
-  the sealed node row `format` (`STORE_FORMAT`, 2). `Engine::open` settles it before anything
-  else: an empty one is marked current, any other format is refused.
-  This release reads format 2 only, and refuses any other (`OtherStore`, the node does not
-  start); there is no migration step, and no reader of the redb store before RocksDB. A
-  rollout never meets an older store: a new release's nodes start on empty data directories
-  (each release has its own K_r) and receive their data by snapshot, whose format is
-  unchanged; only a node restarted in place on an older directory (development) is refused. Tests: `format::tests`
-  (`any_other_store_format_is_refused_and_left_as_it_was`).
-  A snapshot file's first line is `CALIMERO-SNAPSHOT-<n>`; a later format than
-  `SNAPSHOT_FORMAT` (2) is refused by it, not by its frames. Format 2 lets a row span frames
-  (pieces of `FRAME_BYTES`, the value length's top bit marking "continued"): a reader refuses
-  a frame over `MAX_FRAME_BYTES` (64 MiB), and an in-memory machine's checkpoint (the whole
-  system state) is one row. A file with no such row is written as format 1, which the
-  release before reads, so a rollout needs no gate; the first line is patched to 2 only when
-  a row was split. Regression: `machine::large_rows`. A change to any row's shape raises `STORE_FORMAT` (and
-  `SNAPSHOT_FORMAT`, since snapshots carry rows) and appends its step. Tests:
-  `format::tests`, `machine::snapshot_format`.
+  the sealed node row `store-format` (`STORE_FORMAT`, 1). `Engine::open` settles it before
+  anything else: an empty store is marked current, and any other is refused (`OtherStore`,
+  the node does not start). 1.0.0 started the numbering again under new markers and was a
+  hard cutover: a store that holds the release candidates' row `format` (their formats 0
+  to 8) is refused as from a release before 1.0.0, one marked later than `STORE_FORMAT` as a
+  later release's (a node rolls forward only), and one with rows and no marker as unmarked.
+  There is no reader of an earlier format and no migration step. A rollout never meets an
+  older store: a new release's nodes start on empty data directories (each release has its
+  own K_r) and receive their data by snapshot; only a node restarted in place on an older
+  directory (development) is refused. Tests: `format::tests`
+  (`any_other_store_is_refused_and_left_as_it_was`).
+  A snapshot file's first line is `CALIMERO-SNAPSHOT-V1-<n>` (`SNAPSHOT_FORMAT`, 1, so
+  `CALIMERO-SNAPSHOT-V1-1`); any other format is refused by it, not by its frames: a later
+  one as a later release's, and a release candidate's file (`CALIMERO-SNAPSHOT-<digit>`,
+  their formats 1 to 6), backups included, as from a release before 1.0.0. A row may span
+  frames (pieces of `FRAME_BYTES`, the value length's top
+  bit marking "continued"): a reader refuses a frame over `MAX_FRAME_BYTES` (64 MiB), and an
+  in-memory machine's checkpoint is one row. Regression:
+  `machine::large_rows`. A change to any row's shape raises `STORE_FORMAT` (and
+  `SNAPSHOT_FORMAT`, since snapshots carry rows) and keeps a reader for the format before,
+  or is a declared hard cutover. Tests: `format::tests`, `machine::snapshot_format`.
 - Entries are capped at `MAX_ENTRY_BYTES` (1 MiB; `WriteError::TooLarge`): openraft
   gives each append RPC one heartbeat interval, so a huge entry would never reach a
   follower. Large content goes to the sealed blob store (`Engine::put_blob`/`get_blob`).
-- Heartbeats travel batched per peer, always (B6; `network::Batcher`): openraft's own
+- Heartbeats travel batched per peer, always (`network::Batcher`): openraft's own
   heartbeat timer is off in every group (`enable_heartbeat: false`), and one engine
   ticker (`heartbeat_ticker`, every `heartbeat_ms`) triggers every group's heartbeats at
-  once (`RpcTarget::tick`); each empty append to a peer then waits up to
-  `HEARTBEAT_BATCH_WINDOW` (5 ms) and goes in one `Transport::send_batch` of at most
-  `MAX_HEARTBEATS_PER_BATCH` (1024). A batch not answered as a whole (unreachable,
+  once (`RpcTarget::tick`); the burst to a peer waits up to `HEARTBEAT_BATCH_WINDOW`
+  (5 ms) to coalesce and goes in one `Transport::send_batch` of at most
+  `MAX_HEARTBEATS_PER_BATCH` (1024). Only the tick's heartbeats wait: the ticker opens a
+  burst as it fires (`HeartbeatPacing::begin_burst`, until its next firing), and a group's
+  first empty append to a peer within it waits the window, while a later one from the same
+  group in the same burst — a read-index confirm on a hot group's write path, which
+  openraft sends as an empty append between ticks — goes at once (`Queues::holds`). The
+  burst is the whole interval, not a grace after the tick: each group's core sends its
+  heartbeat on its own task, so with thousands of groups they arrive tens of ms after the
+  tick (a 10 ms grace sent 3,577 messages a tick to one peer at 5,000 idle groups; now 15).
+  So idle heartbeats still batch (about one message per peer per tick up to some thousand groups) but a
+  write no longer pays the batching delay once per read-index round. A batch not answered
+  as a whole (unreachable,
   refused, the wrong number of answers) is sent again item by item, so each group gets
   its own answer (a peer on a release before it, which has no batch route, keeps its
   leaders this way through a rollout). `Engine::handle_rpc_batch` takes one. Cadence:
@@ -222,11 +302,41 @@ app instance plus a system group per cluster, on [openraft](https://docs.rs/open
   `batched_heartbeats_keep_every_leader_and_fall_back_when_a_peer_refuses_them`
   (batched, then a peer refusing batches, then taking them again: no group changes
   leader or term; without the item-by-item fallback it fails).
+- Quiet groups (`quiet.rs`, [design note](https://github.com/calimero-network/core/blob/master/docs/design/quiet-groups.md)), off until
+  `Engine::set_quiet` (the node turns it on with its cluster version): a leader whose group's
+  log has not grown for `QUIET_AFTER` ticks, applied in full and matched by every follower,
+  sends each follower a `Quiet` notice (`RpcRequest::Quiet`, batched per peer); a follower
+  that knows the same leader, term and last index turns the group's elections off
+  (`runtime_config().elect(false)`) and says yes, and once all have, the ticker skips the
+  group. An empty append from that leader (a read-index confirm) leaves a follower quiet;
+  any other message for the group wakes it (`Quiet::touch`), and the leader's tick wakes it
+  when its log grows, or sends `Wake` when its core stopped or it no longer leads. Liveness:
+  a node that leads quiet groups sends each of their members one `Alive` a tick
+  (`quiet::ALIVE_GROUP`); a follower that hears nothing from a quiet group's leader for
+  `election_max_ms` wakes every group it quieted, and `Alive` carries the sender's start
+  time, so a leader that sees a follower restarted wakes the groups they share before its
+  fresh cores campaign. openraft's CheckQuorum refuses a write on a leader whose last quorum
+  acknowledgement is older than `election_timeout_max`, which a silent leader's is, so a
+  write or membership change first runs one confirmation round when it lapsed
+  (`Group::renew_quorum_if_lapsed`). The ticker also skips every group this node does not
+  lead (a follower's core ignores the trigger). Regressions (`tests/quiet.rs`):
+  `idle_groups_go_quiet_keep_their_leaders_and_wake_on_a_write` (the write failed with
+  `NotLeader` before the renewal), `a_silent_leaders_quiet_groups_elect_new_leaders`,
+  `a_restarted_follower_does_not_start_elections_in_quiet_groups` (without the restart check
+  the restarted node took a group over). Bench: `HEARTBEAT_QUIET=1` (below).
 - Network: `Transport` trait; the node supplies an attested channel, tests an in-memory one.
   openraft takes the sender an RPC names (`vote.leader_id`) on trust and a
   follower accepts an append from any node with a higher term:
   `RpcRequest::sender` names it so the node checks it against the identified
   caller and the group's members before `handle_rpc`.
+- Leader transfer, off until `Engine::set_transfer_leader` (the node turns it on as it
+  starts reconciling): a leader that a committed membership removes waits 150 ms
+  (openraft's `removed_leader_step_down`) and sends its voters `RpcRequest::TransferLeader`
+  (`Connection::transfer_leader`); the most caught-up one is elected at once, rather than after
+  an election timeout. While off, the connection answers `Unreachable` and openraft hands
+  nothing on. `Group::transfer_leader`, a transfer on demand, is still not implemented.
+  Regressions (`tests/cluster.rs`): `a_removed_leader_hands_leadership_on`,
+  `a_removed_leader_sends_no_transfer_while_it_is_off`.
 
 Tests: `cargo test -p calimero-log` runs a 3-node cluster in one process
 (replication, failover, restart from disk, a lost or older commit index, learner catch-up, no plaintext in snapshot files,
@@ -242,18 +352,22 @@ Bench: `cargo bench -p calimero-log --bench log` (`benches/log.rs`): a proposal
 appended, committed and applied on one group, on 1 node and on a 3-node group
 over the in-memory transport, 1 and 64 in flight (64 only queue behind the
 propose lock; an append takes no leadership round); 64 `Group::write`s in flight
-(the system group's path, straight to openraft: openraft 0.9 appends each
-`client_write` as its own synced RocksDB write on the leader's core task, so
-these too commit no faster than one sync each); and one RocksDB write synced and unsynced on the same disk, the
+(the system group's path, straight to openraft's `client_write`: openraft 0.10 merges
+queued appends into one storage append, up to `max_append_entries`); and one RocksDB write synced and unsynced on the same disk, the
 unit a commit's latency is made of.
 
-Bench: `cargo bench -p calimero-log --bench heartbeats` (`benches/heartbeats.rs`,
-B6): 1, 100 and 1,000 idle groups (`HEARTBEAT_GROUPS`) on 3 engines, all led by
+Bench: `cargo bench -p calimero-log --bench heartbeats` (`benches/heartbeats.rs`):
+1, 100 and 1,000 idle groups (`HEARTBEAT_GROUPS`, any list) on 3 engines, all led by
 node 1, on `Config::default()`; it prints the messages node 1 sends one follower per
 second and per heartbeat interval, the heartbeats each carries, and the process CPU per
-Raft message. Batched, a peer gets about one message per 200 ms tick (1.6 at 1,000
-groups, ~610 heartbeats each); before (#5340), one per shared group per 300 ms (663 per
-200 ms at 1,000 groups).
+Raft message. Batched, a peer gets about one message per 200 ms tick (1.2 at 1,000
+groups, ~800 heartbeats each; 15 at 5,000); before batching, one per shared group per
+300 ms (663 per 200 ms at 1,000 groups). At 10,000 groups on three engines in one
+process (30,000 Raft cores) the cores fall behind the ticker and it degrades (700 a
+tick); the process holds about 76 KB per group per engine. With `HEARTBEAT_QUIET=1` the
+groups go quiet first: one message per peer per tick (an `Alive`) and no heartbeat at any
+group count, and the process's CPU over the window falls from 0.43 / 2.28 / 3.48 cores at
+1,000 / 5,000 / 10,000 groups to 0.03 / 0.12 / 0.25 (0.47 at 20,000).
 Routing a message is a hash lookup here (`Engine::handle_rpc`) and in the node
-(`SystemMachine::app_of_group`, #5163), so the CPU per message stays flat with the
+(`SystemMachine::app_of_group`), so the CPU per message stays flat with the
 groups.

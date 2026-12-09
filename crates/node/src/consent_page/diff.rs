@@ -9,6 +9,9 @@
 //!   (`calimero-outbound`);
 //! - **frontend origin and aliases**: an added origin is a new place a
 //!   sign-in callback is trusted to land (highlighted as `newLoginOrigins`);
+//! - **frontend connect**: the origins the served page may connect to
+//!   (`frontend.connect`, added to its `connect-src`), so data the page holds
+//!   may go there;
 //! - **interfaces** the bundle uses and exports;
 //! - **methods** (their kind, whether each needs a passkey confirmation, is
 //!   public, accepts the system, other apps or only the app's actions, and its
@@ -62,6 +65,11 @@ pub fn capability_sheet(from: &Side<'_>, to: &Side<'_>) -> Value {
         ),
         "secrets": secrets(from.manifest, to.manifest),
         "uses": uses(from.manifest, to.manifest),
+        "bytesEgress": {
+            "from": declares_bytes_egress(from.manifest),
+            "to": declares_bytes_egress(to.manifest),
+            "added": declares_bytes_egress(to.manifest) && !declares_bytes_egress(from.manifest),
+        },
         "frontend": frontend(from.manifest, to.manifest),
         "interfaces": {
             "uses": set_diff(interfaces(from.manifest, false), interfaces(to.manifest, false)),
@@ -98,13 +106,20 @@ fn side(s: &Side<'_>) -> Value {
     })
 }
 
-/// A release on its own: [`side`] plus its author, outbound prefixes and embedded ABI.
+/// A release on its own: [`side`] plus its author, outbound prefixes, the origins its page
+/// may connect to, the views it serves to anyone (`publicViews`, when it has any) and embedded ABI.
 #[must_use]
 pub fn capability_card(s: &Side<'_>) -> Value {
     let mut card = side(s);
     // SAFETY: `side` builds an object, which string keys index.
     card["author"] = json!(s.manifest.metadata.as_ref().and_then(|m| m.author.clone()));
     card["outbound"] = json!(s.manifest.outbound.iter().collect::<BTreeSet<_>>());
+    card["connect"] = json!(s
+        .manifest
+        .frontend
+        .iter()
+        .flat_map(|f| f.connect.iter())
+        .collect::<BTreeSet<_>>());
     let secrets = s.manifest.secrets.clone().unwrap_or_default();
     // Each binding in one line, as the person approves it.
     card["secretBindings"] = json!(secrets
@@ -113,8 +128,22 @@ pub fn capability_card(s: &Side<'_>) -> Value {
         .collect::<Vec<_>>());
     card["secrets"] = json!(secrets);
     card["uses"] = json!(s.manifest.uses.clone().unwrap_or_default());
+    if declares_bytes_egress(s.manifest) {
+        card["bytesEgress"] = json!(true);
+    }
+    let public_views: BTreeSet<_> = (declared(s.abi))
+        .filter(|(_, m)| m["publicView"].as_bool().unwrap_or(false))
+        .map(|(name, _)| name)
+        .collect();
+    if !public_views.is_empty() {
+        card["publicViews"] = json!(public_views);
+    }
     card["abi"] = json!(s.abi);
     card
+}
+
+fn declares_bytes_egress(manifest: &BundleManifest) -> bool {
+    manifest.bytes.is_some_and(|b| b.egress)
 }
 
 /// The secrets each side declares: `{ added, removed, kept }` by name, `bindingChanged`, the
@@ -217,6 +246,12 @@ fn frontend(from: &BundleManifest, to: &BundleManifest) -> Value {
         to.frontend_aliases.iter().cloned().collect(),
     );
     let (before, after) = (login_origins(from), login_origins(to));
+    let connect = |m: &BundleManifest| -> BTreeSet<String> {
+        m.frontend
+            .iter()
+            .flat_map(|f| f.connect.iter().cloned())
+            .collect()
+    };
     json!({
         "from": link(from),
         "to": link(to),
@@ -224,6 +259,7 @@ fn frontend(from: &BundleManifest, to: &BundleManifest) -> Value {
         "aliases": aliases,
         "newLoginOrigins": after.difference(&before).collect::<Vec<_>>(),
         "droppedLoginOrigins": before.difference(&after).collect::<Vec<_>>(),
+        "connect": set_diff(connect(from), connect(to)),
         "ships": { "from": from.frontend.is_some(), "to": to.frontend.is_some() },
     })
 }
@@ -256,6 +292,7 @@ fn method_facts(m: &Value) -> Value {
         "kind": m["kind"],
         "confirm": flag("confirm"),
         "public": flag("public"),
+        "publicView": flag("publicView"),
         "rate": m["rate"],
         "allowSystem": flag("allowSystem"),
         "allowApps": m.get("allowApps").cloned().unwrap_or_else(|| json!([])),
@@ -476,6 +513,62 @@ mod tests {
         assert_eq!(card["uses"]["inference"]["mode"], json!("create"));
     }
 
+    /// A release's card names the views it marks `public_view`, which anyone reads once the owner
+    /// turns bytes egress on, and the sheet shows the flag of an added or changed method.
+    #[test]
+    fn the_card_lists_the_public_views() {
+        let m = manifest(json!({
+            "version": "1.0", "package": "p", "appVersion": "1.0.0", "minRuntimeVersion": "0.1.0",
+        }));
+        let mut shown = method("view");
+        shown["publicView"] = json!(true);
+        let abi = json!({ "methods": { "shown": shown, "hidden": method("view") } });
+        let card = capability_card(&side("1.0.0", &m, Some(&abi)));
+        assert_eq!(card["publicViews"], json!(["shown"]));
+        assert!(capability_card(&side("1.0.0", &m, None))["publicViews"].is_null());
+        let none = json!({ "methods": { "hidden": method("view") } });
+        let sheet = capability_sheet(
+            &side("1.0.0", &m, Some(&none)),
+            &side("1.1.0", &m, Some(&abi)),
+        );
+        assert_eq!(sheet["methods"]["added"][0]["publicView"], json!(true));
+    }
+
+    /// An origin the target's page may connect to that the current one's may not is
+    /// listed as added: data the page holds may go there.
+    #[test]
+    fn the_sheet_lists_the_origins_the_page_may_connect_to() {
+        let page = |connect: &[&str]| {
+            json!({
+                "entry": "frontend/index.html",
+                "files": [{ "path": "frontend/index.html", "hash": "00", "size": 1 }],
+                "connect": connect,
+            })
+        };
+        let base = |version: &str, connect: &[&str]| {
+            manifest(json!({
+                "version": "1.0", "package": "com.example.notes", "appVersion": version,
+                "minRuntimeVersion": "0.1.0",
+                "frontend": page(connect),
+            }))
+        };
+        let from = base("1.0.0", &["https://models.example.com"]);
+        let to = base(
+            "2.0.0",
+            &["https://models.example.com", "https://*.cdn.example.net"],
+        );
+        let sheet = capability_sheet(&side("1.0.0", &from, None), &side("2.0.0", &to, None));
+        assert_eq!(
+            sheet["frontend"]["connect"]["added"],
+            json!(["https://*.cdn.example.net"])
+        );
+        assert_eq!(
+            sheet["frontend"]["connect"]["kept"],
+            json!(["https://models.example.com"])
+        );
+        assert_eq!(sheet["frontend"]["connect"]["removed"], json!([]));
+    }
+
     /// The fixture pair: 1.0.0 calls one host and has one alias; 2.0.0 calls
     /// a second host, moves its frontend, adds an alias, a confirmed method, a
     /// public view, an event and a timer, changes a timer's period, drops a
@@ -527,7 +620,7 @@ mod tests {
                 "sweep": { "kind": "timer", "every": "1h", "allowSystem": true },
             },
             "events": { "Changed": { "id": "string" }, "Wiped": null },
-            "world": "calimero:app@0.5.7",
+            "world": "calimero:app@1.0.1",
         });
         let sheet = capability_sheet(
             &side("1.0.0", &from, Some(&a)),
@@ -567,7 +660,8 @@ mod tests {
                      system: bool,
                      returns: Value| {
             json!({
-                "name": name, "kind": kind, "confirm": confirm, "public": public, "rate": rate,
+                "name": name, "kind": kind, "confirm": confirm, "public": public, "publicView": false,
+                "rate": rate,
                 "allowSystem": system, "allowApps": [], "allowAction": false,
                 "params": [], "returns": returns,
             })

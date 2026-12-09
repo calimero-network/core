@@ -12,9 +12,9 @@ import com.calimero.mero.api.facade.Routes
 import com.calimero.mero.api.infrastructure.RequestConfig
 import com.calimero.mero.api.infrastructure.Serializer
 import com.calimero.mero.api.models.AppCreateRequest
-import com.calimero.mero.api.models.ExportsExportRequest
 import com.calimero.mero.api.models.IntentsRequest
-import com.calimero.mero.api.models.RecoveryStartRequest
+import com.calimero.mero.api.models.MethodResult
+import com.calimero.mero.api.models.RecoveryStartBody
 import com.calimero.mero.api.models.ViewsRequest
 import com.calimero.mero.crypto.DeviceSigner
 import com.calimero.mero.crypto.Hex
@@ -24,6 +24,7 @@ import com.calimero.mero.http.MeroCallFactory
 import com.calimero.mero.http.NetworkException
 import com.calimero.mero.http.PlainJsonHttp
 import com.calimero.mero.http.trimBase
+import com.calimero.mero.http.waitOutRateLimit
 import com.calimero.mero.tee.SealedTransport
 import com.calimero.mero.tee.SealedTransportException
 import com.calimero.mero.tee.StaleTransportKeyException
@@ -32,7 +33,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.awaitClose
@@ -172,6 +172,9 @@ class CalimeroClient(
     private val channels = HashMap<String, SealedTransport>()
     private val lock = Any()
 
+    /** The node a relay named as holding each organization or app ([HOLDERS_HEADER]); its channel is one of [channels]. */
+    private val holders = Holders()
+
     @Volatile private var credential: String? = null
 
     /** A public link's visitor ([useVisitor]): a credential signed fresh for each request, in place of [credential]. */
@@ -232,7 +235,7 @@ class CalimeroClient(
     /** Core's account operations (`auth`): passkeys, sessions, API keys, aliases, recovery, usage. */
     val auth: AuthFacade by lazy { AuthFacade(::facadeApi) }
 
-    /** Core's app operations: instances, calls and views, blobs, files, presence. */
+    /** Core's app operations: instances, calls and views, presence. */
     val apps: AppsFacade by lazy { AppsFacade(::facadeApi) }
 
     /** The node's consent page. */
@@ -387,23 +390,29 @@ class CalimeroClient(
     private class Body(
         val bytes: ByteArray,
         val contentType: String,
+        val headers: Map<String, String> = emptyMap(),
     )
 
     private fun jsonBody(value: JsonElement): Body = Body(value.toString().encodeToByteArray(), "application/json")
 
-    /** Send one request to the node in use, with the credential held now, and answer the response whatever its status. */
+    /**
+     * Send one request to the node in use (or to [at]), with the credential held now, and answer
+     * the response whatever its status.
+     */
     @Suppress("ThrowsCount")
     private suspend fun request(
         method: String,
         path: String,
         body: Body?,
         stream: Boolean,
+        at: String? = null,
     ): Response =
         withContext(Dispatchers.IO) {
             source?.let { if (it.options.now() >= it.due) reread() }
-            val url = nodeUrl
+            val url = at ?: nodeUrl
             val builder = Request.Builder().url("$url/$path")
             (visitor?.bearer() ?: credential)?.let { builder.header("authorization", "Bearer $it") }
+            body?.headers?.forEach { (name, value) -> builder.header(name, value) }
             val payload = body?.let { it.bytes.toRequestBody(it.contentType.toMediaType()) }
             when (method) {
                 "GET" -> builder.get()
@@ -455,10 +464,16 @@ class CalimeroClient(
     ): Response {
         var refreshed = false
         var moved = false
+        val json = body?.takeIf { it.contentType.startsWith(JSON) }?.let { Holders.jsonObject(it.bytes) }
+        val subject = if (stream || ceremony(path)) null else Holders.subject(method, path, json)
         while (true) {
             val token = credential
             val from = nodeUrl
-            val response = request(method, path, body, stream)
+            val response =
+                subject?.let { atHolder(it, json, method, path, body) }
+                    ?: request(method, path, body, stream).also { r ->
+                        subject?.let { holders.learn(it, r.header(HOLDERS_HEADER), from) }
+                    }
             if (response.isSuccessful) return response
             val error = refusal(response)
             if (error is WrongNode && !moved) {
@@ -471,6 +486,53 @@ class CalimeroClient(
             }
             throw error
         }
+    }
+
+    /**
+     * The answer of the node a relay named as holding [subject], or null to send the request to the
+     * node in use: none is known, or it could not answer the request (out of reach or `503` when
+     * sending it again is safe; `421`; `401`). A request about an organization or app goes there
+     * because a relay only adds a hop
+     * ([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
+     * The holder is attested under the client's policy as any node is, and takes the same
+     * credential. A `421` or `401` means it ran nothing, so the node in use is sent the request
+     * then (and refreshes the session if it must), unless it carries a passkey's single-use
+     * approval.
+     */
+    @Suppress("TooGenericExceptionCaught", "ReturnCount")
+    private suspend fun atHolder(
+        subject: String,
+        json: JsonObject?,
+        method: String,
+        path: String,
+        body: Body?,
+    ): Response? {
+        val holder = holders.get(subject) ?: return null
+        val response =
+            try {
+                request(method, path, body, false, holder)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                holders.forget(subject)
+                if (Holders.safeToResend(method, json)) return null
+                throw e
+            }
+        if (response.code == 503 && Holders.safeToResend(method, json)) {
+            // Unavailable there: the node in use answers it, and names the holders anew.
+            holders.forget(subject)
+            response.close()
+            return null
+        }
+        if (response.code == 421 || response.code == 401) {
+            holders.forget(subject)
+            if (response.code == 421 || json?.containsKey("confirm") != true) {
+                response.close()
+                return null
+            }
+        }
+        holders.learn(subject, response.header(HOLDERS_HEADER), holder)
+        return response
     }
 
     private suspend fun json(
@@ -506,6 +568,7 @@ class CalimeroClient(
         path: String,
         body: Body?,
         once: Boolean = false,
+        stream: Boolean = false,
     ): Response {
         val retries = if (once) 0 else options.retry.retries
         val tried = HashSet<String>()
@@ -518,7 +581,7 @@ class CalimeroClient(
                 tried += node
                 unavailable =
                     try {
-                        return exchange(method, path, body)
+                        return exchange(method, path, body, stream)
                     } catch (e: UnavailableError) {
                         e
                     } catch (e: SealedTransportException) {
@@ -596,23 +659,25 @@ class CalimeroClient(
         while (true) {
             val sent = json
             val binary = current != null && sent == null
-            val field: Pair<String, JsonElement> =
+            val fields: Map<String, JsonElement> =
                 try {
                     return if (retriable) retriedExchange(method, path, current, once = sent?.containsKey("confirm") == true) else exchange(method, path, current)
                 } catch (e: ConfirmRequired) {
                     val passkey = stepUp.passkey ?: throw e
                     if (binary || sent?.containsKey("confirm") == true) throw e
-                    "confirm" to assertionFor(passkey, e.details)
+                    mapOf("confirm" to assertionFor(passkey, e.details))
                 } catch (e: OperatorSignatureRequired) {
                     val signer = stepUp.operator ?: throw e
                     if (binary || sent?.containsKey("operatorProof") == true) throw e
-                    "operatorProof" to
+                    val proof =
                         buildJsonObject {
                             put("nonce", e.nonce)
                             put("signature", Hex.encode(signer.sign(fromBase64(e.statement))))
                         }
+                    val version = e.version?.takeIf { sent?.containsKey("version") != true }
+                    mapOf<String, JsonElement>("operatorProof" to proof) + listOfNotNull(version?.let { "version" to it })
                 }
-            val next = JsonObject(sent.orEmpty() + field)
+            val next = JsonObject(sent.orEmpty() + fields)
             json = next
             current = jsonBody(next)
         }
@@ -678,16 +743,6 @@ class CalimeroClient(
         val merged = if (extra == null) encoded else JsonObject(encoded.orEmpty() + extra)
         return parse(dispatch(config.method.name, configPath(config), merged?.let(::jsonBody), stepUp(StepUp(passkey))))
     }
-
-    /**
-     * [config]'s route with [body] in place of the generated one: the binary uploads that keep the
-     * caller's content type, or the raw bytes, as they always sent them.
-     */
-    private suspend fun binary(
-        method: String,
-        config: RequestConfig<*>,
-        body: Body,
-    ): JsonElement = parse(dispatch(method, configPath(config), body, stepUp(StepUp())))
 
     /** POST [body] to [path] (relative to the node, no leading slash) and answer the JSON. */
     private suspend fun post(
@@ -962,223 +1017,6 @@ class CalimeroClient(
 
     // ---------------------------------------------------------------- apps
 
-    /**
-     * Upload a blob for [app]: `blobId` is base58 (what apps print), `id` hex. [contentType]
-     * (printable ASCII; the node refuses another with `400`) is sent as the upload's
-     * `Content-Type`: a component app records it and serves downloads with it. A component app
-     * holding as many blobs as it may answers `429 QUOTA_EXCEEDED`.
-     */
-    suspend fun uploadBlob(
-        app: String,
-        data: ByteArray,
-        contentType: String = OCTET_STREAM,
-    ): BlobInfo = wire.decodeFromJsonElement(BlobInfo.serializer(), binary("POST", defaultApi.apps.blobUploadRequestConfig(app, NO_BYTES, null), Body(data, contentType)))
-
-    /**
-     * A blob of [app] (with [grant], one a run handed out: no session needed) with the content type the node
-     * serves it as: the uploader's, for a component app; `application/octet-stream` otherwise.
-     */
-    suspend fun blobContent(
-        app: String,
-        id: String,
-        grant: String? = null,
-    ): BlobContent {
-        val response = dispatch("GET", configPath(defaultApi.apps.blobDownloadRequestConfig(app, id, grant)), null, StepUp())
-        return withContext(Dispatchers.IO) {
-            response.use { BlobContent(it.body?.bytes() ?: ByteArray(0), it.header("content-type") ?: OCTET_STREAM) }
-        }
-    }
-
-    // ---------------------------------------------------------------- sealed files
-
-    /** The export routes through this client's transport: the export answer, and each segment streamed. */
-    private val exportTransport =
-        object : ExportTransport {
-            override suspend fun export(
-                app: String,
-                id: String,
-                recipient: String,
-            ): JsonElement = raw(defaultApi.apps.exportsExportRequestConfig(app, id, ExportsExportRequest(recipient = recipient)))
-
-            // The generated segment method buffers the whole body, so this stays on the streaming response.
-            override suspend fun segment(
-                app: String,
-                id: String,
-                k: Int,
-            ): Response = dispatch("GET", configPath(defaultApi.apps.exportsSegmentRequestConfig(app, id, k.toString())), null, stepUp(StepUp()))
-        }
-
-    /**
-     * Write the plaintext of sealed file [id] (64 hex) of component app [app] to [sink], one segment
-     * at a time, checked against the file's id, size and plaintext hash (core's
-     * `Client::export_file_to`): the node answers only ciphertext and the file's data key wrapped to
-     * a key made here for this call. On failure, discard what [sink] received: it is authentic but
-     * may be a prefix of the file. A failed check is an [ExportError]; the node's refusal its
-     * [CalimeroError] (`NOT_FOUND` to anyone who may not handle the app's files). Cancel the
-     * coroutine to stop the download.
-     */
-    suspend fun exportFileTo(
-        app: String,
-        id: String,
-        sink: FileSink,
-    ): ExportedFile = exportFileTo(exportTransport, app, id, sink)
-
-    /** The plaintext of sealed file [id] of component app [app], in memory; use [exportFileTo] for a large one. */
-    suspend fun exportFile(
-        app: String,
-        id: String,
-    ): ByteArray = exportFile(exportTransport, app, id)
-
-    /** [exportFileTo] with the export key pinned to [recipientSecret]: the published vectors only. */
-    internal suspend fun exportFileTo(
-        app: String,
-        id: String,
-        sink: FileSink,
-        recipientSecret: ByteArray,
-    ): ExportedFile = exportFileTo(exportTransport, app, id, sink, recipientSecret)
-
-    /**
-     * Upload a sealed file for component app [app]; answers its [FileInfo]. Up to [FILE_PART_BYTES]
-     * it is one request, sent once (the node mints a new file for each, so one that may have
-     * reached it is never repeated); a larger file is a session of parts, each sent again after a
-     * dropped connection or a `503`. A session the node lost is begun again once; any other failure
-     * aborts it. `413 TOO_LARGE` and `429 QUOTA_EXCEEDED` are the node's refusals.
-     */
-    suspend fun uploadFile(
-        app: String,
-        data: ByteArray,
-    ): FileInfo = uploadFile(app, data.size.toLong()) { start, end -> data.copyOfRange(start.toInt(), end.toInt()) }
-
-    /** [uploadFile] from [file], read one part at a time, never whole. */
-    suspend fun uploadFile(
-        app: String,
-        file: java.io.File,
-    ): FileInfo =
-        withContext(Dispatchers.IO) {
-            java.io.RandomAccessFile(file, "r").use { raf ->
-                uploadFile(app, raf.length()) { start, end ->
-                    ByteArray((end - start).toInt()).also {
-                        raf.seek(start)
-                        raf.readFully(it)
-                    }
-                }
-            }
-        }
-
-    private suspend fun uploadFile(
-        app: String,
-        size: Long,
-        slice: (Long, Long) -> ByteArray,
-    ): FileInfo {
-        if (size <= FILE_PART_BYTES) {
-            return wire.decodeFromJsonElement(FileInfo.serializer(), binary("POST", defaultApi.apps.filesUploadRequestConfig(app, NO_BYTES), Body(slice(0, size), OCTET_STREAM)))
-        }
-        return try {
-            uploadSession(app, size, slice)
-        } catch (e: CalimeroError) {
-            if (e.code != "UPLOAD_UNKNOWN") throw e
-            uploadSession(app, size, slice)
-        }
-    }
-
-    /** Begin a session, send its parts and complete it, aborting it if that fails for good. */
-    private suspend fun uploadSession(
-        app: String,
-        size: Long,
-        slice: (Long, Long) -> ByteArray,
-    ): FileInfo {
-        val begin = untilAvailable { apps.uploadBegin(app = app, propertySize = size) }
-        val upload = begin.uploadId
-        val partBytes = begin.partBytes
-        check(upload.isNotEmpty() && partBytes > 0 && begin.parts == (size + partBytes - 1) / partBytes) {
-            "the node began an upload it cannot take: $begin"
-        }
-        val abort = suspend { withContext(NonCancellable) { runCatching { apps.uploadAbort(app = app, upload = upload) } } }
-        try {
-            sendParts(app, upload, size, partBytes, begin.parts, slice)
-            val done = untilAvailable { raw(defaultApi.apps.uploadCompleteRequestConfig(app, upload)) }
-            return wire.decodeFromJsonElement(FileInfo.serializer(), done)
-        } catch (e: CalimeroError) {
-            // A session the node lost has nothing to abort.
-            if (e.code != "UPLOAD_UNKNOWN") abort()
-            throw e
-        } catch (e: Exception) {
-            abort()
-            throw e
-        }
-    }
-
-    /** Send every part, in order, from wherever the node says the session is. */
-    @Suppress("LongParameterList", "NestedBlockDepth", "LoopWithTooManyJumpStatements", "CyclomaticComplexMethod", "ThrowsCount")
-    private suspend fun sendParts(
-        app: String,
-        upload: String,
-        size: Long,
-        partBytes: Long,
-        parts: Long,
-        slice: (Long, Long) -> ByteArray,
-    ) {
-        var next = 0L
-        var failures = 0
-        var jumps = 0
-        while (next < parts) {
-            val error: Exception =
-                try {
-                    val body = withContext(Dispatchers.IO) { slice(next * partBytes, minOf((next + 1) * partBytes, size)) }
-                    next = nextPart(apps.uploadPart(app = app, upload = upload, k = next.toString(), body = body).next, parts)
-                    failures = 0
-                    continue
-                } catch (e: CalimeroError) {
-                    if (e.code != "PART_OUT_OF_ORDER") {
-                        e
-                    } else {
-                        jumps += 1
-                        if (jumps > MAX_JUMPS) throw e
-                        next = nextPart((e.details["next"] as? JsonPrimitive)?.content?.toLongOrNull(), parts)
-                        continue
-                    }
-                } catch (e: Exception) {
-                    e
-                }
-            failures += 1
-            if (!isTransient(error) || failures > MAX_FAILURES) throw error
-            delay(retryDelayMs(failures - 1, options.retry))
-            if (failures > PART_RESENDS) {
-                try {
-                    val at = nextPart(apps.uploadStatus(app = app, upload = upload).next, parts)
-                    if (at > next) failures = 0
-                    next = at
-                } catch (asked: Exception) {
-                    if (!isTransient(asked)) throw asked
-                }
-            }
-        }
-    }
-
-    /** [send] again, after a backoff, while the node is unavailable or cannot be reached. */
-    private suspend fun <T> untilAvailable(send: suspend () -> T): T {
-        var retry = 0
-        while (true) {
-            try {
-                return send()
-            } catch (e: Exception) {
-                if (!isTransient(e) || retry >= CALL_RETRIES) throw e
-                delay(retryDelayMs(retry, options.retry))
-                retry += 1
-            }
-        }
-    }
-
-    /** Whether the same request may succeed if sent again: the node answered `503`, or gave no answer. */
-    private fun isTransient(error: Throwable): Boolean =
-        when (error) {
-            is UnavailableError -> true
-            is SealedTransportException -> error.status == null && error.cause is NetworkException
-            is CalimeroError, is kotlinx.coroutines.CancellationException -> false
-            is IOException -> true
-            else -> false
-        }
-
     // ---------------------------------------------------------------- pipeline receipts
 
     private val replicaAttestation: suspend (String, String) -> JsonElement = { app, nonce -> raw(defaultApi.apps.appAttestationRequestConfig(app, nonce)) }
@@ -1290,6 +1128,64 @@ class CalimeroClient(
         return wire.decodeFromJsonElement(CallResult.serializer(), raw(defaultApi.apps.intentsRequestConfig(app, request)))
     }
 
+    /**
+     * Call [method] of [app] with [data] (at most 16 MiB) as the request's byte body: the node holds it
+     * as a file and the method reads its ref. [args] travel in the `X-Calimero-Args` header. A `503`
+     * is sent again with the same [idempotencyKey] (one is made without it), and so is a `429` that
+     * says when to come back, a few times.
+     */
+    suspend fun callWithBody(
+        app: String,
+        method: String,
+        args: JsonElement = JsonObject(emptyMap()),
+        data: ByteArray,
+        idempotencyKey: String? = null,
+    ): MethodResult {
+        val headers = mapOf(ARGS_HEADER to b64url(args.toString().encodeToByteArray()), KEY_HEADER to (idempotencyKey ?: newIdempotencyKey()))
+        val body = Body(data, OCTET_STREAM, headers)
+        val response = waitOutRateLimit { retriedExchange("POST", "apps/${idSeg(app)}/methods/${idSeg(method)}", body) }
+        return wire.decodeFromJsonElement(MethodResult.serializer(), parse(response))
+    }
+
+    /**
+     * Read the view [method] of [app], which answers byte parts, as they check out ([ViewStream]).
+     * [minIndex] reads on a node that applied that log index, else `503 NOT_CAUGHT_UP`. A `429` that
+     * says when to come back is waited out before the first byte, never after it.
+     */
+    fun viewStream(
+        app: String,
+        method: String,
+        args: JsonElement = JsonObject(emptyMap()),
+        minIndex: Long? = null,
+    ): ViewStream =
+        ViewStream { emit ->
+            val body =
+                buildJsonObject {
+                    put("method", method)
+                    put("args", args)
+                    minIndex?.let {
+                        put("minIndex", it)
+                        put("consistency", "stale")
+                    }
+                }
+            val response = waitOutRateLimit { retriedExchange("POST", "apps/${idSeg(app)}/views", jsonBody(body), stream = true) }
+            response.use { readStream(it, emit) }
+        }
+
+    private suspend fun readStream(
+        response: Response,
+        emit: suspend (ByteArray) -> Unit,
+    ): StreamedView {
+        if (response.header("content-type") != STREAM_CONTENT_TYPE) throw StreamError(StreamErrorCode.BAD_ANSWER, "the view answered a value, not a stream")
+        val source = response.body?.source() ?: throw StreamError(StreamErrorCode.BAD_ANSWER, "the view's answer has no body")
+        val reader = StreamReader()
+        val buffer = Buffer()
+        while (withContext(Dispatchers.IO) { source.read(buffer, STREAM_READ_BYTES) } >= 0) {
+            reader.push(buffer.readByteArray()).forEach { emit(it) }
+        }
+        return reader.finish()
+    }
+
     /** Run a read-only method: strong by default, or [stale] from any replica. */
     internal suspend fun view(
         app: String,
@@ -1333,6 +1229,9 @@ class CalimeroClient(
                     channel.close()
                 } catch (e: IOException) {
                     if (isActive) channel.close(e)
+                } catch (e: IllegalStateException) {
+                    // okio reports a source closed under a read (the collector stopped) this way.
+                    if (isActive) throw e
                 }
             }
             awaitClose { response.close() }
@@ -1360,12 +1259,12 @@ class CalimeroClient(
         val account = me().accountId
         val nonce = b64url(randomBytes(16))
         val signature = signRecovery(seed, org, account, nonce)
-        val request = RecoveryStartRequest(nonce = nonce, signature = signature)
+        val request = RecoveryStartBody(nonce = nonce, signature = signature)
         return wire.decodeFromJsonElement(RecoveryTimes.serializer(), raw(defaultApi.organizations.recoveryStartRequestConfig(org, request)))
     }
 
     /** The organization, with the teams this caller reaches or manages. */
-    internal suspend fun getOrg(org: String): OrgInfo = orgInfo(raw(defaultApi.organizations.orgGetRequestConfig(org)) as JsonObject)
+    internal suspend fun getOrg(org: String): OrgInfo = orgInfo(raw(defaultApi.organizations.orgGetRequestConfig(org, limit = null, teamsAfter = null, membersAfter = null)) as JsonObject)
 
     // ---------------------------------------------------------------- approvals
 
@@ -1638,31 +1537,11 @@ class CalimeroClient(
 
         internal const val OCTET_STREAM = "application/octet-stream"
 
-        /** Times a part is sent again before the node is asked where the session is. */
-        private const val PART_RESENDS = 1
-
-        /** Failed sends in a row, with no part accepted between them, before giving up. */
-        private const val MAX_FAILURES = 8
-
-        /** `PART_OUT_OF_ORDER` answers followed in one session before giving up. */
-        private const val MAX_JUMPS = 16
-
-        /** Times beginning and completing a session are sent again while the node is unavailable. */
-        private const val CALL_RETRIES = 8
-
-        /** The `next` an answer names, which cannot be past the last part. */
-        private fun nextPart(
-            next: Long?,
-            parts: Long,
-        ): Long {
-            check(next != null && next in 0..parts) { "the node answered a bad next: $next" }
-            return next
-        }
+        private const val ARGS_HEADER = "x-calimero-args" // base64url JSON
+        private const val KEY_HEADER = "idempotency-key"
+        private const val STREAM_READ_BYTES = 64L * 1024
 
         private const val JSON = "application/json"
-
-        /** The bytes a generated binary upload's config is made with when [binary] sends its own. */
-        private val NO_BYTES = ByteArray(0)
 
         /**
          * [url]'s path and query relative to the node, each path segment and query part encoded as
@@ -1704,6 +1583,12 @@ class CalimeroClient(
         internal fun seg(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
         internal fun enc(value: String): String = seg(value)
+
+        /** [seg] for an id that names a route's one segment: an empty, `.` or `..` id is refused before anything is sent. */
+        private fun idSeg(value: String): String {
+            require(value.isNotEmpty() && value != "." && value != "..") { "an empty, '.' or '..' id" }
+            return seg(value)
+        }
 
         internal fun parseOrNull(text: String): JsonElement? = runCatching { wire.parseToJsonElement(text) }.getOrNull()
 

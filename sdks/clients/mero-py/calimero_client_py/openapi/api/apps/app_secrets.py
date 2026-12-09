@@ -7,7 +7,7 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
-from ...models.app_secrets_response_200 import AppSecretsResponse200
+from ...models.app_secrets import AppSecrets
 from ...models.error import Error
 from typing import cast
 
@@ -28,11 +28,16 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[AppSecretsResponse200, Error]]:
+) -> Optional[Union[AppSecrets, Error]]:
     if response.status_code == 200:
-        response_200 = AppSecretsResponse200.from_dict(response.json())
+        response_200 = AppSecrets.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
 
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
@@ -62,7 +67,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[AppSecretsResponse200, Error]]:
+) -> Response[Union[AppSecrets, Error]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -75,7 +80,7 @@ def sync_detailed(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[AppSecretsResponse200, Error]]:
+) -> Response[Union[AppSecrets, Error]]:
     r"""The secrets an app's release declares
 
      For each secret the release the instance runs declares (its signed manifest's `secrets`): its
@@ -85,8 +90,14 @@ def sync_detailed(
     header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and
     `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits
     of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from
-    holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound
-    one). Never a value. The owner, or whoever manages the organization's apps.
+    holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's
+    value of it is granted to the instance or its organization and scoped to its package, signer and the
+    binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's
+    operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that
+    name is scoped to the release's package and signer: then no value of the instance's own or its
+    deployment's is used, `source` is `operator` while the secret is granted to the instance and bound
+    to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the
+    organization's apps.
 
     **Who:** signed in (a session or an API key).
 
@@ -98,7 +109,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppSecretsResponse200, Error]]
+        Response[Union[AppSecrets, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -116,7 +127,7 @@ def sync(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[AppSecretsResponse200, Error]]:
+) -> Optional[Union[AppSecrets, Error]]:
     r"""The secrets an app's release declares
 
      For each secret the release the instance runs declares (its signed manifest's `secrets`): its
@@ -126,8 +137,14 @@ def sync(
     header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and
     `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits
     of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from
-    holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound
-    one). Never a value. The owner, or whoever manages the organization's apps.
+    holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's
+    value of it is granted to the instance or its organization and scoped to its package, signer and the
+    binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's
+    operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that
+    name is scoped to the release's package and signer: then no value of the instance's own or its
+    deployment's is used, `source` is `operator` while the secret is granted to the instance and bound
+    to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the
+    organization's apps.
 
     **Who:** signed in (a session or an API key).
 
@@ -139,7 +156,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppSecretsResponse200, Error]
+        Union[AppSecrets, Error]
     """
 
     return sync_detailed(
@@ -152,7 +169,7 @@ async def asyncio_detailed(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[AppSecretsResponse200, Error]]:
+) -> Response[Union[AppSecrets, Error]]:
     r"""The secrets an app's release declares
 
      For each secret the release the instance runs declares (its signed manifest's `secrets`): its
@@ -162,8 +179,14 @@ async def asyncio_detailed(
     header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and
     `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits
     of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from
-    holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound
-    one). Never a value. The owner, or whoever manages the organization's apps.
+    holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's
+    value of it is granted to the instance or its organization and scoped to its package, signer and the
+    binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's
+    operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that
+    name is scoped to the release's package and signer: then no value of the instance's own or its
+    deployment's is used, `source` is `operator` while the secret is granted to the instance and bound
+    to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the
+    organization's apps.
 
     **Who:** signed in (a session or an API key).
 
@@ -175,7 +198,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppSecretsResponse200, Error]]
+        Response[Union[AppSecrets, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -191,7 +214,7 @@ async def asyncio(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[AppSecretsResponse200, Error]]:
+) -> Optional[Union[AppSecrets, Error]]:
     r"""The secrets an app's release declares
 
      For each secret the release the instance runs declares (its signed manifest's `secrets`): its
@@ -201,8 +224,14 @@ async def asyncio(
     header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and
     `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits
     of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from
-    holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound
-    one). Never a value. The owner, or whoever manages the organization's apps.
+    holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's
+    value of it is granted to the instance or its organization and scoped to its package, signer and the
+    binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's
+    operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that
+    name is scoped to the release's package and signer: then no value of the instance's own or its
+    deployment's is used, `source` is `operator` while the secret is granted to the instance and bound
+    to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the
+    organization's apps.
 
     **Who:** signed in (a session or an API key).
 
@@ -214,7 +243,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppSecretsResponse200, Error]
+        Union[AppSecrets, Error]
     """
 
     return (

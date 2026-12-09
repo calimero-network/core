@@ -17,15 +17,14 @@
 )]
 
 use std::collections::VecDeque;
-use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LockResult, RwLock, RwLockReadGuard, TryLockError};
 
-use openraft::storage::RaftStateMachine;
-use openraft::{
-    AnyError, EntryPayload, OptionalSend, RaftSnapshotBuilder, Snapshot, StorageIOError,
-};
+use futures_util::{Stream, StreamExt};
+use openraft::storage::{EntryResponder, RaftStateMachine};
+use openraft::{EntryPayload, OptionalSend, RaftSnapshotBuilder};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -36,6 +35,17 @@ use crate::store::{
 use crate::types::{
     Bytes, Entry, GroupId, LogId, SnapshotMeta, StorageError, StoredMembership, TypeConfig,
 };
+
+/// A group's snapshot as openraft hands it around: the file and the id its frames are
+/// sealed under (`frame_aad`), which travels with the file to a node that installs it.
+#[derive(Debug)]
+pub struct SnapshotFile {
+    pub(crate) id: String,
+    pub(crate) path: PathBuf,
+}
+
+/// A snapshot with its meta.
+pub type Snapshot = openraft::alias::SnapshotOf<TypeConfig, SnapshotFile>;
 
 /// What a group replicates. The engine calls `apply` on every node, in log
 /// order, with the committed command bytes; the output goes back to the writer.
@@ -52,6 +62,13 @@ pub trait Machine: Send + Sync + 'static {
     /// command that cannot be applied is recorded as a failure inside the
     /// machine's own output.
     fn apply(&mut self, index: u64, command: &[u8], state: &mut StateTx<'_>) -> Vec<u8>;
+
+    /// The batch of the entries applied since the last call committed: their writes are the
+    /// group's rows now, and the batch's [`StateTx`] is gone. A machine that keeps an entry's
+    /// writes in memory for the later entries of its batch to read (the node's system machine)
+    /// lets them go here. A batch that fails to commit is never followed by this, but by
+    /// [`Machine::restore`].
+    fn committed(&mut self) {}
 
     /// An in-memory machine's whole state. Unused otherwise.
     ///
@@ -70,6 +87,18 @@ pub trait Machine: Send + Sync + 'static {
     /// install, or its group's Raft core stopping, when what it applied in
     /// memory may be ahead of the disk).
     fn restore(&mut self, data: &[u8]) -> eyre::Result<()>;
+
+    /// A copy of this machine that reads `state` (the group's state with the rows of entries
+    /// not yet committed over it), for building and applying entries ahead of the log
+    /// ([`crate::Group::propose_pipelined`]). Applying to it must change nothing the group's
+    /// own machine or its readers see: no events to subscribers, no shared counters. `None`:
+    /// the machine does not pipeline, and `propose_pipelined` proposes one at a time.
+    fn fork(&self, _state: GroupState) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 
 /// The applied state of a group, shared between the Raft core and readers.
@@ -119,10 +148,12 @@ struct AppliedMeta {
     membership: StoredMembership,
 }
 
-/// The snapshot a group can serve, and the file that holds it.
+/// The snapshot a group can serve, the id its frames are sealed under, and the file that
+/// holds it.
 #[derive(Clone, Serialize, Deserialize)]
 struct SnapshotRecord {
     meta: SnapshotMeta,
+    id: String,
     file: String,
 }
 
@@ -153,27 +184,22 @@ fn digest_of_rows(db: &Db, group: GroupId, generation: u32) -> eyre::Result<Stat
 /// snapshot file holds that machine's whole state).
 pub const CHECKPOINT_KEY: &[u8] = b"\0calimero.log.checkpoint";
 
-/// The newest snapshot file format this release reads, and the one it writes when a row spans
-/// frames: the number in the file's first line, `CALIMERO-SNAPSHOT-<format>\n`. Format 1 (every
-/// release since the store, backups included) holds each row in one frame, so a row past
-/// `MAX_FRAME_BYTES` (an in-memory machine's checkpoint: the whole system state) could not be
-/// read back. Format 2 lets a row span frames (`PIECE`). A file with no such row is written
-/// as format 1 (`WHOLE_ROWS_FORMAT`), which the release before reads: a rollout never sends
-/// a node a format it cannot read that it read before. A change to the framing, or to the rows
-/// a snapshot carries (`format::STORE_FORMAT`), raises it.
-pub const SNAPSHOT_FORMAT: u32 = 2;
-/// The format a snapshot file with every row in one frame says: format 1, as before rows
-/// could span frames.
-const WHOLE_ROWS_FORMAT: u32 = 1;
-// The first line is written before the rows and patched to [`SNAPSHOT_FORMAT`] in place when a
-// row was split: both numbers take one digit.
-const _: () = assert!(WHOLE_ROWS_FORMAT < 10 && SNAPSHOT_FORMAT < 10);
-/// In format 2, a row entry whose value length has this bit set is a piece of the row: the
-/// next entry, under the same key, continues it. Format 1 never sets it (a frame's values are
-/// far below 2 GiB).
+/// The snapshot file format this release writes, and the only one it reads: the number in the
+/// file's first line, `CALIMERO-SNAPSHOT-V1-<format>\n`. Format 1 frames sealed rows of
+/// store format 1 (`format::STORE_FORMAT`), a row spanning frames as `PIECE`s. 1.0.0 started the
+/// numbering again under a new first line: a release candidate's file (`CALIMERO-SNAPSHOT-<n>`,
+/// formats 1 to 6) is refused as from before 1.0.0's cutover, backups included. A change to the
+/// framing, or to the rows a snapshot carries, raises it and keeps a reader for the format before
+/// ([Format versions](https://calimero-network.github.io/core/protocol/storage/#format-versions)).
+pub const SNAPSHOT_FORMAT: u32 = 1;
+/// A row entry whose value length has this bit set is a piece of the row: the next entry,
+/// under the same key, continues it (a frame's values are far below 2 GiB).
 const PIECE: u32 = 1 << 31;
 /// The first line of a snapshot file, before its format number.
-const SNAPSHOT_MAGIC_PREFIX: &[u8] = b"CALIMERO-SNAPSHOT-";
+const SNAPSHOT_MAGIC_PREFIX: &[u8] = b"CALIMERO-SNAPSHOT-V1-";
+/// The first line of a release candidate's snapshot file (before 1.0.0) is this, then its format
+/// number; it is also the start of [`SNAPSHOT_MAGIC_PREFIX`].
+const PRE_1_0_MAGIC_PREFIX: &[u8] = b"CALIMERO-SNAPSHOT-";
 /// The longest format number a first line may carry (a `u32`).
 const MAX_FORMAT_DIGITS: usize = 10;
 /// Rows per frame stop growing past this many plaintext bytes.
@@ -197,7 +223,7 @@ const INSTALL_BATCH_BYTES: usize = 4 * 1024 * 1024;
 const BUILDS_BEFORE_HOLDING_INSTALLS: usize = 2;
 
 fn io(e: impl std::fmt::Display) -> StorageError {
-    StorageIOError::write_state_machine(AnyError::error(e.to_string())).into()
+    std::io::Error::other(e.to_string())
 }
 
 fn frame_aad(group: GroupId, snapshot_id: &str, n: u64, last: bool) -> Vec<u8> {
@@ -231,15 +257,13 @@ fn take_u32(buf: &mut &[u8]) -> eyre::Result<usize> {
 /// each frame sealed and bound to its group, snapshot, position and whether it
 /// is the last, so a frame cannot be moved, dropped or cut off unnoticed.
 struct FrameWriter<'a> {
-    db: &'a Db,
+    frames: &'a crate::store::Sealer,
     group: GroupId,
     id: String,
     out: BufWriter<std::fs::File>,
     buf: Vec<u8>,
     rows: u32,
     n: u64,
-    /// A row was written in pieces: the file is format 2.
-    split: bool,
 }
 
 impl FrameWriter<'_> {
@@ -252,7 +276,6 @@ impl FrameWriter<'_> {
         if size <= MAX_WHOLE_ROW_BYTES {
             return self.entry(key, sealed, false);
         }
-        self.split = true;
         let mut pieces = sealed.chunks(FRAME_BYTES).peekable();
         while let Some(piece) = pieces.next() {
             self.entry(key, piece, pieces.peek().is_some())?;
@@ -279,8 +302,7 @@ impl FrameWriter<'_> {
         let mut plain = self.rows.to_be_bytes().to_vec();
         plain.append(&mut self.buf);
         let sealed = self
-            .db
-            .snapshot_sealer
+            .frames
             .seal(&frame_aad(self.group, &self.id, self.n, last), &plain)?;
         self.out.write_all(&[u8::from(last)])?;
         self.out
@@ -293,22 +315,17 @@ impl FrameWriter<'_> {
 
     fn finish(mut self) -> eyre::Result<()> {
         self.flush(true)?;
-        let mut file = self.out.into_inner().map_err(|e| eyre::eyre!("{e}"))?;
-        if self.split {
-            file.seek(SeekFrom::Start(SNAPSHOT_MAGIC_PREFIX.len() as u64))?;
-            file.write_all(SNAPSHOT_FORMAT.to_string().as_bytes())?;
-        }
+        let file = self.out.into_inner().map_err(|e| eyre::eyre!("{e}"))?;
         file.sync_all()?;
         Ok(())
     }
 }
 
-/// The first line of a snapshot file this release writes, until a row is split
-/// ([`FrameWriter::finish`] then makes it [`SNAPSHOT_FORMAT`]).
+/// The first line of a snapshot file this release writes.
 fn first_line() -> Vec<u8> {
     [
         SNAPSHOT_MAGIC_PREFIX,
-        format!("{WHOLE_ROWS_FORMAT}\n").as_bytes(),
+        format!("{SNAPSHOT_FORMAT}\n").as_bytes(),
     ]
     .concat()
 }
@@ -316,9 +333,21 @@ fn first_line() -> Vec<u8> {
 /// The first line of a snapshot file: its format number. Anything else is not a snapshot file.
 fn read_format(r: &mut impl Read) -> eyre::Result<u32> {
     let not_a_snapshot = || eyre::eyre!("not a snapshot file");
-    let mut prefix = [0; SNAPSHOT_MAGIC_PREFIX.len()];
-    r.read_exact(&mut prefix).map_err(|_| not_a_snapshot())?;
-    if prefix != SNAPSHOT_MAGIC_PREFIX {
+    let mut shared = [0; PRE_1_0_MAGIC_PREFIX.len()];
+    r.read_exact(&mut shared).map_err(|_| not_a_snapshot())?;
+    if shared != PRE_1_0_MAGIC_PREFIX {
+        return Err(not_a_snapshot());
+    }
+    let mut rest = [0; SNAPSHOT_MAGIC_PREFIX.len() - PRE_1_0_MAGIC_PREFIX.len()];
+    r.read_exact(&mut rest[..1]).map_err(|_| not_a_snapshot())?;
+    if rest[0].is_ascii_digit() {
+        eyre::bail!(
+            "a snapshot file from a release before 1.0.0, whose hard cutover reads no earlier \
+             snapshot or backup; this release reads snapshot format {SNAPSHOT_FORMAT} only"
+        );
+    }
+    r.read_exact(&mut rest[1..]).map_err(|_| not_a_snapshot())?;
+    if rest != SNAPSHOT_MAGIC_PREFIX[PRE_1_0_MAGIC_PREFIX.len()..] {
         return Err(not_a_snapshot());
     }
     let mut digits = String::new();
@@ -350,10 +379,12 @@ fn read_frames(
              snapshot format {SNAPSHOT_FORMAT}"
         );
     }
-    if format == 0 {
-        eyre::bail!("snapshot file format {format}, which no release wrote");
+    if format < SNAPSHOT_FORMAT {
+        eyre::bail!(
+            "snapshot file format {format}; this release reads snapshot format \
+             {SNAPSHOT_FORMAT} only"
+        );
     }
-    let pieces = format >= 2;
     // The row whose pieces are being read: its key and its value so far.
     let mut pending: Option<(Vec<u8>, Vec<u8>)> = None;
     let mut n = 0_u64;
@@ -379,8 +410,8 @@ fn read_frames(
             let klen = take_u32(&mut buf)?;
             let key = take(&mut buf, klen)?;
             let raw = u32::from_be_bytes(take(&mut buf, 4)?.try_into()?);
-            let more = pieces && raw & PIECE != 0;
-            let vlen = if pieces { raw & !PIECE } else { raw };
+            let more = raw & PIECE != 0;
+            let vlen = raw & !PIECE;
             let value = take(&mut buf, vlen as usize)?;
             match pending.take() {
                 None if !more => f(key, value)?,
@@ -491,8 +522,6 @@ pub struct StateMachine<M: Machine> {
     shared: Shared<M>,
     applied_tx: Arc<watch::Sender<u64>>,
     snapshots_built: u64,
-    /// The file the snapshot being received is written to.
-    receiving: Option<PathBuf>,
 }
 
 impl<M: Machine> Clone for StateMachine<M> {
@@ -506,7 +535,6 @@ impl<M: Machine> Clone for StateMachine<M> {
             shared: Arc::clone(&self.shared),
             applied_tx: Arc::clone(&self.applied_tx),
             snapshots_built: self.snapshots_built,
-            receiving: self.receiving.clone(),
         }
     }
 }
@@ -561,7 +589,6 @@ impl<M: Machine> StateMachine<M> {
             shared,
             applied_tx,
             snapshots_built: 0,
-            receiving: None,
         }
     }
 
@@ -575,7 +602,7 @@ impl<M: Machine> StateMachine<M> {
     ) -> Result<(Vec<Bytes>, u64), StorageError> {
         let mut out = Vec::new();
         let mut last = 0;
-        let mut tx = StateTx::new(&self.state);
+        let mut tx = StateTx::at(&self.state, st.digest);
         let mut recorded = Vec::new();
         for entry in entries {
             st.last_applied = Some(entry.log_id);
@@ -653,6 +680,7 @@ impl<M: Machine> StateMachine<M> {
         if !self.db.losing_unsynced(self.group) {
             self.db.commit(&batch, false).map_err(io)?;
         }
+        st.machine.committed();
         if !M::IN_MEMORY {
             st.digest = digest;
             for at in recorded {
@@ -688,7 +716,7 @@ impl<M: Machine> StateMachine<M> {
     /// After [`BUILDS_BEFORE_HOLDING_INSTALLS`] such builds, the next one holds
     /// off installs and replaces while it runs. Never an error for this:
     /// openraft treats a failed build as fatal to the group's Raft core.
-    fn build(&mut self) -> eyre::Result<Snapshot<TypeConfig>> {
+    fn build(&mut self) -> eyre::Result<Snapshot> {
         for _ in 0..BUILDS_BEFORE_HOLDING_INSTALLS {
             let (record, generation) = self.write_snapshot()?;
             #[cfg(feature = "testing")]
@@ -735,13 +763,13 @@ impl<M: Machine> StateMachine<M> {
         let meta = SnapshotMeta {
             last_log_id: last,
             last_membership: st.membership.clone(),
-            snapshot_id: format!(
-                "{}-{}-{}",
-                last.map_or(0, |l| l.index),
-                self.snapshots_built,
-                hex_id()
-            ),
         };
+        let id = format!(
+            "{}-{}-{}",
+            last.map_or(0, |l| l.index),
+            self.snapshots_built,
+            hex_id()
+        );
         if M::IN_MEMORY {
             let mut batch = Transaction::default();
             self.db.stage_state(
@@ -766,19 +794,18 @@ impl<M: Machine> StateMachine<M> {
             )?;
             self.db.commit(&batch, true)?;
         }
-        let name = format!("g{}-{}.snap", self.group, meta.snapshot_id);
+        let name = format!("g{}-{id}.snap", self.group);
         let path = self.snapshot_path(&name);
         let mut out = BufWriter::new(std::fs::File::create(&path)?);
         out.write_all(&first_line())?;
         let mut w = FrameWriter {
-            db: &self.db,
+            frames: &self.db.snapshot_sealer,
             group: self.group,
-            id: meta.snapshot_id.clone(),
+            id: id.clone(),
             out,
             buf: Vec::new(),
             rows: 0,
             n: 0,
-            split: false,
         };
         let prefix = {
             let mut p = self.group.to_be_bytes().to_vec();
@@ -799,7 +826,14 @@ impl<M: Machine> StateMachine<M> {
         })?;
         drop(guard);
         w.finish()?;
-        Ok((SnapshotRecord { meta, file: name }, generation))
+        Ok((
+            SnapshotRecord {
+                meta,
+                id,
+                file: name,
+            },
+            generation,
+        ))
     }
 
     /// Fail the build of a group the engine removed (`Engine::remove_group`),
@@ -818,15 +852,16 @@ impl<M: Machine> StateMachine<M> {
 
     /// Record a snapshot this node built as the one the group serves, and
     /// hand it to openraft. The caller holds the snapshot-record lock.
-    fn serve_built(&self, record: SnapshotRecord) -> eyre::Result<Snapshot<TypeConfig>> {
-        // Opened first: a record that is not kept has its file deleted, and
-        // openraft reads only the meta of a built snapshot.
-        let file = std::fs::File::open(self.snapshot_path(&record.file))?;
-        let meta = record.meta.clone();
-        self.keep_snapshot(record)?;
+    fn serve_built(&self, record: SnapshotRecord) -> eyre::Result<Snapshot> {
+        // The one the group serves after: this build's, or the newer one it already served
+        // (whose file a build no newer is not kept beside).
+        let served = self.keep_snapshot(record)?;
         Ok(Snapshot {
-            meta,
-            snapshot: Box::new(tokio::fs::File::from_std(file)),
+            meta: served.meta,
+            snapshot: SnapshotFile {
+                id: served.id,
+                path: self.snapshot_path(&served.file),
+            },
         })
     }
 
@@ -834,16 +869,17 @@ impl<M: Machine> StateMachine<M> {
     /// it replaces. A record no newer than the one served is not kept and its
     /// file is deleted instead: the group already serves that state or a
     /// later one (an install's, for a build that ended after it), unless its
-    /// file is gone. The caller holds the snapshot-record lock.
-    fn keep_snapshot(&self, record: SnapshotRecord) -> eyre::Result<()> {
+    /// file is gone. The record served after. The caller holds the
+    /// snapshot-record lock.
+    fn keep_snapshot(&self, record: SnapshotRecord) -> eyre::Result<SnapshotRecord> {
         let previous: Option<SnapshotRecord> = self.db.get_meta(self.group, "snapshot")?;
-        if let Some(p) = &previous {
+        if let Some(p) = previous.as_ref() {
             if p.file != record.file
                 && p.meta.last_log_id >= record.meta.last_log_id
                 && self.snapshot_path(&p.file).exists()
             {
                 let _removed = std::fs::remove_file(self.snapshot_path(&record.file));
-                return Ok(());
+                return Ok(p.clone());
             }
         }
         self.db.put_meta(self.group, "snapshot", &record)?;
@@ -852,14 +888,11 @@ impl<M: Machine> StateMachine<M> {
                 let _removed = std::fs::remove_file(self.snapshot_path(&p.file));
             }
         }
-        Ok(())
+        Ok(record)
     }
 
-    fn install(&mut self, meta: &SnapshotMeta) -> eyre::Result<()> {
-        let path = self
-            .receiving
-            .take()
-            .ok_or_else(|| eyre::eyre!("no snapshot is being received"))?;
+    fn install(&mut self, meta: &SnapshotMeta, received: SnapshotFile) -> eyre::Result<()> {
+        let SnapshotFile { id, path } = received;
         let old = self.state.generation.load(Ordering::Acquire);
         let next = old.wrapping_add(1);
         self.db.drop_generation(self.group, next)?;
@@ -869,24 +902,18 @@ impl<M: Machine> StateMachine<M> {
         let db = Arc::clone(&self.db);
         let file = std::fs::File::open(&path)?;
         let mut digest = StateDigest::default();
-        let read = read_frames(
-            &db.snapshot_sealer,
-            group,
-            &meta.snapshot_id,
-            file,
-            |key, sealed| {
-                let plain = db.open_state(group, key, sealed)?;
-                digest = digest.plus(StateDigest::of_row(key, &plain));
-                db.stage_state(&mut batch, group, next, key, Some(&plain))?;
-                pending += key.len() + plain.len();
-                if pending >= INSTALL_BATCH_BYTES {
-                    db.commit(&batch, false)?;
-                    batch = Transaction::default();
-                    pending = 0;
-                }
-                Ok(())
-            },
-        );
+        let read = read_frames(&db.snapshot_sealer, group, &id, file, |key, sealed| {
+            let plain = db.open_state(group, key, sealed)?;
+            digest = digest.plus(StateDigest::of_row(key, &plain));
+            db.stage_state(&mut batch, group, next, key, Some(&plain))?;
+            pending += key.len() + plain.len();
+            if pending >= INSTALL_BATCH_BYTES {
+                db.commit(&batch, false)?;
+                batch = Transaction::default();
+                pending = 0;
+            }
+            Ok(())
+        });
         if let Err(e) = read.and_then(|()| db.commit(&batch, false)) {
             let _ = db.drop_generation(group, next);
             let _ = std::fs::remove_file(&path);
@@ -939,8 +966,9 @@ impl<M: Machine> StateMachine<M> {
             st.membership = meta.last_membership.clone();
         }
         db.drop_generation(group, old)?;
-        self.keep_snapshot(SnapshotRecord {
+        let _served = self.keep_snapshot(SnapshotRecord {
             meta: meta.clone(),
+            id,
             file: name,
         })?;
         Ok(())
@@ -993,8 +1021,19 @@ pub struct Builder<M: Machine> {
     inner: StateMachine<M>,
 }
 
+#[cfg(test)]
+impl<M: Machine> StateMachine<M> {
+    /// Apply `entries` as openraft hands a batch over, with no one waiting for the outputs.
+    async fn apply_entries(&mut self, entries: Vec<Entry>) -> Result<(), StorageError> {
+        let batch = entries.into_iter().map(|e| Ok((e, None)));
+        self.apply(futures_util::stream::iter(batch)).await
+    }
+}
+
 impl<M: Machine> RaftSnapshotBuilder<TypeConfig> for Builder<M> {
-    async fn build_snapshot(&mut self) -> Result<Snapshot<TypeConfig>, StorageError> {
+    type SnapshotData = SnapshotFile;
+
+    async fn build_snapshot(&mut self) -> Result<Snapshot, StorageError> {
         // The file is written on the blocking pool, not on an async worker.
         let mut inner = self.inner.clone();
         let (built, inner) = off_workers(move || Ok((inner.build().map_err(io), inner))).await?;
@@ -1004,6 +1043,7 @@ impl<M: Machine> RaftSnapshotBuilder<TypeConfig> for Builder<M> {
 }
 
 impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
+    type SnapshotData = SnapshotFile;
     type SnapshotBuilder = Builder<M>;
 
     async fn applied_state(&mut self) -> Result<(Option<LogId>, StoredMembership), StorageError> {
@@ -1016,23 +1056,31 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
         .await
     }
 
-    async fn apply<I>(&mut self, entries: I) -> Result<Vec<Bytes>, StorageError>
+    async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), StorageError>
     where
-        I: IntoIterator<Item = Entry> + OptionalSend,
-        I::IntoIter: OptionalSend,
+        Strm:
+            Stream<Item = Result<EntryResponder<TypeConfig>, StorageError>> + Unpin + OptionalSend,
     {
         #[cfg(feature = "testing")]
-        while self.db.apply_held(self.group) {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        if self.db.wait_while_apply_held(self.group).await {
+            return Err(io("the node is stopping"));
+        }
+        // openraft hands over one batch of committed entries: applied and committed
+        // together, as before, and only then answered.
+        let mut batch = Vec::new();
+        let mut responders = Vec::new();
+        while let Some(item) = entries.next().await {
+            let (entry, responder) = item?;
+            batch.push(entry);
+            responders.push(responder);
         }
         // On the blocking pool: the write lock waits for readers (a proposal
         // built under the read lock may run a WASM call), and the machine and
         // the commit may take long; neither may hold an async worker.
-        let entries: Vec<Entry> = entries.into_iter().collect();
         let sm = self.clone();
         let (out, last) = off_workers(move || {
             let mut st = sm.shared.write().map_err(io)?;
-            sm.apply_batch(&mut st, entries).inspect_err(|e| {
+            sm.apply_batch(&mut st, batch).inspect_err(|e| {
                 // The core stops on this error ([`crate::Group`] restarts
                 // it); until then nothing may read what never committed.
                 tracing::error!(group = sm.group, error = %e,
@@ -1047,7 +1095,12 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
         if last > 0 {
             let _ = self.applied_tx.send(last);
         }
-        Ok(out)
+        for (responder, output) in responders.into_iter().zip(out) {
+            if let Some(r) = responder {
+                r.send(output);
+            }
+        }
+        Ok(())
     }
 
     async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
@@ -1059,55 +1112,33 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
                 shared: Arc::clone(&self.shared),
                 applied_tx: Arc::clone(&self.applied_tx),
                 snapshots_built: self.snapshots_built + 1,
-                receiving: None,
             },
         }
-    }
-
-    async fn begin_receiving_snapshot(&mut self) -> Result<Box<tokio::fs::File>, StorageError> {
-        let path = self.snapshot_path(&format!("g{}-recv-{}.snap", self.group, hex_id()));
-        let old = self.receiving.replace(path.clone());
-        // An unlink and a create wait on the file system's journal, which a
-        // slow disk holds like an fsync: on the blocking pool.
-        let file = off_workers(move || {
-            if let Some(old) = old {
-                let _removed = std::fs::remove_file(old);
-            }
-            std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .read(true)
-                .write(true)
-                .open(&path)
-                .map_err(io)
-        })
-        .await?;
-        Ok(Box::new(tokio::fs::File::from_std(file)))
     }
 
     async fn install_snapshot(
         &mut self,
         meta: &SnapshotMeta,
-        snapshot: Box<tokio::fs::File>,
+        snapshot: SnapshotFile,
     ) -> Result<(), StorageError> {
-        {
-            use tokio::io::AsyncWriteExt;
-            let mut file = snapshot;
-            file.flush().await.map_err(io)?;
-            file.sync_all().await.map_err(io)?;
-        }
-        // Reads the file and writes the next generation on the blocking pool.
+        // Syncs the received file, reads it and writes the next generation on the
+        // blocking pool.
         let mut sm = self.clone();
-        self.receiving = None;
         let owned = meta.clone();
-        off_workers(move || sm.install(&owned).map_err(io)).await?;
+        off_workers(move || {
+            std::fs::File::open(&snapshot.path)
+                .and_then(|f| f.sync_all())
+                .map_err(io)?;
+            sm.install(&owned, snapshot).map_err(io)
+        })
+        .await?;
         let _ = self
             .applied_tx
             .send(meta.last_log_id.map_or(0, |l| l.index));
         Ok(())
     }
 
-    async fn get_current_snapshot(&mut self) -> Result<Option<Snapshot<TypeConfig>>, StorageError> {
+    async fn get_current_snapshot(&mut self) -> Result<Option<Snapshot>, StorageError> {
         let Some(s) = self
             .db
             .get_meta::<SnapshotRecord>(self.group, "snapshot")
@@ -1115,14 +1146,22 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for StateMachine<M> {
         else {
             return Ok(None);
         };
-        let Ok(file) = std::fs::File::open(self.snapshot_path(&s.file)) else {
+        let path = self.snapshot_path(&s.file);
+        if !path.exists() {
             return Ok(None);
-        };
+        }
         Ok(Some(Snapshot {
             meta: s.meta,
-            snapshot: Box::new(tokio::fs::File::from_std(file)),
+            snapshot: SnapshotFile { id: s.id, path },
         }))
     }
+}
+
+/// A file for a snapshot this node is about to receive for `group`, in the snapshot
+/// directory: [`clean_snapshot_dir`] deletes one a stop left behind.
+pub(crate) fn receiving_path(db: &Db, group: GroupId) -> PathBuf {
+    db.snapshot_dir
+        .join(format!("g{group}-recv-{}.snap", hex_id()))
 }
 
 /// Replace a disk machine's state with the rows of a snapshot file this
@@ -1243,13 +1282,9 @@ pub(crate) fn current_snapshot_file(
         return Ok(None);
     };
     let path = db.snapshot_dir.join(&s.file);
-    Ok(path.exists().then(|| {
-        (
-            s.meta.last_log_id.map_or(0, |l| l.index),
-            s.meta.snapshot_id,
-            path,
-        )
-    }))
+    Ok(path
+        .exists()
+        .then(|| (s.meta.last_log_id.map_or(0, |l| l.index), s.id, path)))
 }
 
 /// Read a snapshot file this cluster wrote, with its storage key alone:
@@ -1271,6 +1306,98 @@ pub fn read_snapshot_file(
             let plain = keys.open_row(group, k, sealed)?;
             f(k, &plain)
         },
+    )
+}
+
+/// Copy the snapshot file `src` (snapshot `src_id`) to `dst` as snapshot `dst_id`, without the rows
+/// `drop_row` answers `true` for: a backup of a state that holds rows no backup may carry.
+/// Frames are bound to their snapshot id, so the file is written again; each kept row stays
+/// sealed as it was.
+pub fn filter_snapshot_file(
+    storage_key: &[u8; 32],
+    group: GroupId,
+    src_id: &str,
+    src: &std::path::Path,
+    dst_id: &str,
+    dst: &std::path::Path,
+    mut drop_row: impl FnMut(&PortableRow) -> bool,
+) -> eyre::Result<()> {
+    let keys = crate::store::SnapshotKeys::new(storage_key);
+    let hider = ring::hmac::Key::new(
+        ring::hmac::HMAC_SHA256,
+        &crate::store::derive(storage_key, HIDDEN_KEYS_LABEL),
+    );
+    let mut out = BufWriter::new(std::fs::File::create(dst)?);
+    out.write_all(&first_line())?;
+    let mut w = FrameWriter {
+        frames: &keys.frames,
+        group,
+        id: dst_id.to_owned(),
+        out,
+        buf: Vec::new(),
+        rows: 0,
+        n: 0,
+    };
+    read_frames(
+        &keys.frames,
+        group,
+        src_id,
+        std::fs::File::open(src)?,
+        |k, sealed| {
+            let plain = keys.open_row(group, k, sealed)?;
+            if drop_row(&portable_row(&hider, group, k, &plain)) {
+                return Ok(());
+            }
+            w.row(k, sealed)
+        },
+    )?;
+    w.finish()
+}
+
+/// A snapshot file of `rows` (machine key, plain value) as a build writes one. Tests only.
+#[cfg(any(test, feature = "testing"))]
+pub fn write_snapshot_file(
+    storage_key: &[u8; 32],
+    group: GroupId,
+    id: &str,
+    path: &std::path::Path,
+    rows: &[(Vec<u8>, Vec<u8>)],
+) -> eyre::Result<()> {
+    let keys = crate::store::SnapshotKeys::new(storage_key);
+    let mut out = BufWriter::new(std::fs::File::create(path)?);
+    out.write_all(&first_line())?;
+    let mut w = FrameWriter {
+        frames: &keys.frames,
+        group,
+        id: id.to_owned(),
+        out,
+        buf: Vec::new(),
+        rows: 0,
+        n: 0,
+    };
+    for (k, v) in rows {
+        w.row(k, &keys.seal_row(group, k, v)?)?;
+    }
+    w.finish()
+}
+
+/// The state row a machine's hidden `key` of `tag` is stored as. Tests only.
+#[cfg(any(test, feature = "testing"))]
+#[must_use]
+pub fn hidden_state_row(
+    storage_key: &[u8; 32],
+    group: GroupId,
+    tag: u8,
+    key: &[u8],
+    value: &[u8],
+) -> (Vec<u8>, Vec<u8>) {
+    let hider = ring::hmac::Key::new(
+        ring::hmac::HMAC_SHA256,
+        &crate::store::derive(storage_key, HIDDEN_KEYS_LABEL),
+    );
+    (
+        crate::store::hide(&hider, group, tag, key),
+        crate::store::wrap_hidden(key, value),
     )
 }
 
@@ -1410,15 +1537,11 @@ mod snapshot_format {
         read_format(&mut &bytes[..])
     }
 
-    /// Every snapshot and backup written so far begins `CALIMERO-SNAPSHOT-1\n`.
+    /// This release's files begin `CALIMERO-SNAPSHOT-V1-1\n`, and the first line reads back.
     #[test]
-    fn the_first_line_written_so_far_reads_as_format_1() {
-        assert_eq!(read_header(b"CALIMERO-SNAPSHOT-1\n\x01").unwrap(), 1);
-        assert_eq!(
-            first_line(),
-            b"CALIMERO-SNAPSHOT-1\n",
-            "what this release writes, a node of the release before reads"
-        );
+    fn the_first_line_written_reads_as_format_1() {
+        assert_eq!(first_line(), b"CALIMERO-SNAPSHOT-V1-1\n");
+        assert_eq!(read_header(&first_line()).unwrap(), SNAPSHOT_FORMAT);
     }
 
     #[test]
@@ -1427,10 +1550,13 @@ mod snapshot_format {
             &b""[..],
             b"CALIMERO-SNAPSHOT-",
             b"CALIMERO-SNAPSHOT-\n",
-            b"CALIMERO-SNAPSHOT-1",
-            b"CALIMERO-SNAPSHOT-x\n",
-            b"CALIMERO-SNAPSHOT-12345678901\n",
-            b"calimero-snapshot-1\n",
+            b"CALIMERO-SNAPSHOT-V1-",
+            b"CALIMERO-SNAPSHOT-V1-\n",
+            b"CALIMERO-SNAPSHOT-V1-1",
+            b"CALIMERO-SNAPSHOT-V1-x\n",
+            b"CALIMERO-SNAPSHOT-V2-1\n",
+            b"CALIMERO-SNAPSHOT-V1-12345678901\n",
+            b"calimero-snapshot-v1-1\n",
         ] {
             let e = read_header(bad).unwrap_err().to_string();
             assert_eq!(e, "not a snapshot file", "{bad:?}");
@@ -1443,12 +1569,12 @@ mod snapshot_format {
     fn a_snapshot_from_a_later_release_is_refused_by_its_format() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("g1-x.snap");
-        std::fs::write(&path, b"CALIMERO-SNAPSHOT-3\n\x01\x00\x00\x00\x00").unwrap();
+        std::fs::write(&path, b"CALIMERO-SNAPSHOT-V1-2\n\x01\x00\x00\x00\x00").unwrap();
         let e = read_snapshot_file(&[0; 32], 1, "x", &path, |_, _| Ok(()))
             .unwrap_err()
             .to_string();
         assert!(
-            e.contains("format 3") && e.contains("snapshot format 2"),
+            e.contains("format 2") && e.contains("snapshot format 1"),
             "{e}"
         );
     }
@@ -1458,7 +1584,7 @@ mod snapshot_format {
 mod snapshot_errors {
     use std::sync::atomic::AtomicBool;
 
-    use openraft::CommittedLeaderId;
+    use openraft::impls::leader_id_adv::LeaderId as CommittedLeaderId;
 
     use super::*;
 
@@ -1493,7 +1619,7 @@ mod snapshot_errors {
         }
     }
 
-    /// Review finding A6: the system group's snapshot fell back to empty bytes when its
+    /// The system group's snapshot fell back to empty bytes when its
     /// state did not serialize, so the group checkpointed and served an empty state, which
     /// failed to restore on the node that received it, far from the cause. The build now
     /// fails where it happens, and the checkpoint keeps the last good state.
@@ -1508,14 +1634,20 @@ mod snapshot_errors {
         };
         let mut sm = StateMachine::open(1, db, machine, Arc::new(watch::channel(0).0)).unwrap();
         let entry = |index| Entry {
-            log_id: LogId::new(CommittedLeaderId::new(1, 1), index),
+            log_id: LogId::new(
+                CommittedLeaderId {
+                    term: 1,
+                    node_id: 1,
+                },
+                index,
+            ),
             payload: EntryPayload::Normal(Bytes(b"+1".to_vec())),
         };
-        let _ = sm.apply(vec![entry(1), entry(2)]).await.unwrap();
+        sm.apply_entries(vec![entry(1), entry(2)]).await.unwrap();
         let _good = sm.build().unwrap();
         assert_eq!(sm.state.get(CHECKPOINT_KEY), Some(b"2".to_vec()));
 
-        let _ = sm.apply(vec![entry(3)]).await.unwrap();
+        sm.apply_entries(vec![entry(3)]).await.unwrap();
         broken.store(true, Ordering::Release);
         let e = sm.build().unwrap_err().to_string();
         assert!(e.contains("does not serialize"), "{e}");
@@ -1529,8 +1661,7 @@ mod snapshot_errors {
 
 #[cfg(test)]
 mod large_rows {
-    use openraft::CommittedLeaderId;
-    use tokio::io::AsyncWriteExt;
+    use openraft::impls::leader_id_adv::LeaderId as CommittedLeaderId;
 
     use super::*;
 
@@ -1567,10 +1698,16 @@ mod large_rows {
         let a = tempfile::tempdir().unwrap();
         let mut leader = open(a.path());
         let entry = Entry {
-            log_id: LogId::new(CommittedLeaderId::new(1, 1), 1),
+            log_id: LogId::new(
+                CommittedLeaderId {
+                    term: 1,
+                    node_id: 1,
+                },
+                1,
+            ),
             payload: EntryPayload::Normal(Bytes(len.to_string().into_bytes())),
         };
-        let _ = leader.apply(vec![entry]).await.unwrap();
+        leader.apply_entries(vec![entry]).await.unwrap();
         let built = leader.build().unwrap();
         let record: SnapshotRecord = leader.db.get_meta(1, "snapshot").unwrap().unwrap();
         let bytes = std::fs::read(leader.snapshot_path(&record.file)).unwrap();
@@ -1578,17 +1715,21 @@ mod large_rows {
 
         let b = tempfile::tempdir().unwrap();
         let mut joining = open(b.path());
-        let mut file = joining.begin_receiving_snapshot().await.unwrap();
-        file.write_all(&bytes).await.unwrap();
+        let path = receiving_path(&joining.db, 1);
+        std::fs::write(&path, &bytes).unwrap();
+        let received = SnapshotFile {
+            id: built.snapshot.id,
+            path,
+        };
         joining
-            .install_snapshot(&built.meta, file)
+            .install_snapshot(&built.meta, received)
             .await
             .map_err(|e| eyre::eyre!("{e}"))?;
         let held = joining.shared.read().unwrap().machine.0.clone();
         Ok((format, held))
     }
 
-    /// Review finding B1: an in-memory machine's state is one row, and its snapshot wrote
+    /// An in-memory machine's state is one row, and its snapshot wrote
     /// that row into one frame, which every reader refuses past `MAX_FRAME_BYTES`: once the
     /// system state grew past it, no new or lagging node could install the system snapshot,
     /// and no system backup could be restored. Such a row now spans frames.
@@ -1600,60 +1741,102 @@ mod large_rows {
         assert!(held.iter().enumerate().all(|(i, b)| *b == (i % 251) as u8));
     }
 
-    /// A state whose rows each fit a frame is written as format 1, byte for byte as before
-    /// rows could span frames: the release before reads it, so a rollout needs no gate. Only
-    /// a file with a split row says format 2, and a format 1 file of that row was refused by
-    /// every reader anyway.
+    /// Every file says the current format, a row split across frames or not.
     #[tokio::test]
-    async fn only_a_file_with_a_split_row_says_format_2() {
-        let (format, held) = send(FRAME_BYTES * 2).await.unwrap();
-        assert_eq!((format, held.len()), (1, FRAME_BYTES * 2));
-        let whole = MAX_WHOLE_ROW_BYTES - 64;
-        let (format, held) = send(whole).await.unwrap();
-        assert_eq!((format, held.len()), (1, whole));
-        let (format, held) = send(MAX_FRAME_BYTES + 1).await.unwrap();
-        assert_eq!((format, held.len()), (2, MAX_FRAME_BYTES + 1));
+    async fn every_file_says_the_current_format() {
+        for len in [
+            FRAME_BYTES * 2,
+            MAX_WHOLE_ROW_BYTES - 64,
+            MAX_FRAME_BYTES + 1,
+        ] {
+            let (format, held) = send(len).await.unwrap();
+            assert_eq!((format, held.len()), (SNAPSHOT_FORMAT, len));
+        }
     }
 
-    /// A snapshot file as the release before wrote it (format 1, built here byte by byte,
-    /// not with this release's writer) reads back row for row.
+    /// A snapshot file from a release before 1.0.0 (`CALIMERO-SNAPSHOT-<n>`, formats 1 to 6) is
+    /// refused, and says why, not read as rows it would misread.
     #[test]
-    fn a_format_1_file_from_the_release_before_reads() {
+    fn a_file_from_before_the_cutover_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(dir.path(), &[7; 32]).unwrap();
-        let rows: [(&[u8], &[u8]); 3] = [(b"a", b"1"), (CHECKPOINT_KEY, b"{\"n\":2}"), (b"z", b"")];
-        let mut plain = 3_u32.to_be_bytes().to_vec();
-        for (k, v) in rows {
-            let sealed = db.seal_state(4, k, v).unwrap();
-            plain.extend_from_slice(&u32::try_from(k.len()).unwrap().to_be_bytes());
-            plain.extend_from_slice(k);
-            plain.extend_from_slice(&u32::try_from(sealed.len()).unwrap().to_be_bytes());
-            plain.extend_from_slice(&sealed);
+        for format in [1, 2, 6] {
+            let path = dir.path().join("old.snap");
+            std::fs::write(&path, format!("CALIMERO-SNAPSHOT-{format}\n\x01")).unwrap();
+            let e = read_frames(
+                &db.snapshot_sealer,
+                4,
+                "old",
+                std::fs::File::open(&path).unwrap(),
+                |_, _| Ok(()),
+            )
+            .unwrap_err();
+            assert!(e.to_string().contains("before 1.0.0"), "{e}");
         }
-        let frame = db
-            .snapshot_sealer
-            .seal(&frame_aad(4, "old", 0, true), &plain)
-            .unwrap();
-        let mut file = b"CALIMERO-SNAPSHOT-1\n\x01".to_vec();
-        file.extend_from_slice(&u32::try_from(frame.len()).unwrap().to_be_bytes());
-        file.extend_from_slice(&frame);
-        let path = dir.path().join("old.snap");
-        std::fs::write(&path, file).unwrap();
+    }
 
-        let mut read = Vec::new();
-        read_frames(
-            &db.snapshot_sealer,
-            4,
-            "old",
-            std::fs::File::open(&path).unwrap(),
-            |k, sealed| {
-                read.push((k.to_vec(), db.open_state(4, k, sealed)?));
-                Ok(())
-            },
-        )
+    /// A filtered copy has the rows that are not dropped, opens under its own snapshot id only,
+    /// and holds neither the dropped hidden row's key nor its value.
+    #[test]
+    fn a_filtered_copy_lacks_the_dropped_rows_and_opens_under_its_own_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = [7_u8; 32];
+        let db = Db::open(dir.path(), &key).unwrap();
+        let hide_row = |tag: u8, inner: &[u8], value: &[u8]| {
+            (
+                crate::store::hide(&db.hider, 4, tag, inner),
+                crate::store::wrap_hidden(inner, value),
+            )
+        };
+        let rows = [
+            (b"plain".to_vec(), b"1".to_vec()),
+            hide_row(b'k', b"run-1", b"SECRET-KEY"),
+            hide_row(b'b', b"blob-1", b"record"),
+        ];
+        let path = dir.path().join("src.snap");
+        let mut w = FrameWriter {
+            frames: &db.snapshot_sealer,
+            group: 4,
+            id: "src".into(),
+            out: BufWriter::new(std::fs::File::create(&path).unwrap()),
+            buf: Vec::new(),
+            rows: 0,
+            n: 0,
+        };
+        w.out.write_all(&first_line()).unwrap();
+        for (k, v) in &rows {
+            w.row(k, &db.seal_state(4, k, v).unwrap()).unwrap();
+        }
+        w.finish().unwrap();
+
+        let out = dir.path().join("dst.snap");
+        filter_snapshot_file(&key, 4, "src", &path, "dst", &out, |r| {
+            matches!(r, PortableRow::Hidden { tag: b'k', .. })
+        })
         .unwrap();
-        let want: Vec<(Vec<u8>, Vec<u8>)> =
-            rows.iter().map(|(k, v)| (k.to_vec(), v.to_vec())).collect();
-        assert_eq!(read, want);
+
+        let mut kept = Vec::new();
+        read_snapshot_rows(&key, 4, "dst", &out, |r| {
+            kept.push(r);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            kept,
+            vec![
+                PortableRow::Plain {
+                    key: b"plain".to_vec(),
+                    value: b"1".to_vec()
+                },
+                PortableRow::Hidden {
+                    tag: b'b',
+                    key: b"blob-1".to_vec(),
+                    value: b"record".to_vec()
+                },
+            ]
+        );
+        let bytes = std::fs::read(&out).unwrap();
+        assert!(!bytes.windows(10).any(|w| w == b"SECRET-KEY"));
+        assert!(read_snapshot_rows(&key, 4, "src", &out, |_| Ok(())).is_err());
     }
 }

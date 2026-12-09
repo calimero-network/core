@@ -23,13 +23,15 @@
 //! assembled.
 
 pub use calimero_sdk_macros::{
-    allow, compute, compute_result, confirm, error, event, every, init, logic, public, state, view,
+    accepts_body, allow, answers_stream, compute, compute_result, confirm, error, event, every,
+    init, logic, public, public_view, state, view,
 };
 
 pub use crate::__app_bail as bail;
 pub use crate::__app_join as join;
 pub use crate::__app_uses as uses;
 pub use crate::error::Result;
+pub use crate::files::{stream, StreamPart};
 pub use crate::xcall::{block_on, join_all};
 
 /// The state root. Implemented by `#[app::state]`.
@@ -43,15 +45,8 @@ pub trait AppState: Sized {
     fn load() -> Self;
 }
 
-/// A table or collection that can be a field of the app state; `#[app::state]` lists each
-/// field's [`StateField::KIND`] under `"fields"` in the ABI's `"state"`.
-pub trait StateField {
-    /// The kind of field, in camelCase: `table`, `unorderedMap`, `counter`, `cell`, ..
-    const KIND: &'static str;
-    /// The fields the host indexes for full-text search, as a JSON list: a table's
-    /// `#[table(search = [..])]`, empty for everything else.
-    const SEARCH: &'static str = "[]";
-}
+/// A table or collection that can be a field of the app state (`calimero-collections`').
+pub use calimero_collections::StateField;
 
 /// An event enum. Implemented by `#[app::event]`.
 pub trait AppEvent {

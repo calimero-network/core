@@ -1,12 +1,11 @@
 # Calimero Core
 
-**Your app's whole backend, like Firebase. Except nobody can read your data, not even us.**
-
-Calimero gives an app what a backend platform does (sign-in, a database,
-functions, realtime, storage and hosting) in one deploy, but runs every app
-inside attested Intel TDX hardware. The people operating the servers, including
-us, can't see the data, and users don't have to take our word for it: their
-client verifies the node before it sends anything.
+Calimero Network is a confidential computing platform. Apps run on attested
+Intel TDX hardware with customer-held keys and open-source code, so nobody
+operating the infrastructure, Calimero Network included, can read the data.
+Each app gets what a backend platform does (sign-in, a database, functions,
+realtime, storage and hosting) in one deploy, and users don't have to take
+anyone's word for it: their client verifies the node before it sends anything.
 
 This repository is the platform itself: the node, the command line, the app SDK
 and the docs.
@@ -21,7 +20,7 @@ and the docs.
 | Database | Replicated app state: maps, sets, tables with indexes, rich text |
 | Functions | App methods in Rust, plus compute jobs, timers and pipelines |
 | Realtime | Live events and presence streamed to every client |
-| Storage | Sealed file and blob storage |
+| Storage | Sealed file storage |
 | Search | Full-text search over your app's data |
 | Hosting | Your frontend served from the same verified nodes |
 | Typed clients | TypeScript, Python, Swift and Kotlin, generated from your app |
@@ -50,7 +49,7 @@ It runs on Calimero Cloud, on a dedicated cluster, or on your own TDX hosts.
 | Crate | Description |
 |-------|-------------|
 | **merod** | The node: `init`, `run`, `config`, `local` (a development cluster), `inspect`, `kms disk-key`, `attest` |
-| **meroctl** | The one command line: starting, building, signing and publishing apps (`app`), a local development cluster (`local`), Calimero Cloud (`cloud`), app instances (`context`), organizations, teams, blobs, accounts, and `ops` for the operator |
+| **meroctl** | The one command line: starting, building, signing and publishing apps (`app`), a local development cluster (`local`), Calimero Cloud (`cloud`), app instances (`context`), organizations, teams, accounts, and `ops` for the operator |
 | **calimero-node** | The node's inside: system group, app groups, the HTTP and Ops API |
 | **calimero-log** | Multi-group Raft (openraft) over a sealed RocksDB store |
 | **calimero-sealed** | The sealed HTTP transport, server and client |
@@ -109,7 +108,7 @@ The full walk-through, with the JavaScript and Python clients, is the
 | Ship | `app signer new`, `app pack [--key K] [--previous OLD]`, `app sign`, `app inspect`, `app publish [--org ORG]` |
 | Run locally | `local up\|down\|status [--local]` (Docker by default), `local dev`, `local test`, `local compute run` |
 | Cloud | `cloud login`, `cloud orgs`, `cloud clusters list\|create`, `cloud use CLUSTER`, `cloud compute pipeline\|logs` |
-| Use a node | `app install`, `context`, `call`, `blob`, `file`, `namespace` (organizations), `group` (teams), `account`, `attest`, `ops` |
+| Use a node | `package` (installed packages), `instance` (app instances), `call`, `org` (organizations), `team` (teams), `account`, `attest`, `ops` |
 
 Every command and flag: [meroctl reference](https://calimero-network.github.io/core/operate/meroctl/).
 

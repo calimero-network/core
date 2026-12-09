@@ -40,6 +40,11 @@ def _parse_response(
 
         return response_200
 
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
+
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
 
@@ -49,6 +54,16 @@ def _parse_response(
         response_403 = Error.from_dict(response.json())
 
         return response_403
+
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
 
     if response.status_code == 428:
         response_428 = Error.from_dict(response.json())
@@ -79,7 +94,8 @@ def sync_detailed(
 ) -> Response[Union[Error, OutboundApproved]]:
     """Approve outbound prefixes
 
-     Where the operator holds outbound approvals.
+     Where the operator holds outbound approvals, or, whoever holds them, for a package the operator
+    manages (`POST /ops/managed-packages`): the approval covers its apps in every organization.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -114,7 +130,8 @@ def sync(
 ) -> Optional[Union[Error, OutboundApproved]]:
     """Approve outbound prefixes
 
-     Where the operator holds outbound approvals.
+     Where the operator holds outbound approvals, or, whoever holds them, for a package the operator
+    manages (`POST /ops/managed-packages`): the approval covers its apps in every organization.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -144,7 +161,8 @@ async def asyncio_detailed(
 ) -> Response[Union[Error, OutboundApproved]]:
     """Approve outbound prefixes
 
-     Where the operator holds outbound approvals.
+     Where the operator holds outbound approvals, or, whoever holds them, for a package the operator
+    manages (`POST /ops/managed-packages`): the approval covers its apps in every organization.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its
@@ -177,7 +195,8 @@ async def asyncio(
 ) -> Optional[Union[Error, OutboundApproved]]:
     """Approve outbound prefixes
 
-     Where the operator holds outbound approvals.
+     Where the operator holds outbound approvals, or, whoever holds them, for a package the operator
+    manages (`POST /ops/managed-packages`): the approval covers its apps in every organization.
 
     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first;
     send it again with `operatorProof`, the operator key's signature over `details.message` and its

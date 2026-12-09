@@ -19,16 +19,20 @@ async fn ops_metrics(
 ) -> Result<Response, ApiError> {
     operator(&node, &headers)?;
     let disk = crate::metrics::disk_sample(&node.config.data_dir).await;
+    node.note_system_state_sizes().await;
     Ok(metrics_response(&node, disk))
 }
 
 /// `GET /ops/cluster`: the cluster's name and identity key, which a job node is started with.
-async fn ops_cluster(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
+async fn ops_cluster(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<ClusterIdentity>> {
     operator(&node, &headers)?;
-    Ok(Json(json!({
-        "cluster": node.config.cluster,
-        "identity": hex::encode(node.cluster_identity()),
-    })))
+    Ok(Json(ClusterIdentity {
+        cluster: node.config.cluster.clone(),
+        identity: hex::encode(node.cluster_identity()),
+    }))
 }
 
 /// `GET /ops/job-nodes/{id}/attestation`: the leader's check of job node `id` before it sends
@@ -39,7 +43,7 @@ async fn ops_job_node_attestation(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(id): Path<u64>,
-) -> ApiResult {
+) -> ApiResult<Json<JobNodeVerdict>> {
     operator(&node, &headers)?;
     let verdict = match node.job_attestation(id).await {
         Ok(peer) => node.check_not_retired(&peer).map(|()| peer.release),
@@ -48,59 +52,81 @@ async fn ops_job_node_attestation(
             .map_err(|e| ApiError::internal(&format!("{e:#}")))?),
     };
     match verdict {
-        Ok(release) => Ok(Json(
-            json!({ "state": "admitted", "node": id, "release": release }),
-        )),
+        Ok(release) => Ok(Json(JobNodeVerdict::Admitted {
+            state: "admitted".to_owned(),
+            node: id,
+            release,
+        })),
         Err(JobAttestError::NotRegistered(_)) => Err(ApiError::not_found(&format!(
             "node {id} is not a registered job node"
         ))),
         Err(JobAttestError::Stale) => Err(ApiError::unavailable(
             "this node's directory could not be brought up to date",
         )),
-        Err(JobAttestError::Unreachable(reason)) => Ok(Json(
-            json!({ "state": "unreachable", "node": id, "reason": reason }),
-        )),
-        Err(JobAttestError::Refused(reason)) => Ok(Json(
-            json!({ "state": "refused", "node": id, "reason": reason }),
-        )),
+        Err(JobAttestError::Unreachable(reason)) => Ok(Json(JobNodeVerdict::NotAdmitted {
+            state: "unreachable".to_owned(),
+            node: id,
+            reason,
+        })),
+        Err(JobAttestError::Refused(reason)) => Ok(Json(JobNodeVerdict::NotAdmitted {
+            state: "refused".to_owned(),
+            node: id,
+            reason,
+        })),
     }
 }
 
-async fn ops_status(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
+async fn ops_status(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<OpsStatus>> {
     operator(&node, &headers)?;
-    let groups: Vec<Value> = node
+    let groups: Vec<HostedGroup> = node
         .sys(|s| {
             s.apps
+                .records
                 .values()
                 .map(|a| (a.app_id.clone(), a.group))
                 .collect::<Vec<_>>()
         })
         .into_iter()
         .filter_map(|(app, _g)| {
-            node.hosted(&app)
-                .map(|g| json!({ "app": app, "status": g.status() }))
+            node.hosted(&app).map(|g| HostedGroup {
+                status: g.status(),
+                app,
+            })
         })
         .collect();
     let (nodes, apps, accounts) = node.sys(|s| {
         (
-            s.nodes.values().cloned().collect::<Vec<_>>(),
-            s.apps.len(),
-            s.accounts.len(),
+            s.fleet.nodes.values().cloned().collect::<Vec<_>>(),
+            s.apps.records.len(),
+            s.accounts.records.len(),
         )
     });
     // Counts and ids only: the Ops API never returns app state, names or
     // credentials (`/ops/placement` is the same: ids, zones, releases, counts).
-    Ok(Json(json!({
-        "node": node.config.node_id,
-        "system": node.system.status(),
-        "governance": node.sys(crate::system::SystemState::governance),
-        "groups": groups,
-        "nodes": nodes,
-        "apps": apps,
-        "accounts": accounts,
+    Ok(Json(OpsStatus {
+        node: node.config.node_id,
+        system: node.system.status(),
+        governance: node.sys(crate::system::SystemState::governance),
+        groups,
+        nodes,
+        apps: apps as u64,
+        accounts: accounts as u64,
         // This node's rollback counter (`rollback::Status`); null: unprotected.
-        "rollback": node.checkpoints.as_ref().and_then(|c| c.status()),
-    })))
+        rollback: node.checkpoints.as_ref().and_then(|c| c.status()),
+        outbound: Some(
+            node.config
+                .outbound
+                .as_deref()
+                .map_or_else(OutboundStatus::default, |o| OutboundStatus {
+                    enabled: true,
+                    any_host: o.any_host(),
+                    hosts: o.host_count() as u64,
+                }),
+        ),
+    }))
 }
 
 /// Where every app's replicas are, for a rebalancer (mdma): each app's id,
@@ -108,21 +134,31 @@ async fn ops_status(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiRes
 /// app count. Ids and counts only: no names, state or credentials. Read from
 /// the system state after a read index (`fresh` says whether this replica
 /// caught up with the system leader).
-async fn ops_placement(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
+async fn ops_placement(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Placement>> {
     operator(&node, &headers)?;
     let fresh = node.sys_fresh().await;
     let (apps, nodes) = node.sys(|s| {
-        let apps: Vec<Value> = s
+        let apps: Vec<PlacedApp> = s
             .apps
+            .records
             .values()
-            .map(|a| json!({ "app": a.app_id, "group": a.group, "replicas": a.replicas }))
+            .map(|a| PlacedApp {
+                app: a.app_id.clone(),
+                group: a.group,
+                replicas: a.replicas.clone(),
+            })
             .collect();
         let nodes: Vec<(u64, String, NodeRole, usize)> = s
+            .fleet
             .nodes
             .values()
             .map(|n| {
                 let hosted = s
                     .apps
+                    .records
                     .values()
                     .filter(|a| a.replicas.contains(&n.id))
                     .count();
@@ -136,19 +172,26 @@ async fn ops_placement(State(node): State<Arc<Node>>, headers: HeaderMap) -> Api
             tokio::time::timeout(PLACEMENT_RELEASE_WAIT, node.release_of_node(*id))
         }))
         .await;
-    let nodes: Vec<Value> = nodes
+    let nodes: Vec<PlacedNode> = nodes
         .into_iter()
         .zip(releases)
-        .map(|((id, zone, role, hosted), release)| {
-            json!({ "id": id, "zone": zone, "role": role, "release": release.ok().flatten(), "apps": hosted })
+        .map(|((id, zone, role, hosted), release)| PlacedNode {
+            id,
+            zone,
+            role,
+            release: release.ok().flatten(),
+            apps: hosted as u64,
         })
         .collect();
     // The logged cluster version (`null` until the system leader logs one):
     // a rollout is finished for the system log once it is the new release's.
     let cluster_version = node.sys(|s| s.cluster_version.clone());
-    Ok(Json(
-        json!({ "fresh": fresh, "apps": apps, "nodes": nodes, "clusterVersion": cluster_version }),
-    ))
+    Ok(Json(Placement {
+        fresh,
+        apps,
+        nodes,
+        cluster_version,
+    }))
 }
 
 /// What every app runs, for the operator (mdma): per app its id, group,
@@ -176,11 +219,11 @@ async fn ops_apps(
         (apps, next, s.governance())
     });
     with_last_writes(&node, &mut apps).await;
-    Ok(Json(json!({
-        "fresh": fresh,
-        "governance": governance,
-        "apps": apps,
-        "next": next,
+    Ok(Json(json!(OpsApps {
+        fresh,
+        governance,
+        apps,
+        next,
     })))
 }
 
@@ -198,6 +241,7 @@ async fn ops_orgs(
         let start = q.after.clone().map_or(Bound::Unbounded, Bound::Excluded);
         let mut ids: Vec<&String> = s
             .orgs
+            .records
             .range((start, Bound::Unbounded))
             .map(|(id, _)| id)
             .take(limit.saturating_add(1))
@@ -206,23 +250,78 @@ async fn ops_orgs(
             ids.truncate(limit);
             ids.last().map(|id| (*id).clone())
         });
-        let orgs: Vec<Value> = ids
+        let orgs: Vec<OrgApprovals> = ids
             .into_iter()
-            .map(|id| {
-                json!({
-                    "org": id,
-                    "approvedReleases": report::approved_releases(s.approved_for(id)),
-                })
+            .map(|id| OrgApprovals {
+                org: id.clone(),
+                approved_releases: report::approved_releases(s.approved_for(id)),
             })
             .collect();
         (orgs, next.flatten(), s.governance())
     });
-    Ok(Json(json!({
-        "fresh": fresh,
-        "governance": governance,
-        "orgs": orgs,
-        "next": next,
+    Ok(Json(json!(OpsOrgs {
+        fresh,
+        governance,
+        orgs,
+        next,
     })))
+}
+
+/// `GET /ops/groups`: the control-plane groups this node hosts (root, every tenant group, every
+/// session group), each with this node's role in it, its leader, members, indexes and state
+/// size, so an operator sees which group is hot or behind and where it sits. Ids and counts
+/// only, as this node sees them now (no read index: a lagging replica is what it shows).
+/// Paged by group id ([`Node::control_groups`]).
+async fn ops_groups(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Query(q): Query<PageQuery>,
+) -> ApiResult<Json<OpsGroups>> {
+    operator(&node, &headers)?;
+    let limit = q.limit()?;
+    let after = match q.after.as_deref() {
+        None => None,
+        Some(a) => Some(
+            a.parse::<u64>()
+                .map_err(|_| ApiError::bad_request("BAD_REQUEST", "`after` is a group id"))?,
+        ),
+    };
+    let me = node.config.node_id;
+    let (page, next) = node.control_groups(after, limit);
+    let groups = page
+        .into_iter()
+        .map(|(family, key, st)| {
+            let role = if st.is_leader {
+                "leader"
+            } else if st.voters.contains(&me) {
+                "voter"
+            } else if st.learners.contains(&me) {
+                "learner"
+            } else {
+                "none"
+            };
+            ControlGroup {
+                state_bytes: crate::metrics::family_state_bytes_of(family, &key),
+                family: family.to_owned(),
+                key,
+                group: st.group,
+                role: role.to_owned(),
+                leader: st.leader,
+                term: st.term,
+                last_log: st.last_log,
+                applied: st.applied,
+                lag: st.last_log.unwrap_or(0).saturating_sub(st.applied),
+                voters: st.voters,
+                learners: st.learners,
+                stopped: st.stopped.is_some(),
+            }
+        })
+        .collect();
+    Ok(Json(OpsGroups {
+        node: me,
+        groups,
+        next: next.map(|g| g.to_string()),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -274,7 +373,8 @@ async fn ops_register_node(
         .iter()
         .any(|(id, addr)| *id != b.id && crate::system::normalize_addr(addr) == wanted)
         || node.sys(|s| {
-            s.nodes
+            s.fleet
+                .nodes
                 .values()
                 .any(|n| n.id != b.id && crate::system::normalize_addr(&n.addr) == wanted)
         });
@@ -328,6 +428,9 @@ async fn ops_register_node(
 /// app keeps a replica on it (move them with `/ops/apps/{app}/replicas`). Runs
 /// on the system leader; any other node answers `421 NOT_LEADER`. A registered
 /// learner takes the removed voter's place while fewer than 3 voters are left.
+/// The most group ids a refused node removal names: the count says how many there are.
+const MAX_GROUPS_NAMED: usize = 8;
+
 async fn ops_remove_node(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -337,7 +440,7 @@ async fn ops_remove_node(
     operator(&node, &headers)?;
     // Signed (`cluster / __remove_node / { id }`, 428 first) before the
     // leader redirect, so the signed retry can go to the leader as it is.
-    let given = ops_proof_body(&body)?.operator_proof;
+    let given = ops_proof_body::<OpsProofBody>(&body)?.operator_proof;
     let proof = operator_proof(
         &node,
         "cluster",
@@ -349,7 +452,7 @@ async fn ops_remove_node(
     if !st.is_leader {
         let addr = st
             .leader
-            .and_then(|l| node.sys(|s| s.nodes.get(&l).map(|n| (l, n.addr.clone()))));
+            .and_then(|l| node.sys(|s| s.fleet.nodes.get(&l).map(|n| (l, n.addr.clone()))));
         return Err(membership_err(&calimero_log::WriteError::NotLeader {
             leader: addr,
         }));
@@ -363,9 +466,39 @@ async fn ops_remove_node(
         ));
     }
     let in_membership = st.voters.iter().chain(&st.learners).any(|m| *m == id);
+    // Placed tenant and session groups keep their own voters: a node is removed only once
+    // none of them votes on it, or removing several in turn could leave one without a quorum,
+    // which no membership change can then repair. The first ask drains it (`DrainNode`, on
+    // the removal's own signature, unspent), each such group's leader moves its vote off it,
+    // and the same signed request goes ahead once none is left
+    // ([placement design](https://github.com/calimero-network/core/blob/master/docs/design/system-group-placement.md)).
+    let voting = node.family_groups_voting_on(id);
+    if !voting.is_empty() {
+        if !node.sys(|s| s.fleet.draining_nodes.contains(&id)) {
+            let _drained = node
+                .sys_write(&SystemCmd::DrainNode {
+                    id,
+                    proof: proof.clone(),
+                })
+                .await?;
+        }
+        let named: Vec<String> = voting
+            .iter()
+            .take(MAX_GROUPS_NAMED)
+            .map(u64::to_string)
+            .collect();
+        return Err(ApiError::unavailable(&format!(
+            "node {id} is draining: {} tenant or session groups still vote on it (groups {}{}); they are moving off it: retry in a moment",
+            voting.len(),
+            named.join(", "),
+            if voting.len() > MAX_GROUPS_NAMED { ", …" } else { "" }
+        )));
+    }
     let _ok = node.sys_write(&SystemCmd::RemoveNode { id, proof }).await?;
     if !in_membership {
-        return Ok(Json(json!({ "status": node.system.status() })));
+        return Ok(Json(json!(NodeRemoved {
+            status: node.system.status(),
+        })));
     }
     let learners: Vec<u64> = node.sys(|s| {
         st.learners
@@ -384,7 +517,9 @@ async fn ops_remove_node(
         .change_voters(voters)
         .await
         .map_err(|e| membership_err(&e))?;
-    Ok(Json(json!({ "status": node.system.status() })))
+    Ok(Json(json!(NodeRemoved {
+        status: node.system.status(),
+    })))
 }
 
 #[derive(Deserialize)]
@@ -430,7 +565,12 @@ async fn ops_set_replicas(
             "an app keeps at least 3 replicas",
         ));
     }
-    if let Some(id) = node.sys(|s| target.iter().copied().find(|id| !s.nodes.contains_key(id))) {
+    if let Some(id) = node.sys(|s| {
+        target
+            .iter()
+            .copied()
+            .find(|id| !s.fleet.nodes.contains_key(id))
+    }) {
         return Err(ApiError::bad_request(
             "UNKNOWN_NODE",
             &format!("node {id} is not registered"),
@@ -493,7 +633,8 @@ async fn ops_set_replicas(
         None => Some(app.replicas.first().copied()),
     };
     if let Some(id) = to {
-        let addr = id.and_then(|id| node.sys(|s| s.nodes.get(&id).map(|n| (id, n.addr.clone()))));
+        let addr =
+            id.and_then(|id| node.sys(|s| s.fleet.nodes.get(&id).map(|n| (id, n.addr.clone()))));
         return Err(membership_err(&calimero_log::WriteError::NotLeader {
             leader: addr,
         }));
@@ -523,7 +664,7 @@ async fn move_replicas(
     _moving: crate::node::MoveGuard,
 ) -> ApiResult {
     // The replica set as of now, not as of before the guard.
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let app = node.app(&app_id).await?;
     let g = node
         .hosted(&app_id)
@@ -532,14 +673,17 @@ async fn move_replicas(
     let st = g.status();
     let voters: std::collections::BTreeSet<u64> = st.voters.iter().copied().collect();
     if current == target && voters == target {
-        return Ok(Json(json!({ "status": st, "unchanged": true })));
+        return Ok(Json(json!(ReplicasSet {
+            status: st,
+            unchanged: true,
+        })));
     }
     // `replicas[0]` forms the group when it is created (`Node::ensure_app_group`
     // initializes it there): every set this move records keeps the current
     // replicas first, in their order, so it is never a node that has not
-    // joined the group yet. A sorted union put a newcomer with a lower id
-    // first, and it formed an empty group of its own with the others as voters
-    // (B8). The system group compares these sets as sets, so the order is the
+    // joined the group yet: a sorted union would put a newcomer with a lower id
+    // first, and it would form an empty group of its own with the others as
+    // voters. The system group compares these sets as sets, so the order is the
     // writer's to choose.
     let kept = |set: &std::collections::BTreeSet<u64>| -> Vec<u64> {
         app.replicas
@@ -565,7 +709,7 @@ async fn move_replicas(
     let addrs: Vec<(u64, String)> = node.sys(|s| {
         target
             .iter()
-            .filter_map(|r| s.nodes.get(r).map(|n| (*r, n.addr.clone())))
+            .filter_map(|r| s.fleet.nodes.get(r).map(|n| (*r, n.addr.clone())))
             .collect()
     });
     // The new replicas get the bundle and blobs before they can vote.
@@ -605,7 +749,10 @@ async fn move_replicas(
             })
             .await?;
     }
-    Ok(Json(json!({ "status": g.status(), "unchanged": false })))
+    Ok(Json(json!(ReplicasSet {
+        status: g.status(),
+        unchanged: false,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -673,10 +820,9 @@ async fn ops_prices_set(
 /// The price table, or `{}` until one is set.
 async fn ops_prices_get(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
     operator(&node, &headers)?;
-    Ok(Json(
-        node.sys(|s| s.price_table)
-            .map_or_else(|| json!({}), |t| json!(t)),
-    ))
+    Ok(Json(json!(node
+        .sys(|s| *s.fleet.price_table)
+        .map_or_else(PriceTableView::default, PriceTableView::of))))
 }
 
 /// The pools and the runs each takes at once.
@@ -684,19 +830,23 @@ async fn ops_pools_get(State(node): State<Arc<Node>>, headers: HeaderMap) -> Api
     operator(&node, &headers)?;
     // An operator reads back what it just set, through any node.
     let _caught_up = node.sys_fresh().await;
-    Ok(Json(node.sys(|s| {
-        let capacity: std::collections::BTreeMap<&String, usize> =
-            s.pools.keys().map(|p| (p, s.pool_capacity(p))).collect();
-        json!({ "pools": s.pools, "capacity": capacity })
-    })))
+    Ok(Json(json!(node.sys(|s| OpsPools {
+        pools: s.fleet.pools.clone(),
+        capacity: s
+            .fleet
+            .pools
+            .keys()
+            .map(|p| (p.clone(), s.pool_capacity(p) as u64))
+            .collect(),
+    }))))
 }
 
 async fn ops_quotas_get(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
     operator(&node, &headers)?;
     // An operator reads back what it just set, through any node.
     let _caught_up = node.sys_fresh().await;
-    let (quotas, orgs) = node.sys(|s| (s.quotas.clone(), s.org_quotas.clone()));
-    let mut shown = serde_json::to_value(quotas).unwrap_or_default();
+    let (quotas, orgs) = node.sys(|s| (s.fleet.quotas.clone(), s.fleet.org_quotas.clone()));
+    let mut shown = quotas.to_api_json();
     shown["orgs"] = serde_json::to_value(orgs).unwrap_or_default();
     Ok(Json(shown))
 }
@@ -710,9 +860,9 @@ async fn ops_org_quotas_set(
     given: Option<OperatorProofBody>,
 ) -> ApiResult {
     node.require_current_release("org quotas").await?;
-    node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     let mut merged = serde_json::to_value(
-        node.sys(|s| s.org_quotas.get(payer).cloned())
+        node.sys(|s| s.fleet.org_quotas.get(payer).cloned())
             .unwrap_or_default(),
     )
     .map_err(|e| ApiError::internal(&e.to_string()))?;
@@ -774,9 +924,8 @@ async fn ops_quotas_set(
             .to_owned();
         return ops_org_quotas_set(&node, &payer, changes, given).await;
     }
-    node.sys_fresh().await;
-    let mut merged = serde_json::to_value(node.sys(|s| s.quotas.clone()))
-        .map_err(|e| ApiError::internal(&e.to_string()))?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    let mut merged = node.sys(|s| s.fleet.quotas.to_api_json());
     let limits = merged
         .as_object_mut()
         .ok_or_else(|| ApiError::internal("quotas are not an object"))?;
@@ -791,11 +940,18 @@ async fn ops_quotas_set(
     }
     let quotas: crate::system::Quotas = serde_json::from_value(merged)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
+    quotas
+        .check_byte_caps()
+        .map_err(|why| ApiError::bad_request("BAD_REQUEST", &why))?;
     // A fuel cap is written only once every node runs a release that knows it: an
     // older node drops the field, and its snapshots would bring the cap back to 0.
     // Judged before the operator is asked to sign, so a refused write is never signed.
     if quotas.max_fuel_per_developer_per_day != 0 {
         node.require_current_release("a fuel cap").await?;
+    }
+    // An earlier release drops the byte caps, and would enforce today's.
+    if !quotas.byte_caps_are_default() {
+        node.require_current_release("byte caps").await?;
     }
     // Signed over the whole merged limits (`cluster / __set_quotas /
     // { quotas }`, 428 first), so a change made in between is not signed
@@ -827,13 +983,309 @@ async fn ops_backup(
     Query(q): Query<BackupQuery>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let n = if q.all {
+    let report = if q.all {
         node.backup_everything().await
     } else {
         node.backup().await
     }
-    .map_err(|e| ApiError::internal(&e.to_string()))?;
-    Ok(Json(json!({ "written": n })))
+    // The whole chain: the group it failed on and why.
+    .map_err(|e| ApiError::internal(&format!("{e:#}")))?;
+    Ok(Json(json!(BackupWritten {
+        written: report.written as u64,
+        backed_up: report.backed_up,
+        skipped: report.skipped,
+        behind: report.behind,
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct OperatorSecretBody {
+    value: String,
+    packages: BTreeSet<String>,
+    signers: BTreeSet<String>,
+    hosts: BTreeSet<String>,
+    /// The monthly ceiling per grantee; none: no ceiling, as before.
+    #[serde(default)]
+    limits: crate::system::SecretLimits,
+    #[serde(default)]
+    operator_proof: Option<OperatorProofBody>,
+    #[serde(default)]
+    version: Option<u64>,
+}
+
+/// A change of the operator's secrets that names nothing else in its body: none at first, then
+/// the operator's proof and the `version` its `428` named.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct OperatorSecretChange {
+    #[serde(default)]
+    operator_proof: Option<OperatorProofBody>,
+    #[serde(default)]
+    version: Option<u64>,
+}
+
+/// The operator's secrets, by name: fingerprints and scopes, never a value.
+async fn ops_secrets(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<OperatorSecretList>> {
+    operator(&node, &headers)?;
+    let _caught_up = node.sys_fresh().await;
+    Ok(Json(node.sys(|s| {
+        OperatorSecretList {
+            secrets: s
+                .deployments
+                .operator_secrets
+                .iter()
+                .map(|(name, secret)| {
+                    (
+                        name.clone(),
+                        crate::system::OperatorSecretView::of(name, secret),
+                    )
+                })
+                .collect(),
+        }
+    })))
+}
+
+/// One of the operator's secrets: its fingerprint and scope, never its value.
+async fn ops_secret(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> ApiResult<Json<crate::system::OperatorSecretView>> {
+    operator(&node, &headers)?;
+    let _caught_up = node.sys_fresh().await;
+    node.sys(|s| {
+        s.deployments
+            .operator_secrets
+            .get(&name)
+            .map(|o| crate::system::OperatorSecretView::of(&name, o))
+    })
+    .map(Json)
+    .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))
+}
+
+/// Set the operator's secret `name` for the instances it grants, signed over
+/// [`crate::system::operator_secret_statement`] (never the value), each judged before the
+/// signature is asked for.
+async fn ops_secret_set(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(body): Json<OperatorSecretBody>,
+) -> ApiResult {
+    operator(&node, &headers)?;
+    let value = crate::component::SecretValue(body.value);
+    check_secret(&name, &value)?;
+    crate::system::check_operator_secret(&name, &value, &body.packages, &body.signers, &body.hosts)
+        .map_err(crate::node::rejected)?;
+    body.limits.check().map_err(crate::node::rejected)?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    node.sys(|s| s.operator_secret_room(&name))
+        .map_err(crate::node::rejected)?;
+    let at = now_secs();
+    let signed = OperatorSecretChange {
+        operator_proof: body.operator_proof,
+        version: body.version,
+    };
+    operator_secret_change(&node, signed, |version, proof| {
+        SystemCmd::SetOperatorSecret {
+            name: name.clone(),
+            value: value.clone(),
+            packages: body.packages.clone(),
+            signers: body.signers.clone(),
+            hosts: body.hosts.clone(),
+            limits: body.limits.clone(),
+            at,
+            version,
+            proof,
+        }
+    })
+    .await
+}
+
+/// Remove the operator's secret `name`: its instances fall back to this node's operator
+/// values.
+async fn ops_secret_clear(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> ApiResult {
+    operator(&node, &headers)?;
+    let signed = ops_proof_body(&body)?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    if !node.sys(|s| s.deployments.operator_secrets.contains_key(&name)) {
+        return Err(crate::node::rejected(crate::system::NO_OPERATOR_SECRET));
+    }
+    operator_secret_change(&node, signed, |version, proof| {
+        SystemCmd::ClearOperatorSecret {
+            name: name.clone(),
+            version,
+            proof,
+        }
+    })
+    .await
+}
+
+/// The instances, organizations and deployments the operator's secret `name` is granted to.
+async fn ops_secret_grants(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> ApiResult<Json<OperatorSecretGrants>> {
+    operator(&node, &headers)?;
+    let _caught_up = node.sys_fresh().await;
+    node.sys(|s| {
+        s.deployments
+            .operator_secrets
+            .get(&name)
+            .map(|o| OperatorSecretGrants {
+                grants: o.grants.iter().cloned().map(String::from).collect(),
+            })
+    })
+    .map(Json)
+    .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))
+}
+
+/// What each grantee of the operator's secret `name`, and every run that carried it in all
+/// (`total`), spent with it this UTC month, as the
+/// system log holds it (each node logs its runs' every `secret_use::FLUSH_EVERY`), beside the
+/// secret's limits.
+///
+/// Spec: [The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)
+async fn ops_secret_usage(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> ApiResult<Json<OperatorSecretUsage>> {
+    operator(&node, &headers)?;
+    let _caught_up = node.sys_fresh().await;
+    let month = crate::system::utc_month(now_secs());
+    node.sys(|s| {
+        s.deployments
+            .operator_secrets
+            .get(&name)
+            .map(|o| OperatorSecretUsage {
+                month,
+                limits: o.limits.clone(),
+                total: {
+                    let used = s.secret_use(&name, None, month);
+                    GranteeUsage {
+                        requests: used.requests,
+                        units: used.units,
+                    }
+                },
+                grantees: o
+                    .grants
+                    .iter()
+                    .map(|g| {
+                        let used = s.secret_use(&name, Some(g), month);
+                        (
+                            String::from(g.clone()),
+                            GranteeUsage {
+                                requests: used.requests,
+                                units: used.units,
+                            },
+                        )
+                    })
+                    .collect(),
+            })
+    })
+    .map(Json)
+    .ok_or_else(|| crate::node::rejected(crate::system::NO_OPERATOR_SECRET))
+}
+
+/// Grant the operator's secret `name` to `grantee` (`app:<id>`, `org:<id>`, which need not
+/// exist yet, or `deployment:<id>`, which must); one it holds is answered as it stands.
+async fn ops_secret_grant(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path((name, grantee)): Path<(String, String)>,
+    body: axum::body::Bytes,
+) -> ApiResult {
+    change_grant(&node, &headers, (name, grantee), &body, true).await
+}
+
+/// Revoke `grantee`'s grant of the operator's secret `name`; one it does not hold is answered
+/// as it stands.
+async fn ops_secret_revoke(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path((name, grantee)): Path<(String, String)>,
+    body: axum::body::Bytes,
+) -> ApiResult {
+    change_grant(&node, &headers, (name, grantee), &body, false).await
+}
+
+async fn change_grant(
+    node: &Node,
+    headers: &HeaderMap,
+    (name, grantee): (String, String),
+    body: &[u8],
+    grant: bool,
+) -> ApiResult {
+    operator(node, headers)?;
+    let signed = ops_proof_body(body)?;
+    let grantee = crate::system::Grantee::try_from(grantee)
+        .ok()
+        .filter(crate::system::Grantee::is_well_formed)
+        .ok_or_else(|| crate::node::rejected(crate::system::BAD_GRANTEE))?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    node.sys(|s| s.operator_grant_room(&name, &grantee, grant))
+        .map_err(crate::node::rejected)?;
+    operator_secret_change(node, signed, |version, proof| {
+        let (name, grantee) = (name.clone(), grantee.clone());
+        if grant {
+            SystemCmd::GrantOperatorSecret {
+                name,
+                grantee,
+                version,
+                proof,
+            }
+        } else {
+            SystemCmd::RevokeOperatorSecret {
+                name,
+                grantee,
+                version,
+                proof,
+            }
+        }
+    })
+    .await
+}
+
+/// Propose the change of the operator's secrets `change` makes for the next version, signed
+/// by the operator over its statement (a `428` names the version). A proof for another version
+/// is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged.
+async fn operator_secret_change(
+    node: &Node,
+    signed: OperatorSecretChange,
+    change: impl Fn(u64, Value) -> SystemCmd,
+) -> ApiResult {
+    let next = node.sys(|s| *s.deployments.operator_secrets_version + 1);
+    let version = match (&signed.operator_proof, signed.version) {
+        (None, _) => next,
+        (Some(_), None) => {
+            return Err(ApiError::bad_request(
+                "BAD_REQUEST",
+                "a signed change names the `version` its 428 named",
+            ))
+        }
+        (Some(_), Some(v)) if v != next => {
+            return Err(crate::node::rejected(
+                crate::system::OPERATOR_SECRET_VERSION,
+            ))
+        }
+        (Some(_), Some(v)) => v,
+    };
+    // SAFETY: every caller builds one of the changes the statement names.
+    let (method, args) = crate::system::operator_secret_statement(&change(version, Value::Null))
+        .expect("an operator secret change");
+    let proof = operator_proof(node, "cluster", method, &args, signed.operator_proof)?;
+    Ok(Json(node.sys_write(&change(version, proof)).await?))
 }
 
 /// This area's routes, merged into [`super::router`].
@@ -845,6 +1297,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/ops/placement", get(ops_placement))
         .route("/ops/apps", get(ops_apps))
         .route("/ops/orgs", get(ops_orgs))
+        .route("/ops/groups", get(ops_groups))
         .route("/ops/nodes", post(ops_register_node))
         .route("/ops/nodes/{id}", delete(ops_remove_node))
         .route(
@@ -856,4 +1309,267 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/ops/quotas", get(ops_quotas_get).post(ops_quotas_set))
         .route("/ops/pools", get(ops_pools_get).post(ops_pools_set))
         .route("/ops/prices", get(ops_prices_get).post(ops_prices_set))
+        .route("/ops/secrets", get(ops_secrets))
+        .route(
+            "/ops/secrets/{name}",
+            get(ops_secret).put(ops_secret_set).delete(ops_secret_clear),
+        )
+        .route("/ops/secrets/{name}/grants", get(ops_secret_grants))
+        .route("/ops/secrets/{name}/usage", get(ops_secret_usage))
+        .route(
+            "/ops/secrets/{name}/grants/{grantee}",
+            put(ops_secret_grant).delete(ops_secret_revoke),
+        )
+}
+
+/// `GET /ops/cluster`: the cluster's name and identity key, which a job node is started with.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct ClusterIdentity {
+    cluster: String,
+    identity: String,
+}
+
+/// `GET /ops/job-nodes/{id}/attestation`: the leader's check of a job node.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum JobNodeVerdict {
+    /// `admitted`, with the release it attested.
+    Admitted {
+        state: String,
+        node: u64,
+        release: String,
+    },
+    /// `refused` or `unreachable`, and why.
+    NotAdmitted {
+        state: String,
+        node: u64,
+        reason: String,
+    },
+}
+
+/// `GET /ops/status`: this node's view of the cluster: its system group, governance, the app
+/// groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected)
+/// and its outbound service (absent on a node of an earlier release).
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct OpsStatus {
+    node: u64,
+    system: calimero_log::Status,
+    governance: crate::system::Governance,
+    groups: Vec<HostedGroup>,
+    nodes: Vec<crate::types::NodeRecord>,
+    apps: u64,
+    accounts: u64,
+    rollback: Option<crate::rollback::Status>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outbound: Option<OutboundStatus>,
+}
+
+/// This node's outbound HTTPS service (`[outbound]`): on or off and how many hosts it allows,
+/// never which hosts or any secret.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OutboundStatus {
+    enabled: bool,
+    any_host: bool,
+    hosts: u64,
+}
+
+/// An app group this node hosts, and its status here.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct HostedGroup {
+    app: String,
+    status: calimero_log::Status,
+}
+
+/// `GET /ops/placement`: where every app's replicas are, and each node's zone, role, attested
+/// release and app count; ids and counts only.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Placement {
+    fresh: bool,
+    apps: Vec<PlacedApp>,
+    nodes: Vec<PlacedNode>,
+    cluster_version: Option<String>,
+}
+
+/// An app's group and replica nodes.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct PlacedApp {
+    app: String,
+    group: u64,
+    replicas: Vec<u64>,
+}
+
+/// A node's zone, role, attested release (`null`: unknown) and how many apps it holds.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct PlacedNode {
+    id: u64,
+    zone: String,
+    role: NodeRole,
+    release: Option<String>,
+    apps: u64,
+}
+
+/// `GET /ops/apps`: a page of what every app runs, for the operator.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct OpsApps {
+    fresh: bool,
+    governance: crate::system::Governance,
+    apps: Vec<Value>,
+    next: Option<String>,
+}
+
+/// `GET /ops/orgs`: a page of organizations and the releases approved to hold their apps.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct OpsOrgs {
+    fresh: bool,
+    governance: crate::system::Governance,
+    orgs: Vec<OrgApprovals>,
+    next: Option<String>,
+}
+
+/// What `GET /ops/groups` answers: a page of the control-plane groups node `node` hosts.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OpsGroups {
+    node: u64,
+    groups: Vec<ControlGroup>,
+    /// The `after` of the next page; `None` on the last.
+    next: Option<String>,
+}
+
+/// One control-plane group as this node sees it.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ControlGroup {
+    /// `root`, `tenant` or `session`.
+    family: String,
+    /// The organization of a tenant group, the shard of a session group, empty for root.
+    key: String,
+    group: u64,
+    /// This node's part in it: `leader`, `voter`, `learner` or `none` (leaving it).
+    role: String,
+    leader: Option<u64>,
+    term: u64,
+    last_log: Option<u64>,
+    applied: u64,
+    /// Entries in this node's log it has not applied yet.
+    lag: u64,
+    voters: Vec<u64>,
+    learners: Vec<u64>,
+    /// Its state as last checkpointed or restored here (`None`: neither yet).
+    state_bytes: Option<u64>,
+    /// Its Raft core here stopped (it restarts from the disk).
+    stopped: bool,
+}
+
+/// An organization and the releases approved to hold its apps (`null`: unrestricted).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OrgApprovals {
+    org: String,
+    approved_releases: Option<Vec<String>>,
+}
+
+/// What `DELETE /ops/nodes/{id}` answers: the system group's status after.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct NodeRemoved {
+    status: calimero_log::Status,
+}
+
+/// What `POST /ops/apps/{app}/replicas` answers: the app group's status after, and whether the
+/// set was already the one asked for.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct ReplicasSet {
+    status: calimero_log::Status,
+    unchanged: bool,
+}
+
+/// `GET /ops/prices`: the price table, every field absent until one is set.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PriceTableView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fuel_per_vcpu_second: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vcpu_second: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gib_second: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    connector_gib: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    storage_gib_month: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    egress_gib: Option<u64>,
+}
+
+impl PriceTableView {
+    fn of(t: calimero_pipeline::PriceTable) -> Self {
+        Self {
+            version: Some(t.version),
+            fuel_per_vcpu_second: Some(t.fuel_per_vcpu_second),
+            vcpu_second: Some(t.vcpu_second),
+            gib_second: Some(t.gib_second),
+            connector_gib: Some(t.connector_gib),
+            storage_gib_month: Some(t.storage_gib_month),
+            egress_gib: Some(t.egress_gib),
+        }
+    }
+}
+
+/// `GET /ops/secrets`: the operator's secrets by name, never a value.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct OperatorSecretList {
+    secrets: BTreeMap<String, crate::system::OperatorSecretView>,
+}
+
+/// `GET /ops/secrets/{name}/grants`: whom it is granted to.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct OperatorSecretGrants {
+    grants: BTreeSet<String>,
+}
+
+/// `GET /ops/secrets/{name}/usage`: what each grantee spent this month, and the limits.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OperatorSecretUsage {
+    /// The UTC month, `yyyymm`.
+    month: u32,
+    limits: crate::system::SecretLimits,
+    /// What every run that carried the secret spent, whatever grant reached it.
+    total: GranteeUsage,
+    grantees: BTreeMap<String, GranteeUsage>,
+}
+
+/// What one grantee spent with an operator's secret in a month.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GranteeUsage {
+    requests: u64,
+    units: BTreeMap<String, u64>,
+}
+
+/// `GET /ops/pools`: the pools, and the runs each takes at once.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct OpsPools {
+    pools: BTreeMap<String, crate::system::PoolConfig>,
+    capacity: BTreeMap<String, u64>,
+}
+
+/// What `POST /ops/backup` answers: how many backups were written, and which groups it
+/// backed up, skipped (the node stopped holding them meanwhile) and backed up behind what
+/// the node applied ([`crate::backup::BackupReport`]).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BackupWritten {
+    written: u64,
+    /// The three below are left out when empty, as a node before 1.0.0-rc.43 leaves them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    backed_up: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skipped: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    behind: Vec<crate::backup::BehindGroup>,
 }

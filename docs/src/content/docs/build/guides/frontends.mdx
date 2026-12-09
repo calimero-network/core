@@ -28,15 +28,38 @@ The node serves each file with a fixed content security policy:
 
 ```
 default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:;
-font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none';
-form-action 'self'; frame-ancestors 'self'; connect-src 'self' <the cluster's API origins> <the attestation mirror>
+media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none';
+form-action 'self'; frame-ancestors 'self'; connect-src 'self' <the attestation mirror> <the cluster's API origins> <your release's frontend-connect origins>
 ```
 
 So the build must:
 
 - **ship everything it loads.** No script, style, font or image from another
   origin; the page reaches only the cluster's API (and the attestation mirror
-  mero-js reads release measurements and Intel's collateral from).
+  mero-js reads release measurements and Intel's collateral from). Audio and
+  video play from the page's own files, `blob:` and `data:` URLs.
+- **declare any other origin it connects to.** A page that must `fetch` from
+  another origin (a model hub, a public API) lists it in its crate's
+  `[package.metadata.calimero]`, and `meroctl app pack` signs it into the
+  manifest's `frontend.connect`:
+
+  ```toml
+  frontend-connect = ["https://api.example.com", "https://*.cdn.example.com"]
+  ```
+
+  Each is `https://` and a lowercase DNS name, its leftmost label optionally
+  `*` (every subdomain), with no port, path or IP address; at most 16. The node
+  records them when it installs the release and adds them to that release's
+  `connect-src` only. A release that declares any installs once the cluster
+  version is 1.0.0-rc.40 or later. They are shown before install with the
+  release's other destinations, and an update that adds one is red, so it never
+  applies without a person's approval. Only connections are widened: scripts,
+  styles and fonts still come from the bundle.
+
+  A page is served per release, before anyone signs in, so these origins are not
+  under an organization's outbound approvals or its egress switch: turning
+  egress off stops the app's own requests, and the app's egress summary names
+  the origins its page can still reach.
 - **run no inline script.** Inline styles are allowed, inline `<script>` and
   `on*=` handlers are not.
 - **use relative URLs.** The page is served under `/{version}/`, so an
@@ -85,7 +108,7 @@ meroctl app build apps/notes --out app.wasm
 meroctl app pack --wasm app.wasm --frontend dist \
   --package com.example.notes --app-version 1.0.0 --key my-signing-key.json \
   --out dist-mpk/com.example.notes-1.0.0.mpk
-meroctl app install --path dist-mpk/com.example.notes-1.0.0.mpk   # a development cluster
+meroctl package install --path dist-mpk/com.example.notes-1.0.0.mpk   # a development cluster
 ```
 
 At install the node refuses a frontend whose paths are not canonical paths
@@ -122,7 +145,7 @@ is 52 base32 characters of the package's hashed name
 | Path | Serves |
 | --- | --- |
 | `/` | redirects to `/{newest version}/` |
-| `/{version}/{path}` | that release's file; any other path under the version is the entry, for client-side routes |
+| `/{version}/{path}` | that release's file; a path ending in `/` is that directory's `index.html` when the frontend has one, so a multi-page frontend can link to `console/`; any other path under the version is the entry, for client-side routes |
 | `/app/{app}/{path}` | redirects to `/{version}/{path}` of the release that instance runs, so a link you give a customer keeps opening the frontend that matches their instance |
 | `/d/{deployment}/{path}` | redirects to `/{version}/{path}?deployment={id}`, the release that deployment offers |
 | `/.well-known/calimero.json` | `{ package, cluster, versions, deployments, api }`: the cluster serving the page (its name, for display and routing, never trust), the releases, the deployments offering the package and the cluster's API URLs |
@@ -213,7 +236,7 @@ and walks through a chat app creating a workspace and inviting someone.
 | --- | --- |
 | call and read instances of its package, and list them | reach any other app of the account |
 | create instances of its package (from a deployment, or by package) | manage passkeys, API keys, recovery or sessions |
-| upload blobs and files to its apps, follow their events and presence | approve releases, outbound hosts or upgrades; install or uninstall packages |
+| send files to its apps as call bodies, follow their events and presence | approve releases, outbound hosts or upgrades; install or uninstall packages |
 | step up with a passkey for one of its apps' `confirm` methods, from its own origin | create, rename or delete organizations, invite, redeem invites, change members |
 | manage the teams **below** its package's app team (create, rename, move within, members, delete when all their apps are its package's), for apps such as a chat's channels | change the app team itself, an app's access outside those teams, or delete an app |
 
@@ -287,9 +310,9 @@ first) with their passkey:
   browsers reach it once Calimero Cloud holds its certificate and route.
 
 ```bash
-meroctl app origins add com.example.notes https://notes.example.com --served
-meroctl app origins list com.example.notes
-meroctl app origins remove com.example.notes https://notes.example.com
+meroctl package origins add com.example.notes https://notes.example.com --served
+meroctl package origins list com.example.notes
+meroctl package origins remove com.example.notes https://notes.example.com
 ```
 
 ```ts

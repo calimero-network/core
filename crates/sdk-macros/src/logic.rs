@@ -19,11 +19,13 @@ use crate::types::{
 };
 
 /// The world the app component's ABI names.
-const WORLD: &str = "calimero:app@0.5.7";
+const WORLD: &str = "calimero:app@1.0.1";
 /// The world the compute component's ABI names.
-const COMPUTE_WORLD: &str = "calimero:app/compute@0.5.7";
-/// The ABI version this SDK writes (D51).
+const COMPUTE_WORLD: &str = "calimero:app/compute@1.0.1";
+/// The ABI version this SDK writes; a field nodes must enforce raises it.
 const ABI_VERSION: u64 = 1;
+/// Most wall time an action may declare, as the host reads it.
+const MAX_ACTION_WALL_SECS: u32 = 300;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -47,7 +49,13 @@ struct ComputeAttr {
 struct Attrs {
     init: bool,
     view: bool,
+    /// `view(subscribable)`: clients may watch the view's answer.
+    subscribable: bool,
+    /// `view(subscribable(interval = "500ms"))`: the most often a watch is sent a new answer.
+    watch_interval_ms: Option<u64>,
     action: bool,
+    /// `action(wall_secs = N)`: the action's wall clock, when not the host's default.
+    action_wall_secs: Option<u32>,
     /// `allow(action)`: called only by the app's own actions.
     action_only: bool,
     confirm: bool,
@@ -58,6 +66,12 @@ struct Attrs {
     allow_apps: Vec<String>,
     compute: Option<ComputeAttr>,
     compute_result: bool,
+    /// `accepts_body`: the call may carry a byte body, read with `bytes::body()`.
+    accepts_body: bool,
+    /// `public_view`: the view is served to anyone at `GET /apps/{app}/public/{method}`.
+    public_view: bool,
+    /// `answers_stream`: the view answers with `files::stream`, not a value.
+    answers_stream: bool,
 }
 
 struct Method {
@@ -143,6 +157,25 @@ fn unindent(raw: &str) -> String {
 }
 
 /// `"<n>s"`, `"<n>m"` or `"<n>h"` with `n > 0`, as the host reads it.
+/// The fastest and slowest watch interval an app may set (the host checks the same range).
+const MIN_WATCH_INTERVAL_MS: u64 = 250;
+const MAX_WATCH_INTERVAL_MS: u64 = 10_000;
+
+/// `"<n>ms"` or `"<n>s"` in milliseconds, within the allowed range.
+fn watch_interval_ms(text: &str) -> Option<u64> {
+    let ms = if let Some(n) = text.strip_suffix("ms") {
+        n.parse::<u64>().ok()?
+    } else {
+        text.strip_suffix('s')?
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1_000)?
+    };
+    (MIN_WATCH_INTERVAL_MS..=MAX_WATCH_INTERVAL_MS)
+        .contains(&ms)
+        .then_some(ms)
+}
+
 fn valid_every(text: &str) -> bool {
     let Some(unit) = text.chars().last() else {
         return false;
@@ -176,6 +209,26 @@ fn compute_attr(attr: &Attribute) -> syn::Result<ComputeAttr> {
     })
 }
 
+fn action_wall_secs(attr: &Attribute) -> syn::Result<u32> {
+    let mut wall_secs = None;
+    attr.parse_nested_meta(|meta| {
+        if !meta.path.is_ident("wall_secs") {
+            return Err(meta.error("expected `wall_secs = N`"));
+        }
+        let lit: syn::LitInt = meta.value()?.parse()?;
+        let secs: u32 = lit.base10_parse()?;
+        if !(1..=MAX_ACTION_WALL_SECS).contains(&secs) {
+            return Err(syn::Error::new(
+                lit.span(),
+                format!("`wall_secs` is in 1..={MAX_ACTION_WALL_SECS}"),
+            ));
+        }
+        wall_secs = Some(secs);
+        Ok(())
+    })?;
+    wall_secs.ok_or_else(|| syn::Error::new_spanned(attr, "expected `wall_secs = N`"))
+}
+
 fn parse_attrs(f: &mut ImplItemFn) -> syn::Result<Attrs> {
     let mut attrs = Attrs::default();
     let mut kept = Vec::new();
@@ -186,9 +239,47 @@ fn parse_attrs(f: &mut ImplItemFn) -> syn::Result<Attrs> {
         };
         match name.as_str() {
             "init" => attrs.init = true,
-            "view" => attrs.view = true,
-            "action" => attrs.action = true,
+            "view" => {
+                attrs.view = true;
+                if matches!(attr.meta, syn::Meta::List(_)) {
+                    attr.parse_nested_meta(|meta| {
+                        if !meta.path.is_ident("subscribable") {
+                            return Err(meta.error("expected `subscribable`"));
+                        }
+                        attrs.subscribable = true;
+                        if meta.input.peek(syn::token::Paren) {
+                            meta.parse_nested_meta(|inner| {
+                                if !inner.path.is_ident("interval") {
+                                    return Err(inner.error("expected `interval = \"<n>ms|<n>s\"`"));
+                                }
+                                let lit: LitStr = inner.value()?.parse()?;
+                                let ms = watch_interval_ms(&lit.value()).ok_or_else(|| {
+                                    syn::Error::new_spanned(
+                                        &lit,
+                                        format!(
+                                            "a watch interval is \"<n>ms\" or \"<n>s\", \
+                                             {MIN_WATCH_INTERVAL_MS}ms to {MAX_WATCH_INTERVAL_MS}ms"
+                                        ),
+                                    )
+                                })?;
+                                attrs.watch_interval_ms = Some(ms);
+                                Ok(())
+                            })?;
+                        }
+                        Ok(())
+                    })?;
+                }
+            }
+            "action" => {
+                attrs.action = true;
+                if matches!(attr.meta, syn::Meta::List(_)) {
+                    attrs.action_wall_secs = Some(action_wall_secs(&attr)?);
+                }
+            }
             "confirm" => attrs.confirm = true,
+            "accepts_body" => attrs.accepts_body = true,
+            "public_view" => attrs.public_view = true,
+            "answers_stream" => attrs.answers_stream = true,
             "public" => {
                 attrs.public = true;
                 if matches!(attr.meta, syn::Meta::List(_)) {
@@ -218,7 +309,7 @@ fn parse_attrs(f: &mut ImplItemFn) -> syn::Result<Attrs> {
                     ));
                 }
                 attrs.every = Some(lit.value());
-                // A timer's caller is always `System` (D13), so `every` implies it (Ruling 26).
+                // A timer's caller is always `System`, so `every` implies `allow(system)`.
                 attrs.allow_system = true;
             }
             "compute" => attrs.compute = Some(compute_attr(&attr)?),
@@ -264,6 +355,9 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
             || attrs.every.is_some()
             || attrs.action
             || attrs.action_only
+            || attrs.accepts_body
+            || attrs.public_view
+            || attrs.answers_stream
             || attrs.compute.is_some();
         if any || attrs.allow_system || !attrs.allow_apps.is_empty() {
             return Err(syn::Error::new_spanned(
@@ -340,6 +434,18 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
     if attrs.compute_result && kind != Kind::Call {
         return fail("`compute_result` goes on a plain call method");
     }
+    if attrs.accepts_body && (kind != Kind::Call || attrs.compute_result) {
+        return fail("`accepts_body` goes on a plain call method");
+    }
+    if attrs.accepts_body && attrs.confirm {
+        return fail("`accepts_body` does not go on a `confirm` method: the body would be lost across the step-up");
+    }
+    if attrs.public_view && (kind != Kind::View || attrs.confirm) {
+        return fail("`public_view` goes on a view");
+    }
+    if attrs.answers_stream && (kind != Kind::View || attrs.confirm) {
+        return fail("`answers_stream` goes on a view");
+    }
     if attrs.compute_result && attrs.public {
         return fail("a `compute_result` method is not public: only the node runs it");
     }
@@ -367,7 +473,9 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
             return fail("an app method takes `&self` or `&mut self`")
         }
         Kind::Action if receiver_mut.is_some() => {
-            return fail("an action has no state access (D12): it takes no `self`")
+            return fail(
+                "an action has no state access (it runs outside the log): it takes no `self`",
+            )
         }
         Kind::Action if attrs.confirm || attrs.public || attrs.action_only => {
             return fail("an action takes no `confirm`, `public` or `allow(action)`")
@@ -382,6 +490,10 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
             None => ((**ty).clone(), false),
         },
     };
+
+    if attrs.answers_stream && !is_unit(&ok) {
+        return fail("`answers_stream` goes on a view that returns `()`: the stream is its answer");
+    }
 
     if kind != Kind::Init {
         check_wire(&ok).map_err(|e| syn::Error::new(e.span(), format!("result: {e}")))?;
@@ -445,6 +557,18 @@ fn abi_entry(m: &Method) -> Value {
     if m.attrs.compute_result {
         let _ = entry.insert("computeResult".into(), true.into());
     }
+    if m.attrs.accepts_body {
+        let _ = entry.insert("acceptsBody".into(), true.into());
+    }
+    if m.attrs.public_view {
+        let _ = entry.insert("publicView".into(), true.into());
+    }
+    if m.attrs.answers_stream {
+        let _ = entry.insert("answersStream".into(), true.into());
+    }
+    if let Some(wall_secs) = m.attrs.action_wall_secs {
+        let _ = entry.insert("action".into(), json!({ "wallSecs": wall_secs }));
+    }
     if let Some(every) = &m.attrs.every {
         let _ = entry.insert("every".into(), every.clone().into());
     }
@@ -456,6 +580,12 @@ fn abi_entry(m: &Method) -> Value {
     }
     if m.attrs.action_only {
         let _ = entry.insert("allowAction".into(), true.into());
+    }
+    if m.attrs.subscribable {
+        let _ = entry.insert("subscribable".into(), true.into());
+    }
+    if let Some(ms) = m.attrs.watch_interval_ms {
+        let _ = entry.insert("watchIntervalMs".into(), ms.into());
     }
     Value::Object(entry)
 }
@@ -728,7 +858,8 @@ fn dispatch(state: &Type, methods: &[&Method]) -> TokenStream {
             Kind::Action => quote!(Action),
             Kind::Compute => quote!(Compute),
         };
-        let public = m.attrs.public;
+        // The node admits the anonymous caller to a public view only through its own route.
+        let public = m.attrs.public || m.attrs.public_view;
         let allow_system = m.attrs.allow_system;
         let apps = &m.attrs.allow_apps;
         quote! {
@@ -761,6 +892,9 @@ fn dispatch(state: &Type, methods: &[&Method]) -> TokenStream {
         }
     }
 }
+
+#[cfg(test)]
+mod answers_stream;
 
 #[cfg(test)]
 mod tests {
@@ -926,27 +1060,70 @@ mod tests {
     }
 
     #[test]
+    fn a_subscribable_view_reaches_the_abi() {
+        let item: ItemImpl = parse_quote! {
+            impl S {
+                #[app::view(subscribable)]
+                pub fn result(&self) -> Result<u32> { Ok(1) }
+            }
+        };
+        let out = expand(item).unwrap().to_string();
+        assert!(out.contains(r#"\"subscribable\":true"#), "{out}");
+        let msg = refused(parse_quote! {
+            impl S { #[app::view(shared)] pub fn m(&self) -> Result<()> { Ok(()) } }
+        });
+        assert!(msg.contains("subscribable"), "{msg}");
+    }
+
+    #[test]
+    fn an_app_sets_its_watch_interval() {
+        let item: ItemImpl = parse_quote! {
+            impl S {
+                #[app::view(subscribable(interval = "500ms"))]
+                pub fn fast(&self) -> Result<u32> { Ok(1) }
+                #[app::view(subscribable(interval = "2s"))]
+                pub fn slow(&self) -> Result<u32> { Ok(1) }
+            }
+        };
+        let out = expand(item).unwrap().to_string();
+        assert!(out.contains(r#"\"watchIntervalMs\":500"#), "{out}");
+        assert!(out.contains(r#"\"watchIntervalMs\":2000"#), "{out}");
+        for bad in ["100ms", "11s", "1m", "fast"] {
+            let item: ItemImpl = syn::parse_str(&format!(
+                "impl S {{ #[app::view(subscribable(interval = \"{bad}\"))] pub fn m(&self) -> Result<()> {{ Ok(()) }} }}"
+            ))
+            .unwrap();
+            let msg = refused(item);
+            assert!(msg.contains("watch interval"), "{bad}: {msg}");
+        }
+        let msg = refused(parse_quote! {
+            impl S { #[app::view(subscribable(every = "1s"))] pub fn m(&self) -> Result<()> { Ok(()) } }
+        });
+        assert!(msg.contains("interval"), "{msg}");
+    }
+
+    #[test]
     fn nested_wide_integers_are_refused() {
         let msg = refused(parse_quote! {
             impl S { pub fn m(&self, xs: Vec<u64>) -> Result<()> { Ok(()) } }
         });
-        assert!(msg.contains("D20"), "{msg}");
+        assert!(msg.contains("JSON"), "{msg}");
         let msg = refused(parse_quote! {
             impl S { pub fn m(&self) -> Result<Option<Vec<i64>>> { Ok(None) } }
         });
-        assert!(msg.contains("D20"), "{msg}");
+        assert!(msg.contains("JSON"), "{msg}");
         let msg = refused(parse_quote! {
             impl S { pub fn m(&self, p: (u32, u64)) -> Result<()> { Ok(()) } }
         });
-        assert!(msg.contains("D20"), "{msg}");
+        assert!(msg.contains("JSON"), "{msg}");
         let msg = refused(parse_quote! {
             impl S { pub fn m(&self, p: [u64; 2]) -> Result<()> { Ok(()) } }
         });
-        assert!(msg.contains("D20"), "{msg}");
+        assert!(msg.contains("JSON"), "{msg}");
         let msg = refused(parse_quote! {
             impl S { pub fn m(&self, p: Vec<Vec<u8>>) -> Result<()> { Ok(()) } }
         });
-        assert!(msg.contains("D20"), "{msg}");
+        assert!(msg.contains("JSON"), "{msg}");
     }
 
     #[test]
@@ -984,6 +1161,102 @@ mod tests {
     }
 
     #[test]
+    fn accepts_body_lands_in_the_abi_and_goes_on_plain_calls_only() {
+        let item: ItemImpl = parse_quote! {
+            impl S {
+                #[app::accepts_body]
+                pub fn upload(&mut self) -> Result<()> { Ok(()) }
+                pub fn plain(&mut self) -> Result<()> { Ok(()) }
+            }
+        };
+        let out = expand(item).unwrap().to_string().replace(r#"\""#, "\"");
+        assert!(
+            out.contains(r#""upload":{"acceptsBody":true,"allowSystem":false"#),
+            "{out}"
+        );
+        assert!(out.contains(r#""plain":{"allowSystem":false"#), "{out}");
+        let msg = refused(parse_quote! {
+            impl S { #[app::view] #[app::accepts_body] pub fn m(&self) -> Result<()> { Ok(()) } }
+        });
+        assert!(msg.contains("accepts_body"), "{msg}");
+    }
+
+    #[test]
+    fn public_view_lands_in_the_abi_and_goes_on_views_only() {
+        let item: ItemImpl = parse_quote! {
+            impl S {
+                #[app::view]
+                #[app::public_view]
+                pub fn shown(&self) -> Result<()> { Ok(()) }
+                #[app::view]
+                pub fn hidden(&self) -> Result<()> { Ok(()) }
+            }
+        };
+        let out = expand(item).unwrap().to_string().replace(r#"\""#, "\"");
+        assert!(out.contains(r#""publicView":true"#), "{out}");
+        assert_eq!(out.matches("publicView").count(), 1, "{out}");
+        for (name, item) in [
+            (
+                "call",
+                parse_quote! { impl S { #[app::public_view] pub fn m(&mut self) -> Result<()> { Ok(()) } } },
+            ),
+            (
+                "timer",
+                parse_quote! { impl S { #[app::every("1h")] #[app::public_view] pub fn m(&mut self) -> Result<()> { Ok(()) } } },
+            ),
+            (
+                "private",
+                parse_quote! { impl S { #[app::view] #[app::public_view] fn m(&self) -> Result<()> { Ok(()) } } },
+            ),
+        ] {
+            let msg = refused(item);
+            assert!(
+                msg.contains("public_view") || msg.contains("pub"),
+                "{name}: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_confirm_method_takes_no_body() {
+        let msg = refused(parse_quote! {
+            impl S { #[app::confirm] #[app::accepts_body] pub fn m(&mut self) -> Result<()> { Ok(()) } }
+        });
+        assert!(
+            msg.contains("accepts_body") && msg.contains("confirm"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn an_action_declares_its_wall_clock_in_the_abi() {
+        let item: ItemImpl = parse_quote! {
+            impl S {
+                #[app::action(wall_secs = 120)]
+                pub fn ask(ctx: &mut ActionCtx) -> Result<()> { Ok(()) }
+                #[app::action]
+                pub fn ping(ctx: &mut ActionCtx) -> Result<()> { Ok(()) }
+            }
+        };
+        let out = expand(item).unwrap().to_string().replace(r#"\""#, "\"");
+        let ask = r#""ask":{"action":{"wallSecs":120},"allowSystem":false,"confirm":false,"kind":"action","#;
+        let ping = r#""ping":{"allowSystem":false,"confirm":false,"kind":"action","#;
+        assert!(out.contains(ask), "{out}");
+        assert!(out.contains(ping), "{out}");
+
+        for bad in [
+            quote::quote!(#[app::action(wall_secs = 0)]),
+            quote::quote!(#[app::action(wall_secs = 301)]),
+            quote::quote!(#[app::action(fuel = 1)]),
+        ] {
+            let msg = refused(parse_quote! {
+                impl S { #bad pub fn m(ctx: &mut ActionCtx) -> Result<()> { Ok(()) } }
+            });
+            assert!(msg.contains("wall_secs"), "{msg}");
+        }
+    }
+
+    #[test]
     fn the_compute_abi_lists_compute_methods_only_in_the_compute_world() {
         let item: ItemImpl = parse_quote! {
             impl S {
@@ -999,12 +1272,12 @@ mod tests {
         assert!(out.contains(&compute_methods), "{out}");
         assert!(
             out.contains(
-                r#",\"world\":\"calimero:app/compute@0.5.7\"}"#.replace(r#"\""#, "\"").as_str()
+                r#",\"world\":\"calimero:app/compute@1.0.1\"}"#.replace(r#"\""#, "\"").as_str()
             ),
             "{out}"
         );
         assert!(
-            out.contains(r#",\"world\":\"calimero:app@0.5.7\"}"#.replace(r#"\""#, "\"").as_str()),
+            out.contains(r#",\"world\":\"calimero:app@1.0.1\"}"#.replace(r#"\""#, "\"").as_str()),
             "{out}"
         );
     }

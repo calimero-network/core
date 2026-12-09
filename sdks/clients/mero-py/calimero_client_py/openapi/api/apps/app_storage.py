@@ -7,7 +7,7 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
-from ...models.app_storage_response_200 import AppStorageResponse200
+from ...models.app_storage import AppStorage
 from ...models.error import Error
 from typing import cast
 
@@ -28,11 +28,16 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[AppStorageResponse200, Error]]:
+) -> Optional[Union[AppStorage, Error]]:
     if response.status_code == 200:
-        response_200 = AppStorageResponse200.from_dict(response.json())
+        response_200 = AppStorage.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
 
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
@@ -52,7 +57,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[AppStorageResponse200, Error]]:
+) -> Response[Union[AppStorage, Error]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -65,11 +70,11 @@ def sync_detailed(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[AppStorageResponse200, Error]]:
+) -> Response[Union[AppStorage, Error]]:
     """What an app stores
 
-     Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null`
-    before one).
+     Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed
+    write, `null` before one).
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -81,7 +86,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppStorageResponse200, Error]]
+        Response[Union[AppStorage, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -99,11 +104,11 @@ def sync(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[AppStorageResponse200, Error]]:
+) -> Optional[Union[AppStorage, Error]]:
     """What an app stores
 
-     Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null`
-    before one).
+     Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed
+    write, `null` before one).
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -115,7 +120,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppStorageResponse200, Error]
+        Union[AppStorage, Error]
     """
 
     return sync_detailed(
@@ -128,11 +133,11 @@ async def asyncio_detailed(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[AppStorageResponse200, Error]]:
+) -> Response[Union[AppStorage, Error]]:
     """What an app stores
 
-     Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null`
-    before one).
+     Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed
+    write, `null` before one).
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -144,7 +149,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppStorageResponse200, Error]]
+        Response[Union[AppStorage, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -160,11 +165,11 @@ async def asyncio(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[AppStorageResponse200, Error]]:
+) -> Optional[Union[AppStorage, Error]]:
     """What an app stores
 
-     Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null`
-    before one).
+     Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed
+    write, `null` before one).
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -176,7 +181,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppStorageResponse200, Error]
+        Union[AppStorage, Error]
     """
 
     return (

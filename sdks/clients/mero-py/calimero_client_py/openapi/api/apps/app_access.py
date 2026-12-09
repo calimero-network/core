@@ -43,6 +43,11 @@ def _parse_response(
 
         return response_200
 
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
+
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
 
@@ -52,6 +57,21 @@ def _parse_response(
         response_403 = Error.from_dict(response.json())
 
         return response_403
+
+    if response.status_code == 404:
+        response_404 = Error.from_dict(response.json())
+
+        return response_404
+
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
 
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
@@ -83,10 +103,9 @@ def sync_detailed(
 ) -> Response[Union[AppAccessResponse200, Error]]:
     """Set who may reach an app
 
-     `grants` replace the instance's grant list (#Grant; empty: the owner alone; cluster version
-    1.0.0-rc.33, else `409 FEATURE_NOT_ACTIVE`). Its owner, or whoever manages the organization's apps
-    (on each team it admits, before and after). A package-bound session: only its own package's app,
-    from one of its package's teams to another.
+     `grants` replace the instance's grant list (#Grant; empty: the owner alone). Its owner, or whoever
+    manages the organization's apps (on each team it admits, before and after). A package-bound session:
+    only its own package's app, from one of its package's teams to another.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -122,10 +141,9 @@ def sync(
 ) -> Optional[Union[AppAccessResponse200, Error]]:
     """Set who may reach an app
 
-     `grants` replace the instance's grant list (#Grant; empty: the owner alone; cluster version
-    1.0.0-rc.33, else `409 FEATURE_NOT_ACTIVE`). Its owner, or whoever manages the organization's apps
-    (on each team it admits, before and after). A package-bound session: only its own package's app,
-    from one of its package's teams to another.
+     `grants` replace the instance's grant list (#Grant; empty: the owner alone). Its owner, or whoever
+    manages the organization's apps (on each team it admits, before and after). A package-bound session:
+    only its own package's app, from one of its package's teams to another.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -156,10 +174,9 @@ async def asyncio_detailed(
 ) -> Response[Union[AppAccessResponse200, Error]]:
     """Set who may reach an app
 
-     `grants` replace the instance's grant list (#Grant; empty: the owner alone; cluster version
-    1.0.0-rc.33, else `409 FEATURE_NOT_ACTIVE`). Its owner, or whoever manages the organization's apps
-    (on each team it admits, before and after). A package-bound session: only its own package's app,
-    from one of its package's teams to another.
+     `grants` replace the instance's grant list (#Grant; empty: the owner alone). Its owner, or whoever
+    manages the organization's apps (on each team it admits, before and after). A package-bound session:
+    only its own package's app, from one of its package's teams to another.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -193,10 +210,9 @@ async def asyncio(
 ) -> Optional[Union[AppAccessResponse200, Error]]:
     """Set who may reach an app
 
-     `grants` replace the instance's grant list (#Grant; empty: the owner alone; cluster version
-    1.0.0-rc.33, else `409 FEATURE_NOT_ACTIVE`). Its owner, or whoever manages the organization's apps
-    (on each team it admits, before and after). A package-bound session: only its own package's app,
-    from one of its package's teams to another.
+     `grants` replace the instance's grant list (#Grant; empty: the owner alone). Its owner, or whoever
+    manages the organization's apps (on each team it admits, before and after). A package-bound session:
+    only its own package's app, from one of its package's teams to another.
 
     **Who:** a passkey session (an API key is refused).
 

@@ -10,13 +10,15 @@ import urllib.parse
 import ed25519_sign
 from rv2 import b64url
 from upgrade_deep import (DeepCase, Failed, anyone, app_label, check, decision, decisions, eq, install, join, kv_wasm, new_org, ops,
-                          people, person, refused, same_decisions, same_read, snap, subset, until)
+                          people, person, same_decisions, same_read, snap, subset, until)
+from upgrade_deep import not_covered
 from upgrade_path import case
 
 
 @case
 class Packages(DeepCase):
     name = "packages"
+    since = "1.0.0-rc.42"
     area = "Packages"
     seeds = ("two signed releases installed from the registry and the second uninstalled again; an app on "
              "the first with data; an app from a dev bundle (raw component)")
@@ -53,7 +55,9 @@ class Packages(DeepCase):
 
     def exercise(self, w, s):
         pia = person(w, "pia")
-        pia.raw("post", "packages/install", {"package": s["package"], "version": s["v2"]})
+        # Her two instances made her an organization each: an install names one.
+        org = pia.get(f"apps/{s['app']}")["org"]
+        pia.raw("post", "packages/install", {"package": s["package"], "version": s["v2"], "org": org})
         pia.raw("post", f"apps/{s['app']}/upgrade", {"version": s["v2"]})
         check(s["v2"] in json.dumps(pia.get(f"apps/{s['app']}")), f"the app runs {s['v2']} after the upgrade")
         eq(pia.result(s["app"], "get", {"key": "release"}), s["v1"], "data across an upgrade on the new release")
@@ -64,80 +68,10 @@ class Packages(DeepCase):
 
 
 @case
-class Services(DeepCase):
-    name = "package-services"
-    area = "Packages"
-    since = "1.0.0-rc.25"
-    seeds = "a package of two services (`alpha`, `beta`) installed; an instance of each, written to"
-    verifies = ("the package and each instance's release naming its service, each instance answering with its own "
-                "data, an instance naming no service or an unknown one refused; on the new release a new instance "
-                "of a named service, the capability card of each service, and the alpha instance upgraded to a later "
-                "release of the package keeping its service and its data")
-
-    def _create(self, p, s, service):
-        body = {"name": f"svc-{service}", "package": s["package"], "version": s["version"]}
-        return p.raw("post", "apps", {**body, "service": service} if service else body)
-
-    def _instances(self, s):
-        """`(app, service)` of every instance the case made."""
-        return [(a, sv) for sv, a in s["apps"].items()] + [(a, "beta") for a in s.get("extra", [])]
-
-    def _decisions(self, w, s):
-        mel = person(w, "mel")
-        return decisions({"no service": lambda: self._create(mel, s, None),
-                             "unknown service": lambda: self._create(mel, s, "gamma")})
-
-    def populate(self, w):
-        mel = person(w, "mel")
-        package, version = install(mel, w, "kv-svc-1.0.0.mpk")
-        s = {"package": package, "version": version, "apps": {}}
-        for service in ("alpha", "beta"):
-            s["apps"][service] = self._create(mel, s, service)["appId"]
-            mel.call(s["apps"][service], "set", {"key": "service", "value": service})
-        s["decisions"] = self._decisions(w, s)
-        check("ok" not in s["decisions"].values(), f"a missing or unknown service was accepted: {s['decisions']}")
-        self._record(w, s)
-        return s
-
-    def _record(self, w, s):
-        mel = person(w, "mel")
-        s["read"] = snap(mel, f"packages/{s['package']}")
-        s["records"] = {a: snap(mel, f"apps/{a}") for a, _ in self._instances(s)}
-        for a, service in self._instances(s):
-            check(service in json.dumps(s["records"][a]["release"]), f"{a}'s release names {service}: {s['records'][a]}")
-
-    def check(self, w, s):
-        mel = person(w, "mel")
-        same_read(mel, f"packages/{s['package']}", s["read"], "the package")
-        for a, service in self._instances(s):
-            same_read(mel, f"apps/{a}", s["records"][a], f"the {service} instance")
-            eq(mel.result(a, "get", {"key": "service"}), service, f"the {service} instance's data")
-        same_decisions(self._decisions(w, s), s["decisions"], "an instance's service")
-
-    def exercise(self, w, s):
-        mel = person(w, "mel")
-        late = self._create(mel, s, "beta")["appId"]
-        mel.call(late, "set", {"key": "service", "value": "beta"})
-        eq(mel.result(late, "get", {"key": "service"}), "beta", "a new instance of a named service")
-        for service in s["apps"]:
-            card = mel.get(f"packages/{s['package']}/{s['version']}/capabilities?service={service}")
-            eq(card["service"], service, "the capability card's service")
-        refused("NO_SUCH_SERVICE", lambda: mel.get(f"packages/{s['package']}/{s['version']}/capabilities"),
-                "the card of a release with several services, naming none")
-        s["extra"] = [late]
-        _, later = install(mel, w, "kv-svc-1.1.0.mpk")
-        alpha = s["apps"]["alpha"]
-        mel.raw("post", f"apps/{alpha}/upgrade", {"version": later})
-        check(later in json.dumps(snap(mel, f"apps/{alpha}")["release"]), f"alpha runs {later} after the upgrade")
-        eq(mel.result(alpha, "get", {"key": "service"}), "alpha", "the alpha instance's data across its upgrade")
-        self._record(w, s)
-
-
-@case
 class PackageOrigins(DeepCase):
     name = "package-origins"
     area = "Packages"
-    since = "1.0.0-rc.16"
+    since = "1.0.0-rc.42"
     seeds = ("two web origins registered for a package by its manager: one plain and one the cluster serves "
              "(a custom domain)")
     verifies = ("the manager's list as they read it; the operator's served-origins list naming the package's host "
@@ -150,10 +84,10 @@ class PackageOrigins(DeepCase):
         return f"package-origins/{s['package']}"
 
     def _decisions(self, w, s):
-        otto = person(w, "otto")
-        return decisions({"stranger lists": lambda: otto.get(self._path(s)),
-                             "stranger registers": lambda: otto.raw("post", self._path(s),
-                                                                    {"origin": "https://otto.example.test"})})
+        otis = person(w, "otis")
+        return decisions({"stranger lists": lambda: otis.get(self._path(s)),
+                             "stranger registers": lambda: otis.raw("post", self._path(s),
+                                                                    {"origin": "https://otis.example.test"})})
 
     def _served(self, w, s):
         listed = [o["origin"] for o in ops(w, "GET", "ops/served-origins")["origins"]
@@ -231,6 +165,7 @@ def _did_key(pub: bytes) -> str:
 @case
 class Publishers(DeepCase):
     name = "publisher-binding"
+    since = "1.0.0-rc.42"
     area = "Packages"
     seeds = "a package signing key bound to an organization (its publisher)"
     verifies = "the binding and its generation as anyone reads them; a second key bound on the new release"
@@ -275,6 +210,7 @@ def _finished(status, apps):
 @case
 class Migrations(DeepCase):
     name = "app-upgrade-migration"
+    since = "1.0.0-rc.42"
     area = "Upgrades"
     seeds = ("notes 1.0.0 and 2.0.0 (state version 1 to 2) installed; an app upgraded to 2.0.0, one left on "
              "1.0.0, two upgraded by an organization-wide upgrade run")
@@ -287,9 +223,8 @@ class Migrations(DeepCase):
         _, v2 = install(uli, w, "notes-2.0.0.mpk")
         org = new_org(uli, "Upgrade Org")
         join(uli, org, ula)
-        # The apps upgraded one by one live in an organization of their own: since organizations
-        # are ordinary (1.0.0-rc.32), an instance naming none goes to its creator's only
-        # organization, which would put them in the run's.
+        # The apps upgraded one by one live in an organization of their own: an instance naming
+        # none goes to its creator's only organization, which would put them in the run's.
         own = new_org(uli, "Own Org")
 
         def app(name, org=None):
@@ -377,7 +312,7 @@ def _red(update, version):
 class UpdateApprovals(DeepCase):
     name = "update-classes-approvals"
     area = "Upgrades"
-    since = "1.0.0-rc.34"
+    since = "1.0.0-rc.42"
     seeds = ("notes 1.0.0 and 2.0.0 (red: its state version changes) in an organization whose update policy asks "
              "for a second approver; one app upgraded by an admin on the owner's first approval, one with the "
              "owner's first approval still waiting (`instance approve-update`)")
@@ -452,7 +387,7 @@ def _undone(p, app, version):
 class RestorePoints(DeepCase):
     name = "restore-points-undo"
     area = "Upgrades"
-    since = "1.0.0-rc.34"
+    since = "1.0.0-rc.42"
     seeds = ("two notes apps upgraded from 1.0.0 to 2.0.0, each taking a restore point, and written to after; "
              "one of them undone back to 1.0.0 and its note from before (`instance undo`)")
     verifies = ("the kept app's restore point and `lastUpgrade` as its owner reads them, its undo offered while "
@@ -461,18 +396,18 @@ class RestorePoints(DeepCase):
                 "the new release the undone app is upgraded again, written to and undone back to that note")
 
     def populate(self, w):
-        rex = person(w, "rex")
-        p, v1, v2, org = _notes(w, rex, "Restore Org")
+        rolf = person(w, "rolf")
+        p, v1, v2, org = _notes(w, rolf, "Restore Org")
         s = {"org": org, "package": p, "v1": v1, "v2": v2, "records": {}, "notes": {}}
         for k in ("kept", "undone"):
-            s[k] = _notes_app(rex, k, p, v1, org, "before")
-            rex.raw("post", f"apps/{s[k]}/upgrade", {"version": v2})
-            _set_v2(rex, s[k], "after")
-        point = rex.get(f"apps/{s['kept']}").get("restorePoint") or {}
+            s[k] = _notes_app(rolf, k, p, v1, org, "before")
+            rolf.raw("post", f"apps/{s[k]}/upgrade", {"version": v2})
+            _set_v2(rolf, s[k], "after")
+        point = rolf.get(f"apps/{s['kept']}").get("restorePoint") or {}
         eq((point.get("fromRelease") or {}).get("version"), v1, "the kept app's restore point")
         check(isinstance((point.get("file") or {}).get("node"), int), f"the restore point's file: {point}")
         s["point_node"] = point["file"]["node"]
-        plan = rex.get(f"apps/{s['kept']}/undo")
+        plan = rolf.get(f"apps/{s['kept']}/undo")
         eq(plan.get("available"), True, f"the kept app's undo: {plan}")
         part = plan["apps"][0]
         eq((part["from"]["version"], part["to"]["version"], (part.get("lostWrites") or {}).get("any")),
@@ -481,37 +416,28 @@ class RestorePoints(DeepCase):
         # 2.0.0 keeps a note as its title and text on two lines.
         s["notes"] = {s["kept"]: "n\nafter", s["undone"]: "before"}
         for a in (s["kept"], s["undone"]):
-            s["records"][a] = snap(rex, f"apps/{a}")
+            s["records"][a] = snap(rolf, f"apps/{a}")
         return s
 
     def _undo(self, w, s, app):
-        rex = person(w, "rex")
-        # On 1.0.0-rc.34 the restore point's node may be asked to seed before it applied the
-        # undo (the race #5221 fixes): `409 CONFLICT` when that node took the request, `503
-        # UNAVAILABLE` when another did and its seed call was refused. Until the restore finishes
-        # an undo may be sent again, which seeds it again, so send it again as a person would.
-        deadline = time.time() + 30
-        while (got := decision(lambda: rex.raw("post", f"apps/{app}/undo", {}))) in ("CONFLICT", "UNAVAILABLE"):
-            if time.time() >= deadline:
-                break
-            time.sleep(1)
-        eq(got, "ok", f"undoing {app}")
-        rec = until("the undo restores the app", lambda: _undone(rex, app, s["v1"]), 90)
+        rolf = person(w, "rolf")
+        eq(decision(lambda: rolf.raw("post", f"apps/{app}/undo", {})), "ok", f"undoing {app}")
+        rec = until("the undo restores the app", lambda: _undone(rolf, app, s["v1"]), 90)
         check(rec.get("restorePoint") is None and (rec.get("lastUpgrade") or {}).get("undo") is True,
               f"the undone app's record: {rec}")
         # The record moves in the system group; the app group applies the undo's restore on
         # its own, so a read right after may still see it before (`null`): wait for it.
-        until("the undone app's note", lambda: eq(rex.result(app, "get", {"id": "n"}), "before",
+        until("the undone app's note", lambda: eq(rolf.result(app, "get", {"id": "n"}), "before",
                                                    "the undone app's note"), 30)
 
     def check(self, w, s):
-        rex = person(w, "rex")
+        rolf = person(w, "rolf")
         for a, rec in s["records"].items():
-            same_read(rex, f"apps/{a}", rec, f"app {a}")
-            eq(rex.result(a, "get", {"id": "n"}), s["notes"][a], f"app {a}'s note")
-        eq((rex.get(f"apps/{s['undone']}/undo").get("reason") or {}).get("code"), "NO_RESTORE_POINT",
+            same_read(rolf, f"apps/{a}", rec, f"app {a}")
+            eq(rolf.result(a, "get", {"id": "n"}), s["notes"][a], f"app {a}'s note")
+        eq((rolf.get(f"apps/{s['undone']}/undo").get("reason") or {}).get("code"), "NO_RESTORE_POINT",
            "the undone app's undo")
-        plan = rex.get(f"apps/{s['kept']}/undo")
+        plan = rolf.get(f"apps/{s['kept']}/undo")
         if s["point_node"] in w.fleet.members:
             eq(plan.get("available"), True, f"the kept app's undo while node {s['point_node']} is in: {plan}")
             eq([(x["from"]["version"], x["to"]["version"]) for x in plan["apps"]], [(s["v2"], s["v1"])],
@@ -519,18 +445,18 @@ class RestorePoints(DeepCase):
         else:
             eq((plan.get("available"), (plan.get("reason") or {}).get("code")),
                (False, "RESTORE_POINT_UNAVAILABLE"), f"the kept app's undo once node {s['point_node']} left")
-            eq(decision(lambda: rex.raw("post", f"apps/{s['kept']}/undo", {})), "RESTORE_POINT_UNAVAILABLE",
+            eq(decision(lambda: rolf.raw("post", f"apps/{s['kept']}/undo", {})), "RESTORE_POINT_UNAVAILABLE",
                "undoing the kept app once its restore point's node left")
 
     def exercise(self, w, s):
-        rex = person(w, "rex")
+        rolf = person(w, "rolf")
         a = s["undone"]
-        rex.raw("post", f"apps/{a}/upgrade", {"version": s["v2"]})
-        _set_v2(rex, a, "after, on the new release")
-        point = rex.get(f"apps/{a}").get("restorePoint") or {}
+        rolf.raw("post", f"apps/{a}/upgrade", {"version": s["v2"]})
+        _set_v2(rolf, a, "after, on the new release")
+        point = rolf.get(f"apps/{a}").get("restorePoint") or {}
         check((point.get("file") or {}).get("node") in w.members(), f"a restore point on a new node: {point}")
         self._undo(w, s, a)
-        s["records"][a] = snap(rex, f"apps/{a}")
+        s["records"][a] = snap(rolf, f"apps/{a}")
 
 
 def _unclassified(update, version, reason):
@@ -545,7 +471,7 @@ def _unclassified(update, version, reason):
 class UnclassifiedUpdates(DeepCase):
     name = "unclassified-updates"
     area = "Upgrades"
-    since = "1.0.0-rc.35"
+    since = "1.0.0-rc.42"
     seeds = ("kv-r 1.0.0 and 1.1.0 (one WASM) installed and 1.0.0 uninstalled under three apps that run it, so "
              "their update cannot be classified (red, an `unclassified` reason naming the release that is gone); in "
              "an organization whose policy asks for a second approver, one app upgraded by an admin on the owner's "
@@ -627,7 +553,8 @@ class UnclassifiedUpdates(DeepCase):
         s["pending"] = []
         eq(noa.get(f"apps/{s['waiting']}/update")["pendingApprovals"], [], "the approval spent")
         # The whole move on the new release: 1.0.0 back, an app on it, 1.0.0 gone again.
-        nia.raw("post", "packages/install", {"package": s["package"], "version": s["v1"]})
+        # Nia is in two organizations: an install names the one the fresh app goes to.
+        nia.raw("post", "packages/install", {"package": s["package"], "version": s["v1"], "org": s["org"]})
         fresh = self._app(w, s, "fresh", s["org"])
         nia.raw("delete", f"packages/{s['package']}/{s['v1']}")
         self._offered(w, s, fresh)
@@ -639,3 +566,31 @@ class UnclassifiedUpdates(DeepCase):
         self._applied(w, s, fresh, noa.id, nia.id)
         eq(nia.result(fresh, "get", {"key": "made"}), s["data"][fresh], "the fresh app's data")
         s["read"] = snap(nia, f"packages/{s['package']}")
+
+
+# What no case in this file seeds yet, and why (the matrix lists it as not covered).
+
+not_covered("Packages", "A passkey sign-in completed from a registered origin (a session bound to the package and naming it)",
+            "the harness's passkeys are the dev passkey's, which holds a credential under the cluster's rp-id only, and an "
+            "origin's own rp-id needs a credential made for that site in a browser; `package-origins` covers the begin "
+            "(the rp-id each registered origin gets and the refusal of any other), and the finish on a frontend the node "
+            "serves is `Bound`'s (the packages' own frontends)")
+
+not_covered("Packages", "Served frontends and served origins (custom domains)",
+            "the suite's packages carry no frontend, and the node routes a frontend by Host under the apps "
+            "domain, which plain HTTP on 127.0.0.1 does not reach; the cluster test "
+            "`app_frontends_are_served_and_their_sessions_are_bound` covers serving")
+
+not_covered("Packages", "A release's frontend digests (`GET /packages/{package}/{version}/frontend`)",
+            "the suite's packages carry no frontend, so the route answers 404 for every release they install; it reads the "
+            "installed `.mpk` and stores nothing, and the cluster test "
+            "`a_releases_frontend_digests_match_the_files_it_serves` checks each digest against the bytes served")
+
+not_covered("Packages", "Origins a release's page may connect to (`frontend.connect`, added to its `connect-src`)",
+            "the suite's packages carry no frontend, and the list is read from the installed `.mpk` at serve time and "
+            "stored nowhere else; `app_host`'s `a_page_connects_to_what_its_release_declares_and_nothing_else` covers the "
+            "header and `calimero-bundle`'s frontend tests the manifest rules")
+
+not_covered("Packages", "One compile running or waiting per account at install and raw bundle upload (`429 TOO_MANY_COMPILES`)",
+            "a node-local admission limit that stores nothing and logs nothing, so a roll carries no data of it to read "
+            "back; `tests/it/slow_compile.rs`'s `one_account_filling_the_compile_queue_leaves_room_for_another` covers it")

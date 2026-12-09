@@ -14,6 +14,7 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+mod app_export;
 pub mod attest;
 mod files;
 mod generated;
@@ -22,14 +23,23 @@ pub mod receipt;
 pub mod recovery;
 mod route;
 pub mod transport;
+mod view_stream;
 pub mod visitor;
+mod watch;
 
+pub use app_export::{DirNotEmpty, MANIFEST_FILE, REFS_DIR, STATE_FILE};
 pub use attest::{AttestationDoc, HttpAttestor, Measurements, Policy};
+/// The size limits the node holds a client to (arguments, log entry, blob, sealed request), so
+/// batches and uploads are sized by bytes, not copied from the docs
+/// ([Limits](https://calimero-network.github.io/core/protocol/limits/)).
+pub use calimero_primitives::limits;
 pub use files::ExportedFile;
 pub use generated::{routes, types};
 pub use route::OperatorSigner;
 pub use transport::{Body, Credential, Request, Transport};
-use types::AppAttestationResponseReplicasItem;
+use types::ReplicaAttestation;
+pub use view_stream::StreamedView;
+pub use watch::{Watch, WatchAdded, WatchNotice, WatchStream};
 
 /// An error from a node, or from getting to one.
 #[derive(Debug, thiserror::Error)]
@@ -80,12 +90,14 @@ fn why(code: &str, details: &Value) -> String {
     }
 }
 
-/// How often a retry-safe route (`client.apps().call(..)`, D70) is sent again
+/// How often a retry-safe route (`client.apps().call(..)`) is sent again
 /// while the node is unavailable, and how long it waits first: 200 ms,
 /// doubling, at most 2 s (about 9 s in all, past a leader election).
 const CALL_RETRIES: u32 = 6;
 const CALL_RETRY_FIRST: std::time::Duration = std::time::Duration::from_millis(200);
 const CALL_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(2);
+const CAP_TRIES: u32 = 4; // sends in all of a request a 429 that says when to try again may cause
+const CAP_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(30); // the longest one such wait; a longer one is returned at once
 
 /// A new idempotency key for a call the caller gave none. It only has to
 /// outlive this client's own retries, so it takes the node's short-lived class:
@@ -99,19 +111,34 @@ fn new_call_key() -> String {
 }
 
 /// Runs `attempt` until it succeeds, fails for good, or [`CALL_RETRIES`] retries
-/// are spent; only [`Error::is_unavailable`] is retried.
+/// are spent; only [`Error::is_unavailable`] and, up to [`CAP_TRIES`] sends in all, a
+/// [`Error::cap_wait`] are retried.
+/// `wait` scaled to a random point between half and all of it, so clients a
+/// busy node refused together do not all come back together.
+fn jittered(wait: std::time::Duration) -> std::time::Duration {
+    let [r] = calimero_identity::random::<1>();
+    wait.mul_f64(0.5 + f64::from(r) / 510.0)
+}
+
 async fn retry_unavailable<T, F, Fut>(mut attempt: F) -> Result<T>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T>>,
 {
-    let mut wait = CALL_RETRY_FIRST;
+    let (mut wait, mut capped) = (CALL_RETRY_FIRST, 0);
     for _ in 0..CALL_RETRIES {
         match attempt().await {
             Err(e) if e.is_unavailable() => {
-                tokio::time::sleep(wait).await;
+                tokio::time::sleep(jittered(wait)).await;
                 wait = (wait * 2).min(CALL_RETRY_MAX);
             }
+            Err(e) => match e.cap_wait().filter(|_| capped + 1 < CAP_TRIES) {
+                Some(after) => {
+                    capped += 1;
+                    tokio::time::sleep(after).await;
+                }
+                None => return Err(e),
+            },
             done => return done,
         }
     }
@@ -128,7 +155,7 @@ impl Error {
         }
     }
 
-    /// Whether the same request may succeed if sent again (D70): the node
+    /// Whether the same request may succeed if sent again: the node
     /// answered `503`, or it could not be reached or timed out. A refusal, an
     /// attestation failure or a bad answer will not change on a retry.
     #[must_use]
@@ -141,6 +168,22 @@ impl Error {
                     .is_some_and(|r| r.is_connect() || r.is_timeout())
             }),
         }
+    }
+
+    /// How long a `429` asks to wait before the same request is sent again (its
+    /// `details.retryAfter`), if that is no more than [`CAP_WAIT_MAX`]; a `429`
+    /// that names no time is a quota, which a wait does not fix.
+    fn cap_wait(&self) -> Option<std::time::Duration> {
+        let Self::Api {
+            status: 429,
+            details,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let wait = std::time::Duration::from_secs(details["retryAfter"].as_u64()?);
+        (wait <= CAP_WAIT_MAX).then_some(wait)
     }
 
     #[must_use]
@@ -241,10 +284,8 @@ impl Client {
         let mut governance: Option<attest::Governance> = None;
         for r in answer.replicas {
             let (node, doc) = match r {
-                AppAttestationResponseReplicasItem::Attestation { node, attestation } => {
-                    (node, attestation)
-                }
-                AppAttestationResponseReplicasItem::Error { node, error } => {
+                ReplicaAttestation::Attestation { node, attestation } => (node, attestation),
+                ReplicaAttestation::Error { node, error } => {
                     return Err(eyre::eyre!("replica {node} gave no attestation: {error}").into());
                 }
             };
@@ -268,6 +309,12 @@ impl Client {
             governance,
             cluster: cluster.to_owned(),
         })
+    }
+
+    /// Send each app's calls and strong views to its leader once a node named it, sparing a
+    /// follower's forward ([`Transport::follow_leaders`]). Off by default.
+    pub fn follow_leaders(&self, follow: bool) {
+        self.transport.follow_leaders(follow);
     }
 
     /// Use an API key for every request.
@@ -352,7 +399,13 @@ impl Client {
         let registration = passkey.create(&begin.options);
         let s = self
             .auth()
-            .register_finish(&begin.challenge_id, registration, invite, Some(passkey))
+            .register_finish(
+                &begin.challenge_id,
+                registration,
+                invite,
+                None,
+                Some(passkey),
+            )
             .await?;
         self.use_session(s.clone()).await;
         Ok(s)
@@ -389,7 +442,7 @@ impl Client {
         passkey: &mut dyn Passkey,
         origin: Option<&str>,
     ) -> Result<Session> {
-        let begin = self.auth().login_begin(origin).await?;
+        let begin = self.auth().login_begin(origin, None, None).await?;
         let challenge =
             calimero_identity::from_b64url(begin.options["challenge"].as_str().unwrap_or_default())
                 .map_err(|e| eyre::eyre!("{e}"))?;
@@ -431,7 +484,7 @@ impl Client {
         let me = self.auth().me().await?;
         me.orgs
             .iter()
-            .find(|o| o.personal == Some(true))
+            .find(|o| o.personal)
             .map(|o| o.org_id.clone())
             .ok_or_else(|| {
                 Error::Transport(eyre::eyre!("the account has no personal organization"))
@@ -477,6 +530,24 @@ impl Client {
         let req = Request::new(
             Method::GET,
             format!("apps/{}/presence/stream", path_segment(app)),
+        );
+        self.transport.events(req).await
+    }
+
+    /// The live answer of action `id`, for the account that started it: `delta` (`{ text }`),
+    /// `reset` (`{}`) when a retry starts over, then `end` (`{ failed }`).
+    pub async fn action_stream(
+        &self,
+        app: &str,
+        id: &str,
+    ) -> Result<impl Stream<Item = (String, String, Value)>> {
+        let req = Request::new(
+            Method::GET,
+            format!(
+                "apps/{}/actions/{}/stream",
+                path_segment(app),
+                path_segment(id)
+            ),
         );
         self.transport.events(req).await
     }
@@ -533,14 +604,15 @@ impl Client {
             .await
     }
 
-    /// [`Client::start_pipeline_run`] with the whole request body, `maxCost` included.
+    /// [`Client::start_pipeline_run`] with the whole request body, `maxUsage` and `idempotencyKey`
+    /// included; without a key one is made, so a retry of this call is the same run.
     pub async fn start_pipeline_run_with(
         &self,
         app: &str,
         name: &str,
         body: Value,
     ) -> Result<Value> {
-        let max_cost: Option<String> = body_field(&body, "maxCost")?;
+        let key: Option<String> = body_field(&body, "idempotencyKey")?;
         let answer = self
             .apps()
             .pipelines_start(
@@ -548,7 +620,8 @@ impl Client {
                 name,
                 body_field(&body, "inputs")?,
                 body_field(&body, "params")?,
-                max_cost.as_deref(),
+                body_field(&body, "maxUsage")?,
+                key.as_deref(),
             )
             .await?;
         route::value(&answer)
@@ -556,7 +629,7 @@ impl Client {
 
     /// One pipeline run: its state and each step's status, runs, outputs and reason.
     pub async fn pipeline_run(&self, app: &str, run: &str) -> Result<Value> {
-        Ok(Value::Object(self.apps().pipelines_get(app, run).await?))
+        route::value(&self.apps().pipelines_get(app, run).await?)
     }
 
     /// A pipeline run's progress as typed events (metadata only): `Snapshot`, then `Run` and
@@ -647,16 +720,23 @@ impl Client {
 
     /// The app's recent pipeline runs, newest first.
     pub async fn pipeline_runs(&self, app: &str) -> Result<Value> {
-        Ok(Value::Object(self.apps().pipelines_list(app, None).await?))
+        let runs = self.apps().pipelines_list(app, None).await?;
+        serde_json::to_value(runs).map_err(|e| Error::Transport(e.into()))
     }
 
     /// Starts a new run of an ended pipeline run's pipeline, release, inputs and params; `body` is
-    /// `{ limits?, maxCost? }`.
+    /// `{ limits?, maxUsage?, idempotencyKey? }`.
     pub async fn retry_pipeline_run(&self, app: &str, run: &str, body: Value) -> Result<Value> {
-        let max_cost: Option<String> = body_field(&body, "maxCost")?;
+        let key: Option<String> = body_field(&body, "idempotencyKey")?;
         let answer = self
             .apps()
-            .pipelines_retry(app, run, body_field(&body, "limits")?, max_cost.as_deref())
+            .pipelines_retry(
+                app,
+                run,
+                body_field(&body, "limits")?,
+                body_field(&body, "maxUsage")?,
+                key.as_deref(),
+            )
             .await?;
         route::value(&answer)
     }
@@ -696,7 +776,7 @@ mod retry_tests {
 
     use serde_json::Value;
 
-    use super::{path_segment, retry_unavailable, Error, CALL_RETRIES};
+    use super::{path_segment, retry_unavailable, Error, CALL_RETRIES, CAP_TRIES, CAP_WAIT_MAX};
 
     fn api(status: u16) -> Error {
         Error::Api {
@@ -704,6 +784,15 @@ mod retry_tests {
             code: "X".into(),
             message: String::new(),
             details: Value::Null,
+        }
+    }
+
+    fn capped(retry_after: Option<u64>) -> Error {
+        Error::Api {
+            status: 429,
+            code: "RATE_LIMITED".into(),
+            message: String::new(),
+            details: retry_after.map_or(Value::Null, |s| serde_json::json!({ "retryAfter": s })),
         }
     }
 
@@ -792,6 +881,57 @@ mod retry_tests {
         .await
         .unwrap();
         assert_eq!(out, 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_429_that_says_when_is_sent_again_after_that_long() {
+        let (sent, start) = (Mutex::new(0), tokio::time::Instant::now());
+        let out = retry_unavailable(|| {
+            let n = {
+                let mut s = sent.lock().unwrap();
+                *s += 1;
+                *s
+            };
+            async move {
+                if n < 3 {
+                    Err(capped(Some(2)))
+                } else {
+                    Ok(n)
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            (out, start.elapsed()),
+            (3, std::time::Duration::from_secs(4))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_429_that_keeps_saying_when_ends_with_the_nodes_error() {
+        let sent = Mutex::new(0);
+        let out: Result<(), Error> = retry_unavailable(|| {
+            *sent.lock().unwrap() += 1;
+            async { Err(capped(Some(1))) }
+        })
+        .await;
+        assert!(matches!(out, Err(Error::Api { status: 429, .. })));
+        assert_eq!(*sent.lock().unwrap(), CAP_TRIES);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_429_that_names_no_time_or_too_long_a_one_is_returned_at_once() {
+        for says in [None, Some(CAP_WAIT_MAX.as_secs() + 1)] {
+            let sent = Mutex::new(0);
+            let out: Result<(), Error> = retry_unavailable(|| {
+                *sent.lock().unwrap() += 1;
+                async move { Err(capped(says)) }
+            })
+            .await;
+            assert!(matches!(out, Err(Error::Api { status: 429, .. })));
+            assert_eq!(*sent.lock().unwrap(), 1);
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -94,6 +94,16 @@ pub enum SearchMode {
     Substring,
     /// As `Words`, each word within edit distance 1.
     Fuzzy,
+    /// At least `min_match` of the words occur (OR), ranked by BM25 over the text
+    /// fields, so a hit holding more of them, or rarer ones, ranks higher. A
+    /// `min_match` of 0 or 1 asks for any one word; one above the query's word count
+    /// asks for every word. Only the query's first `MAX_ANY_WORDS` distinct words count
+    /// (`calimero-search`).
+    #[serde(rename_all = "camelCase")]
+    Any {
+        /// Words a hit holds at least.
+        min_match: u32,
+    },
 }
 
 /// The order hits come back in.

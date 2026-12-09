@@ -46,17 +46,23 @@ release that holds that K_r opens it.
 Each node's snapshot frames and backups, and the node rows that mark its store,
 are sealed under one 32-byte **cluster key**, K_c, which the node keeps on disk
 wrapped under its **storage key**, K_r, from mero-kms. Its Raft entries, votes,
-state rows and blobs are kept as they are (store format 2) on the data disk the TD
+state rows, blobs and app files' segments are kept as they are on the data disk the TD
 encrypts with a key from mero-kms: `merod kms disk-key` fetches it for the image's
 boot script under the same signed release policy, and the boot script opens the
 LUKS2 volume (`aes-xts-plain64`, `hmac-sha256` integrity) inside the TD. A node
 that takes its storage key from mero-kms refuses to start without that disk's
 record (`--kms-disk-evidence`) unless its data directory is in memory (tmpfs).
-Store format 1 sealed each of those values under K_c as well, encrypting the same
-bytes twice; format 2 dropped that and reads no earlier store (a rollout's new
-nodes start empty and receive their data by snapshot).
 Search indexes, derived data tantivy writes as it is, are kept the same way: on
 that disk when the node has its record, and in memory otherwise.
+A job node keeps its runs' files as they are on such a disk too, with a disk
+identity of its own rather than the replicas', so its key opens no replica's
+disk; it holds no K_r and no K_c. Without that disk's record and outside
+memory (an image that does not open a mero-kms disk for job nodes yet), it
+seals each segment of its runs' files under an AES-256-GCM key it draws at
+start and holds only in memory. Its `purpose=jobs` quote binds which of the
+three it does (`kms-disk` with the record, `memory`, `sealed`), and a leader
+sends no input to a job node whose quote binds none
+([The job node](/protocol/compute-actions/#the-job-node)).
 
 ```text
 K_r = HKDF-SHA256(ikm = KMS key, salt = "calimero.cloud.storage.v1", info = cluster name)
@@ -164,7 +170,7 @@ is: on the cluster that wrote it, whatever release its nodes run.
 | Hidden-key HMAC key | `HMAC-SHA256(K_c, "calimero.log.hidden-keys.v1")` | Hiding row keys in the store |
 | Snapshot key | `HMAC-SHA256(K_c, "calimero.log.snapshot.v1")` | Sealing snapshot frames (streamed to followers as they are) |
 | Backup manifest key | `HMAC-SHA256(K_c, "calimero.backup.manifest.v1")` | Sealing a backup's manifest, bound to its app and file name |
-| App file key | `HMAC-SHA256(K_c, "calimero.files.v1\|" ‖ app)` | Wrapping each sealed file's random data key; a compute run's seed and token |
+| App file key | `HMAC-SHA256(K_c, "calimero.files.v1\|" ‖ app)` | A compute run's seed and token; sealing the app's file segments on the recovery disk |
 | Cluster identity | Ed25519 seed `HMAC-SHA256(K_c, "calimero.cluster-identity.v1")` | Signing job nodes' assignments and bundles; named in `purpose=orchestrator` quotes |
 | Backup code key | `HMAC-SHA256(K_c, "calimero.backup.code.v1")` | Sealing the code a system backup names |
 | Component cache key | `HMAC-SHA256(K_c, "calimero.components.v1")` (`component_cache_key`) | The MAC on compiled components in `<data-dir>/components` |
@@ -173,10 +179,8 @@ Every node, of every release, derives the same keys, and nothing outside the
 cluster can. These derivations are the ones K_r fed before K_c existed, so a
 cluster founded earlier keeps every value, and a next-release node opens them
 (regression: `nodes_on_the_next_release_keep_the_data_of_the_ones_before`).
-Keys per app from mero-kms, which would let an app's data be opened only where
-that app is placed, are not done yet: today one K_c covers every app on the
-cluster (`docs/specs/rollback-protection.md`, "Keys per app, phase 1", is the
-design).
+There are no keys per app: one K_c covers every app on the cluster, so an
+app's data opens on any node of the cluster, not only where that app is placed.
 
 ## What an observer can still see
 
@@ -199,43 +203,68 @@ A host can stop a TD, copy its encrypted disk, and start it later on that copy.
 K_r and K_c open an old copy as well as a new one, so the node would forget the
 votes it cast and serve stale state, and a host that restarts every node on
 copies of one moment would erase everything committed since without any
-replica noticing. The rollback counter (`crates/node/src/rollback.rs`;
-design `docs/specs/rollback-protection.md`) refuses such a start.
+replica noticing. The rollback counter (`crates/node/src/rollback.rs`, its
+mero-kms side in `calimero-kms-client`'s `kms::rollback`) refuses such a start.
 
 - **Two copies of one counter.** mero-kms keeps, per node id of the cluster's
   key path, an entry `(generation, mark)`, and a cluster **epoch**: the number
   of rollbacks an operator has forced. The node keeps the same entry in its
   sealed store, in the node row `rollback` (`{ node, entry, epoch }`, bound to
-  its node id). Both travel sealed in the key release (`/get-key` names the
-  node id; the answer carries the entry, the epoch and a session key that only
-  the TD holds).
+  its node id). Entries compare as pairs, so a forced rollback, which starts a
+  new generation, is above every mark of the generation before. mero-kms keeps
+  the counters in its replicas' memory, as it keeps its root, and answers a
+  change once a majority of its `MERO_KMS_REPLICAS` hold it.
+- **Delivered with the key.** The node asks `/attest` for `capabilities`; a
+  mero-kms that keeps counters answers `["rollback/v1"]`, and its quote commits
+  to that list (`mero-kms/attest-transport-key/v2`), so a relay that strips it
+  breaks the quote. The node's `/get-key` then names its node id
+  (`rollbackNodeId`, committed to in its own quote under
+  `mero-kms/sealed-get-key/v2`), and the answer, sealed to the TD under
+  `mero-kms/sealed-key/v2`, carries the key, the epoch, the node's entry (none
+  if mero-kms never saw this node id) and a session id and key that only that
+  TD and mero-kms hold. A mero-kms that answers no capabilities gets the
+  request it always did.
 - **Raised every second, store first.** A running node writes `mark + 1` to its
-  store (synced), then to mero-kms (`POST /rollback/raise`, HMAC'd under the
-  session key, acknowledged by a majority of mero-kms replicas), every
-  `CHECKPOINT_EVERY` (1 s). A crash between the two leaves the store ahead,
-  which starts. A mero-kms that does not answer is retried; the node keeps
-  serving and reports the age of its last acknowledgement.
-- **Judged before any group starts** (`rollback::judge`, in `Node::start`):
+  store (synced), then to mero-kms (`POST /rollback/raise`), every
+  `CHECKPOINT_EVERY` (1 s). The store goes first so that a crash between the
+  two leaves the store ahead, which starts. A raise and its answer are
+  HMAC-SHA256 under the session key, the answer bound to the node's fresh
+  nonce, so a relay can neither move the counter nor fake an acknowledgement,
+  and no checkpoint needs a quote. The first checkpoint is part of the start:
+  unacknowledged, the node does not start. After that a mero-kms that does not
+  answer is logged and retried each second; the node keeps serving and reports
+  the seconds since the last acknowledgement (`sinceCheckpointSecs` in
+  `/ops/status`'s `rollback`).
+- **Judged before any group starts** (`rollback::judge`, in `Node::start`).
+  "Rolled back" refuses the start unless the node runs with
+  `--accept-rollback`; "never" refuses it whatever the flags.
 
   | mero-kms's entry | The store's | Outcome |
   | --- | --- | --- |
-  | none (a KMS without counters) | none | Starts **unprotected** (an older mero-kms) |
-  | none (a KMS without counters) | some | Refused: this store was protected |
-  | any | another node id | Refused: a store does not move to another id |
-  | none | none | First start: starts, at the epoch |
-  | some | none | Refused: an empty or older store under a used id |
-  | none | some | Refused: mero-kms lost its counters |
-  | `(g, m)` | below `(g, m)` | Refused: rolled back |
+  | none (a KMS without counters) | none | Starts **unprotected** (an older mero-kms); logged, and `rollback` is `null` |
+  | none (a KMS without counters) | some | Never: this store was protected, and the answer may have been stripped |
+  | any | another node id | Never: a store does not move to another id |
+  | none | none | First start, or the first since mero-kms keeps counters: starts at the epoch, mark 0 |
+  | some | none | Rolled back: an empty or older store under a used id |
+  | none | some | Rolled back: mero-kms lost its counters |
+  | `(g, m)` | below `(g, m)` | Rolled back |
   | `(g, m)` | at or above `(g, m)` | Starts |
 
 - **Recovery is explicit.** One node rolled back: wipe it, remove it, and
-  register it again under a new node id; it joins as a learner and catches up.
+  register it again under a new node id; it joins as a learner and catches up
+  ([A node refuses to start as rolled back](/operate/runbooks/#a-node-refuses-to-start-as-rolled-back)).
   Every node rolled back, or the newest disks lost: the operator starts each
-  node with `merod run --accept-rollback`, mero-kms sets that node's entry to
-  its store's and raises the cluster epoch, and every node reports the epoch
-  (`rollbackEpoch` in `/health`, `rollback` in `/ops/status`). A forced
-  rollback is visible, not impossible; the attested KMS evidence does not
-  carry the epoch yet.
+  node with `merod run --accept-rollback`; the node asks mero-kms
+  (`POST /rollback/reset`) to set its entry to its store's mark in a new
+  generation, mero-kms raises the cluster epoch, and every node reports the
+  epoch (`rollbackEpoch` in `/health`, `rollback` in `/ops/status`, with
+  `forced: true` on the node that forced it). The flag is the host's decision,
+  as restoring an old disk is: a forced rollback is visible, not impossible.
+  The attested KMS evidence does not carry the epoch.
+- **One release, one set of counters.** Each mero-tee release has its own
+  mero-kms cluster, so its own counters, and a node does not move to a new
+  release in place: a node of the next release is a new node with a new store,
+  and a counter never crosses releases.
 
 `--dev` nodes and nodes given `--storage-key*` take no counters. A rollback
 shorter than one checkpoint looks like a crash, and Raft still holds those
@@ -256,22 +285,26 @@ the app's organization or owner account).
 
 - A backup key is an X25519 key pair made on the holder's own machine
   (`meroctl ops recovery-keygen` for the operator; mero-js's and
-  calimero-client-py's `recovery` modules for an organization or account).
+  calimero-client-py's `recovery` modules for an organization).
   Only the public half reaches the cluster, logged by `SetBackupKey`
-  (`POST /ops/backup-key`, operator-signed; `POST /orgs/{org}/backup-key` and
-  `POST /auth/backup-key`, passkey; the `backupKeys` feature, 1.0.0-rc.20).
-- Each file's body is sealed under a fresh data key, as a sealed file is
+  (`POST /ops/backup-key`, operator-signed; `POST /orgs/{org}/backup-key`,
+  passkey).
+- Each file's body is sealed under a fresh data key
   (64 KiB AES-256-GCM chunks), and the data key is sealed to the holder's key
   with HPKE (RFC 9180, base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256,
   AES-256-GCM). The node's receipt key signs the header, which carries its
   attestation ([Attestation](/protocol/tee-attestation/#recovery-files-carry-an-attestation)).
+- The segments of an app's files are written beside its recovery file
+  (`seg-{app}.{hash}`), each sealed in the same chunks under a key derived
+  from the app's file key and the segment's hash, and the app's recovery file
+  carries that file key.
 - To recover, the holder opens the data keys on its own device and sends only
   those over the sealed channel (`POST /ops/recover` and
   `POST /ops/apps/{app}/restore { recovery }` for the operator,
   `POST /recover/holder` for an organization or account). The state comes
-  back under the new cluster's K_c: rows are sealed again, hidden keys hidden
-  again, and each sealed file's data key is wrapped again under the new
-  cluster's file key. No node ever holds a holder's private key.
+  back under the new cluster's K_c: rows are sealed again and hidden keys hidden
+  again; each file segment is opened with the old cluster's file key, checked
+  against its hash and stored as it is. No node ever holds a holder's private key.
 
 The file format is in [Storage schema](/protocol/storage/#recovery-files);
 the procedure in [Recover after every key service is

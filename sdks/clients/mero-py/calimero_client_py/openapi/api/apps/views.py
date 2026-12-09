@@ -8,8 +8,8 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.error import Error
+from ...models.view_result import ViewResult
 from ...models.views_body import ViewsBody
-from ...models.views_response_200 import ViewsResponse200
 from typing import cast
 
 
@@ -37,16 +37,31 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, ViewsResponse200]]:
+) -> Optional[Union[Error, ViewResult]]:
     if response.status_code == 200:
-        response_200 = ViewsResponse200.from_dict(response.json())
+        response_200 = ViewResult.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
 
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
 
         return response_401
+
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
 
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
@@ -57,6 +72,11 @@ def _parse_response(
         response_422 = Error.from_dict(response.json())
 
         return response_422
+
+    if response.status_code == 429:
+        response_429 = Error.from_dict(response.json())
+
+        return response_429
 
     if response.status_code == 503:
         response_503 = Error.from_dict(response.json())
@@ -71,7 +91,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, ViewsResponse200]]:
+) -> Response[Union[Error, ViewResult]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -85,7 +105,7 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: ViewsBody,
-) -> Response[Union[Error, ViewsResponse200]]:
+) -> Response[Union[Error, ViewResult]]:
     r"""Read with a view method
 
      Read linearizably (`consistency: \"strong\"`, the default; any value but `\"stale\"` reads as it):
@@ -93,7 +113,19 @@ def sync_detailed(
     leads, and sends the view to the leader if it cannot catch up; or (`\"stale\"`) on the replica
     answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`).
     `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET
-    /apps/{app}/abi`, or its OpenAPI document) types them.
+    /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts
+    (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type:
+    application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{
+    size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment
+    hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A
+    client checks each whole segment against its stored hash as it arrives, and the trailer at the end,
+    which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves
+    at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8
+    to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends
+    at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that
+    lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are
+    longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is
+    dropped, and the stream goes to whoever the view answered.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -106,7 +138,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, ViewsResponse200]]
+        Response[Union[Error, ViewResult]]
     """
 
     kwargs = _get_kwargs(
@@ -126,7 +158,7 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: ViewsBody,
-) -> Optional[Union[Error, ViewsResponse200]]:
+) -> Optional[Union[Error, ViewResult]]:
     r"""Read with a view method
 
      Read linearizably (`consistency: \"strong\"`, the default; any value but `\"stale\"` reads as it):
@@ -134,7 +166,19 @@ def sync(
     leads, and sends the view to the leader if it cannot catch up; or (`\"stale\"`) on the replica
     answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`).
     `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET
-    /apps/{app}/abi`, or its OpenAPI document) types them.
+    /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts
+    (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type:
+    application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{
+    size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment
+    hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A
+    client checks each whole segment against its stored hash as it arrives, and the trailer at the end,
+    which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves
+    at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8
+    to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends
+    at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that
+    lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are
+    longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is
+    dropped, and the stream goes to whoever the view answered.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -147,7 +191,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, ViewsResponse200]
+        Union[Error, ViewResult]
     """
 
     return sync_detailed(
@@ -162,7 +206,7 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: ViewsBody,
-) -> Response[Union[Error, ViewsResponse200]]:
+) -> Response[Union[Error, ViewResult]]:
     r"""Read with a view method
 
      Read linearizably (`consistency: \"strong\"`, the default; any value but `\"stale\"` reads as it):
@@ -170,7 +214,19 @@ async def asyncio_detailed(
     leads, and sends the view to the leader if it cannot catch up; or (`\"stale\"`) on the replica
     answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`).
     `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET
-    /apps/{app}/abi`, or its OpenAPI document) types them.
+    /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts
+    (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type:
+    application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{
+    size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment
+    hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A
+    client checks each whole segment against its stored hash as it arrives, and the trailer at the end,
+    which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves
+    at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8
+    to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends
+    at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that
+    lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are
+    longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is
+    dropped, and the stream goes to whoever the view answered.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -183,7 +239,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, ViewsResponse200]]
+        Response[Union[Error, ViewResult]]
     """
 
     kwargs = _get_kwargs(
@@ -201,7 +257,7 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: ViewsBody,
-) -> Optional[Union[Error, ViewsResponse200]]:
+) -> Optional[Union[Error, ViewResult]]:
     r"""Read with a view method
 
      Read linearizably (`consistency: \"strong\"`, the default; any value but `\"stale\"` reads as it):
@@ -209,7 +265,19 @@ async def asyncio(
     leads, and sends the view to the leader if it cannot catch up; or (`\"stale\"`) on the replica
     answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`).
     `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET
-    /apps/{app}/abi`, or its OpenAPI document) types them.
+    /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts
+    (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type:
+    application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{
+    size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment
+    hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A
+    client checks each whole segment against its stored hash as it arrives, and the trailer at the end,
+    which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves
+    at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8
+    to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends
+    at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that
+    lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are
+    longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is
+    dropped, and the stream goes to whoever the view answered.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -222,7 +290,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, ViewsResponse200]
+        Union[Error, ViewResult]
     """
 
     return (

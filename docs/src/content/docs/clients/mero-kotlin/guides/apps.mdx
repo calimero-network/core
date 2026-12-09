@@ -1,6 +1,6 @@
 ---
 title: Apps
-description: Create app instances from packages, review and apply updates, share public links, call intents, read views, stream events, store blobs and publish presence.
+description: Create app instances from packages, review and apply updates, share public links, call intents, read views, stream events and publish presence.
 ---
 
 ## Create an instance
@@ -46,9 +46,9 @@ The organization's owner and admins decide how updates apply
 step-up:
 
 ```kotlin
-client.orgs.policySet(org = orgId, policy = Explicit(OrgPolicySetRequestPolicy(
-    secondApprover = true, autoApply = OrgPolicySetRequestPolicy.AutoApply.NEVER, holdHours = 24)))
-// or apps.policySet(app = appId, policy = Explicit(AppPolicySetRequestPolicy(…))) for one app;
+client.orgs.policySet(org = orgId, policy = Explicit(UpgradePolicyBodyPolicy(
+    secondApprover = true, autoApply = UpgradePolicyBodyPolicy.AutoApply.NEVER, holdHours = 24)))
+// or apps.policySet(app = appId, policy = Explicit(UpgradePolicyBodyPolicy(…))) for one app;
 // Explicit(null) drops it
 client.apps.approveUpgrade(app = appId, version = "1.1.0")          // the first of two
 otherAdmin.apps.upgrade(app = appId, version = "1.1.0")             // another owner or admin's client
@@ -93,6 +93,26 @@ connection with the **same key** (6 times, 200 ms doubling to 2 s). When it give
 `UnavailableError`, whose `committed` is `Committed.No` (the node said it did not run) or
 `Committed.Unknown`. An app's own refusal is `AppError(appCode, fields)`.
 
+## Files: a byte body and a streamed view
+
+A file reaches an app as the byte body of a call, up to 16 MiB; a view that answers byte parts is read as they check out.
+
+```kotlin
+client.callWithBody(appId, "put", buildJsonObject { put("name", "notes.txt") }, bytes)   // MethodResult
+
+val stream = client.viewStream(appId, "read", buildJsonObject { put("name", "notes.txt") })
+stream.chunks.collect { out.write(it) }
+val proof = stream.result   // StreamedView(size, sha256), set once the whole stream checked out
+```
+
+The args travel in the `X-Calimero-Args` header, and the idempotency key (yours, or one made once) in `Idempotency-Key`.
+A `503` is sent again with the same key, and so is a `429` that carries a whole-second `Retry-After` of at most 30, up to 4 sends in all; any other `429` is thrown at once.
+`viewStream` waits out a `429` only before its first byte.
+
+Each chunk is emitted once its segment hash checks out; the closing SHA-256 is checked last.
+A bad hash, a bad or missing trailer, a cut-off stream, bytes after the trailer, a bad record or a view that answered a value throws `StreamError`, and what was emitted before may be a prefix to discard.
+`minIndex` reads on a node that applied that log index, else `503 NOT_CAUGHT_UP`.
+
 ## Events
 
 ```kotlin
@@ -101,35 +121,18 @@ client.events(appId, from = 0).collect { event -> /* event.kind, event.data */ }
 
 A sealed server-sent event stream; cancel the collecting coroutine to close it.
 
-## Blobs and presence
+## Presence
 
 ```kotlin
-val blob = client.uploadBlob(appId, bytes, "image/png")      // BlobInfo(blobId base58, id hex, size)
-val back = client.downloadBlob(appId, blob.blobId)
-val content = client.blobContent(appId, blob.blobId)         // bytes + the content type served
-val shared = client.downloadBlobGranted(appId, blobId, grant) // a run's grant: no session needed
 val outbox = client.apps.xcalls(app = appId)                 // a component app's pending xcalls, dead letters
 client.publishPresence(appId, seq = 1, state = "typing".encodeToByteArray())
 client.presence(appId)
 ```
 
-## Sealed files
+## Files
 
-A component app's sealed files are encrypted on the node; only the app's owner and its
-organization's members may read them, and the node hands out only ciphertext:
-
-```kotlin
-val file = client.uploadFile(appId, bytes)                  // FileInfo(id, blobId, size, sha256, index)
-val large = client.uploadFile(appId, java.io.File(path))    // past 16 MiB: an upload session, read part by part
-val plain = client.exportFile(appId, file.id)               // in memory
-client.exportFileTo(appId, file.id, FileSink.of(output))    // streamed, one 64 KiB chunk at a time
-```
-
-An export asks the node to wrap the file's data key to a key made for that call, checks every
-segment against the file's id before opening it, and the size and plaintext SHA-256 at the end
-(core's `Client::export_file_to`). A check that fails is an `ExportError` (`BAD_ANSWER`,
-`NOT_THE_FILE`, `TAMPERED`, `TOO_LARGE`); discard what the sink got then, since it may be a prefix.
-Cancel the coroutine to stop a download.
+A file reaches an app as the byte body of a call and leaves it only through an export or a streamed or public view under bytes egress.
+The client has no upload or download helper of its own; `client.apps.exportRef(app, reference)` and `exportApp(app)` take bytes out.
 
 ## Pipeline receipts
 

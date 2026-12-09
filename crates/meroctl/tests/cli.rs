@@ -19,20 +19,15 @@ fn kv_wasm() -> Vec<u8> {
     if let Some(path) = std::env::var_os("KV_STORE_WASM") {
         return std::fs::read(&path).unwrap();
     }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target =
-        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
-    calimero_app_build::build_component_cached(
-        &root.join("apps/fixture-kv"),
-        &[
-            &root.join("crates/sdk"),
-            &root.join("crates/sdk-macros"),
-            &root.join("crates/app-sdk"),
-            &root.join("crates/app-wit"),
-        ],
-        &target.join("app-components"),
-    )
-    .unwrap_or_else(|e| panic!("build apps/fixture-kv: {e}"))
+    calimero_app_build::build_bytes_in_repo_cache(Path::new("apps/fixture-kv"))
+        .unwrap_or_else(|e| panic!("build apps/fixture-kv: {e}"))
+        .app
+}
+
+fn files_wasm() -> Vec<u8> {
+    calimero_app_build::build_bytes_in_repo_cache(Path::new("apps/fixture-files"))
+        .unwrap_or_else(|e| panic!("build apps/fixture-files: {e}"))
+        .app
 }
 
 /// How many nodes the test cluster runs, on `base + 1 ..= base + NODES`.
@@ -91,11 +86,15 @@ fn mpk(package: &str, version: &str, wasm: &[u8], key: &ed25519_dalek::SigningKe
         upgrades: None,
         instance_org: None,
         guests: None,
+        lineage: None,
         outbound: Vec::new(),
         secrets: None,
         uses: None,
         services: None,
         pipelines: Vec::new(),
+        files: None,
+        bytes: None,
+        recipes: Vec::new(),
         signature: None,
     };
     let mut manifest = serde_json::to_value(&manifest).unwrap();
@@ -178,13 +177,17 @@ async fn a_local_cluster_bound_to_every_interface_listens_on_them() {
     let cluster = loop {
         attempt += 1;
         let started = calimero_node::local::start_on(
-            [0, 0, 0, 0].into(),
-            1,
-            free_base_port(),
             &dir.path().join(format!("cluster{attempt}")),
             "ops-token",
-            vec!["http://localhost:3000".into()],
-            None,
+            calimero_node::local::Options {
+                bind: [0, 0, 0, 0].into(),
+                ..calimero_node::local::Options::new(
+                    1,
+                    free_base_port(),
+                    vec!["http://localhost:3000".into()],
+                    None,
+                )
+            },
         )
         .await;
         match started {
@@ -318,22 +321,34 @@ fn scenario(root: &Path, url: &str) {
         "{activity}"
     );
 
-    // app: v1's applications are signed packages.
-    let installed = alice.run(&["app", "install", "--path", path(&kv_1_0)]);
+    // package: v1's applications are signed packages, installed on the cluster.
+    let installed = alice.run(&["package", "install", "--path", path(&kv_1_0)]);
     assert_eq!(installed["package"], "com.test.kv");
     assert!(alice
-        .run(&["app", "list"])
+        .run(&["package", "list"])
         .to_string()
         .contains("com.test.kv"));
+    // `app install`, from before `package`, still installs.
     let _ = alice.run(&["app", "install", "--path", path(&kv_1_1)]);
-    let versions = alice.run(&["app", "versions", "com.test.kv"]);
+    let versions = alice.run(&["package", "versions", "com.test.kv"]);
     assert_eq!(versions["versions"].as_array().unwrap().len(), 2);
+    // Each release says its kind: an upload is private, here to its installer alone.
+    for listed in [
+        &versions["versions"][0],
+        &alice.run(&["package", "list"])["packages"][0]["versions"][0],
+    ] {
+        assert_eq!(listed["visibility"], "private", "{listed}");
+        assert_eq!(listed["orgs"], json!([]), "{listed}");
+    }
     assert_eq!(
-        alice.run(&["app", "get-latest-version", "com.test.kv"])["latest"],
+        alice.run(&["package", "get-latest-version", "com.test.kv"])["latest"],
         "1.1.0"
     );
     // A release without pipelines registers none; the newest version is the default.
-    assert_eq!(alice.run(&["app", "pipelines", "com.test.kv"]), json!({}));
+    assert_eq!(
+        alice.run(&["package", "pipelines", "com.test.kv"]),
+        json!({})
+    );
 
     // Web origins: the first installer manages them, with a passkey per change.
     let site = "https://kv.example.com";
@@ -366,15 +381,15 @@ fn scenario(root: &Path, url: &str) {
         "--dev-passkey",
         pk,
     ]);
-    let listed = alice.run(&["app", "origins", "list", "com.test.kv"]);
+    let listed = alice.run(&["package", "origins", "list", "com.test.kv"]);
     assert_eq!(listed["origins"][0]["origin"], site, "{listed}");
     assert_eq!(listed["origins"][0]["rpId"], "example.com", "{listed}");
     let asked = alice
-        .try_run(&["app", "origins", "remove", "com.test.kv", site])
+        .try_run(&["package", "origins", "remove", "com.test.kv", site])
         .unwrap_err();
     assert!(asked.contains("CONFIRM_REQUIRED"), "{asked}");
     let _ = alice.run(&[
-        "app",
+        "package",
         "origins",
         "remove",
         "com.test.kv",
@@ -383,11 +398,11 @@ fn scenario(root: &Path, url: &str) {
         pk,
     ]);
     assert_eq!(
-        alice.run(&["app", "origins", "list", "com.test.kv"])["origins"],
+        alice.run(&["package", "origins", "list", "com.test.kv"])["origins"],
         json!([])
     );
 
-    // context: an instance of an application, named by an alias.
+    // instance: a running copy of a package, named by an alias.
     let created = alice.run(&[
         "instance",
         "create",
@@ -420,6 +435,49 @@ fn scenario(root: &Path, url: &str) {
         "--view",
     ]);
     assert_eq!(view["result"], "1");
+    // `--watch`: the view now, then once more after a write to what it read.
+    let watcher = alice
+        .cmd()
+        .args([
+            "call",
+            "--instance",
+            "notes",
+            "get",
+            "--args",
+            r#"{"key":"a"}"#,
+            "--view",
+            "--watch",
+            "--limit",
+            "1",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let _ = alice.run(&[
+        "call",
+        "--instance",
+        "notes",
+        "set",
+        "--args",
+        r#"{"key":"a","value":"2"}"#,
+    ]);
+    let out = watcher.wait_with_output().unwrap();
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["result"], "1");
+    assert_eq!(lines[1]["result"], "2");
+    let _ = alice.run(&[
+        "call",
+        "--instance",
+        "notes",
+        "set",
+        "--args",
+        r#"{"key":"a","value":"1"}"#,
+    ]);
     // An app's refusal names the app's own error, not only `422 APP_ERROR`.
     let refused = alice
         .try_run(&[
@@ -469,49 +527,62 @@ fn scenario(root: &Path, url: &str) {
         .to_string()
         .contains("0a0b"));
 
-    // blob: upload, list, info, download, delete.
-    let file = write("note.txt", b"hello blob");
-    let up = alice.run(&["blob", "upload", path(&file), "--instance", "notes"]);
-    let blob = s(up.get("blobId").or_else(|| up.get("id")).unwrap());
-    assert!(alice
-        .run(&["blob", "list", "--instance", "notes"])
-        .to_string()
-        .contains(&blob));
-    assert!(alice
-        .run(&["blob", "info", &blob, "--instance", "notes"])
-        .is_object());
-    let out = root.join("note.out");
-    let _ = alice.run(&[
-        "blob",
-        "download",
-        &blob,
-        "--instance",
-        "notes",
-        "--output",
-        path(&out),
-    ]);
-    assert_eq!(std::fs::read(&out).unwrap(), b"hello blob");
-    let _ = alice.run(&["blob", "delete", &blob, "--instance", "notes"]);
+    // The commands of the removed upload and blob routes are no longer offered.
+    for removed in [["blob", "list"], ["blob", "upload"], ["file", "upload"]] {
+        let gone = alice
+            .try_run(&[removed[0], removed[1], "--instance", "notes"])
+            .unwrap_err();
+        assert!(gone.contains("unrecognized subcommand"), "{gone}");
+    }
 
-    // file: upload a sealed file, then download its plaintext through a key made for the call.
-    let sealed = write("sealed.txt", b"hello sealed file");
-    let up = alice.run(&["file", "upload", path(&sealed), "--instance", "notes"]);
-    let id = s(up.get("id").unwrap());
+    // export: a file the app does not hold is not found, and the whole app exports complete.
     let back = root.join("sealed.out");
-    let done = alice.run(&["file", "download", "notes", &id, "--out", path(&back)]);
-    assert_eq!(done["size"], json!(17));
-    assert_eq!(std::fs::read(&back).unwrap(), b"hello sealed file");
     let missing = alice
         .try_run(&[
-            "file",
-            "download",
+            "app",
+            "export",
             "notes",
+            "--ref",
             &"11".repeat(32),
             "--out",
             path(&back),
         ])
         .unwrap_err();
     assert!(missing.contains("NOT_FOUND"), "{missing}");
+    let everything = root.join("everything");
+    let whole = alice.run(&[
+        "app",
+        "export",
+        "notes",
+        "--out",
+        path(&everything),
+        "--dev-passkey",
+        pk,
+    ]);
+    assert_eq!(whole["files"], json!(0), "{whole}");
+    assert!(everything.join("manifest.json").exists());
+    assert_eq!(whole["complete"], json!(true), "{whole}");
+
+    // app egress: the bytes switch reads without a state; either change needs the passkey, and
+    // `on` needs a release that declares `bytes.egress`.
+    let switch = alice.run(&["app", "egress", "notes"]);
+    assert_eq!(switch["declared"], json!(false), "{switch}");
+    assert!(switch["switch"].is_null(), "{switch}");
+    let asked = alice
+        .try_run(&["app", "egress", "notes", "off"])
+        .unwrap_err();
+    assert!(asked.contains("CONFIRM_REQUIRED"), "{asked}");
+    let undeclared = alice
+        .try_run(&["app", "egress", "notes", "on", "--dev-passkey", pk])
+        .unwrap_err();
+    assert!(
+        undeclared.contains("BYTES_EGRESS_NOT_DECLARED"),
+        "{undeclared}"
+    );
+    let off = alice.run(&["app", "egress", "notes", "off", "--dev-passkey", pk]);
+    assert!(off["index"].as_u64().unwrap() > 0, "{off}");
+
+    byte_calls(root, &alice, &publisher);
 
     // pipeline: a release without pipelines has none to run; its list is empty.
     let none = alice
@@ -624,6 +695,15 @@ fn scenario(root: &Path, url: &str) {
         pk,
     ]);
     let key = s(&key["key"]);
+    // A copy of the passkey file from before that approval signs with a counter
+    // the cluster has seen: meroctl says so, not `UNKNOWN_CHALLENGE`.
+    let old = root.join("old-passkey.json");
+    let _ = std::fs::copy(pk, &old).unwrap();
+    let _ = alice.run(&["account", "api-key", "create", "--dev-passkey", pk]);
+    let refused = alice
+        .try_run(&["account", "api-key", "create", "--dev-passkey", path(&old)])
+        .unwrap_err();
+    assert!(refused.contains("403 SIGN_COUNT_REPLAYED"), "{refused}");
     let service = Meroctl {
         home: root.join("service"),
     };
@@ -647,7 +727,7 @@ fn scenario(root: &Path, url: &str) {
         "kv-1.2.0.mpk",
         &mpk("com.test.kv", "1.2.0", &variant(&kv, "v12"), &publisher),
     );
-    let _ = alice.run(&["app", "install", "--path", path(&kv_1_2)]);
+    let _ = alice.run(&["package", "install", "--path", path(&kv_1_2)]);
     let ci_key = alice.run(&[
         "account",
         "api-key",
@@ -672,7 +752,7 @@ fn scenario(root: &Path, url: &str) {
     assert!(alice
         .run(&["instance", "get", "notes"])
         .to_string()
-        .contains(&s(&alice.run(&["app", "versions", "com.test.kv"])
+        .contains(&s(&alice.run(&["package", "versions", "com.test.kv"])
             ["versions"]
             .as_array()
             .unwrap()
@@ -688,7 +768,7 @@ fn scenario(root: &Path, url: &str) {
     let org = alice.run(&["org", "create", "acme"]);
     let org = s(&org["orgId"]);
     assert!(alice.run(&["org", "list"]).to_string().contains(&org));
-    let team = alice.run(&["org", "create-team", &org, "eng", "--join", "restricted"]);
+    let team = alice.run(&["org", "create-team", &org, "eng", "--join", "invite"]);
     let team = s(&team["teamId"]);
     assert!(alice
         .run(&["org", "teams", &org])
@@ -936,6 +1016,7 @@ fn scenario(root: &Path, url: &str) {
     );
 
     deployments(root, url, &alice, pk, &kv);
+    pipeline_apply(root, &alice, &org);
 
     // network, attest.
     assert_eq!(alice.run(&["network", "status"])["ok"], true);
@@ -955,6 +1036,8 @@ fn scenario(root: &Path, url: &str) {
     let moved = alice.run(&["instance", "move", "notes", &org, "--dev-passkey", pk]);
     assert_eq!(moved["org"], org, "{moved}");
     assert_eq!(alice.run(&["instance", "get", "notes"])["org"], org);
+
+    public_links(&alice, &org, pk);
 
     // Clean up: an organization goes with its contexts; logout forgets the session.
     // Without a file passkey the request still goes out: the node asks for the
@@ -982,6 +1065,250 @@ fn scenario(root: &Path, url: &str) {
     let _ = alice_id;
 }
 
+/// `meroctl cloud compute pipeline apply`: a pipeline file that does not compile is refused before anything
+/// is packed; a good one ships as a release and comes back registered, with its hash and the modules it pins.
+/// `call --body` sends a file as the byte body and `call --view -o` writes a streamed answer
+/// to a file or stdout; their refusals leave nothing behind.
+/// `instance public-link`: once the organization allows them, a manager makes a link with a
+/// passkey (the node asks for it first), its token printed once; the list never shows it, and
+/// a revoked link leaves the list.
+fn public_links(alice: &Meroctl, org: &str, pk: &str) {
+    let _ = alice.run(&[
+        "raw",
+        "post",
+        &format!("orgs/{org}/settings"),
+        r#"{"allowPublicLinks":true}"#,
+        "--dev-passkey",
+        pk,
+    ]);
+    let asked = alice
+        .try_run(&[
+            "instance",
+            "public-link",
+            "create",
+            "notes",
+            "--label",
+            "Survey",
+        ])
+        .unwrap_err();
+    assert!(asked.contains("CONFIRM_REQUIRED"), "{asked}");
+    let out = alice
+        .cmd()
+        .args([
+            "instance",
+            "public-link",
+            "create",
+            "notes",
+            "--label",
+            "Survey",
+            "--rate-per-minute",
+            "30",
+            "--dev-passkey",
+            pk,
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("shown once"), "{stderr}");
+    let made: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let link = s(&made["link"]);
+    let token = s(&made["token"]);
+    assert!(!token.is_empty(), "{made}");
+
+    let listed = alice.run(&["instance", "public-link", "list", "notes"]);
+    assert_eq!(listed["links"][0]["link"], link, "{listed}");
+    assert_eq!(listed["links"][0]["label"], "Survey", "{listed}");
+    assert_eq!(listed["links"][0]["ratePerMinute"], 30, "{listed}");
+    assert!(!listed.to_string().contains(&token), "{listed}");
+
+    let asked = alice
+        .try_run(&["instance", "public-link", "revoke", "notes", &link])
+        .unwrap_err();
+    assert!(asked.contains("CONFIRM_REQUIRED"), "{asked}");
+    let _ = alice.run(&[
+        "instance",
+        "public-link",
+        "revoke",
+        "notes",
+        &link,
+        "--dev-passkey",
+        pk,
+    ]);
+    assert_eq!(
+        alice.run(&["instance", "public-link", "list", "notes"])["links"],
+        json!([])
+    );
+}
+
+fn byte_calls(root: &Path, alice: &Meroctl, publisher: &ed25519_dalek::SigningKey) {
+    let mpk_path = root.join("files-1.0.0.mpk");
+    std::fs::write(
+        &mpk_path,
+        mpk("com.test.files", "1.0.0", &files_wasm(), publisher),
+    )
+    .unwrap();
+    let _ = alice.run(&["package", "install", "--path", path(&mpk_path)]);
+    let _ = alice.run(&[
+        "instance",
+        "create",
+        "--package",
+        "com.test.files",
+        "--version",
+        "1.0.0",
+        "--name",
+        "blobs",
+        "--alias",
+        "blobs",
+    ]);
+    let photo: Vec<u8> = (0..200_000u32).map(|i| (i * 31 % 251) as u8).collect();
+    let photo_path = root.join("photo.bin");
+    std::fs::write(&photo_path, &photo).unwrap();
+
+    let missing = root.join("no-such-body.bin");
+    let refused = alice
+        .try_run(&["call", "-i", "blobs", "putBody", "--body", path(&missing)])
+        .unwrap_err();
+    assert!(refused.contains("no-such-body.bin"), "{refused}");
+
+    let put = alice.run(&[
+        "call",
+        "-i",
+        "blobs",
+        "putBody",
+        "--body",
+        path(&photo_path),
+    ]);
+    let id = s(&put["result"]);
+    let parts = json!({ "parts": [{ "id": id }] }).to_string();
+    let stream = |extra: &[&str]| {
+        let mut args = vec![
+            "call",
+            "-i",
+            "blobs",
+            "streamParts",
+            "--args",
+            &parts,
+            "--view",
+        ];
+        args.extend_from_slice(extra);
+        alice.try_run(&args)
+    };
+
+    let back = root.join("photo-back.bin");
+    let done = stream(&["-o", path(&back)]).unwrap();
+    assert_eq!(std::fs::read(&back).unwrap(), photo, "{done}");
+    assert_eq!(done["size"], json!(photo.len()), "{done}");
+
+    let out = alice
+        .cmd()
+        .args([
+            "call",
+            "-i",
+            "blobs",
+            "streamParts",
+            "--args",
+            &parts,
+            "--view",
+            "-o",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(out.stdout, photo);
+
+    // A view that answers a value is not a stream: nothing is written.
+    let value = root.join("value.out");
+    let refused = alice
+        .try_run(&[
+            "call",
+            "-i",
+            "notes",
+            "get",
+            "--args",
+            r#"{"key":"a"}"#,
+            "--view",
+            "-o",
+            path(&value),
+        ])
+        .unwrap_err();
+    assert!(refused.contains("not a stream"), "{refused}");
+    assert!(!value.exists() && !root.join("value.out.part").exists());
+
+    // A stream that cannot be checked leaves the file that was there as it was.
+    std::fs::write(&value, b"old").unwrap();
+    let bad = json!({ "parts": [{ "id": "11".repeat(32) }] }).to_string();
+    let failed = alice
+        .try_run(&[
+            "call",
+            "-i",
+            "blobs",
+            "streamParts",
+            "--args",
+            &bad,
+            "--view",
+            "-o",
+            path(&value),
+        ])
+        .unwrap_err();
+    assert!(!failed.is_empty());
+    assert_eq!(std::fs::read(&value).unwrap(), b"old");
+    assert!(!root.join("value.out.part").exists());
+
+    let _ = alice.run(&["instance", "delete", "blobs"]);
+    let _ = alice.run(&["package", "uninstall", "com.test.files"]);
+}
+
+fn pipeline_apply(root: &Path, alice: &Meroctl, org: &str) {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/fixture-compute");
+    let built = calimero_app_build::build_in_repo_cache(&fixture).unwrap();
+    let (wasm, compute) = (
+        root.join("fanout.app.wasm"),
+        root.join("fanout.compute.wasm"),
+    );
+    std::fs::write(&wasm, &built.app.component).unwrap();
+    std::fs::write(&compute, &built.compute.unwrap().component).unwrap();
+    let out = root.join("fanout-dist");
+    let apply = |file: &Path, version: &str| {
+        alice.try_run(&[
+            "cloud",
+            "compute",
+            "pipeline",
+            "apply",
+            path(file),
+            "--wasm",
+            path(&wasm),
+            "--compute",
+            path(&compute),
+            "--package",
+            "com.test.fanout",
+            "--version",
+            version,
+            "--install-org",
+            org,
+            "--out",
+            path(&out),
+        ])
+    };
+
+    let broken = root.join("broken.yaml");
+    std::fs::write(
+        &broken,
+        "apiVersion: compute.calimero.network/v1\nkind: Pipeline\n",
+    )
+    .unwrap();
+    let refused = apply(&broken, "1.0.0").unwrap_err();
+    assert!(refused.contains("the pipeline is not valid"), "{refused}");
+    assert!(!out.exists(), "nothing is packed for a broken pipeline");
+
+    let shipped = apply(&fixture.join("pipelines/fanout.yaml"), "1.0.0").unwrap();
+    assert_eq!(shipped["installed"]["version"], "1.0.0", "{shipped}");
+    let fanout = &shipped["pipelines"]["fanout"];
+    assert!(fanout["hash"].is_string(), "{shipped}");
+    assert_eq!(fanout["pipeline"]["name"], "fanout", "{shipped}");
+}
+
 /// `meroctl app release` and `meroctl deployment`: a release shipped in one
 /// step (and a version not newer refused before anything is built), offered
 /// in a deployment named by its name, its secret set from stdin (never an
@@ -1004,6 +1331,7 @@ fn deployments(root: &Path, url: &str, alice: &Meroctl, pk: &str, kv: &[u8]) {
     // A WASM of each release's own: one that ships in another signer's package
     // is refused, and the node names an instance's release by its WASM.
     let wasm = app.join("app.wasm");
+    let org = s(&alice.run(&["org", "list"])["orgs"][0]["orgId"]);
     let release = |version: &str| {
         std::fs::write(&wasm, variant(kv, &format!("dep-{version}"))).unwrap();
         alice.try_run(&[
@@ -1014,6 +1342,8 @@ fn deployments(root: &Path, url: &str, alice: &Meroctl, pk: &str, kv: &[u8]) {
             path(&wasm),
             "--version",
             version,
+            "--install-org",
+            &org,
         ])
     };
     let shipped = release("1.0.0").unwrap();
@@ -1184,18 +1514,115 @@ fn deployments(root: &Path, url: &str, alice: &Meroctl, pk: &str, kv: &[u8]) {
         bobs_org.as_str()
     );
 
-    // Taken down: withdrawn once no instance runs it, then deleted.
-    let _ = bob.run(&["instance", "delete", &customer_app]);
+    // Handed to bob's account: offered, cancelled, offered again and accepted.
+    let bob_id = s(&bob.run(&["whoami"])["accountId"]);
+    let to_bob = format!("account:{bob_id}");
+    let offer_to_bob = [
+        "deployment",
+        "transfer",
+        "acme-apps",
+        "--to",
+        &to_bob,
+        "--dev-passkey",
+        pk,
+    ];
+    let _ = alice.run(&offer_to_bob);
     let _ = alice.run(&[
+        "deployment",
+        "cancel-transfer",
+        "acme-apps",
+        "--dev-passkey",
+        pk,
+    ]);
+    let _ = alice.run(&offer_to_bob);
+    let offered = bob.run(&["deployment", "list"]);
+    assert_eq!(offered["offered"][0]["id"], id.as_str(), "{offered}");
+    let accept = [
+        "deployment",
+        "accept",
+        &id,
+        "--to",
+        "account",
+        "--dev-passkey",
+        path(&bob_pk),
+    ];
+    // The offered release is alice's organization's: bob installs it before taking over.
+    let unusable = bob.try_run(&accept).unwrap_err();
+    assert!(unusable.contains("OFFERS_NOT_USABLE"), "{unusable}");
+    let _ = bob.run(&[
+        "package",
+        "install",
+        "--path",
+        path(&app.join("dist/com.test.dep-1.1.0.mpk")),
+    ]);
+    let _ = bob.run(&accept);
+    assert_eq!(alice.run(&["deployment", "list"])["deployments"], json!([]));
+
+    // Taken down by its new owner: withdrawn once no instance runs it, then deleted.
+    let _ = bob.run(&["instance", "delete", &customer_app]);
+    let bob_pk = path(&bob_pk);
+    let _ = bob.run(&[
         "deployment",
         "withdraw",
         "acme-apps",
         "notes",
         "--dev-passkey",
-        pk,
+        bob_pk,
     ]);
-    let _ = alice.run(&["deployment", "delete", "acme-apps", "--dev-passkey", pk]);
-    assert_eq!(alice.run(&["deployment", "list"])["deployments"], json!([]));
+    let _ = bob.run(&["deployment", "delete", "acme-apps", "--dev-passkey", bob_pk]);
+    assert_eq!(bob.run(&["deployment", "list"])["deployments"], json!([]));
+}
+
+/// POST `len` bytes to the proxy at `base` over a plain socket, the whole body
+/// written before anything is read (or, with `expect`, only the head, waiting
+/// for `100 Continue`), and return what came back. A write or read error is a
+/// failure: it is what a client sees when the body is left unread.
+async fn upload_then_read(base: &str, len: usize, expect: bool) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = base.trim_start_matches("http://");
+    let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let expect = if expect {
+        "Expect: 100-continue\r\n"
+    } else {
+        ""
+    };
+    let head = format!(
+        "POST /apps/none/blobs HTTP/1.1\r\nHost: {addr}\r\nContent-Type: \
+         application/octet-stream\r\nContent-Length: {len}\r\n{expect}\r\n"
+    );
+    socket.write_all(head.as_bytes()).await.unwrap();
+    if expect.is_empty() {
+        let chunk = vec![7u8; 1 << 20];
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(chunk.len());
+            socket
+                .write_all(&chunk[..n])
+                .await
+                .unwrap_or_else(|e| panic!("the body was cut off after {} bytes: {e}", len - left));
+            left -= n;
+        }
+    }
+    let mut answer = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(60), async {
+        let mut buf = [0u8; 4096];
+        loop {
+            match socket.read(&mut buf).await {
+                Ok(0) => break Ok(()),
+                Ok(n) => {
+                    answer.extend_from_slice(&buf[..n]);
+                    if answer.windows(4).any(|w| w == b"\r\n\r\n") && answer.ends_with(b"}") {
+                        break Ok(());
+                    }
+                }
+                Err(e) => break Err(e),
+            }
+        }
+    })
+    .await
+    .expect("an answer within 60 s");
+    read.unwrap_or_else(|e| panic!("no answer: {e}"));
+    String::from_utf8_lossy(&answer).into_owned()
 }
 
 /// `meroctl proxy`: a node's API as plain HTTP on loopback, every request
@@ -1321,6 +1748,18 @@ async fn the_proxy_serves_the_api_as_plain_http() {
     assert_eq!(page.status(), 403);
     let refused: Value = page.json().await.unwrap();
     assert_eq!(refused["error"], "BROWSER_REFUSED");
+
+    // A body past the sealed cap, sent whole before the answer is read (as
+    // `git push` and curl do): the proxy reads and drops it, so the client
+    // gets the 413, not a reset or a broken pipe.
+    let too_large = upload_then_read(&base, 200_000_000, false).await;
+    assert!(too_large.starts_with("HTTP/1.1 413"), "{too_large}");
+    assert!(too_large.contains("\"TOO_LARGE\""), "{too_large}");
+    assert!(too_large.contains("64 MiB"), "{too_large}");
+    // A client waiting for `100 Continue` has sent nothing: it is answered at once.
+    let waiting = upload_then_read(&base, 70_000_000, true).await;
+    assert!(waiting.starts_with("HTTP/1.1 413"), "{waiting}");
+    assert!(waiting.contains("\"TOO_LARGE\""), "{waiting}");
 
     // The 412 step-up round trip: the node's challenge comes back as it is,
     // the caller signs it and sends the same request again with `confirm`.

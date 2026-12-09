@@ -1,5 +1,7 @@
 # calimero-outbound
 
+No provider's API shapes, endpoints or wire formats in this crate: a connector crate owns them.
+
 Outbound HTTPS requests from a run, and the secrets they may carry: the
 `OutboundHost` the node hands a run (`Node::outbound_for`), which the component
 host's outgoing HTTP (`wasi:http`, `calimero_app_host::HttpHost`, `NodeHttp` in
@@ -19,8 +21,8 @@ A request is made only when every gate holds:
    admin; on again only through the consent page). The node wraps every run's client in
    `egress_gated`, which asks before each request and refuses with `EGRESS_OFF`
    (`OutboundRefusal::EgressOff`) before any other gate, over every approval.
-5. The run writes (calls, follow-ups, timers; a component's actions and, D76, its calls,
-   timers and deliveries): never a view, `init`, a migration or compute (a compute run
+5. The run writes (calls, follow-ups, timers; a component's actions, calls, timers and
+   deliveries): never a view, `init`, a migration or compute (a compute run
    has no network at all, so the switch never concerns a job node).
 6. `https` on 443 to a name resolving only to public addresses, size limits from
    `calimero_primitives::outbound`, no redirects; at most
@@ -35,8 +37,10 @@ one place: a header in a
 form-urlencoded or JSON body (Turnstile's `secret`). `prepare` attaches each binding
 of the request's host and path itself (another path of the host gets none and goes
 out as an ordinary request: nothing of the key rides on it) (`value_of`: `AppIdentity::own`, `OwnSecrets`, the
-instance owner's else its deployment managers', `calimero_node::component::run_secrets`;
-else `EnvSecrets` or a loopback `SidecarSecrets`, scoped by package, signer and a host
+instance owner's else its deployment managers', `calimero_node::component::run_secrets`, which the
+node leaves without a name a cluster operator's secret covers (`SystemState::operator_covers`);
+else `AppIdentity::operator`, the cluster operator's value granted to the instance, held to
+its hosts; else `EnvSecrets` or a loopback `SidecarSecrets`, scoped by package, signer and a host
 list that must hold the binding's host), and refuses a request that sets a bound
 header (any case) or body field (however spelled: decoded form keys, parsed JSON
 keys), or that writes `{{secret:` anywhere, URL (also percent-encoded), header or
@@ -48,39 +52,17 @@ none. Why: a placeholder the app placed could go where an honest upstream reads 
 as content and answers it back transformed (the reflection trick,
 `an_app_cannot_read_a_secret_back_through_a_reflecting_upstream`), which no
 redaction follows. The echo answers each attached value's length (`secretBytes`),
-never a value.
-
-**Connectors** (`connector.rs`, `connector/`): for a service where a key is worth
-more than the app (Stripe, an OpenAI-compatible API), the node builds the request.
-A `Connector` is a name, a pinned upstream API version, one host, the `Credential`
-it attaches (a header, attached through the credential binding
-`Connector::binding`, the connector's host, required; a call carries it alone,
-never the release's raw bindings; an input naming `{{secret:` is refused) and `Operation`s, each fixing method, path and where each
-typed `Field` (`Kind`: bounded integer, id, code, owner- or release-limited choice
-or map, chat messages) goes, and which `Output`s come back. An unknown operation
-or field, a wrong type, a value no `ConnectorGrant` limit allows is refused before
-anything is sent; the request then goes through `prepare` (operator hosts, the
-approval of the operation's prefix, `Connector::prefixes`, the secret's binding,
-bounds) and `transmit` (count, log, redaction), and the answer is cut to its
-declared outputs; a non-2xx answers only its status and `error.code`.
-`for_run_with_connectors` returns `RunClients`: the raw client refuses every
-declared connector's host, so the connector is the only way there, and both
-clients take the run's `EgressCheck` (`egress_gated`, `egress_gated_connectors`):
-egress off refuses a connector call with `EgressOff` as it refuses a raw request. `STRIPE`
-(PaymentIntents, API `2024-06-20`) and `OPENAI` (chat completions, `v1`) are in
-`CONNECTORS`. Not wired yet: the manifest's `connectors`, the consent page and
-the guest's `connector.call` (#5349); the node still calls `for_run_counted`.
+never a value, and the run's timeout (`timeoutMs`), which `for_run_metered` (and `for_run_counted` through it) sets on each
+`Prepared` and `HttpsTransport` waits.
 
 What it logs (every line reaches the operator): a refusal as `refusal_kind`
-(`NotApproved`, `AwaitingApproval`, `Invalid`; `ConnectorHost` for
-a raw request to a declared connector's host) with the URL's host, a refused
-connector call as its `refusal_kind` with the connector's name, a sent request
+(`NotApproved`, `AwaitingApproval`, `Invalid`) with the URL's host, a sent request
 with the declared prefix that covers it, never the URL's path, query, body or a
 name the guest wrote; the guest gets the refusal's words (`log_tests`).
 
 A failed request reaches the guest and the `outbound request failed` log line (which
 ships to the operator) only as its `FailureKind` (`timeout`, `connect`, `too large`,
-`redirect`, `other`), never in the transport's words, which can quote the request.
+`redirect`, `bad stream`, `other`), never in the transport's words, which can quote the request.
 
 Redaction (`src/redact.rs`) replaces each secret a request carried in the response
 body, as sent and in the encodings an API commonly
@@ -88,8 +70,8 @@ echoes: hex (lower, upper), base64 (standard and URL-safe, padded or not, and th
 part the secret alone decides inside a longer base64 value such as Basic
 credentials), percent-encoding (RFC 3986 either case, `encodeURIComponent`, form)
 and JSON string escapes (`serde_json`, Python's ASCII-only, PHP's `\/`). The
-patterns are built once per request into one leftmost-longest Aho-Corasick scan;
-responses are read whole, so a match never spans chunks. Bounds:
+patterns are built once per request into one leftmost-longest Aho-Corasick scan over
+the whole body. Bounds:
 `MAX_SECRETS_PER_REQUEST` (32 distinct values, more is refused),
 `PATTERNS_PER_SECRET` (20), encodings only for a secret of
 `MIN_ENCODED_SECRET_BYTES` (8) to `MAX_ENCODED_SECRET_BYTES` (4096) bytes.
@@ -99,15 +81,48 @@ encryption), a hash or MAC of a secret, and a partial echo (a prefix, a suffix, 
 slice). Bindings keep the app from placing a secret where it is echoed; what the
 key may do at its bound host is still the app's to use.
 
+Streamed answers (`src/event_stream.rs`): a request carrying `STREAM_HEADER: sse`
+(`calimero_primitives::outbound`) loses that header and goes out through
+`Transport::send_streamed`, its body as the app wrote it (asking the API for a stream is the
+app's or its connector's). A 2xx `text/event-stream` answer is read by the SSE framing
+(`data:`, `event:`, `id:`, comments, CR, LF or CRLF lines, blank-line events), each event under
+`MAX_STREAM_EVENT` and the whole under `MAX_RESPONSE_BODY`, and answered as the events it held:
+`event:`, `id:` and `data:` lines, comments and `retry:` dropped, an unended last event dropped.
+A secret echoed across events is in no one event for the whole-body redaction to find, so a
+request that carries one may ask for a stream only when each attached binding declares the same
+`stream.text` (`calimero_bundle::BundleStream`, a JSON Pointer into each event's `data` JSON):
+the string there goes through one `StreamRedactor` across events, which holds back the last
+`longest pattern - 1` bytes and writes them into a later event, and the answer is then redacted
+whole as any other (`stream_text`, test
+`a_secret_split_across_events_is_redacted_from_the_streamed_answer`). Any other answer passes
+through as it came; an event too long or not UTF-8 fails as `FailureKind::Stream`.
+A run made with a `TextSink` (`for_run_counted`'s `texts`) also gets each piece of text that
+`StreamRedactor` releases, so a secret split across events never reaches it (test
+`a_runs_sink_gets_the_streamed_text_redacted_with_the_secret_split_at_every_offset`).
+`read_event_stream` answers a recorded stream as the node would, for a connector's tests.
+
 - `OutboundService::from_settings` → `for_run(app, declared, approval, context)`;
-  `for_run_counted(.., sent)` also counts each request handed to the transport
-  (the node's `calimero_app_outbound_requests_total`).
+  `for_run_counted(.., sent, audit, timeout, texts)` also counts each request handed to the
+  transport (the node's `calimero_app_outbound_requests_total`); `for_run_metered(.., sent,
+  bytes, audit, timeout, texts)` also adds the body bytes sent (by the answer's class, or
+  unanswered) and received before redaction (a streamed answer's every byte) to an
+  `OutboundBytes` (the node's `calimero_app_outbound_bytes_total` and
+  `calimero_app_egress_bytes_total{via="outbound"}`). The audit ring is unchanged.
 - `merge_approval` computes the approval an owner's selection leaves.
-- `egress_gated(inner, EgressCheck)`: the egress switch, asked per request (so one
-  turned off reaches a run already going); test
+- `OutboundAudit` (`audit.rs`): each request a `for_run_counted` client is handed,
+  sent or refused, as an `AuditEntry` under the run's `context` (the instance): time,
+  method, host, path (no query, `MAX_AUDIT_PATH_BYTES`), status or `AuditFailure`
+  (`SecretRefused` marks a refused binding, placeholder or redaction bound; `EgressOff` for the egress switch's refusals), the names of the credential
+  bindings `prepare` attached (`Prepared::attached` via `secret_names`; for a secret
+  refusal, the binding `SecretRefused` names), body sizes. Never a value, body, query or
+  header. Bounded per node: `MAX_AUDIT_ENTRIES`, `AUDIT_RETENTION_MS`,
+  `MAX_AUDIT_INSTANCES`. The node owns one (`Node::outbound_audit`).
+- `egress_gated(inner, EgressCheck, audit, context)`: the egress switch, asked per
+  request (so one turned off reaches a run already going), each refusal recorded in
+  the audit as `EgressOff`; test
   `egress_off_refuses_every_request_whatever_was_approved_until_it_is_on_again`.
 - `TURNSTILE_VERIFY_URL`: Cloudflare Turnstile's siteverify, for apps that check a
-  token from a call (D76; `apps/fixture-captcha`) and for the `turnstile` stand-in.
+  token from a call (`apps/fixture-captcha`) and for the `turnstile` stand-in.
 - Feature `outbound-testing`: `[outbound.testing] echo` answers `.test` hosts
   in-process (cluster tests and scenarios) and takes literal secrets; `turnstile`
   answers `TURNSTILE_VERIFY_URL` in-process as Cloudflare answers its test secrets

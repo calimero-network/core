@@ -20,5 +20,17 @@
   "tampered-archive.mpk": {
     "accepted": false,
     "error": "bundle artifact 'compute.wasm' failed its integrity check: manifest hash 6b71504fa99bda90624abd4f71fd91a3a9911ca6d3858bb4e7d8b58cbf2690e1, actual 45b019092e9a4e5f15fd8c2553109918b851f4295b982f2cb349ad70b1c0c7cf"
+  },
+  "js-built-pipelines-only.mpk": {
+    "accepted": true,
+    "detail": {
+      "appVersion": "1.2.3",
+      "bundleHash": "2b97f8eb1bdd5bf5d92ffe4cf984b4f9cba2e2686a8439c3552901db5937b681",
+      "package": "com.example.pipeline",
+      "pipelines": [
+        "pipelines/redact.yaml"
+      ],
+      "signerId": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+    }
   }
 }

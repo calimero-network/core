@@ -20,6 +20,7 @@ CLIENT = {
     "FeatureNotActive",
     "LoginRequired",
     "SoftPasskey",
+    "StreamError",
     "Visitor",
     "WrongNode",
     "new_visitor_seed",
@@ -104,6 +105,8 @@ METHODS = {
     "verify_app_cluster",
     "events",
     "presence_stream",
+    "call_with_body",
+    "view_stream",
     # organizations and teams
     "new_recovery_seed",
     "recovery_public_key",
@@ -130,11 +133,6 @@ METHODS = {
 FACADE = {
     "apps.abi",
     "apps.access",
-    "apps.blob_delete",
-    "apps.blob_download",
-    "apps.blob_info",
-    "apps.blob_list",
-    "apps.blob_upload",
     "apps.call",
     "apps.create",
     "apps.delete",

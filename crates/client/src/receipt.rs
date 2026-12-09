@@ -21,7 +21,7 @@ pub const JOB_REPORT_DOMAIN: &[u8] = b"calimero.compute.report.v1\0";
 /// Tags the module log a report carries, after everything else it signs.
 pub const JOB_REPORT_LOG_DOMAIN: &[u8] = b"calimero.compute.report.log.v1\0";
 /// The reasons a job's own report gives for a failed run.
-pub const JOB_FAIL_REASONS: [&str; 6] = [
+pub const JOB_FAIL_REASONS: &[&str] = &[
     "fuel",
     "memory",
     "trap",
@@ -30,7 +30,7 @@ pub const JOB_FAIL_REASONS: [&str; 6] = [
     "cancelled",
 ];
 /// The reasons only the leader gives, with no report; any other reason is refused.
-pub const LEADER_FAIL_REASONS: [&str; 6] = [
+pub const LEADER_FAIL_REASONS: &[&str] = &[
     "lost",
     "refused",
     "timeout",
@@ -38,6 +38,10 @@ pub const LEADER_FAIL_REASONS: [&str; 6] = [
     "not-granted",
     "too-large",
 ];
+
+/// The leader's reasons whose proof may carry the job's signed report of the same reason: an
+/// attempt that ran to its wall cap ends the run `timeout`, its job node having signed so.
+pub const SIGNED_LEADER_REASONS: &[&str] = &["timeout"];
 
 /// A file named by id, size and plaintext SHA-256 (hex).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,7 +292,8 @@ pub fn report_message(f: &ReportFields<'_>) -> eyre::Result<Vec<u8>> {
 }
 
 /// The reason a job signed for a proof's `outcome`: `Some(None)` for done, `Some(Some(r))` for a
-/// job's failure, `None` for an end only the leader gives (a cancel is the job's when it reported).
+/// job's failure, `None` for an end only the leader gives (a cancel is the job's when it reported,
+/// and so is a `timeout`: its job node signed that it ran to its wall cap).
 fn signed_reason(outcome: &str, reported: bool) -> eyre::Result<Option<Option<&str>>> {
     if outcome == "done" {
         return Ok(Some(None));
@@ -305,7 +310,7 @@ fn signed_reason(outcome: &str, reported: bool) -> eyre::Result<Option<Option<&s
     if !LEADER_FAIL_REASONS.contains(&reason) {
         eyre::bail!("the outcome {outcome:?} is not one a run ends with");
     }
-    Ok(None)
+    Ok((reported && SIGNED_LEADER_REASONS.contains(&reason)).then_some(Some(reason)))
 }
 
 /// A decimal `u64` as the receipt spells usage: digits only.
@@ -318,7 +323,9 @@ fn decimal(text: &str) -> eyre::Result<u64> {
 
 /// Checks one step run's proof: it is the run the receipt's pipeline run, step and index name,
 /// and either the leader ended it (no report, no outputs, no usage) or its job node signed a
-/// report that says exactly what the proof says. Answers the job key and node of a signed one.
+/// report that says exactly what the proof says (a wall-capped `failed:timeout` may carry its
+/// job's signed `timeout` report, [`SIGNED_LEADER_REASONS`]). Answers the job key and node of a
+/// signed one.
 fn check_proof(
     receipt: &PipelineReceipt,
     step: &str,
@@ -764,6 +771,31 @@ mod tests {
     }
 
     #[test]
+    fn a_wall_capped_timeout_carries_its_jobs_signed_report_and_usage() {
+        let r = with_job(Some("timeout"), "", None);
+        assert_eq!(proof_mut(&mut r.clone()).outcome, "failed:timeout");
+        assert_eq!(verify_job_reports(&r).unwrap().len(), 1);
+        // The usage the proof states is what the job signed, to the unit.
+        let mut changed = r.clone();
+        proof_mut(&mut changed).usage.fuel = "34".into();
+        assert!(
+            verify_job_reports(&changed).is_err(),
+            "usage it did not sign"
+        );
+        // A report signed for another reason does not prove a timeout.
+        let mut other = with_job(Some("trap"), "", None);
+        proof_mut(&mut other).outcome = "failed:timeout".into();
+        assert!(verify_job_reports(&other).is_err(), "a trap report");
+        // Only `timeout` among the leader's reasons may carry one.
+        let mut quota = r;
+        proof_mut(&mut quota).outcome = "failed:quota".into();
+        assert!(
+            verify_job_reports(&quota).is_err(),
+            "a quota final names no report"
+        );
+    }
+
+    #[test]
     fn a_leader_ended_run_names_no_report_outputs_or_usage() {
         let leader = |outcome: &str| {
             let mut r = with_job(None, "", None);
@@ -936,6 +968,8 @@ mod tests {
             kms: None,
             job_key: Some(key.clone()),
             cluster_identity: Some("ab".repeat(32)),
+            interval: None,
+            scratch: None,
         };
         let mut r = receipt();
         let _prev = r.job_attestations.insert(key.clone(), doc.clone());

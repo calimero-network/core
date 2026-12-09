@@ -8,8 +8,8 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.error import Error
+from ...models.passkey_challenge import PasskeyChallenge
 from ...models.register_begin_body import RegisterBeginBody
-from ...models.register_begin_response_200 import RegisterBeginResponse200
 from typing import cast
 
 
@@ -34,16 +34,31 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, RegisterBeginResponse200]]:
+) -> Optional[Union[Error, PasskeyChallenge]]:
     if response.status_code == 200:
-        response_200 = RegisterBeginResponse200.from_dict(response.json())
+        response_200 = PasskeyChallenge.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
 
     if response.status_code == 403:
         response_403 = Error.from_dict(response.json())
 
         return response_403
+
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
 
     if response.status_code == 429:
         response_429 = Error.from_dict(response.json())
@@ -58,7 +73,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, RegisterBeginResponse200]]:
+) -> Response[Union[Error, PasskeyChallenge]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -71,13 +86,14 @@ def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
     body: RegisterBeginBody,
-) -> Response[Union[Error, RegisterBeginResponse200]]:
+) -> Response[Union[Error, PasskeyChallenge]]:
     """Start a sign-up
 
      Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token,
-    which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up.
-    `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape
-    is WebAuthn's.
+    which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429
+    RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute
+    (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to
+    hand to the browser as they are: free-form here, their shape is WebAuthn's.
 
     **Who:** anyone.
 
@@ -89,7 +105,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, RegisterBeginResponse200]]
+        Response[Union[Error, PasskeyChallenge]]
     """
 
     kwargs = _get_kwargs(
@@ -107,13 +123,14 @@ def sync(
     *,
     client: Union[AuthenticatedClient, Client],
     body: RegisterBeginBody,
-) -> Optional[Union[Error, RegisterBeginResponse200]]:
+) -> Optional[Union[Error, PasskeyChallenge]]:
     """Start a sign-up
 
      Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token,
-    which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up.
-    `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape
-    is WebAuthn's.
+    which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429
+    RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute
+    (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to
+    hand to the browser as they are: free-form here, their shape is WebAuthn's.
 
     **Who:** anyone.
 
@@ -125,7 +142,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, RegisterBeginResponse200]
+        Union[Error, PasskeyChallenge]
     """
 
     return sync_detailed(
@@ -138,13 +155,14 @@ async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
     body: RegisterBeginBody,
-) -> Response[Union[Error, RegisterBeginResponse200]]:
+) -> Response[Union[Error, PasskeyChallenge]]:
     """Start a sign-up
 
      Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token,
-    which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up.
-    `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape
-    is WebAuthn's.
+    which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429
+    RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute
+    (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to
+    hand to the browser as they are: free-form here, their shape is WebAuthn's.
 
     **Who:** anyone.
 
@@ -156,7 +174,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, RegisterBeginResponse200]]
+        Response[Union[Error, PasskeyChallenge]]
     """
 
     kwargs = _get_kwargs(
@@ -172,13 +190,14 @@ async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
     body: RegisterBeginBody,
-) -> Optional[Union[Error, RegisterBeginResponse200]]:
+) -> Optional[Union[Error, PasskeyChallenge]]:
     """Start a sign-up
 
      Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token,
-    which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up.
-    `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape
-    is WebAuthn's.
+    which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429
+    RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute
+    (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to
+    hand to the browser as they are: free-form here, their shape is WebAuthn's.
 
     **Who:** anyone.
 
@@ -190,7 +209,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, RegisterBeginResponse200]
+        Union[Error, PasskeyChallenge]
     """
 
     return (

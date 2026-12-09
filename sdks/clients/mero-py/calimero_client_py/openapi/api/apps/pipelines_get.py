@@ -8,7 +8,7 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.error import Error
-from ...models.pipelines_get_response_200 import PipelinesGetResponse200
+from ...models.pipeline_run_view import PipelineRunView
 from typing import cast
 
 
@@ -30,11 +30,16 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, PipelinesGetResponse200]]:
+) -> Optional[Union[Error, PipelineRunView]]:
     if response.status_code == 200:
-        response_200 = PipelinesGetResponse200.from_dict(response.json())
+        response_200 = PipelineRunView.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
 
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
@@ -59,7 +64,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, PipelinesGetResponse200]]:
+) -> Response[Union[Error, PipelineRunView]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -73,12 +78,13 @@ def sync_detailed(
     run: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[Error, PipelinesGetResponse200]]:
+) -> Response[Union[Error, PipelineRunView]]:
     """One pipeline run
 
      Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`,
-    `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap).
-    Sizes, hashes and results only for callers who may list the app's files.
+    `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget;
+    `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes
+    and results only for callers who may list the app's files.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -91,7 +97,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, PipelinesGetResponse200]]
+        Response[Union[Error, PipelineRunView]]
     """
 
     kwargs = _get_kwargs(
@@ -111,12 +117,13 @@ def sync(
     run: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[Error, PipelinesGetResponse200]]:
+) -> Optional[Union[Error, PipelineRunView]]:
     """One pipeline run
 
      Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`,
-    `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap).
-    Sizes, hashes and results only for callers who may list the app's files.
+    `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget;
+    `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes
+    and results only for callers who may list the app's files.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -129,7 +136,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, PipelinesGetResponse200]
+        Union[Error, PipelineRunView]
     """
 
     return sync_detailed(
@@ -144,12 +151,13 @@ async def asyncio_detailed(
     run: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[Error, PipelinesGetResponse200]]:
+) -> Response[Union[Error, PipelineRunView]]:
     """One pipeline run
 
      Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`,
-    `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap).
-    Sizes, hashes and results only for callers who may list the app's files.
+    `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget;
+    `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes
+    and results only for callers who may list the app's files.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -162,7 +170,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, PipelinesGetResponse200]]
+        Response[Union[Error, PipelineRunView]]
     """
 
     kwargs = _get_kwargs(
@@ -180,12 +188,13 @@ async def asyncio(
     run: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[Error, PipelinesGetResponse200]]:
+) -> Optional[Union[Error, PipelineRunView]]:
     """One pipeline run
 
      Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`,
-    `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap).
-    Sizes, hashes and results only for callers who may list the app's files.
+    `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget;
+    `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes
+    and results only for callers who may list the app's files.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -198,7 +207,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, PipelinesGetResponse200]
+        Union[Error, PipelineRunView]
     """
 
     return (

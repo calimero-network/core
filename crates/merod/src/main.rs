@@ -227,13 +227,27 @@ struct LocalArgs {
     /// The package registry the cluster installs from.
     #[arg(long, env = "MEROD_REGISTRY_URL")]
     registry_url: Option<String>,
-    /// Origins allowed to run passkey ceremonies.
+    /// Origins allowed to run passkey ceremonies and to call the API from a browser (CORS).
     #[arg(
         long,
         value_delimiter = ',',
         default_value = "http://localhost:3000,http://localhost:5173"
     )]
     origins: Vec<String>,
+    /// The WebAuthn relying-party id passkeys are bound to: each `--origins` host and
+    /// `--apps-domain` must equal it or be a subdomain of it.
+    #[arg(long, default_value = "localhost")]
+    rp_id: String,
+    /// The domain app frontends are served under, at `{label}.{domain}`.
+    #[arg(long, default_value = "localhost")]
+    apps_domain: String,
+    /// Applied entries between a group's snapshots [default: 1000]; as `merod run --snapshot-every`.
+    #[arg(long, env = "MEROD_SNAPSHOT_EVERY", value_parser = clap::value_parser!(u64).range(1..))]
+    snapshot_every: Option<u64>,
+    /// The state size one snapshot interval covers [default: 16777216, 16 MiB]; 0: off, a
+    /// fixed cadence. As `merod run --snapshot-scale-bytes`.
+    #[arg(long, env = "MEROD_SNAPSHOT_SCALE_BYTES")]
+    snapshot_scale_bytes: Option<u64>,
 }
 
 /// `merod inspect`: read offline. Without the storage key it reads the raw
@@ -264,6 +278,20 @@ fn inspect(data_dir: &Path, args: &InspectArgs) -> eyre::Result<()> {
     Ok(())
 }
 
+/// The cluster `merod local`'s flags describe, every node on one snapshot schedule.
+fn local_options(args: &LocalArgs) -> calimero_node::local::Options {
+    calimero_node::local::Options {
+        bind: args.bind,
+        nodes: args.nodes,
+        base_port: args.base_port,
+        origins: args.origins.clone(),
+        rp_id: args.rp_id.clone(),
+        apps_domain: args.apps_domain.clone(),
+        registry: args.registry_url.clone(),
+        raft: node_config::raft_config(args.snapshot_every, args.snapshot_scale_bytes),
+    }
+}
+
 async fn local(args: LocalArgs) -> eyre::Result<()> {
     if args.fresh && args.dir.exists() {
         std::fs::remove_dir_all(&args.dir)?;
@@ -280,9 +308,12 @@ async fn local(args: LocalArgs) -> eyre::Result<()> {
             args.nodes
         );
     }
-    // The local cluster's rp id is `localhost`, its apps domain `localhost`.
-    node_config::check_rp_id("localhost", &args.origins, Some("localhost"))
-        .map_err(|e| eyre::eyre!("--rp-id \"localhost\" does not cover a passkey host: {e}"))?;
+    node_config::check_rp_id(&args.rp_id, &args.origins, Some(&args.apps_domain)).map_err(|e| {
+        eyre::eyre!(
+            "--rp-id {:?} does not cover a passkey host: {e}",
+            args.rp_id
+        )
+    })?;
     if args
         .ops_token
         .as_deref()
@@ -292,17 +323,9 @@ async fn local(args: LocalArgs) -> eyre::Result<()> {
     }
     let token = args
         .ops_token
+        .clone()
         .unwrap_or_else(|| hex::encode(calimero_identity::random::<16>()));
-    let cluster = calimero_node::local::start_on(
-        args.bind,
-        args.nodes,
-        args.base_port,
-        &args.dir,
-        &token,
-        args.origins,
-        args.registry_url,
-    )
-    .await?;
+    let cluster = calimero_node::local::start_on(&args.dir, &token, local_options(&args)).await?;
     println!(
         "Local cluster \"{}\" (development: mock attestation, dev storage key)",
         calimero_node::local::CLUSTER
@@ -421,13 +444,14 @@ async fn storage_key(
     Ok((storage_key, (kms_keys, rollback)))
 }
 
-/// A production node (its storage key from mero-kms) runs only where the TD keeps its
-/// data from the host: a data disk it encrypts itself, whose key's record it was started
-/// with (`--kms-disk-evidence`), or memory (a data directory on tmpfs).
-fn require_encrypted_disk(key_from_kms: bool, kept_from_host: bool) -> eyre::Result<()> {
-    if key_from_kms && !kept_from_host {
+/// A production node (a replica whose storage key comes from mero-kms, or a TDX job node)
+/// runs only where the TD keeps its data from the host: a data disk it encrypts itself, whose
+/// key's record it was started with (`--kms-disk-evidence`), or memory (a data directory on
+/// tmpfs).
+fn require_encrypted_disk(production: bool, kept_from_host: bool) -> eyre::Result<()> {
+    if production && !kept_from_host {
         eyre::bail!(
-            "the store is not sealed by the node, so its data directory must be on a data disk \
+            "the node keeps its data as it is, so its data directory must be on a data disk \
              the TD encrypts with a key from mero-kms: pass --kms-disk-evidence with the record \
              `merod kms disk-key --evidence-out` wrote (mero-tee's image does this), or keep \
              the data directory on tmpfs. A plain data disk would hold the cluster's data in \
@@ -451,6 +475,50 @@ fn parse_peers(args: &NodeArgs) -> eyre::Result<BTreeMap<u64, String>> {
 /// How this node judges a peer's quote: nothing real in `--dev`, else the
 /// profiles and floor it is given (a TDX node needs them; a floor below the
 /// built-in one is refused).
+/// What marks a TDX guest: its guest device, or the `tdx_guest` CPU flag the kernel sets in
+/// `/proc/cpuinfo`. Not the configfs TSM directory (`/sys/kernel/config/tsm/report`), which
+/// any kernel with the TSM module has, on SEV-SNP and on no confidential hardware at all.
+const TDX_DEVICES: [&str; 2] = ["/dev/tdx_guest", "the tdx_guest CPU flag"];
+
+/// The variable that lets `--dev` run with mock attestation on TDX hardware, for testing the
+/// development mode itself on such a machine.
+const ALLOW_MOCK_ON_TDX: &str = "MEROD_ALLOW_MOCK_ON_TDX";
+
+/// Whether this machine is a TDX guest.
+fn on_tdx_hardware() -> bool {
+    std::path::Path::new("/dev/tdx_guest").exists()
+        || std::fs::read_to_string("/proc/cpuinfo").is_ok_and(|info| has_tdx_guest_flag(&info))
+}
+
+/// Whether a `/proc/cpuinfo` lists the `tdx_guest` flag.
+fn has_tdx_guest_flag(cpuinfo: &str) -> bool {
+    cpuinfo
+        .lines()
+        .filter(|line| line.starts_with("flags"))
+        .any(|line| line.split_whitespace().any(|flag| flag == "tdx_guest"))
+}
+
+/// `--dev` (mock attestation, plain HTTP, mock peers), refused on TDX hardware: a node there
+/// would accept peers and answer clients with quotes nothing verifies, so one wrong flag (or
+/// a tampered launch configuration) would turn a measured node into an unattested one.
+/// `MEROD_ALLOW_MOCK_ON_TDX=1` allows it for testing development mode on such a machine.
+fn dev_mode(dev: bool, on_tdx: bool) -> eyre::Result<bool> {
+    let allowed = std::env::var(ALLOW_MOCK_ON_TDX).is_ok_and(|v| v == "1");
+    dev_mode_with(dev, on_tdx, allowed)
+}
+
+fn dev_mode_with(dev: bool, on_tdx: bool, allowed: bool) -> eyre::Result<bool> {
+    if dev && on_tdx && !allowed {
+        eyre::bail!(
+            "--dev runs with mock attestation, and this machine is a TDX guest ({}): a node here \
+             attests with TDX. Drop --dev (and MEROD_DEV), or set {ALLOW_MOCK_ON_TDX}=1 to test \
+             development mode on TDX hardware",
+            TDX_DEVICES.join(" or ")
+        );
+    }
+    Ok(dev)
+}
+
 fn peer_measurements(args: &NodeArgs, dev: bool) -> eyre::Result<Measurements> {
     Ok(if dev {
         Measurements::None
@@ -490,7 +558,7 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
         .clone()
         .or_else(|| home.map(|h| h.join("data")))
         .ok_or_else(|| eyre::eyre!("no data directory: --data-dir DIR (or --node NAME)"))?;
-    let dev = args.dev.unwrap_or(false);
+    let dev = dev_mode(args.dev.unwrap_or(false), on_tdx_hardware())?;
     let identity = args.cluster_identity.as_deref().ok_or_else(|| {
         eyre::eyre!("--cluster-identity is required with --job-node (meroctl ops cluster)")
     })?;
@@ -500,6 +568,18 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
     if args.job_slots == Some(0) {
         eyre::bail!("--job-slots must be at least 1");
     }
+    // A job node holds its runs' files as they are where the host cannot read them: like a
+    // replica's store, on a data disk the TD encrypts with a key from mero-kms, or in memory.
+    let disk = match &args.kms_disk_evidence {
+        Some(path) => Some(
+            calimero_kms_client::disk_key::read_evidence(path)
+                .map_err(|e| eyre::eyre!("--kms-disk-evidence: the record does not read: {e:#}"))?,
+        ),
+        None => None,
+    };
+    // Without that record and outside memory, the job node seals each of them under a key it
+    // holds only in memory (`JobConfig::seal_scratch`), so it starts on any image.
+    std::fs::create_dir_all(&data_dir)?;
     let config = calimero_node::JobConfig {
         node_id,
         listen: args.listen.unwrap_or_else(|| ([0, 0, 0, 0], 2528).into()),
@@ -512,6 +592,8 @@ async fn start_job(home: Option<PathBuf>, args: NodeArgs) -> eyre::Result<()> {
         tee_profile: args.tee_profile.clone(),
         cluster_identity: NodeArgs::parse_cluster_identity(identity)?,
         slots: args.job_slots.unwrap_or(calimero_node::RUNS_PER_JOB_NODE),
+        disk,
+        seal_scratch: true,
     };
     let running = run_job(config).await?;
     tokio::signal::ctrl_c().await?;
@@ -542,13 +624,13 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         .clone()
         .or_else(|| home.map(|h| h.join("data")))
         .ok_or_else(|| eyre::eyre!("no data directory: --data-dir DIR (or --node NAME)"))?;
-    let dev = args.dev.unwrap_or(false);
+    let dev = dev_mode(args.dev.unwrap_or(false), on_tdx_hardware())?;
     let cluster = args.cluster.clone().unwrap_or_else(|| "dev".to_owned());
     let peers = parse_peers(&args)?;
     let peer_measurements = peer_measurements(&args, dev)?;
     let attestation_verifier_url = attestation_verifier_url(&args)?;
     let (storage_key, (kms_keys, rollback)) = storage_key(&args, dev, &cluster, node_id).await?;
-    // The store keeps its rows as they are (store format 2), relying on the TD to keep
+    // The store keeps its rows as they are (store formats 2 and 3), relying on the TD to keep
     // them from the host: on the data disk it encrypts with a key from mero-kms
     // (mero-tee's LUKS2 volume, whose record is `--kms-disk-evidence`), or in its memory
     // (a memory-only node's data directory on tmpfs).
@@ -597,9 +679,26 @@ async fn start(home: Option<PathBuf>, args: NodeArgs, accept_rollback: bool) -> 
         recovery_dir: args.recovery_dir.clone(),
         recover_from: args.recover_from.clone(),
         restore_from: args.restore_from.clone(),
-        raft: calimero_log::Config::default(),
+        raft: calimero_log::Config {
+            memory: node_config::memory_budget(args.block_cache_mib, args.write_buffer_mib),
+            ..node_config::raft_config(args.snapshot_every, args.snapshot_scale_bytes)
+        },
         read_wait: std::time::Duration::from_secs(2),
+        tenant_drop_grace: calimero_node::node::TENANT_DROP_GRACE,
+        sys_read_lease: std::time::Duration::from_millis(args.sys_read_lease_ms.unwrap_or(0)),
+        app_read_lease: match args.app_read_lease.as_deref() {
+            Some("on") => Some(true),
+            Some("off") => Some(false),
+            _ => None,
+        },
         refresh_rotate_after: calimero_node::api::REFRESH_ROTATE_AFTER,
+        sign_ups_per_minute: args
+            .sign_ups_per_minute
+            .unwrap_or(calimero_node::api::SIGN_UPS_PER_MINUTE),
+        sealed_handshakes_per_second: args.sealed_handshakes_per_second,
+        max_inflight_requests: args
+            .max_inflight_requests
+            .unwrap_or(calimero_node::api::MAX_INFLIGHT_REQUESTS),
         tee_release: args.tee_release.clone(),
         tee_profile: args.tee_profile.clone(),
         peer_measurements,
@@ -722,5 +821,67 @@ mod disk_tests {
         assert!(e.contains("--kms-disk-evidence"), "{e}");
         assert!(require_encrypted_disk(true, true).is_ok());
         assert!(require_encrypted_disk(false, false).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod local_tests {
+    use clap::Parser;
+
+    use super::{local_options, Cli, Cmd};
+
+    fn options(flags: &[&str]) -> calimero_node::local::Options {
+        let cli = Cli::try_parse_from(["merod", "local"].iter().chain(flags)).unwrap();
+        let Cmd::Local(args) = cli.cmd else {
+            panic!("not `local`: {:?}", cli.cmd);
+        };
+        local_options(&args)
+    }
+
+    /// `merod local` takes `merod run`'s snapshot flags: left out, the log's
+    /// size-aware default; `--snapshot-scale-bytes 0`, the fixed cadence.
+    #[test]
+    fn merod_local_takes_the_snapshot_flags() {
+        let default = options(&[]).raft;
+        assert_eq!(default.snapshot_every, 1000);
+        assert_eq!(
+            default.snapshot_scale_bytes,
+            Some(calimero_log::DEFAULT_SNAPSHOT_SCALE_BYTES)
+        );
+        let set = options(&["--snapshot-every", "50", "--snapshot-scale-bytes", "0"]).raft;
+        assert_eq!(set.snapshot_every, 50);
+        assert_eq!(set.snapshot_scale_bytes, None);
+        let scaled = options(&["--snapshot-scale-bytes", "4096"]).raft;
+        assert_eq!(scaled.snapshot_scale_bytes, Some(4096));
+    }
+}
+
+#[cfg(test)]
+mod dev_mode_tests {
+    use super::{dev_mode_with, has_tdx_guest_flag};
+
+    /// Only the kernel's `tdx_guest` flag marks a TDX guest, not a flag that merely contains it.
+    #[test]
+    fn a_tdx_guest_is_known_by_its_cpu_flag() {
+        assert!(has_tdx_guest_flag(
+            "processor\t: 0\nflags\t\t: fpu vme tdx_guest x2apic\n"
+        ));
+        assert!(!has_tdx_guest_flag("flags\t\t: fpu vme x2apic\n"));
+        assert!(!has_tdx_guest_flag("flags\t\t: fpu not_tdx_guest\n"));
+        assert!(!has_tdx_guest_flag("model name\t: tdx_guest\n"));
+    }
+
+    /// `--dev` (mock attestation) is refused on a TDX guest unless explicitly allowed; off TDX,
+    /// and without `--dev`, nothing changes.
+    #[test]
+    fn dev_mode_is_refused_on_tdx_hardware_unless_allowed() {
+        let e = dev_mode_with(true, true, false).unwrap_err().to_string();
+        assert!(
+            e.contains("TDX guest") && e.contains("MEROD_ALLOW_MOCK_ON_TDX"),
+            "{e}"
+        );
+        assert!(dev_mode_with(true, true, true).unwrap());
+        assert!(dev_mode_with(true, false, false).unwrap());
+        assert!(!dev_mode_with(false, true, false).unwrap());
     }
 }

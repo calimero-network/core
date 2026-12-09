@@ -10,7 +10,9 @@
 //! account beyond them (`api::Principal::within`, `unbound`).
 //!
 //! - `GET /` redirects to the newest release's entry, `/{version}/`.
-//! - `GET /{version}/{path}`: the file; for a path with no file, no `.` in its
+//! - `GET /{version}/{path}`: the file; for a path ending in `/`, that
+//!   directory's `index.html` if the frontend has one (a multi-page
+//!   frontend's `console/`); for a path with no file, no `.` in its
 //!   last segment and an `Accept` naming HTML, the entry (a single-page app's
 //!   routes survive a reload); otherwise the path with leading segments
 //!   dropped (an entry built with a relative base on a deep link); else 404.
@@ -61,9 +63,8 @@
 //! same site there as on the package's host ([`Node::served_site`]); unlike
 //! the package's host it is a registered origin, under its own rp-id, so
 //! ceremonies, CORS and session binding go as they do for any registered
-//! origin. TLS for it ends where it does for the apps domain, inside the TD
-//! in front of merod, with a certificate mdma orders over the node's quote;
-//! design and rollout in `docs/specs/custom-domains.md`.
+//! origin. merod holds no certificate for it: TLS ends in front of merod, as it
+//! does for the apps domain ([Custom domains](https://calimero-network.github.io/core/protocol/applications/#custom-domains)).
 
 use core::future::Future;
 use std::collections::{BTreeMap, HashMap};
@@ -74,26 +75,59 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use calimero_bundle::{mime_type, FRONTEND_ROOT};
+use calimero_bundle::{is_connect_origin, mime_type, FRONTEND_ROOT};
 use tokio::sync::Semaphore;
 
+pub use calimero_control_plane::origins::{deployment_package, Site};
+
 use crate::node::Node;
-use crate::system::{compare_versions, Deployment, SystemState};
+use crate::system::{compare_versions, SystemState};
 
 /// v1's content security policy; [`page_csp`] completes its `connect-src`.
-const CSP_HEAD: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; connect-src 'self'";
+const CSP_HEAD: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; connect-src 'self'";
 /// Where a page's client gets what it verifies a node's quote against: the
 /// release's signed measurements (`/api/tee/node-releases/{version}`) and
 /// Intel's collateral (`/api/tee/pcs`), mero-js's `DEFAULT_RELEASE_MIRROR`
 /// and `DEFAULT_COLLATERAL_MIRROR`. Both are signed (Sigstore over the
 /// measurements, Intel over the collateral) and checked by the client, so the
 /// mirror is trusted with nothing; without it no page can verify a TDX node.
+///
+/// Production's; a page on staging's apps domain uses
+/// [`STAGING_ATTESTATION_MIRROR`] ([`attestation_mirror`]).
 const ATTESTATION_MIRROR: &str = "https://cloud.calimero.network";
+/// Staging's apps domain and mirror, mero-js's `CLOUD_ENVIRONMENTS.staging`
+/// (`appsDomain`, `cloudUrl`) in `sdks/clients/mero-js/src/runtime/directory.ts`.
+const STAGING_APPS_DOMAIN: &str = "apps.relay.staging.cloud.calimero.network";
+const STAGING_ATTESTATION_MIRROR: &str = "https://staging.cloud.calimero.network";
 
-/// A served page's content security policy: it talks to its own origin, the
-/// attestation mirror and the cluster's nodes (`api_origins`), and nothing else.
-fn page_csp(api_origins: &[String]) -> String {
-    format!("{CSP_HEAD} {ATTESTATION_MIRROR} {}", api_origins.join(" "))
+/// The mirror a page served on `host` attests against: the rule mero-js's
+/// `cloudEnvironment` applies to the page's hostname, so the page's client and
+/// its `connect-src` name the same mirror. Staging's under staging's apps
+/// domain, production's on any other host.
+fn attestation_mirror(host: &str) -> &'static str {
+    let (name, _port) = host_parts(host);
+    let staging = name
+        .strip_suffix(STAGING_APPS_DOMAIN)
+        .is_some_and(|rest| rest.ends_with('.'));
+    if staging {
+        STAGING_ATTESTATION_MIRROR
+    } else {
+        ATTESTATION_MIRROR
+    }
+}
+
+/// A served page's content security policy: it talks to its own origin, its
+/// attestation `mirror`, the cluster's nodes (`api_origins`) and the origins its
+/// release recorded from `frontend.connect` (`connect`), and nothing else. A
+/// declared origin is written only if [`is_connect_origin`] still holds, so
+/// nothing but an origin ever reaches the header, whatever a manifest said.
+fn page_csp(mirror: &str, api_origins: &[String], connect: &[String]) -> String {
+    let mut csp = format!("{CSP_HEAD} {mirror} {}", api_origins.join(" "));
+    for origin in connect.iter().filter(|o| is_connect_origin(o)) {
+        csp.push(' ');
+        csp.push_str(origin);
+    }
+    csp
 }
 const IMMUTABLE: &str = "public, max-age=31536000, immutable"; // a file's URL names its release
 const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
@@ -162,29 +196,44 @@ fn base32(digest: &[u8]) -> String {
     out
 }
 
-/// The package a deployment's host serves: the one its offers name; `None`
-/// while it offers nothing, or apps of several packages (no one origin).
-#[must_use]
-pub fn deployment_package(d: &Deployment) -> Option<&str> {
-    let mut packages = d.apps.values().map(|o| o.package.as_str());
-    let first = packages.next()?;
-    packages.all(|p| p == first).then_some(first)
-}
-
-/// What an app host serves: a package's frontend, on the package's own host
-/// or on one of its deployments' hosts.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Site {
-    pub package: String,
-    /// The deployment whose host this is; `None` on the package's host.
-    pub deployment: Option<String>,
-}
-
 /// One release's frontend, verified.
 pub struct Frontend {
     /// The entry's path, relative to the frontend root.
     entry: String,
     files: BTreeMap<String, Arc<[u8]>>,
+    /// Each file's SHA-256 (lowercase hex), by the same path: what
+    /// `GET /packages/{package}/{version}/frontend` answers, computed once at load
+    /// so a public request never hashes a release again.
+    digests: BTreeMap<String, String>,
+}
+
+impl Frontend {
+    /// A frontend of `entry` and `files` (paths relative to the frontend root), with
+    /// each file's digest.
+    fn new(entry: String, files: BTreeMap<String, Arc<[u8]>>) -> Self {
+        let digests = files
+            .iter()
+            .map(|(p, b)| (p.clone(), hex::encode(calimero_identity::sha256(b))))
+            .collect();
+        Self {
+            entry,
+            files,
+            digests,
+        }
+    }
+
+    /// The entry's path, relative to the frontend root.
+    pub(crate) fn entry(&self) -> &str {
+        &self.entry
+    }
+
+    /// Each file's path (relative to the frontend root), SHA-256 (hex) and size, by path.
+    pub(crate) fn digests(&self) -> impl Iterator<Item = (&str, &str, u64)> {
+        self.digests.iter().map(|(p, d)| {
+            let size = self.files.get(p).map_or(0, |b| b.len() as u64);
+            (p.as_str(), d.as_str(), size)
+        })
+    }
 }
 
 /// `(package, version)` -> (last use, the frontend, or `None` when the release
@@ -316,16 +365,23 @@ impl Node {
     /// What a `Host` header (`name[:port]`) under the apps domain serves.
     #[must_use]
     pub fn app_host_site(&self, host: &str) -> Option<Site> {
+        self.sys(|s| self.app_host_site_in(s, host))
+    }
+
+    /// [`Self::app_host_site`] on the state `s`.
+    #[must_use]
+    pub fn app_host_site_in(&self, s: &crate::system::SystemState, host: &str) -> Option<Site> {
         let domain = self.config.apps_domain.as_deref()?;
         let (name, _port) = host_parts(host);
         let label = name.strip_suffix(domain)?.strip_suffix('.')?;
         if label.len() != 52 || label.contains('.') {
             return None;
         }
-        self.sys(|s| {
+        {
             let cluster = self.config.cluster.as_str();
             if let Some(p) = s
                 .packages
+                .records
                 .keys()
                 .find(|p| self::label(p) == label || cluster_label(cluster, p) == label)
             {
@@ -336,13 +392,14 @@ impl Node {
             }
             let d = s
                 .deployments
+                .records
                 .values()
                 .find(|d| deployment_label(&d.id) == label)?;
             Some(Site {
                 package: deployment_package(d)?.to_owned(),
                 deployment: Some(d.id.clone()),
             })
-        })
+        }
     }
 
     /// What a `Host` header names when it is a custom domain: the package
@@ -392,6 +449,14 @@ impl Node {
     /// `https`, or `http` on a `localhost` apps domain.
     #[must_use]
     pub fn app_origin_package(&self, origin: &str) -> Option<String> {
+        self.sys(|s| self.app_origin_site_in(s, origin))
+            .map(|s| s.package)
+    }
+
+    /// What the frontend origin `origin` serves on the state `s`, as
+    /// [`Self::app_origin_package`] reads it.
+    #[must_use]
+    pub fn app_origin_site_in(&self, s: &crate::system::SystemState, origin: &str) -> Option<Site> {
         let domain = self.config.apps_domain.as_deref()?;
         let local = domain == "localhost" || domain.ends_with(".localhost");
         let host = origin
@@ -400,25 +465,32 @@ impl Node {
         if host.contains('/') {
             return None;
         }
-        self.app_host_package(host)
+        self.app_host_site_in(s, host)
     }
 
     /// `package@version`'s frontend, verified; `None` when it ships none.
-    async fn frontend(
+    pub(crate) async fn frontend(
         &self,
         package: &str,
         version: &str,
     ) -> Result<Option<Arc<Frontend>>, crate::error::ApiError> {
         // A release the fleet does not have is answered from state, never
         // cached, so made-up versions do not crowd out real ones.
-        let Some(v) = self.sys(|s| s.packages.get(package)?.versions.get(version).cloned()) else {
+        let Some(v) = self.sys(|s| {
+            s.packages
+                .records
+                .get(package)?
+                .versions
+                .get(version)
+                .cloned()
+        }) else {
             return Ok(None);
         };
         let key = (package.to_owned(), version.to_owned());
         self.frontends
             .get_or_load(key, || async {
                 let mpk = self.release_mpk(package, &v).await?;
-                let (bundle, _wasm) = crate::packages::verify(Arc::clone(&mpk)).await?;
+                let (bundle, _wasm, _recipes) = crate::packages::verify(Arc::clone(&mpk)).await?;
                 let Some(entry) = bundle.manifest().frontend.as_ref().map(|f| f.entry.clone())
                 else {
                     return Ok(None);
@@ -427,14 +499,14 @@ impl Node {
                     .contents()
                     .map_err(|e| crate::error::ApiError::internal(&format!("{e:#}")))?;
                 let strip = |p: &str| p.strip_prefix(FRONTEND_ROOT).unwrap_or(p).to_owned();
-                Ok(Some(Arc::new(Frontend {
-                    entry: strip(&entry),
-                    files: contents
+                Ok(Some(Arc::new(Frontend::new(
+                    strip(&entry),
+                    contents
                         .frontend
                         .into_iter()
                         .map(|(p, b)| (strip(&p), b))
                         .collect(),
-                })))
+                ))))
             })
             .await
     }
@@ -512,7 +584,29 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
         .app_host_site(&host)
         .or_else(|| node.served_site(&host));
     match site {
-        Some(site) => serve(&node, &site, req).await,
+        Some(site) => {
+            // The page's bytes, under whoever the request names (`usage::egress`).
+            let payer = crate::usage::egress::frontend_payer(
+                &node,
+                &site.package,
+                site.deployment.as_deref(),
+                req.uri().path(),
+                req.uri().query().unwrap_or_default(),
+            );
+            let response = serve(&node, &site, req).await;
+            match payer {
+                Some((key, billed)) => {
+                    let bytes = node.usage.egress(
+                        &key,
+                        &billed,
+                        crate::usage::egress::Via::Frontend,
+                        response.status().as_u16(),
+                    );
+                    crate::usage::egress::counted(response, bytes)
+                }
+                None => response,
+            }
+        }
         None if looks_like_app_host(&node, &host) => StatusCode::NOT_FOUND.into_response(),
         None => next.run(req).await,
     }
@@ -549,6 +643,7 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
     let versions: Vec<String> = node.sys(|s| {
         let mut v: Vec<String> = s
             .packages
+            .records
             .get(package)
             .map(|p| p.versions.keys().cloned().collect())
             .unwrap_or_default();
@@ -558,6 +653,7 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
     if path == "/.well-known/calimero.json" {
         let mut deployments: Vec<serde_json::Value> = node.sys(|s| {
             s.deployments
+                .records
                 .values()
                 .flat_map(|d| {
                     d.apps
@@ -628,6 +724,18 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
     if !versions.iter().any(|v| v == version) {
         return StatusCode::NOT_FOUND.into_response();
     }
+    // The origins the installed release recorded from its signed manifest
+    // (`PackageVersion::frontend_connect`), the same list every node's update check reads.
+    let connect = node
+        .sys(|s| {
+            s.packages
+                .records
+                .get(package)?
+                .versions
+                .get(version)
+                .map(|v| v.frontend_connect.clone())
+        })
+        .unwrap_or_default();
     let frontend = match node.frontend(package, version).await {
         Ok(Some(f)) => f,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
@@ -642,7 +750,12 @@ async fn serve(node: &Node, site: &Site, req: Request) -> Response {
     let Some(mime) = mime_type(&name) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let csp = page_csp(&node.api_origins());
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or_default();
+    let csp = page_csp(attestation_mirror(host), &node.api_origins(), &connect);
     let mut resp = if req.method() == Method::HEAD {
         Response::new(Body::empty())
     } else {
@@ -694,16 +807,18 @@ fn with_query(location: String, query: &str) -> String {
 /// may share one).
 fn instance_release(s: &SystemState, node: &Node, package: &str, rest: &str) -> Option<String> {
     let (app, tail) = rest.split_once('/').unwrap_or((rest, ""));
-    let a = s.apps.get(&node.canonical_app_id(app))?;
+    let a = s.apps.records.get(&node.canonical_app_id(app))?;
     if let Some(r) = &a.release {
         let installed = s
             .packages
+            .records
             .get(package)
             .is_some_and(|p| p.versions.contains_key(&r.version));
         return (r.package == package && installed).then(|| format!("/{}/{tail}", r.version));
     }
     let version = s
         .packages
+        .records
         .get(package)?
         .versions
         .values()
@@ -717,7 +832,7 @@ fn instance_release(s: &SystemState, node: &Node, package: &str, rest: &str) -> 
 /// release of `package` the deployment offers (the newest of several).
 fn offered_release(s: &SystemState, package: &str, rest: &str) -> Option<String> {
     let (id, tail) = rest.split_once('/').unwrap_or((rest, ""));
-    let d = s.deployments.get(id)?;
+    let d = s.deployments.records.get(id)?;
     let version = d
         .apps
         .values()
@@ -735,6 +850,12 @@ fn resolve(f: &Frontend, file: &str, wants_html: bool) -> Option<(String, bool)>
     }
     if f.files.contains_key(file) {
         return Some((file.to_owned(), false));
+    }
+    if file.ends_with('/') {
+        let index = format!("{file}index.html");
+        if f.files.contains_key(&index) {
+            return Some((index, false));
+        }
     }
     let last = file.rsplit('/').next().unwrap_or(file);
     if wants_html && !last.contains('.') {
@@ -755,15 +876,15 @@ mod tests {
     use super::*;
 
     fn site() -> Frontend {
-        Frontend {
-            entry: "index.html".into(),
-            files: [
+        Frontend::new(
+            "index.html".into(),
+            [
                 ("index.html".to_owned(), Arc::from(&b"<html>"[..])),
                 ("assets/app.js".to_owned(), Arc::from(&b"js"[..])),
             ]
             .into_iter()
             .collect(),
-        }
+        )
     }
 
     /// A release that ships no frontend is loaded once, however many requests
@@ -821,7 +942,7 @@ mod tests {
             "https://n1.example.com".to_owned(),
             "https://n2.example.com".to_owned(),
         ];
-        let csp = page_csp(&origins);
+        let csp = page_csp(ATTESTATION_MIRROR, &origins, &[]);
         let connect = csp
             .split(';')
             .map(str::trim)
@@ -839,6 +960,115 @@ mod tests {
             "{csp}"
         );
         assert!(csp.starts_with("default-src 'self';"), "{csp}");
+    }
+
+    /// A page plays audio and video it holds in memory (a recording fetched
+    /// from the node's blobs, a file the person picked) through a `blob:` URL,
+    /// and short sounds its build inlined as `data:` URLs. Without `media-src`
+    /// the browser falls back to `default-src 'self'` and refuses both.
+    #[test]
+    fn a_served_page_may_play_media_it_holds() {
+        let csp = page_csp(ATTESTATION_MIRROR, &[], &[]);
+        let media = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("media-src "))
+            .expect("a media-src directive");
+        assert_eq!(media, "media-src 'self' data: blob:", "{csp}");
+    }
+
+    /// A release's page reaches the origins its signed manifest declares
+    /// (`frontend.connect`), after the cluster's, and only well-formed ones: a
+    /// value that is not an origin never reaches the header, so it cannot add a
+    /// directive.
+    #[test]
+    fn a_page_connects_to_what_its_release_declares_and_nothing_else() {
+        let declared = vec![
+            "https://models.example.com".to_owned(),
+            "https://*.cdn.example.net".to_owned(),
+            "https://evil.example; script-src *".to_owned(),
+        ];
+        let csp = page_csp(
+            ATTESTATION_MIRROR,
+            &["https://n1.example.com".to_owned()],
+            &declared,
+        );
+        let connect = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("connect-src "))
+            .expect("a connect-src directive");
+        assert_eq!(
+            connect.split_whitespace().skip(1).collect::<Vec<_>>(),
+            [
+                "'self'",
+                ATTESTATION_MIRROR,
+                "https://n1.example.com",
+                "https://models.example.com",
+                "https://*.cdn.example.net"
+            ],
+            "{csp}"
+        );
+        assert!(!csp.contains("evil"), "{csp}");
+        assert_eq!(csp.matches("script-src").count(), 1, "{csp}");
+        // A release that declares nothing is served exactly as before.
+        assert_eq!(
+            page_csp(ATTESTATION_MIRROR, &[], &[]),
+            format!("{CSP_HEAD} {ATTESTATION_MIRROR} ")
+        );
+    }
+
+    /// mero-js on a page under staging's apps domain fetches staging's mirror
+    /// (`cloudEnvironment`), so that page's `connect-src` names staging's: with
+    /// production's there, the browser blocked every staging page's release
+    /// fetch and the page never got past checking its node. Any other host,
+    /// including one that only contains staging's domain, keeps production's.
+    #[test]
+    fn a_page_attests_against_its_own_clouds_mirror() {
+        let staging = [
+            "kv.apps.relay.staging.cloud.calimero.network",
+            "Kv.Apps.Relay.Staging.Cloud.Calimero.Network.:443",
+            "abc.def.apps.relay.staging.cloud.calimero.network",
+        ];
+        for host in staging {
+            assert_eq!(
+                attestation_mirror(host),
+                STAGING_ATTESTATION_MIRROR,
+                "{host}"
+            );
+        }
+        let production = [
+            "kv.apps.calimero.network",
+            "apps.relay.staging.cloud.calimero.network",
+            "kv.evilapps.relay.staging.cloud.calimero.network",
+            "kv.apps.relay.staging.cloud.calimero.network.example.com",
+            "localhost:2428",
+            "",
+        ];
+        for host in production {
+            assert_eq!(attestation_mirror(host), ATTESTATION_MIRROR, "{host}");
+        }
+    }
+
+    /// The mirrors here are copies of mero-js's: if the two drift, a page's
+    /// client fetches a mirror its `connect-src` refuses and never verifies
+    /// its node.
+    #[test]
+    fn the_mirrors_match_mero_js() {
+        let directory = include_str!("../../../sdks/clients/mero-js/src/runtime/directory.ts");
+        let release = include_str!("../../../sdks/clients/mero-js/src/sealed/release.ts");
+        for line in [
+            format!("cloudUrl: '{STAGING_ATTESTATION_MIRROR}'"),
+            format!("appsDomain: '{STAGING_APPS_DOMAIN}'"),
+            "cloudUrl: DEFAULT_RELEASE_MIRROR".to_owned(),
+        ] {
+            assert!(directory.contains(&line), "directory.ts lacks `{line}`");
+        }
+        let production = format!("export const DEFAULT_RELEASE_MIRROR = '{ATTESTATION_MIRROR}';");
+        assert!(
+            release.contains(&production),
+            "release.ts lacks `{production}`"
+        );
     }
 
     #[test]
@@ -865,6 +1095,35 @@ mod tests {
             Some(("assets/app.js".into(), false))
         );
         assert_eq!(resolve(&f, "missing.js", true), None);
+    }
+
+    /// A multi-page frontend's directory serves its own `index.html`; an
+    /// entry that redirects to `console/` would otherwise get itself back and
+    /// loop (`console/console/...`).
+    #[test]
+    fn a_directory_path_serves_its_own_index() {
+        let f = Frontend::new(
+            "index.html".into(),
+            [
+                ("index.html".to_owned(), Arc::from(&b"<html>"[..])),
+                ("console/index.html".to_owned(), Arc::from(&b"<html>"[..])),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        assert_eq!(
+            resolve(&f, "console/", true),
+            Some(("console/index.html".into(), false))
+        );
+        assert_eq!(
+            resolve(&f, "console/", false),
+            Some(("console/index.html".into(), false))
+        );
+        // A directory with no index of its own is still a client route.
+        assert_eq!(
+            resolve(&f, "docs/", true),
+            Some(("index.html".into(), true))
+        );
     }
 
     #[test]

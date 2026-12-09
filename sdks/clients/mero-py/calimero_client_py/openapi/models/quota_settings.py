@@ -28,7 +28,19 @@ class QuotaSettings:
         max_file_bytes_per_org (int):
         max_concurrent_runs_per_org (int):
         compute_fuel_per_org (int):
-        max_fuel_per_developer_per_day (str): an unsigned 64-bit integer as a decimal string (D20)
+        max_fuel_per_developer_per_day (str): an unsigned 64-bit integer as a decimal string, exact past 2^53
+        max_teams_per_org (int):
+        max_metadata_bytes_per_org (int):
+        max_metadata_bytes_per_account (int):
+        max_bodies_per_account (int):
+        max_view_streams_per_node (int):
+        max_view_streams_per_account (int):
+        max_view_streams_per_app (int):
+        max_anonymous_view_streams_per_app (int):
+        max_anonymous_view_streams_per_node (int):
+        max_egress_starts_per_minute (int):
+        max_export_streams_per_node (int):
+        max_ref_export_streams_per_node (int):
         orgs (QuotaSettingsOrgs):
     """
 
@@ -41,6 +53,18 @@ class QuotaSettings:
     max_concurrent_runs_per_org: int
     compute_fuel_per_org: int
     max_fuel_per_developer_per_day: str
+    max_teams_per_org: int
+    max_metadata_bytes_per_org: int
+    max_metadata_bytes_per_account: int
+    max_bodies_per_account: int
+    max_view_streams_per_node: int
+    max_view_streams_per_account: int
+    max_view_streams_per_app: int
+    max_anonymous_view_streams_per_app: int
+    max_anonymous_view_streams_per_node: int
+    max_egress_starts_per_minute: int
+    max_export_streams_per_node: int
+    max_ref_export_streams_per_node: int
     orgs: "QuotaSettingsOrgs"
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -65,6 +89,30 @@ class QuotaSettings:
 
         max_fuel_per_developer_per_day = self.max_fuel_per_developer_per_day
 
+        max_teams_per_org = self.max_teams_per_org
+
+        max_metadata_bytes_per_org = self.max_metadata_bytes_per_org
+
+        max_metadata_bytes_per_account = self.max_metadata_bytes_per_account
+
+        max_bodies_per_account = self.max_bodies_per_account
+
+        max_view_streams_per_node = self.max_view_streams_per_node
+
+        max_view_streams_per_account = self.max_view_streams_per_account
+
+        max_view_streams_per_app = self.max_view_streams_per_app
+
+        max_anonymous_view_streams_per_app = self.max_anonymous_view_streams_per_app
+
+        max_anonymous_view_streams_per_node = self.max_anonymous_view_streams_per_node
+
+        max_egress_starts_per_minute = self.max_egress_starts_per_minute
+
+        max_export_streams_per_node = self.max_export_streams_per_node
+
+        max_ref_export_streams_per_node = self.max_ref_export_streams_per_node
+
         orgs = self.orgs.to_dict()
 
         field_dict: dict[str, Any] = {}
@@ -80,6 +128,18 @@ class QuotaSettings:
                 "maxConcurrentRunsPerOrg": max_concurrent_runs_per_org,
                 "computeFuelPerOrg": compute_fuel_per_org,
                 "maxFuelPerDeveloperPerDay": max_fuel_per_developer_per_day,
+                "maxTeamsPerOrg": max_teams_per_org,
+                "maxMetadataBytesPerOrg": max_metadata_bytes_per_org,
+                "maxMetadataBytesPerAccount": max_metadata_bytes_per_account,
+                "maxBodiesPerAccount": max_bodies_per_account,
+                "maxViewStreamsPerNode": max_view_streams_per_node,
+                "maxViewStreamsPerAccount": max_view_streams_per_account,
+                "maxViewStreamsPerApp": max_view_streams_per_app,
+                "maxAnonymousViewStreamsPerApp": max_anonymous_view_streams_per_app,
+                "maxAnonymousViewStreamsPerNode": max_anonymous_view_streams_per_node,
+                "maxEgressStartsPerMinute": max_egress_starts_per_minute,
+                "maxExportStreamsPerNode": max_export_streams_per_node,
+                "maxRefExportStreamsPerNode": max_ref_export_streams_per_node,
                 "orgs": orgs,
             }
         )
@@ -109,6 +169,30 @@ class QuotaSettings:
 
         max_fuel_per_developer_per_day = d.pop("maxFuelPerDeveloperPerDay")
 
+        max_teams_per_org = d.pop("maxTeamsPerOrg")
+
+        max_metadata_bytes_per_org = d.pop("maxMetadataBytesPerOrg")
+
+        max_metadata_bytes_per_account = d.pop("maxMetadataBytesPerAccount")
+
+        max_bodies_per_account = d.pop("maxBodiesPerAccount")
+
+        max_view_streams_per_node = d.pop("maxViewStreamsPerNode")
+
+        max_view_streams_per_account = d.pop("maxViewStreamsPerAccount")
+
+        max_view_streams_per_app = d.pop("maxViewStreamsPerApp")
+
+        max_anonymous_view_streams_per_app = d.pop("maxAnonymousViewStreamsPerApp")
+
+        max_anonymous_view_streams_per_node = d.pop("maxAnonymousViewStreamsPerNode")
+
+        max_egress_starts_per_minute = d.pop("maxEgressStartsPerMinute")
+
+        max_export_streams_per_node = d.pop("maxExportStreamsPerNode")
+
+        max_ref_export_streams_per_node = d.pop("maxRefExportStreamsPerNode")
+
         orgs = QuotaSettingsOrgs.from_dict(d.pop("orgs"))
 
         quota_settings = cls(
@@ -121,6 +205,18 @@ class QuotaSettings:
             max_concurrent_runs_per_org=max_concurrent_runs_per_org,
             compute_fuel_per_org=compute_fuel_per_org,
             max_fuel_per_developer_per_day=max_fuel_per_developer_per_day,
+            max_teams_per_org=max_teams_per_org,
+            max_metadata_bytes_per_org=max_metadata_bytes_per_org,
+            max_metadata_bytes_per_account=max_metadata_bytes_per_account,
+            max_bodies_per_account=max_bodies_per_account,
+            max_view_streams_per_node=max_view_streams_per_node,
+            max_view_streams_per_account=max_view_streams_per_account,
+            max_view_streams_per_app=max_view_streams_per_app,
+            max_anonymous_view_streams_per_app=max_anonymous_view_streams_per_app,
+            max_anonymous_view_streams_per_node=max_anonymous_view_streams_per_node,
+            max_egress_starts_per_minute=max_egress_starts_per_minute,
+            max_export_streams_per_node=max_export_streams_per_node,
+            max_ref_export_streams_per_node=max_ref_export_streams_per_node,
             orgs=orgs,
         )
 

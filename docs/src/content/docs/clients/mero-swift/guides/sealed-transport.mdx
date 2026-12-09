@@ -27,6 +27,19 @@ answers the handshake with a refusal (`404`, say), which is reported as a
 
 A session is renewed a minute before it lapses, reopened when the node forgot
 it (`unknown_session`), and the node is attested again when it restarted
-(`stale_transport_key`). `SealedTransport.urlSession()` seals any
+(`stale_transport_key`). A request the node answered `unknown_session` is sent
+again once, marked `x-calimero-sealed-resend-of`, so the node runs it only if
+the original cannot have run (that refusal comes in the clear and could be
+forged); one whose session may have lapsed is not sent again
+([The sealed channel](/protocol/networking/#the-sealed-channel)). `SealedTransport.urlSession()` seals any
 `URLSession` request to the node; a request outside its base URL is refused,
 never sent in the clear.
+
+A request about an organization or app (a route under `orgs/{org}` or
+`apps/{app}`, or a `POST apps` naming its `org`) goes to the node that holds it
+once a node has relayed one and named the holders (`x-calimero-holders`): the
+relay only adds a hop. The holder is attested like any node and takes the
+client's credential. One that cannot be reached, answers `421` or `401`, or
+answers `503` to a request safe to send twice, is forgotten, and the request
+goes to the node in use
+([Clients are sent to a holder](/protocol/write-path/#clients-are-sent-to-a-holder)).

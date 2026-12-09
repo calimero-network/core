@@ -8,8 +8,8 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.app_undo_body import AppUndoBody
-from ...models.app_undo_response_200 import AppUndoResponse200
 from ...models.error import Error
+from ...models.undo_done import UndoDone
 from typing import cast
 
 
@@ -37,9 +37,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[AppUndoResponse200, Error]]:
+) -> Optional[Union[Error, UndoDone]]:
     if response.status_code == 200:
-        response_200 = AppUndoResponse200.from_dict(response.json())
+        response_200 = UndoDone.from_dict(response.json())
 
         return response_200
 
@@ -73,6 +73,16 @@ def _parse_response(
 
         return response_412
 
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
+
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
 
@@ -86,7 +96,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[AppUndoResponse200, Error]]:
+) -> Response[Union[Error, UndoDone]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -100,7 +110,7 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: AppUndoBody,
-) -> Response[Union[AppUndoResponse200, Error]]:
+) -> Response[Union[Error, UndoDone]]:
     """Undo an app's last upgrade
 
      An owner or admin of the app's organization, within a week of the upgrade (judged on the logged
@@ -113,8 +123,9 @@ def sync_detailed(
     meanwhile; sending the undo again seeds it again). `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`,
     `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer
     installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance),
-    `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up; `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+    `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up. A pinned instance
+    (its record's `lineage`) goes back only to a release of its own package and publisher, an older one
+    included: `409 OUTSIDE_LINEAGE`, before the step-up.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -129,7 +140,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppUndoResponse200, Error]]
+        Response[Union[Error, UndoDone]]
     """
 
     kwargs = _get_kwargs(
@@ -149,7 +160,7 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: AppUndoBody,
-) -> Optional[Union[AppUndoResponse200, Error]]:
+) -> Optional[Union[Error, UndoDone]]:
     """Undo an app's last upgrade
 
      An owner or admin of the app's organization, within a week of the upgrade (judged on the logged
@@ -162,8 +173,9 @@ def sync(
     meanwhile; sending the undo again seeds it again). `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`,
     `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer
     installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance),
-    `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up; `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+    `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up. A pinned instance
+    (its record's `lineage`) goes back only to a release of its own package and publisher, an older one
+    included: `409 OUTSIDE_LINEAGE`, before the step-up.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -178,7 +190,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppUndoResponse200, Error]
+        Union[Error, UndoDone]
     """
 
     return sync_detailed(
@@ -193,7 +205,7 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: AppUndoBody,
-) -> Response[Union[AppUndoResponse200, Error]]:
+) -> Response[Union[Error, UndoDone]]:
     """Undo an app's last upgrade
 
      An owner or admin of the app's organization, within a week of the upgrade (judged on the logged
@@ -206,8 +218,9 @@ async def asyncio_detailed(
     meanwhile; sending the undo again seeds it again). `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`,
     `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer
     installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance),
-    `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up; `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+    `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up. A pinned instance
+    (its record's `lineage`) goes back only to a release of its own package and publisher, an older one
+    included: `409 OUTSIDE_LINEAGE`, before the step-up.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -222,7 +235,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppUndoResponse200, Error]]
+        Response[Union[Error, UndoDone]]
     """
 
     kwargs = _get_kwargs(
@@ -240,7 +253,7 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: AppUndoBody,
-) -> Optional[Union[AppUndoResponse200, Error]]:
+) -> Optional[Union[Error, UndoDone]]:
     """Undo an app's last upgrade
 
      An owner or admin of the app's organization, within a week of the upgrade (judged on the logged
@@ -253,8 +266,9 @@ async def asyncio(
     meanwhile; sending the undo again seeds it again). `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`,
     `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer
     installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance),
-    `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up; `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+    `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up. A pinned instance
+    (its record's `lineage`) goes back only to a release of its own package and publisher, an older one
+    included: `409 OUTSIDE_LINEAGE`, before the step-up.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -269,7 +283,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppUndoResponse200, Error]
+        Union[Error, UndoDone]
     """
 
     return (

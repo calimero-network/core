@@ -33,7 +33,8 @@
 //!    No app code runs there. The page reads the model
 //!    (`GET /consent/{id}/model`) and renders it: what is approved, for
 //!    whom, what changes and what stays as it is until the person approves.
-//! 3. **Passkey.** On *Approve*, the page posts `POST /consent/{id}/approve`.
+//! 3. **Passkey.** The page posts `POST /consent/{id}/approve` before the
+//!    click, so *Approve* asks the authenticator inside it.
 //!    The node runs the same route code a signed-in client would
 //!    (`api::set_release_approval`, `api::upgrade_app`,
 //!    `api::set_outbound_approval`) with the arguments frozen in the
@@ -94,22 +95,24 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use calimero_identity::{b64url, random, RelyingParty};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
 
 use crate::api::{
-    consent, create_invite, create_org, owner_holds, peer_only, person, redeem_invite,
-    set_outbound_approval, set_release_approval, signed_in, upgrade_app, ConfirmBody, InviteBody,
-    OutboundApprovalBody, Principal, ReleaseApprovalBody, UpgradeBody,
+    consent, create_invite, create_org, owner_holds, person, redeem_invite, set_outbound_approval,
+    set_release_approval, signed_in, upgrade_app, ConfirmBody, InviteBody, OutboundApprovalBody,
+    Principal, ReleaseApprovalBody, UpgradeBody,
 };
 use crate::error::ApiError;
 use crate::node::Node;
+use crate::packages::Via;
 use crate::system::{PackageRef, PackageVersion, ReleaseScope};
 use crate::types::{now_secs, Caller, OrgRole};
 
 mod diff;
 mod orgs;
+mod public_links;
 mod updates;
 
 pub use orgs::{
@@ -144,8 +147,9 @@ const MAX_INVITE_TEAMS: usize = 64;
 /// How long an invite lives when a `createInvite` request names no
 /// `ttlSecs`, as `POST /orgs/{org}/invites`.
 const DEFAULT_INVITE_TTL: u64 = 7 * 24 * 3600;
-/// The longest life a `createInvite` request may ask for.
-const MAX_INVITE_TTL: u64 = 90 * 24 * 3600;
+/// The longest life an organization invite may ask for, here and at
+/// `POST /orgs/{org}/invites`.
+pub(crate) const MAX_INVITE_TTL: u64 = 90 * 24 * 3600;
 /// The longest mero-tee version a release request may name.
 const MAX_VERSION_BYTES: usize = 64;
 /// How many releases' manifest facts a node keeps.
@@ -303,9 +307,34 @@ pub enum CreateBody {
         subject: UpdatesSubject,
         return_to: String,
     },
+    /// Make a public link of an instance; the app gets its token.
+    CreatePublicLink {
+        subject: public_links::CreatePublicLinkSubject,
+        return_to: String,
+    },
+    /// Revoke one of an instance's public links.
+    RevokePublicLink {
+        subject: public_links::RevokePublicLinkSubject,
+        return_to: String,
+    },
 }
 
 impl CreateBody {
+    /// Whether this asks about one instance alone, all a session opened on an
+    /// instance's own origin may ask ([`crate::api::Principal::within`] judges which).
+    fn about_one_app(&self) -> bool {
+        match self {
+            Self::Upgrade { .. }
+            | Self::UpgradeUnit { .. }
+            | Self::Delegate { .. }
+            | Self::AcceptInvite { .. }
+            | Self::CreatePublicLink { .. }
+            | Self::RevokePublicLink { .. } => true,
+            Self::UpdatePolicy { subject, .. } => subject.names_app(),
+            _ => false,
+        }
+    }
+
     /// The organization request this is, with its `returnTo`; the body itself
     /// for every other kind.
     fn into_org_ask(self) -> Result<(orgs::OrgAsk, String), Self> {
@@ -393,7 +422,7 @@ async fn requested_release(
         (Some(_), Some(version)) => {
             let bundle = node
                 .sys(|s| {
-                    let v = s.packages.get(package)?.versions.get(version)?;
+                    let v = s.packages.records.get(package)?.versions.get(version)?;
                     v.app_parts().get(service.unwrap_or_default()).cloned()
                 })
                 .ok_or_else(|| ApiError::not_found("no such release"))?;
@@ -409,8 +438,12 @@ async fn requested_release(
                     package,
                     Some(version),
                     service,
-                    account,
-                    p.bound_app() == Some(package),
+                    (account, Some(&app.org)),
+                    if p.bound_app() == Some(package) {
+                        Via::Frontend
+                    } else {
+                        Via::Account
+                    },
                 )
                 .await?;
             Ok((version.to_owned(), bundle))
@@ -543,8 +576,7 @@ enum Action {
     CreateOrg {
         name: String,
         /// The package whose app team the organization starts with: the
-        /// asking session's own (an app's frontend), when the cluster
-        /// version takes it ([`crate::system::cluster_version::Feature::OrgAppTeam`]).
+        /// asking session's own (an app's frontend).
         app_team: Option<String>,
         /// The member default capabilities it starts with, as shown.
         capabilities: Option<u32>,
@@ -557,6 +589,8 @@ enum Action {
     },
     /// A membership change or a setting of an organization (`orgs`).
     Org(orgs::OrgAction),
+    /// A public link of an instance made or revoked (`public_links`).
+    PublicLink(public_links::LinkAction),
     /// The first of two approvals of a red update (`secondApprover`): `app` to `version`,
     /// with `unit` its members too.
     ApproveFirst {
@@ -583,6 +617,26 @@ enum Action {
     Updates {
         org: Option<String>,
     },
+}
+
+impl Action {
+    /// The organization whose own state the action's checks read, if any.
+    fn org_read(&self) -> Option<&str> {
+        match self {
+            Self::Org(a) => Some(a.org()),
+            Self::UpdatePolicy { org, .. } => Some(org),
+            Self::Updates { org } => org.as_deref(),
+            Self::Release {
+                scope: ReleaseScope::Org { org },
+                ..
+            }
+            | Self::Outbound {
+                scope: ReleaseScope::Org { org },
+                ..
+            } => Some(org),
+            _ => None,
+        }
+    }
 }
 
 /// What a release request changes.
@@ -814,7 +868,7 @@ async fn release_facts(
         return Ok(f);
     }
     let mpk = node.release_mpk(package, v).await?;
-    let (bundle, wasm) = crate::packages::verify(mpk).await?;
+    let (bundle, wasm, _recipes) = crate::packages::verify(mpk).await?;
     Ok(remember(node, &v.mpk, &bundle, &wasm))
 }
 
@@ -967,7 +1021,7 @@ pub(crate) async fn target_manifest_hash(
 ) -> Result<Option<String>, ApiError> {
     let found = match release {
         Some((p, v)) => node
-            .sys(|s| s.packages.get(p)?.versions.get(v).cloned())
+            .sys(|s| s.packages.records.get(p)?.versions.get(v).cloned())
             .map(|ver| (p.to_owned(), ver)),
         None => node.release_of(bundle).map(|r| (r.at.package, r.version)),
     };
@@ -1080,11 +1134,16 @@ fn local_host(u: &Url) -> bool {
 }
 
 /// `raw`, if the app may be sent back there: a package-bound session to its
-/// package's served frontend origin, or an origin its latest signed manifest
-/// names (`links.frontend`, `frontendAliases`); an unbound session to one of
+/// package's served frontend origin, or an origin the newest signed manifest `account`
+/// reads names (`links.frontend`, `frontendAliases`); an unbound session to one of
 /// the cluster's configured origins. Anything else would make the node an
 /// open redirect, a phishing aid that names a trusted page.
-async fn allowed_return_to(node: &Node, package: Option<&str>, raw: &str) -> Result<Url, ApiError> {
+async fn allowed_return_to(
+    node: &Node,
+    account: &str,
+    package: Option<&str>,
+    raw: &str,
+) -> Result<Url, ApiError> {
     let refuse =
         |why: &str| ApiError::bad_request("RETURN_TO_NOT_ALLOWED", &format!("returnTo {why}"));
     if raw.len() > MAX_RETURN_TO_BYTES {
@@ -1108,7 +1167,7 @@ async fn allowed_return_to(node: &Node, package: Option<&str>, raw: &str) -> Res
             .any(|o| o.trim_end_matches('/') == origin),
         Some(p) => {
             crate::api::app_origin(node, &origin).is_some_and(|a| a.package == p)
-                || manifest_origins(node, p).await?.contains(&origin)
+                || manifest_origins(node, account, p).await?.contains(&origin)
         }
     };
     if allowed {
@@ -1121,9 +1180,13 @@ async fn allowed_return_to(node: &Node, package: Option<&str>, raw: &str) -> Res
     }
 }
 
-/// The frontend origins `package`'s newest release signs for.
-async fn manifest_origins(node: &Node, package: &str) -> Result<BTreeSet<String>, ApiError> {
-    let Some(latest) = node.sys(|s| s.packages.get(package)?.latest().cloned()) else {
+/// The frontend origins the newest release of `package` that `account` reads signs for.
+async fn manifest_origins(
+    node: &Node,
+    account: &str,
+    package: &str,
+) -> Result<BTreeSet<String>, ApiError> {
+    let Some(latest) = node.sys(|s| s.newest_read(package, account, false).cloned()) else {
         return Ok(BTreeSet::new());
     };
     let facts = release_facts(node, package, &latest).await?;
@@ -1142,12 +1205,77 @@ async fn manifest_origins(node: &Node, package: &str) -> Result<BTreeSet<String>
 // ---------------------------------------------------------------- creating
 
 /// `POST /consent/requests`: hold a consent request for the signed-in
-/// account and answer where its page is.
+/// account and answer where its page is. A request about an organization this node holds no
+/// copy of, or one of its apps, is made on a node that holds it (`api/relay.rs`): that node
+/// judges it, holds it (its id names that node) and serves its page at its own URL.
 pub async fn create(
     State(node): State<Arc<Node>>,
+    method: Method,
+    uri: axum::http::Uri,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Json<Value>, ApiError> {
+) -> Response {
+    if body.len() <= MAX_CONSENT_BODY_BYTES {
+        if let Ok(raw) = serde_json::from_slice::<Value>(&body) {
+            let (org, app) = about(&node, &raw);
+            if let Some(relayed) = crate::api::relay::for_subject(
+                &node,
+                org.as_deref(),
+                app.as_deref(),
+                &method,
+                &uri,
+                &headers,
+                body.clone(),
+                false,
+            )
+            .await
+            {
+                return relayed;
+            }
+        }
+    }
+    create_here(&node, &headers, body).await.into_response()
+}
+
+/// The organization, or else the app, a consent request's body is about: its scope's
+/// organization, its subject's `org` or `app`, or an invite's organization. `(None, None)` for
+/// a new organization, the updates page (several organizations) and an install into an
+/// organization not named yet, which this node judges itself.
+fn about(node: &Node, raw: &Value) -> (Option<String>, Option<String>) {
+    let text = |v: &Value| v.as_str().map(str::to_owned);
+    let subject = &raw["subject"];
+    if let Some(org) = text(&raw["scope"]["org"]) {
+        return (Some(org), None);
+    }
+    match raw["kind"].as_str() {
+        Some("createOrg" | "updates") => (None, None),
+        Some("acceptInvite") => {
+            let Some(token) = subject["token"].as_str() else {
+                return (None, None);
+            };
+            let key = crate::proof::invite_key(token);
+            node.sys(|s| {
+                s.orgs.invite_org.get(&key).cloned().map_or_else(
+                    || (None, s.apps.app_invites.get(&key).map(|i| i.app.clone())),
+                    |org| (Some(org), None),
+                )
+            })
+        }
+        _ => match text(&subject["org"]) {
+            Some(org) => (Some(org), None),
+            None => (None, text(&subject["app"])),
+        },
+    }
+}
+
+/// [`create`] on this node.
+async fn create_here(
+    node: &Arc<Node>,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Result<Json<ConsentRequestMade>, ApiError> {
+    let node = Arc::clone(node);
+    let headers = headers.clone();
     if body.len() > MAX_CONSENT_BODY_BYTES {
         return Err(ApiError::new(413, "TOO_LARGE", "consent request too large"));
     }
@@ -1158,9 +1286,12 @@ pub async fn create(
     let package = p.bound_app().map(str::to_owned);
     // `person` made this request's round (`Node::sys_fresh_from`).
     let _caught_up = node.sys_fresh_from(p.sys_index).await;
+    if !body.about_one_app() && !node.sys(|s| p.origin_admits(s, None)) {
+        return Err(instance_site_only());
+    }
     let body = match body.into_org_ask() {
         Ok((ask, return_to)) => {
-            let to = allowed_return_to(&node, package.as_deref(), &return_to).await?;
+            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
             let (action, model) = orgs::request(&node, &account, ask).await?;
             return hold(&node, account, package, Action::Org(action), model, to).await;
         }
@@ -1172,23 +1303,23 @@ pub async fn create(
             subject,
             return_to,
         } => {
-            let to = allowed_return_to(&node, package.as_deref(), &return_to).await?;
+            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
             let (action, model) = release_request(&node, &account, &scope, subject).await?;
             (action, model, to)
         }
         CreateBody::Upgrade { subject, return_to } => {
-            let to = allowed_return_to(&node, package.as_deref(), &return_to).await?;
+            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
             let (action, model) =
                 upgrade_request(&node, &p, &account, subject, Part::Alone).await?;
             (action, model, to)
         }
         CreateBody::UpgradeUnit { subject, return_to } => {
-            let to = allowed_return_to(&node, package.as_deref(), &return_to).await?;
+            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
             let (action, model) = unit_upgrade_request(&node, &p, &account, subject).await?;
             (action, model, to)
         }
         CreateBody::Delegate { subject, return_to } => {
-            let to = allowed_return_to(&node, package.as_deref(), &return_to).await?;
+            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
             let (action, model) = delegate_request(&node, &p, &account, subject).await?;
             (action, model, to)
         }
@@ -1197,38 +1328,51 @@ pub async fn create(
             subject,
             return_to,
         } => {
-            let to = allowed_return_to(&node, package.as_deref(), &return_to).await?;
+            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
             let (action, model) =
                 outbound_request(&node, &account, package.as_deref(), &scope, subject).await?;
             (action, model, to)
         }
         CreateBody::CreateOrg { subject, return_to } => {
-            let to = allowed_return_to(&node, package.as_deref(), &return_to).await?;
-            let (action, model) = create_org_request(&node, subject, package.as_deref()).await?;
+            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
+            let (action, model) =
+                create_org_request(&node, &account, subject, package.as_deref()).await?;
             (action, model, to)
         }
         CreateBody::CreateInvite { subject, return_to } => {
-            let to = allowed_return_to(&node, package.as_deref(), &return_to).await?;
+            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
             let (action, model) = create_invite_request(&node, &account, subject).await?;
             (action, model, to)
         }
         CreateBody::AcceptInvite { subject, return_to } => {
-            let to = allowed_return_to(&node, package.as_deref(), &return_to).await?;
-            let (action, model) = accept_invite_request(&node, &account, subject)?;
+            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
+            let (action, model) = accept_invite_request(&node, &p, &account, subject)?;
             (action, model, to)
         }
+        CreateBody::CreatePublicLink { subject, return_to } => {
+            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
+            let (action, model) =
+                public_links::create_request(&node, &p, &account, subject).await?;
+            (Action::PublicLink(action), model, to)
+        }
+        CreateBody::RevokePublicLink { subject, return_to } => {
+            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
+            let (action, model) =
+                public_links::revoke_request(&node, &p, &account, subject).await?;
+            (Action::PublicLink(action), model, to)
+        }
         CreateBody::Install { subject, return_to } => {
-            let to = allowed_return_to(&node, package.as_deref(), &return_to).await?;
+            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
             let (action, model) = updates::install_request(&node, &p, &account, *subject).await?;
             (action, model, to)
         }
         CreateBody::UpdatePolicy { subject, return_to } => {
-            let to = allowed_return_to(&node, package.as_deref(), &return_to).await?;
+            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
             let (action, model) = updates::policy_request(&node, &p, &account, subject).await?;
             (action, model, to)
         }
         CreateBody::Updates { subject, return_to } => {
-            let to = allowed_return_to(&node, package.as_deref(), &return_to).await?;
+            let to = allowed_return_to(&node, &account, package.as_deref(), &return_to).await?;
             let (action, model) = updates::updates_request(&node, &account, subject)?;
             (action, model, to)
         }
@@ -1250,6 +1394,10 @@ pub async fn create(
     hold(&node, account, package, action, model, return_to).await
 }
 
+fn instance_site_only() -> ApiError {
+    ApiError::forbidden("a session opened on an instance's own site asks only about that instance")
+}
+
 /// Hold a request whose model is frozen, and answer where its page is.
 async fn hold(
     node: &Node,
@@ -1258,11 +1406,11 @@ async fn hold(
     action: Action,
     model: Value,
     return_to: Url,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<ConsentRequestMade>, ApiError> {
     let now = now_secs();
     let expires_at = now + CONSENT_REQUEST_TTL;
     let (asker_name, asker_publisher) = match package.as_deref() {
-        Some(p) => package_names(node, p).await,
+        Some(p) => package_names(node, &account, p).await,
         None => (None, None),
     };
     let mut model = model;
@@ -1305,12 +1453,36 @@ async fn hold(
     let url = base
         .join(&format!("{at}/{id}"))
         .map_err(|e| ApiError::internal(&e.to_string()))?;
-    Ok(Json(json!({
-        "requestId": id,
-        "url": url.as_str(),
-        "expiresAt": expires_at,
-        "code": code,
-    })))
+    Ok(Json(ConsentRequestMade {
+        request_id: id,
+        url: url.as_str().to_owned(),
+        expires_at,
+        code,
+    }))
+}
+
+/// `POST /consent/requests`: the request, the page to send the person to, when it lapses and
+/// the code the page shows.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsentRequestMade {
+    request_id: String,
+    url: String,
+    expires_at: u64,
+    code: String,
+}
+
+/// `GET /consent/{request}/result`: the request's decision (`decidedAt` `null` while it is
+/// pending) and, once approved, what the approval made.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsentResult {
+    request_id: String,
+    kind: Value,
+    status: String,
+    decided_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outcome: Option<Value>,
 }
 
 /// The confirmation code of request `request_id`: the page shows it, and so
@@ -1335,10 +1507,14 @@ pub fn confirmation_code(request_id: &str) -> String {
     out
 }
 
-/// A package's display name and author, from its newest release's signed
-/// manifest; `None` for what it does not name or cannot be read now.
-async fn package_names(node: &Node, package: &str) -> (Option<String>, Option<String>) {
-    let Some(latest) = node.sys(|s| s.packages.get(package)?.latest().cloned()) else {
+/// A package's display name and author, from the signed manifest of its newest release
+/// `account` reads; `None` for what it does not name, cannot be read now, or with none.
+async fn package_names(
+    node: &Node,
+    account: &str,
+    package: &str,
+) -> (Option<String>, Option<String>) {
+    let Some(latest) = node.sys(|s| s.newest_read(package, account, false).cloned()) else {
         return (None, None);
     };
     match release_facts(node, package, &latest).await {
@@ -1361,17 +1537,8 @@ fn scope_of(
     scope: &ScopeBody,
 ) -> Result<(ReleaseScope, Value), ApiError> {
     match scope {
-        // The account's own apps: before organizations are ordinary, its personal
-        // organization's, made at sign-up; after, its only organization's (there is no
-        // personal one to stand for them).
+        // The account's own apps: its only organization's.
         ScopeBody::Account => {
-            if let Some(org) = node.sys(|s| s.personal_org_of(account).cloned()) {
-                return Ok((
-                    ReleaseScope::Org { org: org.clone() },
-                    json!({ "kind": "org", "org": org, "personal": true }),
-                ));
-            }
-            // Shown as the account's own (no name), as the personal one was.
             let mine: Vec<String> = node.sys(|s| s.orgs_of(account).into_iter().cloned().collect());
             match mine.as_slice() {
                 [org] => Ok((
@@ -1390,17 +1557,14 @@ fn scope_of(
             }
         }
         ScopeBody::Org(org) => {
-            let (name, personal) = node
+            let name = node
                 .sys(|s| {
-                    let o = s.orgs.get(org)?;
+                    let o = s.orgs.records.get(org)?;
                     o.role(account)?;
-                    Some((o.name.clone(), s.acts_personal(o)))
+                    Some(o.name.clone())
                 })
                 .ok_or_else(|| ApiError::not_found("no such organization"))?;
-            let mut shown = json!({ "kind": "org", "org": org, "name": name });
-            if personal {
-                shown["personal"] = json!(true);
-            }
+            let shown = json!({ "kind": "org", "org": org, "name": name });
             Ok((ReleaseScope::Org { org: org.clone() }, shown))
         }
     }
@@ -1495,7 +1659,7 @@ fn attention(flag: &str, text: String, items: Vec<String>) -> Value {
 fn publisher_org(node: &Node, signer: &str) -> Value {
     node.sys(|s| {
         let org = s.publisher_of_signer(signer)?;
-        Some(json!({ "id": org, "name": s.orgs.get(org)?.name }))
+        Some(json!({ "id": org, "name": s.orgs.records.get(org)?.name }))
     })
     .unwrap_or(Value::Null)
 }
@@ -1526,7 +1690,7 @@ fn attached_outside(
         .iter()
         .filter_map(|(name, id)| {
             let u = uses.get(name)?;
-            let linked = node.sys(|s| s.apps.get(id).cloned())?;
+            let linked = node.sys(|s| s.apps.records.get(id).cloned())?;
             let runs = node.release_of_app(&linked)?.at;
             (!crate::api::apps::in_range(u, &runs)).then(|| {
                 json!({
@@ -1550,6 +1714,13 @@ fn upgrade_attention(sheet: &Value) -> Vec<Value> {
             "sendsData",
             "Can send data to new addresses (each still needs your separate approval):".to_owned(),
             hosts(added.iter().map(String::as_str)),
+        ));
+    }
+    if sheet["bytesEgress"]["added"] == json!(true) {
+        out.push(attention(
+            "egressesBytes",
+            "Lets the app stream your bytes to your organization on its own page, and to people outside your organization once you turn that on.".to_owned(),
+            vec![],
         ));
     }
     let secrets = strings(&sheet["secrets"]["words"]);
@@ -1744,15 +1915,17 @@ async fn release_request(
             ));
         }
     }
-    let deadline = node.sys(|s| s.release_deadlines.get(&version).copied());
+    let deadline = node.sys(|s| s.approvals.release_deadlines.get(&version).copied());
     let approved: Vec<String> = node.sys(|s| {
         let set = match &scope {
-            ReleaseScope::Org { org } => s.orgs.get(org).map(|o| o.approved_releases.clone()),
+            ReleaseScope::Org { org } => {
+                s.orgs.records.get(org).map(|o| o.approved_releases.clone())
+            }
             ReleaseScope::Cluster => None,
         };
         set.unwrap_or_default().into_iter().collect()
     });
-    let ids: Vec<u64> = node.sys(|s| s.nodes.keys().copied().collect());
+    let ids: Vec<u64> = node.sys(|s| s.fleet.nodes.keys().copied().collect());
     let mut on_it = Vec::new();
     for id in ids {
         if node.release_of_node(id).await.as_deref() == Some(version.as_str()) {
@@ -1979,6 +2152,45 @@ enum Part {
     Member,
 }
 
+/// The sheet's fact naming the deployment an instance comes from
+/// ([`crate::system::SystemState::deployment_shown`]): its name and owner, then its id.
+fn offered_by(d: &Value) -> Value {
+    json!({
+        "title": format!(
+            "Offered by {}, run by {}.",
+            d["name"].as_str().unwrap_or_default(),
+            party(&d["owner"])
+        ),
+        "detail": format!("Deployment {}", d["id"].as_str().unwrap_or_default()),
+    })
+}
+
+/// The sheet's warning that a customer's deployment changed hands since they last
+/// approved anything for the instance.
+fn taken_over(d: &Value) -> Value {
+    json!({
+        "title": format!("{} has a new owner", d["name"].as_str().unwrap_or_default()),
+        "detail": format!(
+            "Now run by {}, who took it over from {}. They choose this app's updates from now on.",
+            party(&d["owner"]),
+            party(&d["transferred"]["from"])
+        ),
+    })
+}
+
+/// An owner as `deployment_shown` names it (`{ kind, name }`), in words.
+fn party(who: &Value) -> String {
+    let kind = if who["kind"] == "org" {
+        "organization"
+    } else {
+        "account"
+    };
+    who["name"].as_str().map_or_else(
+        || format!("an {kind} no longer on this cluster"),
+        |n| format!("the {kind} {n}"),
+    )
+}
+
 async fn upgrade_request(
     node: &Node,
     p: &Principal,
@@ -1997,8 +2209,7 @@ async fn upgrade_request(
     }
     // The route's own authority rules, asked before anything is shown: only an
     // owner or admin of the app's organization approves its upgrade.
-    let owner_approves = crate::api::owner_approves(node).await;
-    if let Some(e) = node.sys(|s| crate::api::upgrade_refusal(s, &app, account, owner_approves)) {
+    if let Some(e) = node.sys(|s| crate::api::upgrade_refusal(s, &app, account)) {
         return Err(e);
     }
     let current = node.release_of_app(&app).ok_or_else(|| {
@@ -2037,9 +2248,6 @@ async fn upgrade_request(
     // approval waiting is refused before a page exists. A unit's page is judged on the
     // whole unit instead (`unit_upgrade_request`).
     let step = if part == Part::Alone {
-        // An update the log cannot classify is approved only once every node decodes its
-        // reason (`Feature::UnclassifiedUpdates`): refused before a page exists.
-        crate::api::unclassified_gate(node, &app, Some(&to_release)).await?;
         let class = crate::api::move_class(node, &app_id, Some(&to_release)).await;
         let green = class
             .as_ref()
@@ -2056,7 +2264,14 @@ async fn upgrade_request(
     )
     .await?;
     let target = node
-        .sys(|s| s.packages.get(&package)?.versions.get(&to_version).cloned())
+        .sys(|s| {
+            s.packages
+                .records
+                .get(&package)?
+                .versions
+                .get(&to_version)
+                .cloned()
+        })
         .ok_or_else(|| ApiError::not_found("no such release"))?;
     let from = release_facts(node, &package, &current.version).await?;
     let to = release_facts(node, &package, &target).await?;
@@ -2143,12 +2358,16 @@ async fn upgrade_request(
             "Until you approve, nothing changes: it keeps running {old}."
         )),
     ];
+    let shown = app
+        .deployment
+        .as_ref()
+        .and_then(|d| node.sys(|s| s.deployment_shown(d)));
     let mut attention = upgrade_attention(&sheet);
     if let Some(c) = &unit {
         points.push(json!(destinations_point(c, !app.links.is_empty())));
         attention.extend(unit_attention(c, &sheet));
     }
-    let members_move = node.sys(|s| s.members_stay(false) && s.moves_members(&app, &to_release));
+    let members_move = node.sys(|s| s.moves_members(&app, &to_release));
     let update = (!member_of_unit).then(|| {
         updates::update_section(
             node,
@@ -2160,7 +2379,7 @@ async fn upgrade_request(
             members_move,
         )
     });
-    let model = json!({
+    let mut model = json!({
         "kind": "upgrade",
         "update": update,
         "scope": {
@@ -2175,6 +2394,8 @@ async fn upgrade_request(
         "attention": attention,
         "unit": unit.as_ref().map(crate::egress::verdict_json),
         "app": { "name": name, "package": package },
+        "deployment": shown,
+        "offeredBy": shown.as_ref().map(offered_by),
         "publisher": {
             "name": author,
             "signer": to.signer,
@@ -2191,6 +2412,9 @@ async fn upgrade_request(
         "notes": notes,
         "upgrade": sheet,
     });
+    if let (true, Some(d)) = (node.sys(|s| s.handed_over_unseen(&app)), &shown) {
+        model["takenOver"] = taken_over(d);
+    }
     let action = if step == updates::ApprovalStep::First {
         Action::ApproveFirst {
             from: BTreeMap::from([(app_id.clone(), app.bundle.clone())]),
@@ -2312,7 +2536,6 @@ async fn unit_upgrade_request(
     };
     // The approval of the whole unit's move, of exactly its targets (as `upgrade-unit` and
     // apply judge it), so a unit red only through a member is approved first here too.
-    crate::api::unclassified_gate(node, &plan.app, Some(&to_release)).await?;
     let step = updates::approval_step(node, &plan.app, &to_release, &plan.targets, green, account)?;
     let moves: Vec<String> = pages
         .iter()
@@ -2333,7 +2556,7 @@ async fn unit_upgrade_request(
         &step,
         (&running.version, &version),
         moves,
-        node.sys(|s| s.members_stay(false) && s.moves_members(&plan.app, &to_release)),
+        node.sys(|s| s.moves_members(&plan.app, &to_release)),
     );
     let mut model = root.clone();
     if let Some(o) = model.as_object_mut() {
@@ -2413,7 +2636,8 @@ async fn delegate_request(
     };
     let (from, to) = (name(&source), name(&target));
     let granted: Vec<String> = node.sys(|s| {
-        s.delegations
+        s.apps
+            .delegations
             .get(account)
             .and_then(|g| g.get(&source_id))
             .and_then(|t| t.get(&target_id))
@@ -2484,14 +2708,9 @@ async fn outbound_request(
             ))
         }
     };
-    let latest = node
-        .sys(|s| {
-            let pkg = s.packages.get(&package)?;
-            let latest = pkg.latest()?;
-            (bound == Some(package.as_str()) || s.visible_versions(pkg, account).next().is_some())
-                .then(|| latest.clone())
-        })
+    let latest = crate::api::outbound_release_fresh(node, &package, account)
         .ok_or_else(|| ApiError::not_found("no such package"))?;
+    crate::api::refuse_operator_managed(node, &package)?;
     let (scope, scope_json) = scope_of(node, account, scope)?;
     if let ReleaseScope::Org { org } = &scope {
         crate::api::refuse_egress_off(node, org)?;
@@ -2516,7 +2735,7 @@ async fn outbound_request(
     }
     let approved: Vec<String> = node.sys(|s| {
         let approvals = match &scope {
-            ReleaseScope::Org { org } => s.orgs.get(org).map(|o| &o.outbound_approvals),
+            ReleaseScope::Org { org } => s.orgs.records.get(org).map(|o| &o.outbound_approvals),
             ReleaseScope::Cluster => None,
         };
         approvals
@@ -2609,7 +2828,7 @@ const fn role_words(role: OrgRole) -> &'static str {
 /// the team is not one it sees.
 fn team_names(node: &Node, org: &str, account: Option<&str>, teams: &[String]) -> Vec<String> {
     node.sys(|s| {
-        let o = s.orgs.get(org);
+        let o = s.orgs.records.get(org);
         teams
             .iter()
             .map(|t| {
@@ -2625,29 +2844,32 @@ fn team_names(node: &Node, org: &str, account: Option<&str>, teams: &[String]) -
 }
 
 /// The app team a `createOrg` asked from `package`'s frontend starts with:
-/// that package and its display name, when it is installed and every node
-/// applies `CreateOrg { app_team }` alike; `None` (a bare organization) else.
-async fn org_app_team(node: &Node, package: Option<&str>) -> Option<(String, String)> {
+/// that package and the display name of the newest release `account` may use (else its
+/// id), when it has such a release and every node applies `CreateOrg { app_team }` alike;
+/// `None` (a bare organization) else.
+async fn org_app_team(
+    node: &Node,
+    account: &str,
+    package: Option<&str>,
+) -> Option<(String, String)> {
     let package = package?;
     let name = node.sys(|s| {
-        let record = s.packages.get(package)?;
+        let newest = s.newest_used(package, account)?;
         Some(
-            record
-                .latest()
-                .and_then(|v| v.metadata.get("name"))
+            newest
+                .metadata
+                .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or(package)
                 .to_owned(),
         )
     })?;
-    node.require_features(&[crate::system::cluster_version::Feature::OrgAppTeam])
-        .await
-        .ok()?;
     Some((package.to_owned(), name))
 }
 
 async fn create_org_request(
     node: &Node,
+    account: &str,
     subject: CreateOrgSubject,
     package: Option<&str>,
 ) -> Result<(Action, Value), ApiError> {
@@ -2657,12 +2879,7 @@ async fn create_org_request(
     if capabilities.is_some_and(|c| !crate::types::Org::defined_caps(c)) {
         return Err(crate::node::unknown_capabilities());
     }
-    if capabilities.is_some() {
-        // Before the page: an earlier release would drop the field.
-        node.require_features(&[crate::system::cluster_version::Feature::OrgCapabilities])
-            .await?;
-    }
-    let team = org_app_team(node, package).await;
+    let team = org_app_team(node, account, package).await;
     let mut points = vec![json!(format!(
         "A new organization named {name} is created, and you are its owner."
     ))];
@@ -2740,7 +2957,7 @@ async fn create_invite_request(
     let org = subject.org;
     let (org_name, role, may_grant) = node
         .sys(|s| {
-            let o = s.orgs.get(&org)?;
+            let o = s.orgs.records.get(&org)?;
             let may = subject.capabilities.is_none_or(|c| o.may_grant(account, c));
             Some((o.name.clone(), o.role(account)?, may))
         })
@@ -2756,12 +2973,6 @@ async fn create_invite_request(
     if !may_grant {
         return Err(crate::node::cannot_grant_unheld());
     }
-    // Before the page: an earlier release would drop these fields.
-    node.require_features(&crate::system::cluster_version::invite_features(
-        subject.all_apps,
-        subject.capabilities.is_some(),
-    ))
-    .await?;
     let teams = team_names(node, &org, Some(account), &subject.teams);
     let role_text = role_words(subject.role);
     let joins = if teams.is_empty() {
@@ -2828,6 +3039,7 @@ async fn create_invite_request(
 
 fn accept_invite_request(
     node: &Node,
+    p: &Principal,
     account: &str,
     subject: AcceptInviteSubject,
 ) -> Result<(Action, Value), ApiError> {
@@ -2839,6 +3051,15 @@ fn accept_invite_request(
         ));
     }
     let key = crate::proof::invite_key(&token);
+    // A session on an instance's own site accepts an invite to that instance
+    // alone: no organization's, no other instance's.
+    let admitted = node.sys(|s| {
+        let app = s.apps.app_invites.get(&key).map(|i| i.app.as_str());
+        p.origin_admits(s, app)
+    });
+    if !admitted {
+        return Err(instance_site_only());
+    }
     let now = now_secs();
     if let Some(found) = app_invite_model(node, account, &key, now) {
         let model = found?;
@@ -2849,14 +3070,20 @@ fn accept_invite_request(
             model,
         ));
     }
-    let (invite, org_name, current) = node
-        .sys(|s| {
-            let inv = s.invites.get(&key)?;
-            let o = s.orgs.get(&inv.org)?;
-            Some((inv.clone(), o.name.clone(), o.role(account)))
-        })
-        .filter(|(inv, _, _)| inv.expires_at > now && inv.uses_left > 0)
-        .ok_or_else(|| ApiError::not_found("no such invite, or it expired or was used up"))?;
+    // The invite lives on its organization's tenant group once the control
+    // plane is sharded: found there through root's routing directory.
+    let invite_org = node.sys(|s| s.orgs.invite_org.get(&key).cloned());
+    let read = |s: &crate::system::SystemState| {
+        let inv = s.orgs.invites.get(&key)?;
+        let o = s.orgs.records.get(&inv.org)?;
+        Some((inv.clone(), o.name.clone(), o.role(account)))
+    };
+    let (invite, org_name, current) = match &invite_org {
+        Some(org) => node.sys_org(org, read),
+        None => node.sys(read),
+    }
+    .filter(|(inv, _, _)| inv.expires_at > now && inv.uses_left > 0)
+    .ok_or_else(|| ApiError::not_found("no such invite, or it expired or was used up"))?;
     let teams = team_names(node, &invite.org, None, &invite.teams);
     let role_text = role_words(invite.role);
     let joins = if teams.is_empty() {
@@ -2918,13 +3145,22 @@ fn app_invite_model(
     key: &str,
     now: u64,
 ) -> Option<Result<Value, ApiError>> {
+    let org = node
+        .sys(|s| {
+            s.apps
+                .app_invites
+                .get(key)
+                .and_then(|inv| s.apps.records.get(&inv.app))
+                .map(|a| a.org.clone())
+        })
+        .and_then(|o| node.org_of(&o));
     let found = node.sys(|s| {
-        let inv = s.app_invites.get(key)?.clone();
-        let app = s.apps.get(&inv.app)?;
-        let o = s.orgs.get(&app.org);
+        let inv = s.apps.app_invites.get(key)?.clone();
+        let app = s.apps.records.get(&inv.app)?;
+        let o = org.as_ref();
         let org_name = o.map(|o| o.name.clone());
         let member = o.and_then(|o| o.role(account)).is_some();
-        let allowed = member || s.guests_allowed(app);
+        let allowed = member || s.guests_allowed(app, o);
         Some((inv, app.clone(), org_name, allowed, member))
     })?;
     let (inv, app, org_name, allowed, member) = found;
@@ -2995,16 +3231,13 @@ fn app_invite_model(
 
 /// What `/result` answers for a request.
 fn result_json(id: &str, r: &ConsentRequest) -> Value {
-    let mut v = json!({
-        "requestId": id,
-        "kind": r.model["kind"],
-        "status": r.decision.label(),
-        "decidedAt": r.decision.at(),
-    });
-    if let (Some(Outcome(made)), Some(o)) = (&r.outcome, v.as_object_mut()) {
-        let _prev = o.insert("outcome".into(), made.clone());
-    }
-    v
+    json!(ConsentResult {
+        request_id: id.to_owned(),
+        kind: r.model["kind"].clone(),
+        status: r.decision.label().to_owned(),
+        decided_at: r.decision.at(),
+        outcome: r.outcome.as_ref().map(|Outcome(made)| made.clone()),
+    })
 }
 
 /// `GET /consent/{id}/result`: the decision, for the account that asked.
@@ -3027,7 +3260,7 @@ pub async fn result(
         return Ok(Json(local_result(&node, &ask)?));
     }
     let addr = node
-        .sys(|s| s.nodes.get(&holder).map(|n| n.addr.clone()))
+        .sys(|s| s.fleet.nodes.get(&holder).map(|n| n.addr.clone()))
         .ok_or_else(unknown_request)?;
     let v = node
         .peer_post(&addr, "internal/consent/result", &ask)
@@ -3056,12 +3289,15 @@ fn local_result(node: &Node, ask: &Value) -> Result<Value, ApiError> {
 }
 
 /// A peer asks for a request this node holds, on behalf of `account`.
+/// The caller is an identified peer (`api::peer`), as on every other internal route: the
+/// cluster secret alone, which an operator who ever held it keeps, reads no person's request.
 pub async fn internal_result(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    key: Option<axum::Extension<calimero_sealed::PeerKey>>,
     Json(ask): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    peer_only(&node, &headers)?;
+    let _peer = crate::api::peer(&node, &headers, key).await?;
     Ok(Json(local_result(&node, &ask)?))
 }
 
@@ -3142,11 +3378,19 @@ pub async fn layer(State(node): State<Arc<Node>>, req: Request, next: Next) -> R
     })
 }
 
-/// A POST from a page must come from the node's own origins (or none named,
-/// as a non-browser client sends): no other site posts a decision.
+/// A POST from a page must come from the node's own origins: no other site
+/// posts a decision. Only the page's own script posts here, and a browser
+/// names the origin of a `fetch` POST; one that names none passes only as the
+/// browser's own same-origin request (`Sec-Fetch-Site: same-origin`).
 fn same_origin(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
+    let refused = || ApiError::forbidden("not from this node's consent page");
     let Some(origin) = headers.get(header::ORIGIN) else {
-        return Ok(());
+        let fetch_site = headers.get("sec-fetch-site").map(HeaderValue::as_bytes);
+        return if fetch_site == Some(b"same-origin".as_slice()) {
+            Ok(())
+        } else {
+            Err(refused())
+        };
     };
     let origin = origin.to_str().unwrap_or_default();
     if relying_party(node)
@@ -3156,7 +3400,7 @@ fn same_origin(node: &Node, headers: &HeaderMap) -> Result<(), ApiError> {
     {
         Ok(())
     } else {
-        Err(ApiError::forbidden("not from this node's consent page"))
+        Err(refused())
     }
 }
 
@@ -3339,22 +3583,60 @@ fn redirect(r: &ConsentRequest, id: &str, result: &str) -> String {
 struct ApproveBody {
     #[serde(default)]
     confirm: Option<ConfirmBody>,
+    /// The organization chosen on an install sheet that offered a choice (`chooseOrg`).
+    #[serde(default)]
+    org: Option<String>,
+}
+
+/// `req` with the organization chosen on its install sheet: one the account is a member of,
+/// asked for exactly when the sheet offered a choice, so the passkey signs it as `org`.
+fn with_chosen_org(
+    node: &Node,
+    mut req: ConsentRequest,
+    org: Option<String>,
+) -> Result<ConsentRequest, ApiError> {
+    let offered = req.model["install"]["chooseOrg"].is_array();
+    let account = req.account.clone();
+    match (&mut req.action, org) {
+        (Action::Install { install, .. }, Some(org)) if offered => {
+            if !node.sys(|s| s.member_of(&org, &account)) {
+                return Err(ApiError::not_found("no such organization"));
+            }
+            install.org = Some(org);
+        }
+        (Action::Install { .. }, None) if offered => {
+            return Err(ApiError::bad_request(
+                crate::api::apps::ORG_REQUIRED,
+                "choose the organization this is for",
+            ));
+        }
+        (_, Some(_)) => {
+            return Err(ApiError::bad_request(
+                "BAD_REQUEST",
+                "this request has no organization to choose",
+            ));
+        }
+        _ => {}
+    }
+    Ok(req)
 }
 
 /// The facts the page showed, checked again before the passkey is asked and
 /// before the approval is written.
-fn still_current(node: &Node, action: &Action) -> Result<(), ApiError> {
-    match action {
+fn still_current(node: &Node, req: &ConsentRequest) -> Result<(), ApiError> {
+    match &req.action {
         // The routes judge these on fresh state when they run.
         Action::Release { .. }
         | Action::CreateOrg { .. }
         | Action::CreateInvite { .. }
-        | Action::AcceptInvite { .. } => Ok(()),
+        | Action::AcceptInvite { .. }
+        | Action::PublicLink(_) => Ok(()),
         Action::Org(a) => orgs::still_current(node, a),
         Action::Updates { .. } => Ok(()),
         Action::Install { install, mpk } => {
             let now = node.sys(|s| {
                 s.packages
+                    .records
                     .get(&install.package)?
                     .versions
                     .get(install.version.as_deref()?)
@@ -3378,7 +3660,7 @@ fn still_current(node: &Node, action: &Action) -> Result<(), ApiError> {
         Action::ApproveFirst { from, .. } => {
             let moved = node.sys(|s| {
                 from.iter()
-                    .any(|(app, bundle)| s.apps.get(app).map(|a| &a.bundle) != Some(bundle))
+                    .any(|(app, bundle)| s.apps.records.get(app).map(|a| &a.bundle) != Some(bundle))
             });
             if moved {
                 return Err(stale("the release the app runs"));
@@ -3390,7 +3672,7 @@ fn still_current(node: &Node, action: &Action) -> Result<(), ApiError> {
             source_release,
             ..
         } => {
-            let now = node.sys(|s| s.apps.get(source).map(|a| a.release.clone()));
+            let now = node.sys(|s| s.apps.records.get(source).map(|a| a.release.clone()));
             if now.as_ref() != Some(source_release) {
                 return Err(stale("the release the app runs"));
             }
@@ -3399,7 +3681,7 @@ fn still_current(node: &Node, action: &Action) -> Result<(), ApiError> {
         Action::UpgradeUnit { from, .. } => {
             let moved = node.sys(|s| {
                 from.iter()
-                    .any(|(app, bundle)| s.apps.get(app).map(|a| &a.bundle) != Some(bundle))
+                    .any(|(app, bundle)| s.apps.records.get(app).map(|a| &a.bundle) != Some(bundle))
             });
             if moved {
                 return Err(stale("an app of the unit's running release"));
@@ -3416,8 +3698,9 @@ fn still_current(node: &Node, action: &Action) -> Result<(), ApiError> {
         } => {
             let (bundle, target) = node.sys(|s| {
                 (
-                    s.apps.get(app).map(|a| a.bundle.clone()),
+                    s.apps.records.get(app).map(|a| a.bundle.clone()),
                     s.packages
+                        .records
                         .get(package)
                         .and_then(|p| p.versions.get(version))
                         .map(|v| v.mpk.clone()),
@@ -3436,7 +3719,8 @@ fn still_current(node: &Node, action: &Action) -> Result<(), ApiError> {
             latest_mpk,
             ..
         } => {
-            let latest = node.sys(|s| s.packages.get(package)?.latest().map(|v| v.mpk.clone()));
+            let latest =
+                crate::api::outbound_release_fresh(node, package, &req.account).map(|v| v.mpk);
             if latest.as_ref() == Some(latest_mpk) {
                 Ok(())
             } else {
@@ -3451,7 +3735,10 @@ fn still_current(node: &Node, action: &Action) -> Result<(), ApiError> {
 /// approval, written as the request's account, and where to go next.
 async fn approve(node: &Arc<Node>, id: &str, body: &[u8]) -> Result<Value, ApiError> {
     let body: ApproveBody = if body.is_empty() {
-        ApproveBody { confirm: None }
+        ApproveBody {
+            confirm: None,
+            org: None,
+        }
     } else {
         serde_json::from_slice(body)
             .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?
@@ -3466,7 +3753,11 @@ async fn approve(node: &Arc<Node>, id: &str, body: &[u8]) -> Result<Value, ApiEr
         ));
     }
     let (sys_index, _caught_up) = node.sys_fresh_index().await;
-    still_current(node, &req.action)?;
+    // The facts the page counted live in the organization's own group: a stale page is
+    // judged on it as of now, not on a replica that has not applied the latest change.
+    node.require_fresh(req.action.org_read()).await?;
+    still_current(node, &req)?;
+    let req = with_chosen_org(node, req, body.org)?;
     let confirmed = body.confirm.is_some();
     // One approval at a time: the passkey's answer is taken once.
     if confirmed {
@@ -3545,6 +3836,7 @@ async fn act(
     let account_subject = format!("account:{}", req.account);
     let Json(v) = match &req.action {
         Action::Org(a) => return orgs::act(node, &p, a, confirm).await,
+        Action::PublicLink(a) => return public_links::act(node, &p, a, confirm).await,
         Action::Updates { org } => {
             // Nothing is logged: the passkey shows the list to the person on this page,
             // never to the app that holds its address.
@@ -3618,6 +3910,7 @@ async fn act(
                 consent(node, &p, &account_subject, "__create_org", &args, confirm).await?;
             let Json(v) = create_org(
                 node,
+                None,
                 req.account.clone(),
                 name.clone(),
                 None,
@@ -3781,6 +4074,31 @@ fn decline(node: &Node, id: &str) -> Result<Value, ApiError> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_deployment_is_named_with_its_id_and_its_owner() {
+        let shown = |owner: Value| json!({ "id": "d1", "name": "acme", "owner": owner });
+        assert_eq!(
+            offered_by(&shown(json!({ "kind": "org", "name": "Acme Labs" }))),
+            json!({
+                "title": "Offered by acme, run by the organization Acme Labs.",
+                "detail": "Deployment d1",
+            })
+        );
+        assert_eq!(
+            offered_by(&shown(json!({ "kind": "account", "name": null })))["title"],
+            "Offered by acme, run by an account no longer on this cluster."
+        );
+        let mut d = shown(json!({ "kind": "org", "name": "Globex" }));
+        d["transferred"] = json!({ "from": { "kind": "account", "name": "dev" }, "at": "x" });
+        assert_eq!(
+            taken_over(&d),
+            json!({
+                "title": "acme has a new owner",
+                "detail": "Now run by the organization Globex, who took it over from the account dev. They choose this app's updates from now on.",
+            })
+        );
+    }
+
     fn request(account: &str, expires_at: u64) -> ConsentRequest {
         ConsentRequest {
             account: account.to_owned(),
@@ -3806,6 +4124,33 @@ mod tests {
             "services": services, "installedBy": "alice", "installedAt": 1
         }))
         .unwrap()
+    }
+
+    fn state_of(package: &str, releases: Value) -> crate::system::SystemState {
+        let mut s = crate::system::SystemState::default();
+        let record = serde_json::from_value(json!({
+            "name": package, "signerId": "did:key:z", "owner": "alice", "versions": releases
+        }))
+        .unwrap();
+        let _prev = s.packages.records.insert(package.to_owned(), record);
+        s
+    }
+
+    #[test]
+    fn the_outbound_page_picks_the_release_the_approval_applies_to() {
+        // v1 is public; v2 predates `visibility` and Bob shares no organization with its installer.
+        let s = state_of(
+            "p",
+            json!({
+                "1.0.0": { "version": "1.0.0", "mpk": "a", "mpkSize": 1, "source": "registry",
+                    "services": { "": "b1" }, "installedBy": "alice", "installedAt": 1,
+                    "visibility": "public" },
+                "2.0.0": { "version": "2.0.0", "mpk": "b", "mpkSize": 1, "source": "upload",
+                    "services": { "": "b2" }, "installedBy": "alice", "installedAt": 2 },
+            }),
+        );
+        let shown = s.newest_read("p", "bob", false).map(|v| v.version.clone());
+        assert_eq!(shown.as_deref(), Some("1.0.0"));
     }
 
     #[test]

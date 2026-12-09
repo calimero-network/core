@@ -1,6 +1,6 @@
 ---
 title: Apps and packages
-description: Install signed packages, create app instances, call and view methods with idempotency and retries, follow events, store blobs, publish presence, and upgrade.
+description: Install signed packages, create app instances, call and view methods with idempotency and retries, follow events, publish presence, and upgrade.
 sidebar:
   order: 1
 ---
@@ -53,7 +53,7 @@ await (await client.apps.list({ package: 'com.example.kv' })).apps;
 await client.apps.get({ app });
 await client.apps.access({ app, grants: [{ kind: 'account', account: bobId }] });
 await client.apps.metadata({ app, metadata: { colour: 'teal' } }); // at most 16 KiB
-await client.apps.storage({ app }); // { keys, bytes, blobs, blobBytes }
+await client.apps.storage({ app }); // { keys, bytes, blobBytes }
 await client.apps.abi({ app });     // the ABI the bundle embeds
 await client.auth.aliasSet({ alias: 'notes', app });
 await client.apps.transfer({ app, to: bobId }, { confirm: passkeyConfirm(passkey) }); // the owner's passkey, or an org admin's for an org app
@@ -156,34 +156,46 @@ for await (const { id, kind, data } of client.events(app, 0, ac.signal)) {
 ac.abort(); // ends the stream within a few hundred milliseconds
 ```
 
-## Blobs
+## Live views
+
+A view the app marks `#[app::view(subscribable)]` can be watched: its answer arrives at once, then again whenever what it read changes, at most once per the interval the app sets (`#[app::view(subscribable(interval = "500ms"))]`, 250 ms to 10 s, default 1 s). `intervalMs` can only make it slower. Every watch of an app shares one stream, which reconnects and re-adds its watches on its own.
 
 ```ts
-const { blobId, id, size } = await client.apps.blobUpload({ app, body: bytes }); // blobId base58, id hex
-const back = await client.downloadBlob(app, blobId);
-await (await client.apps.blobList({ app })).blobs;
-await client.apps.blobInfo({ app, id: blobId });
-await client.apps.blobDelete({ app, id: blobId });
+const watch = client.watchView<string | null>(app, 'get', { key: 'a' }, {
+  onAnswer: (value, index) => render(value),
+  onEnded: (reason) => console.warn('watch ended', reason), // access lost, ...
+  intervalMs: 500,
+});
+watch.close();
+client.watches.state(app); // 'idle' | 'connecting' | 'open' | 'reconnecting'
 ```
 
-A blob over 47 MiB is refused with `TOO_LARGE`, by the node or, past 64 MiB,
-by the sealed envelope.
-
-## Sealed files
+## Files
 
 ```ts
-const { id, blobId, size, sha256, index } = await client.uploadFile(app, file); // a Blob, Uint8Array or ArrayBuffer
-await client.apps.filesList({ app });
-await client.apps.fileInfo({ app, id });
+const one = await client.apps.exportRef({ app, reference }); // a Blob: one file the app holds
+const all = await client.apps.exportApp({ app });            // the whole app (owner or admin, with a passkey step-up)
 ```
 
-Up to 16 MiB (`FILE_PART_BYTES`) a file is one request, sent once: a `503` or a
-dropped connection is an error, because the node may already have committed it.
-A larger file goes up as a session of parts, read from a `Blob` one slice at a
-time. A part is sent again after a dropped connection or a `503`, the session
-is begun again once if the node lost it, and any other failure aborts it.
-Only the app's owner or a member of its organization may upload; the node must
-be release rc.15 or later.
+A file reaches an app as the byte body of a call, and leaves it only through an export or a streamed or public view under bytes egress.
+
+```ts
+await client.callWithBody(app, 'put', { name: 'notes.txt' }, bytes); // a Blob, Uint8Array or ArrayBuffer, up to 16 MiB
+```
+
+The args travel in the `X-Calimero-Args` header.
+A `503` is sent again with the same idempotency key, which you may pass as `{ idempotencyKey }`.
+So is a `429` that carries a `Retry-After` of at most 30 seconds (the node's cap on open bodies or streams), after that wait and up to 4 sends in all; a `429` without one (a quota such as `TOO_MANY_UNUSED_BODIES`) throws at once.
+`viewStream` does the same before its first byte.
+
+A view that answers byte parts is read with `viewStream`:
+
+```ts
+for await (const chunk of client.viewStream(app, 'read', { name: 'notes.txt' })) sink.write(chunk);
+```
+
+Each chunk is yielded once its segment hash checks out; the closing SHA-256 is checked last.
+A bad hash, a bad or missing trailer or a cut-off stream rejects with `StreamError`, and what was yielded before may be a prefix to discard.
 
 ## Presence
 

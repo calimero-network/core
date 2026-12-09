@@ -31,13 +31,13 @@ class OpsFacade internal constructor(
     suspend fun apps(
         after: kotlin.String? = null,
         limit: kotlin.Long? = null,
-    ): OpsApps200Response =
+    ): OpsApps =
         api(null, null, emptySet()).ops.opsApps(after = after, limit = limit)
 
     /**
      * Snapshot the apps this node leads
      *
-     * Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote.
+     * Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the backup.
      *
      * **Who:** the ops token.
      *
@@ -47,7 +47,7 @@ class OpsFacade internal constructor(
      */
     suspend fun backup(
         all: kotlin.Boolean? = null,
-    ): OpsBackup200Response =
+    ): BackupWritten =
         api(null, null, emptySet()).ops.opsBackup(all = all)
 
     /**
@@ -75,7 +75,7 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun cluster(): OpsCluster200Response =
+    suspend fun cluster(): ClusterIdentity =
         api(null, null, emptySet()).ops.opsCluster()
 
     /**
@@ -94,7 +94,7 @@ class OpsFacade internal constructor(
     suspend fun clusterOwner(
         owner: com.calimero.mero.Deployer,
         operator: DeviceSigner? = null,
-    ): OpsClusterOwner200Response =
+    ): ClusterOwnerNamed =
         api(null, operator, emptySet()).ops.opsClusterOwner(opsClusterOwnerRequest = OpsClusterOwnerRequest(owner = owner))
 
     /**
@@ -114,8 +114,8 @@ class OpsFacade internal constructor(
         deployer: com.calimero.mero.Deployer,
         until: kotlin.String? = null,
         operator: DeviceSigner? = null,
-    ): OpsDeployerGrant200Response =
-        api(null, operator, emptySet()).ops.opsDeployerGrant(opsDeployerGrantRequest = OpsDeployerGrantRequest(deployer = deployer, until = until))
+    ): DeployerGranted =
+        api(null, operator, emptySet()).ops.opsDeployerGrant(deployerBody = DeployerBody(deployer = deployer, until = until))
 
     /**
      * Revoke a deployer
@@ -131,7 +131,7 @@ class OpsFacade internal constructor(
     suspend fun deployerRevokeDelete(
         key: kotlin.String,
         operator: DeviceSigner? = null,
-    ): OpsDeployerRevokeDelete200Response =
+    ): DeployerRevoked =
         api(null, operator, emptySet()).ops.opsDeployerRevokeDelete(key = key)
 
     /**
@@ -150,7 +150,7 @@ class OpsFacade internal constructor(
     suspend fun deployerRevokePost(
         key: kotlin.String,
         operator: DeviceSigner? = null,
-    ): OpsDeployerRevokeDelete200Response =
+    ): DeployerRevoked =
         api(null, operator, emptySet()).ops.opsDeployerRevokePost(key = key)
 
     /**
@@ -168,8 +168,25 @@ class OpsFacade internal constructor(
      */
     suspend fun deploymentsGranted(
         operator: DeviceSigner? = null,
-    ): OpsDeploymentsGranted200Response =
+    ): GovernanceSet =
         api(null, operator, emptySet()).ops.opsDeploymentsGranted()
+
+    /**
+     * The control-plane groups on this node
+     *
+     * Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/groups` (`ops_groups`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun groups(
+        after: kotlin.String? = null,
+        limit: kotlin.Long? = null,
+    ): OpsGroups =
+        api(null, null, emptySet()).ops.opsGroups(after = after, limit = limit)
 
     /**
      * Whether the cluster accepts a job node
@@ -186,6 +203,41 @@ class OpsFacade internal constructor(
         id: kotlin.String,
     ): kotlinx.serialization.json.JsonElement =
         api(null, null, emptySet()).ops.opsJobNodeAttestation(id = id)
+
+    /**
+     * Manage a package
+     *
+     * In any governance. While the operator manages a package (installed, and still signed by `signer`), only its approval (`POST /ops/outbound`) lets the package's apps call out, in every organization, and an organization's approval of it is refused `403 OPERATOR_MANAGED`; an organization's egress switch still turns its apps' requests off. `managed: false` stops managing it. Signed over `cluster / __manage_package / { package, signer, managed }`; `400 REJECTED` for a package not installed or signed by another signer, or past 64 managed packages.
+     *
+     * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+     *
+     * `POST /ops/managed-packages` (`ops_managed_package_set`).
+     *
+     * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: signed by [operator], else the client's ([CalimeroClient.operator]); with neither, [com.calimero.mero.OperatorSignatureRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun managedPackageSet(
+        `package`: kotlin.String,
+        signer: kotlin.String,
+        managed: kotlin.Boolean? = null,
+        operator: DeviceSigner? = null,
+    ): ManagedPackages =
+        api(null, operator, emptySet()).ops.opsManagedPackageSet(opsManagedPackageSetRequest = OpsManagedPackageSetRequest(`package` = `package`, signer = signer, managed = managed))
+
+    /**
+     * The packages the operator manages
+     *
+     * On fresh state: each package the operator manages, with the signer it manages it as.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/managed-packages` (`ops_managed_packages`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun managedPackages(): ManagedPackages =
+        api(null, null, emptySet()).ops.opsManagedPackages()
 
     /**
      * Prometheus metrics
@@ -221,7 +273,7 @@ class OpsFacade internal constructor(
         migrate: kotlin.String? = null,
         operator: DeviceSigner? = null,
     ): UpgradeRun =
-        api(null, operator, emptySet()).ops.opsOrgUpgrade(org = org, opsOrgUpgradeRequest = OpsOrgUpgradeRequest(`package` = `package`, version = version, team = team, cascade = cascade, migrate = migrate))
+        api(null, operator, emptySet()).ops.opsOrgUpgrade(org = org, orgUpgradeBody = OrgUpgradeBody(`package` = `package`, version = version, team = team, cascade = cascade, migrate = migrate))
 
     /**
      * Each organization's approved releases
@@ -235,13 +287,13 @@ class OpsFacade internal constructor(
     suspend fun orgs(
         after: kotlin.String? = null,
         limit: kotlin.Long? = null,
-    ): OpsOrgs200Response =
+    ): OpsOrgs =
         api(null, null, emptySet()).ops.opsOrgs(after = after, limit = limit)
 
     /**
      * Approve outbound prefixes
      *
-     * Where the operator holds outbound approvals.
+     * Where the operator holds outbound approvals, or, whoever holds them, for a package the operator manages (`POST /ops/managed-packages`): the approval covers its apps in every organization.
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *
@@ -271,7 +323,7 @@ class OpsFacade internal constructor(
     suspend fun packageInstall(
         `package`: kotlin.String,
         version: kotlin.String,
-    ): OpsPackageInstall200Response =
+    ): PackageInstalled =
         api(null, null, emptySet()).ops.opsPackageInstall(opsPackageInstallRequest = OpsPackageInstallRequest(`package` = `package`, version = version))
 
     /**
@@ -283,7 +335,7 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun packageList(): OpsPackageList200Response =
+    suspend fun packageList(): PackageList =
         api(null, null, emptySet()).ops.opsPackageList()
 
     /**
@@ -311,7 +363,7 @@ class OpsFacade internal constructor(
      */
     suspend fun packageUpload(
         body: kotlin.ByteArray,
-    ): OpsPackageUpload200Response =
+    ): PackageInstalled =
         api(null, null, emptySet()).ops.opsPackageUpload(body = body)
 
     /**
@@ -340,7 +392,7 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun placement(): OpsPlacement200Response =
+    suspend fun placement(): Placement =
         api(null, null, emptySet()).ops.opsPlacement()
 
     /**
@@ -354,7 +406,7 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun poolsGet(): OpsPoolsGet200Response =
+    suspend fun poolsGet(): OpsPools =
         api(null, null, emptySet()).ops.opsPoolsGet()
 
     /**
@@ -387,7 +439,7 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun pricesGet(): OpsPricesGet200Response =
+    suspend fun pricesGet(): PriceTableView =
         api(null, null, emptySet()).ops.opsPricesGet()
 
     /**
@@ -448,12 +500,24 @@ class OpsFacade internal constructor(
         maxConcurrentRunsPerOrg: kotlin.Long? = null,
         computeFuelPerOrg: kotlin.Long? = null,
         maxFuelPerDeveloperPerDay: kotlin.String? = null,
+        maxTeamsPerOrg: kotlin.Long? = null,
+        maxMetadataBytesPerOrg: kotlin.Long? = null,
+        maxMetadataBytesPerAccount: kotlin.Long? = null,
+        maxBodiesPerAccount: kotlin.Long? = null,
+        maxViewStreamsPerNode: kotlin.Long? = null,
+        maxViewStreamsPerAccount: kotlin.Long? = null,
+        maxViewStreamsPerApp: kotlin.Long? = null,
+        maxAnonymousViewStreamsPerApp: kotlin.Long? = null,
+        maxAnonymousViewStreamsPerNode: kotlin.Long? = null,
+        maxEgressStartsPerMinute: kotlin.Long? = null,
+        maxExportStreamsPerNode: kotlin.Long? = null,
+        maxRefExportStreamsPerNode: kotlin.Long? = null,
         maxConcurrentRuns: com.calimero.mero.Explicit<kotlin.Long>? = null,
         computeFuel: com.calimero.mero.Explicit<kotlin.String>? = null,
         maxFileBytes: com.calimero.mero.Explicit<kotlin.Long>? = null,
         operator: DeviceSigner? = null,
     ): kotlinx.serialization.json.JsonObject =
-        api(null, operator, setOfNotNull("maxConcurrentRuns".takeIf { maxConcurrentRuns != null && maxConcurrentRuns.value == null }, "computeFuel".takeIf { computeFuel != null && computeFuel.value == null }, "maxFileBytes".takeIf { maxFileBytes != null && maxFileBytes.value == null })).ops.opsQuotasSet(quotaChanges = QuotaChanges(org = org, orgs = orgs, maxAppsPerAccount = maxAppsPerAccount, maxBundleBytesPerAccount = maxBundleBytesPerAccount, maxApiKeysPerAccount = maxApiKeysPerAccount, maxOrgsPerAccount = maxOrgsPerAccount, maxAccounts = maxAccounts, maxFileBytesPerOrg = maxFileBytesPerOrg, maxConcurrentRunsPerOrg = maxConcurrentRunsPerOrg, computeFuelPerOrg = computeFuelPerOrg, maxFuelPerDeveloperPerDay = maxFuelPerDeveloperPerDay, maxConcurrentRuns = maxConcurrentRuns?.value, computeFuel = computeFuel?.value, maxFileBytes = maxFileBytes?.value))
+        api(null, operator, setOfNotNull("maxConcurrentRuns".takeIf { maxConcurrentRuns != null && maxConcurrentRuns.value == null }, "computeFuel".takeIf { computeFuel != null && computeFuel.value == null }, "maxFileBytes".takeIf { maxFileBytes != null && maxFileBytes.value == null })).ops.opsQuotasSet(quotaChanges = QuotaChanges(org = org, orgs = orgs, maxAppsPerAccount = maxAppsPerAccount, maxBundleBytesPerAccount = maxBundleBytesPerAccount, maxApiKeysPerAccount = maxApiKeysPerAccount, maxOrgsPerAccount = maxOrgsPerAccount, maxAccounts = maxAccounts, maxFileBytesPerOrg = maxFileBytesPerOrg, maxConcurrentRunsPerOrg = maxConcurrentRunsPerOrg, computeFuelPerOrg = computeFuelPerOrg, maxFuelPerDeveloperPerDay = maxFuelPerDeveloperPerDay, maxTeamsPerOrg = maxTeamsPerOrg, maxMetadataBytesPerOrg = maxMetadataBytesPerOrg, maxMetadataBytesPerAccount = maxMetadataBytesPerAccount, maxBodiesPerAccount = maxBodiesPerAccount, maxViewStreamsPerNode = maxViewStreamsPerNode, maxViewStreamsPerAccount = maxViewStreamsPerAccount, maxViewStreamsPerApp = maxViewStreamsPerApp, maxAnonymousViewStreamsPerApp = maxAnonymousViewStreamsPerApp, maxAnonymousViewStreamsPerNode = maxAnonymousViewStreamsPerNode, maxEgressStartsPerMinute = maxEgressStartsPerMinute, maxExportStreamsPerNode = maxExportStreamsPerNode, maxRefExportStreamsPerNode = maxRefExportStreamsPerNode, maxConcurrentRuns = maxConcurrentRuns?.value, computeFuel = computeFuel?.value, maxFileBytes = maxFileBytes?.value))
 
     /**
      * A node's receipt key
@@ -466,7 +530,7 @@ class OpsFacade internal constructor(
      */
     suspend fun receiptKey(
         id: kotlin.String,
-    ): OpsReceiptKey200Response =
+    ): ReceiptKey =
         api(null, null, emptySet()).ops.opsReceiptKey(id = id)
 
     /**
@@ -483,7 +547,7 @@ class OpsFacade internal constructor(
     suspend fun recover(
         system: OpsRecoverRequestSystem,
         code: kotlin.collections.List<OpsRecoverRequestCodeInner>? = null,
-    ): OpsRecover200Response =
+    ): SystemRecovered =
         api(null, null, emptySet()).ops.opsRecover(opsRecoverRequest = OpsRecoverRequest(system = system, code = code))
 
     /**
@@ -499,7 +563,7 @@ class OpsFacade internal constructor(
      */
     suspend fun recoveryFiles(
         holder: kotlin.String? = null,
-    ): OpsRecoveryFiles200Response =
+    ): RecoveryFiles =
         api(null, null, emptySet()).ops.opsRecoveryFiles(holder = holder)
 
     /**
@@ -585,7 +649,7 @@ class OpsFacade internal constructor(
     /**
      * Remove a node
      *
-     * One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`.
+     * One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group still votes on the node or is led by it: the first such answer drains the node (on the same signature, unspent) and each group's leader moves its vote off it. Nothing is removed meanwhile, and the same signed request succeeds once no group needs the node, within a reconcile or two.
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *
@@ -598,13 +662,13 @@ class OpsFacade internal constructor(
     suspend fun removeNode(
         id: kotlin.String,
         operator: DeviceSigner? = null,
-    ): OpsRemoveNode200Response =
+    ): NodeRemoved =
         api(null, operator, emptySet()).ops.opsRemoveNode(id = id)
 
     /**
      * Restore an app from its sealed backup
      *
-     * Signed over `<app> / __restore_app / { backup, sha256 }`. The receiving node holds the backup (`backup`, else the newest, in `{backup-dir}/{app}/`) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's.
+     * Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs. The receiving node holds the backup (`backup`, else the newest, in `{backup-dir}/{app}/`) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *
@@ -619,8 +683,157 @@ class OpsFacade internal constructor(
         backup: kotlin.String? = null,
         recovery: OpsRestoreRequestRecovery? = null,
         operator: DeviceSigner? = null,
-    ): OpsRestore200Response =
+    ): AppRestored =
         api(null, operator, emptySet()).ops.opsRestore(app = app, opsRestoreRequest = OpsRestoreRequest(backup = backup, recovery = recovery))
+
+    /**
+     * One of the operator's secrets
+     *
+     * Its fingerprint, scope and grants; never its value. `404` when the operator holds none of that name.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/secrets/{name}` (`ops_secret`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun secret(
+        name: kotlin.String,
+    ): OperatorSecretView =
+        api(null, null, emptySet()).ops.opsSecret(name = name)
+
+    /**
+     * Remove an operator's secret
+     *
+     * Its instances fall back to this node's operator values. Signed over `cluster / __clear_operator_secret / { name, version }`, the body carrying `version` beside `operatorProof` as for a set; `404` when the operator holds none of that name.
+     *
+     * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+     *
+     * `DELETE /ops/secrets/{name}` (`ops_secret_clear`).
+     *
+     * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: signed by [operator], else the client's ([CalimeroClient.operator]); with neither, [com.calimero.mero.OperatorSignatureRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun secretClear(
+        name: kotlin.String,
+        version: kotlin.Long? = null,
+        operator: DeviceSigner? = null,
+    ): OperatorSecretCleared =
+        api(null, operator, emptySet()).ops.opsSecretClear(name = name, operatorSecretChange = OperatorSecretChange(version = version))
+
+    /**
+     * Grant an operator's secret
+     *
+     * To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet, or every instance created from a deployment (`deployment:<id>`), its units' members included, which must exist; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization or a deployment deleted. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids or a deployment that does not exist, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
+     *
+     * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+     *
+     * `PUT /ops/secrets/{name}/grants/{grantee}` (`ops_secret_grant`).
+     *
+     * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: signed by [operator], else the client's ([CalimeroClient.operator]); with neither, [com.calimero.mero.OperatorSignatureRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun secretGrant(
+        name: kotlin.String,
+        grantee: kotlin.String,
+        version: kotlin.Long? = null,
+        operator: DeviceSigner? = null,
+    ): OperatorSecretView =
+        api(null, operator, emptySet()).ops.opsSecretGrant(name = name, grantee = grantee, operatorSecretChange = OperatorSecretChange(version = version))
+
+    /**
+     * Whom an operator's secret is granted to
+     *
+     * On fresh state; `404` when the operator holds none of that name.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/secrets/{name}/grants` (`ops_secret_grants`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun secretGrants(
+        name: kotlin.String,
+    ): OperatorSecretGrants =
+        api(null, null, emptySet()).ops.opsSecretGrants(name = name)
+
+    /**
+     * Revoke a grant of an operator's secret
+     *
+     * Revoking one it does not hold changes nothing. Signed over `cluster / __revoke_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a malformed grantee, `404` when the operator holds none of that name.
+     *
+     * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+     *
+     * `DELETE /ops/secrets/{name}/grants/{grantee}` (`ops_secret_revoke`).
+     *
+     * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: signed by [operator], else the client's ([CalimeroClient.operator]); with neither, [com.calimero.mero.OperatorSignatureRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun secretRevoke(
+        name: kotlin.String,
+        grantee: kotlin.String,
+        version: kotlin.Long? = null,
+        operator: DeviceSigner? = null,
+    ): OperatorSecretView =
+        api(null, operator, emptySet()).ops.opsSecretRevoke(name = name, grantee = grantee, operatorSecretChange = OperatorSecretChange(version = version))
+
+    /**
+     * Set an operator's secret
+     *
+     * A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }`, never the value; `version` is the operator's secrets' change count plus one, which the `428` names (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400` without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `limits` sets its monthly ceiling per grantee (#SecretLimits; none: no ceiling, which an operator granting a paid credential should not leave), signed as `limits` beside the rest when given, `400 REJECTED` when malformed, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+     *
+     * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+     *
+     * `PUT /ops/secrets/{name}` (`ops_secret_set`).
+     *
+     * Answers `428 OPERATOR_SIGNATURE_REQUIRED` first: signed by [operator], else the client's ([CalimeroClient.operator]); with neither, [com.calimero.mero.OperatorSignatureRequired] reaches the caller.
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun secretSet(
+        name: kotlin.String,
+        value: kotlin.String,
+        packages: kotlin.collections.List<kotlin.String>,
+        signers: kotlin.collections.List<kotlin.String>,
+        hosts: kotlin.collections.List<kotlin.String>,
+        limits: SecretLimits? = null,
+        version: kotlin.Long? = null,
+        operator: DeviceSigner? = null,
+    ): OperatorSecretView =
+        api(null, operator, emptySet()).ops.opsSecretSet(name = name, opsSecretSetRequest = OpsSecretSetRequest(value = value, packages = packages, signers = signers, hosts = hosts, limits = limits, version = version))
+
+    /**
+     * What each grantee spent with an operator's secret this month
+     *
+     * On fresh state: in all (`total`) and for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs' use every 10 s); `404` when the operator holds none of that name.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/secrets/{name}/usage` (`ops_secret_usage`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun secretUsage(
+        name: kotlin.String,
+    ): OperatorSecretUsage =
+        api(null, null, emptySet()).ops.opsSecretUsage(name = name)
+
+    /**
+     * The operator's secrets
+     *
+     * On fresh state: each secret's fingerprint, scope and grants; never a value.
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/secrets` (`ops_secrets`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun secrets(): OperatorSecretList =
+        api(null, null, emptySet()).ops.opsSecrets()
 
     /**
      * Custom domains to serve
@@ -633,7 +846,7 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun served(): OpsServed200Response =
+    suspend fun served(): ServedOrigins =
         api(null, null, emptySet()).ops.opsServed()
 
     /**
@@ -672,7 +885,7 @@ class OpsFacade internal constructor(
         app: kotlin.String,
         replicas: kotlin.collections.List<kotlin.Long>,
         operator: DeviceSigner? = null,
-    ): OpsSetReplicas200Response =
+    ): ReplicasSet =
         api(null, operator, emptySet()).ops.opsSetReplicas(app = app, opsSetReplicasRequest = OpsSetReplicasRequest(replicas = replicas))
 
     /**
@@ -703,7 +916,7 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun signUpInviteList(): OpsSignUpInviteList200Response =
+    suspend fun signUpInviteList(): SignUpInviteList =
         api(null, null, emptySet()).ops.opsSignUpInviteList()
 
     /**
@@ -772,13 +985,13 @@ class OpsFacade internal constructor(
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
-    suspend fun status(): OpsStatus200Response =
+    suspend fun status(): OpsStatus =
         api(null, null, emptySet()).ops.opsStatus()
 
     /**
      * Upgrade an app as the operator
      *
-     * To a release the operator installed, where the operator holds app upgrades. `error` is the app log's error value (`null` when it ran), free-form: the app's own.
+     * To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own.
      *
      * **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
      *
@@ -796,6 +1009,6 @@ class OpsFacade internal constructor(
         service: kotlin.String? = null,
         migrate: kotlin.String? = null,
         operator: DeviceSigner? = null,
-    ): OpsUpgrade200Response =
+    ): UpgradeApplied =
         api(null, operator, emptySet()).ops.opsUpgrade(app = app, opsUpgradeRequest = OpsUpgradeRequest(bundle = bundle, `package` = `package`, version = version, service = service, migrate = migrate))
 }

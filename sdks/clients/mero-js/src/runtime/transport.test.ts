@@ -8,7 +8,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { APP_BUNDLE_HASH, StandInNode, type Reply } from '../../tests/support/stand-in-node.js';
-import { CalimeroClient, FILE_PART_BYTES } from '../client/calimero-client.js';
+import { CalimeroClient } from '../client/calimero-client.js';
 import { hex } from '../crypto/internal.js';
 import {
   CalimeroError,
@@ -16,8 +16,16 @@ import {
   NodeTransport,
   NotFound,
   UnavailableError,
+  HOLDERS_HEADER,
+  LEADER_HEADER,
+  LeaderRoute,
+  PROBE_EVERY,
+  leaderCall,
   queryString,
+  resendable,
   routePath,
+  safeToResend,
+  subjectOf,
   type PasskeyProvider,
   type Transport,
 } from './index.js';
@@ -45,7 +53,7 @@ const passkey: PasskeyProvider = {
 
 describe('routePath and queryString', () => {
   it('fills a template with encoded segments, so an id cannot reach another route', () => {
-    expect(routePath('apps/{app}/blobs/{id}', { app: 'a/../b', id: 7 })).toBe('apps/a%2F..%2Fb/blobs/7');
+    expect(routePath('apps/{app}/export/{ref}', { app: 'a/../b', ref: 7 })).toBe('apps/a%2F..%2Fb/export/7');
     expect(() => routePath('orgs/{org}', {})).toThrow(/org/);
   });
 
@@ -80,7 +88,7 @@ describe('Transport.request / json', () => {
 
   it('sends a raw body as its content type, and answers the response unread', async () => {
     node.answer = () => ({ status: 200, bytes: new Uint8Array([1, 2, 3]), contentType: 'image/png' });
-    const response = await transport().request('POST', 'apps/app-1/blobs', {
+    const response = await transport().request('POST', 'apps/app-1/export', {
       bytes: new Uint8Array([9]),
       contentType: 'image/png',
     });
@@ -117,7 +125,7 @@ describe('the 412 step-up', () => {
   });
 });
 
-describe('D70 retries', () => {
+describe('503 retries', () => {
   it('retry: true sends a 503 again until it is answered', async () => {
     let n = 0;
     node.answer = () => (++n < 3 ? refused(503, 'UNAVAILABLE') : { status: 200, json: { index: 1 } });
@@ -364,23 +372,6 @@ describe('an attestation left unanswered', () => {
     await expect(t.json('GET', 'apps/app-1', { retry: true })).rejects.toBeInstanceOf(Unanswered);
     expect(t.nodeUrl).toBe(node.url);
     expect(other).toEqual([]);
-  });
-
-  it('is retried by the client until the attestation is answered', async () => {
-    const { fetched, calls } = unanswered((call) => call > 2);
-    node.answer = () => refused(404, 'NOT_FOUND');
-    const client = new CalimeroClient({ baseUrl: node.url, policy: { allowMock: true }, fetch: fetched, retry: { baseDelayMs: 1, maxDelayMs: 2 } });
-    await expect(client.uploadFile('app', new Uint8Array(FILE_PART_BYTES + 1))).rejects.toBeInstanceOf(NotFound);
-    expect(calls()).toBe(3);
-    expect(node.requests).toHaveLength(1);
-  });
-
-  it('is retried by the client only up to its limit', async () => {
-    const { fetched, calls } = unanswered(() => false);
-    const client = new CalimeroClient({ baseUrl: node.url, policy: { allowMock: true }, fetch: fetched, retry: { baseDelayMs: 1, maxDelayMs: 2 } });
-    await expect(client.uploadFile('app', new Uint8Array(FILE_PART_BYTES + 1))).rejects.toBeInstanceOf(Unanswered);
-    expect(calls()).toBeGreaterThan(1);
-    expect(node.requests).toHaveLength(0);
   });
 });
 
@@ -650,5 +641,200 @@ describe('a dropped channel never writes the node state', () => {
     expect(calls()).toBeGreaterThan(2);
     expect(t.verification()).toMatchObject({ status: 'verified', url: node.url });
     expect(internals.keys.get(node.url)).toEqual(keyOf(2));
+  });
+});
+
+describe('following the leader a node names', () => {
+  const leader = new StandInNode();
+  beforeAll(() => leader.start());
+  afterAll(() => leader.stop());
+  beforeEach(() => {
+    leader.requests.length = 0;
+    leader.answer = () => ({ status: 200, json: { result: 'from the leader' } });
+    node.answer = () => ({ status: 200, json: { result: 'forwarded' }, headers: [[LEADER_HEADER, `${leader.url}/`]] });
+  });
+  const following = () =>
+    new NodeTransport({ baseUrl: node.url, policy: { allowMock: true }, retry: { baseDelayMs: 1 }, followLeaders: true });
+  const call = { method: 'set', idempotencyKey: 'k-1' };
+
+  it('sends the next calls of a method a node named the leader for there, and no view', async () => {
+    const t = following();
+    expect(await t.json('POST', 'apps/a1/intents', { body: call })).toEqual({ result: 'forwarded' });
+    expect(t.leaderOf('a1')?.leader).toBe(leader.url);
+    await t.json('POST', 'apps/a1/intents', { body: call });
+    await t.json('POST', 'apps/a1/methods/set', { body: {} });
+    await t.json('POST', 'apps/a1/intents', { body: { method: 'other', idempotencyKey: 'k-2' } });
+    await t.json('POST', 'apps/a1/views', { body: { method: 'get' } });
+    await t.json('GET', 'apps/a1');
+    await t.json('POST', 'apps/a2/intents', { body: call });
+    expect(leader.requests.map((r) => r.head.path)).toEqual(['/apps/a1/intents', '/apps/a1/methods/set']);
+    expect(node.requests.map((r) => r.head.path)).toEqual([
+      '/apps/a1/intents',
+      '/apps/a1/intents',
+      '/apps/a1/views',
+      '/apps/a1',
+      '/apps/a2/intents',
+    ]);
+  });
+
+  it('carries the credential to the leader', async () => {
+    const t = following();
+    t.useApiKey('key-1');
+    await t.json('POST', 'apps/a1/intents', { body: call });
+    await t.json('POST', 'apps/a1/intents', { body: call });
+    expect(leader.requests[0].head.headers.find(([n]) => n.toLowerCase() === 'authorization')?.[1]).toBe('Bearer key-1');
+  });
+
+  it('is off by default', async () => {
+    const t = transport();
+    await t.json('POST', 'apps/a1/intents', { body: call });
+    await t.json('POST', 'apps/a1/intents', { body: call });
+    expect(leader.requests).toHaveLength(0);
+    expect(t.leaderOf('a1')).toBeUndefined();
+  });
+
+  it('goes back to the node in use when the leader refuses with 421, sending a keyed call again', async () => {
+    const t = following();
+    await t.json('POST', 'apps/a1/intents', { body: call });
+    leader.answer = () => refused(421, 'NOT_LEADER');
+    node.answer = () => ({ status: 200, json: { result: 'forwarded' } });
+    expect(await t.json('POST', 'apps/a1/intents', { body: call })).toEqual({ result: 'forwarded' });
+    expect(t.leaderOf('a1')).toBeUndefined();
+    expect(leader.requests).toHaveLength(1);
+  });
+
+  it('does not send a call without its key twice', async () => {
+    const t = following();
+    await t.json('POST', 'apps/a1/intents', { body: { method: 'set' } });
+    leader.answer = () => ({ status: 0, drop: true });
+    const before = node.requests.length;
+    expect(await failure(t.json('POST', 'apps/a1/intents', { body: { method: 'set' } }))).toBeInstanceOf(Error);
+    expect(node.requests.length).toBe(before);
+    expect(t.leaderOf('a1')).toBeUndefined();
+  });
+
+  it('forgets the leader when the node in use names itself', async () => {
+    const t = following();
+    await t.json('POST', 'apps/a1/intents', { body: call });
+    leader.answer = () => refused(421, 'NOT_LEADER');
+    node.answer = () => ({ status: 200, json: {}, headers: [[LEADER_HEADER, node.url]] });
+    await t.json('POST', 'apps/a1/intents', { body: call });
+    expect(t.leaderOf('a1')).toBeUndefined();
+  });
+});
+
+describe('following the holder a relay names', () => {
+  const holder = new StandInNode();
+  beforeAll(() => holder.start());
+  afterAll(() => holder.stop());
+  beforeEach(() => {
+    holder.requests.length = 0;
+    holder.answer = () => ({ status: 200, json: { result: 'from the holder' } });
+    node.answer = () => ({ status: 200, json: { result: 'relayed' }, headers: [[HOLDERS_HEADER, `${holder.url}/,https://other.example`]] });
+  });
+  const following = () =>
+    new NodeTransport({ baseUrl: node.url, policy: { allowMock: true }, retry: { baseDelayMs: 1 } });
+
+  it('sends the next requests about an organization or app a relay named a holder for there', async () => {
+    const t = following();
+    expect(await t.json('GET', 'orgs/o1')).toEqual({ result: 'relayed' });
+    expect(t.holderOf('org:o1')).toBe(holder.url);
+    expect(await t.json('GET', 'orgs/o1/members')).toEqual({ result: 'from the holder' });
+    await t.json('POST', 'apps', { body: { org: 'o1', name: 'n' } });
+    await t.json('GET', 'orgs/o2');
+    await t.json('GET', 'auth/me');
+    expect(holder.requests.map((r) => r.head.path)).toEqual(['/orgs/o1/members', '/apps']);
+    expect(node.requests.map((r) => r.head.path)).toEqual(['/orgs/o1', '/orgs/o2', '/auth/me']);
+  });
+
+  it('goes back to the node in use when the holder cannot be reached, sending a read again', async () => {
+    const t = following();
+    await t.json('GET', 'apps/a1');
+    holder.answer = () => ({ status: 0, drop: true });
+    node.answer = () => ({ status: 200, json: { result: 'relayed' } });
+    expect(await t.json('GET', 'apps/a1')).toEqual({ result: 'relayed' });
+    expect(t.holderOf('app:a1')).toBeUndefined();
+  });
+
+  it('does not send a write twice', async () => {
+    const t = following();
+    await t.json('GET', 'orgs/o1');
+    holder.answer = () => ({ status: 0, drop: true });
+    const before = node.requests.length;
+    expect(await failure(t.json('POST', 'orgs/o1/members', { body: { role: 'member' } }))).toBeInstanceOf(Error);
+    expect(node.requests.length).toBe(before);
+    expect(t.holderOf('org:o1')).toBeUndefined();
+  });
+});
+
+describe('what a request is about', () => {
+  it('names the organization or app of its route, or the org a POST apps body names', () => {
+    expect(subjectOf('GET', 'orgs/o1', undefined)).toBe('org:o1');
+    expect(subjectOf('GET', 'orgs/o1/members?x=1', undefined)).toBe('org:o1');
+    expect(subjectOf('POST', 'apps/a1/intents', {})).toBe('app:a1');
+    expect(subjectOf('POST', 'apps', { org: 'o1' })).toBe('org:o1');
+    expect(subjectOf('POST', 'apps', {})).toBeUndefined();
+    expect(subjectOf('GET', 'orgs', undefined)).toBeUndefined();
+    expect(subjectOf('GET', 'auth/me', undefined)).toBeUndefined();
+  });
+
+  it('sends a read again, and a write only as resendable says', () => {
+    expect(safeToResend('GET', undefined)).toBe(true);
+    expect(safeToResend('POST', {})).toBe(false);
+    expect(safeToResend('POST', { idempotencyKey: 'k' })).toBe(true);
+  });
+});
+
+describe('which requests follow the leader', () => {
+  it('names the app and method of a call, and nothing for a view or any other route', () => {
+    expect(leaderCall('POST', 'apps/a1/intents', { method: 'set' })).toEqual({ app: 'a1', method: 'set' });
+    expect(leaderCall('POST', 'apps/a1/methods/set', {})).toEqual({ app: 'a1', method: 'set' });
+    expect(leaderCall('POST', 'apps/a1/intents', {})).toBeUndefined();
+    expect(leaderCall('POST', 'apps/a1/views', { method: 'get' })).toBeUndefined();
+    expect(leaderCall('GET', 'apps/a1/intents', { method: 'set' })).toBeUndefined();
+    expect(leaderCall('POST', 'apps/a1/files', {})).toBeUndefined();
+    expect(leaderCall('POST', 'apps/a1/methods/a/b', {})).toBeUndefined();
+  });
+
+  it('sends twice only a keyed call, never one carrying confirm', () => {
+    expect(resendable({ idempotencyKey: 'k' })).toBe(true);
+    expect(resendable({})).toBe(false);
+    expect(resendable({ idempotencyKey: 'k', confirm: {} })).toBe(false);
+  });
+});
+
+describe('where an app\'s calls go', () => {
+  const toLeader = (r: LeaderRoute, n: number) => Array.from({ length: n }, () => r.toLeader()).filter(Boolean).length;
+
+  it('tries the leader first, leaving out the call that opened its channel', () => {
+    const r = new LeaderRoute('http://leader.test');
+    r.record(false, 10);
+    expect(r.toLeader()).toBe(true);
+    r.record(true, 500);
+    expect(r.leaderMs).toBeUndefined();
+    r.record(true, 4);
+    expect(r.leaderMs).toBe(4);
+  });
+
+  it('takes the faster way and probes the other every PROBE_EVERY calls', () => {
+    const near = new LeaderRoute('http://leader.test');
+    near.record(false, 10);
+    near.record(true, 1);
+    near.record(true, 4);
+    expect(toLeader(near, PROBE_EVERY * 4)).toBe(PROBE_EVERY * 4 - 4);
+    const far = new LeaderRoute('http://leader.test');
+    far.record(false, 10);
+    far.record(true, 1);
+    far.record(true, 80);
+    expect(toLeader(far, PROBE_EVERY * 4)).toBe(4);
+  });
+
+  it('moves when the leader grows slower', () => {
+    const r = new LeaderRoute('http://leader.test');
+    r.record(false, 10);
+    r.record(true, 1);
+    r.record(true, 4);
+    for (let i = 0; i < 20; i++) r.record(true, 50);
+    expect(r.toLeader()).toBe(false);
   });
 });

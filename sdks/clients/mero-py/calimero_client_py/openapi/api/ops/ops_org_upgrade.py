@@ -8,7 +8,7 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.error import Error
-from ...models.ops_org_upgrade_body import OpsOrgUpgradeBody
+from ...models.org_upgrade_body import OrgUpgradeBody
 from ...models.upgrade_run import UpgradeRun
 from typing import cast
 
@@ -16,7 +16,7 @@ from typing import cast
 def _get_kwargs(
     org: str,
     *,
-    body: OpsOrgUpgradeBody,
+    body: OrgUpgradeBody,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
 
@@ -43,6 +43,11 @@ def _parse_response(
 
         return response_200
 
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
+
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
 
@@ -57,6 +62,16 @@ def _parse_response(
         response_404 = Error.from_dict(response.json())
 
         return response_404
+
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
 
     if response.status_code == 428:
         response_428 = Error.from_dict(response.json())
@@ -84,7 +99,7 @@ def sync_detailed(
     org: str,
     *,
     client: AuthenticatedClient,
-    body: OpsOrgUpgradeBody,
+    body: OrgUpgradeBody,
 ) -> Response[Union[Error, UpgradeRun]]:
     """An operator's upgrade run
 
@@ -94,7 +109,8 @@ def sync_detailed(
 
     Args:
         org (str):
-        body (OpsOrgUpgradeBody):
+        body (OrgUpgradeBody): The request body of `POST /orgs/{org}/upgrade`, `POST
+            /ops/orgs/{org}/upgrade`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -120,7 +136,7 @@ def sync(
     org: str,
     *,
     client: AuthenticatedClient,
-    body: OpsOrgUpgradeBody,
+    body: OrgUpgradeBody,
 ) -> Optional[Union[Error, UpgradeRun]]:
     """An operator's upgrade run
 
@@ -130,7 +146,8 @@ def sync(
 
     Args:
         org (str):
-        body (OpsOrgUpgradeBody):
+        body (OrgUpgradeBody): The request body of `POST /orgs/{org}/upgrade`, `POST
+            /ops/orgs/{org}/upgrade`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -151,7 +168,7 @@ async def asyncio_detailed(
     org: str,
     *,
     client: AuthenticatedClient,
-    body: OpsOrgUpgradeBody,
+    body: OrgUpgradeBody,
 ) -> Response[Union[Error, UpgradeRun]]:
     """An operator's upgrade run
 
@@ -161,7 +178,8 @@ async def asyncio_detailed(
 
     Args:
         org (str):
-        body (OpsOrgUpgradeBody):
+        body (OrgUpgradeBody): The request body of `POST /orgs/{org}/upgrade`, `POST
+            /ops/orgs/{org}/upgrade`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -185,7 +203,7 @@ async def asyncio(
     org: str,
     *,
     client: AuthenticatedClient,
-    body: OpsOrgUpgradeBody,
+    body: OrgUpgradeBody,
 ) -> Optional[Union[Error, UpgradeRun]]:
     """An operator's upgrade run
 
@@ -195,7 +213,8 @@ async def asyncio(
 
     Args:
         org (str):
-        body (OpsOrgUpgradeBody):
+        body (OrgUpgradeBody): The request body of `POST /orgs/{org}/upgrade`, `POST
+            /ops/orgs/{org}/upgrade`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

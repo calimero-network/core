@@ -29,6 +29,9 @@ use super::recover::Node;
 pub(crate) struct SealedNode {
     client: Client,
     sealed: SealedTransport,
+    /// The channel streamed answers take: no cap on the whole answer, only on
+    /// silence, as a long stream outlasts any total timeout.
+    streaming: SealedTransport,
     base: Url,
     http: reqwest::Client,
 }
@@ -71,6 +74,9 @@ const OWN_HEADERS: [&str; 6] = [
     "accept-encoding",
 ];
 
+/// How long a streamed answer may say nothing before it is given up on.
+const STREAM_SILENCE: Duration = Duration::from_secs(60);
+
 impl SealedNode {
     /// A node at `url`, attested under `policy` before the first request
     /// (core's client and the channel each attest on first use).
@@ -84,31 +90,43 @@ impl SealedNode {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .build()?;
-        let sealed = SealedTransport::attested(
-            base.clone(),
-            http.clone(),
+        let attestor = || {
             Arc::new(HttpAttestor {
-                policy,
+                policy: policy.clone(),
                 seen_release: Arc::default(),
-            }),
-        );
+            })
+        };
+        let sealed = SealedTransport::attested(base.clone(), http.clone(), attestor());
+        let read = reqwest::Client::builder()
+            .read_timeout(STREAM_SILENCE)
+            .build()?;
+        let streaming = SealedTransport::attested(base.clone(), read, attestor());
         Ok(Self {
             client,
             sealed,
+            streaming,
             base,
             http,
         })
     }
 
-    /// Send `req` sealed with `token` as the bearer credential, and the
-    /// answer as it came. Only the channel's own failures are errors (a node
-    /// out of reach, an attestation that does not verify, an envelope
-    /// refused as too large); every answer of the node is a response.
-    pub(crate) async fn send(
-        &self,
-        req: &RawRequest,
-        token: Option<&str>,
-    ) -> Result<RawResponse, Error> {
+    /// A node at `url` whose transport key is `key`, with no attestation.
+    #[cfg(test)]
+    pub(crate) fn pinned(url: &str, key: [u8; 32]) -> eyre::Result<Self> {
+        let base: Url = url.parse()?;
+        let http = reqwest::Client::new();
+        let channel = || SealedTransport::with_key(base.clone(), http.clone(), key);
+        Ok(Self {
+            client: Client::connect(url, Policy::default())?,
+            sealed: channel(),
+            streaming: channel(),
+            base,
+            http,
+        })
+    }
+
+    /// `req` as a request to the node, with `token` as the bearer credential.
+    fn build(&self, req: &RawRequest, token: Option<&str>) -> Result<reqwest::Request, Error> {
         let url = self
             .base
             .join(req.path.trim_start_matches('/'))
@@ -127,25 +145,57 @@ impl SealedNode {
         if !req.body.is_empty() {
             b = b.body(req.body.clone());
         }
-        let request = b.build().map_err(eyre::Report::from)?;
-        let resp = self.sealed.execute(request).await.map_err(sealed_error)?;
-        let status = resp.status().as_u16();
-        let headers = resp
-            .headers()
-            .iter()
-            .filter_map(|(k, v)| {
-                v.to_str()
-                    .ok()
-                    .map(|v| (k.as_str().to_owned(), v.to_owned()))
-            })
-            .collect();
-        let body = resp.bytes().await.map_err(eyre::Report::from)?.to_vec();
-        Ok(RawResponse {
-            status,
-            headers,
-            body,
-        })
+        Ok(b.build().map_err(eyre::Report::from)?)
     }
+
+    /// Send `req` sealed with `token` as the bearer credential, and the
+    /// answer as it came. Only the channel's own failures are errors (a node
+    /// out of reach, an attestation that does not verify, an envelope
+    /// refused as too large); every answer of the node is a response.
+    pub(crate) async fn send(
+        &self,
+        req: &RawRequest,
+        token: Option<&str>,
+    ) -> Result<RawResponse, Error> {
+        let request = self.build(req, token)?;
+        let resp = self.sealed.execute(request).await.map_err(sealed_error)?;
+        collect(resp).await
+    }
+
+    /// As [`send`](Self::send), but the answer's body is left to be read as
+    /// it arrives.
+    pub(crate) async fn open(
+        &self,
+        req: &RawRequest,
+        token: Option<&str>,
+    ) -> Result<reqwest::Response, Error> {
+        let request = self.build(req, token)?;
+        self.streaming.execute(request).await.map_err(sealed_error)
+    }
+}
+
+/// An answer with its whole body.
+pub(crate) async fn collect(resp: reqwest::Response) -> Result<RawResponse, Error> {
+    let status = resp.status().as_u16();
+    let headers = header_pairs(&resp);
+    let body = resp.bytes().await.map_err(eyre::Report::from)?.to_vec();
+    Ok(RawResponse {
+        status,
+        headers,
+        body,
+    })
+}
+
+/// An answer's headers as `(name, value)`, those that are text.
+pub(crate) fn header_pairs(resp: &reqwest::Response) -> Vec<(String, String)> {
+    resp.headers()
+        .iter()
+        .filter_map(|(k, v)| {
+            v.to_str()
+                .ok()
+                .map(|v| (k.as_str().to_owned(), v.to_owned()))
+        })
+        .collect()
 }
 
 impl Node for SealedNode {

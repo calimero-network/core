@@ -1,0 +1,259 @@
+//! The node's own records in a component app's group, as `calimero-collections` tables over the
+//! group's hidden rows: actions, the xcall outbox and dead letters, compute runs, pipeline runs
+//! with their keys, step items, proofs, reports and job attestations, and the step cache.
+//!
+//! Spec: [An app group's tables](https://calimero-network.github.io/core/protocol/storage/#an-app-groups-tables)
+//!
+//! Every row is a hidden row under `app::rows::TABLES` whose hidden key is the collections' tuple
+//! key (`(table, "r", key..)`, `(table, "i", index, fields.., key..)`, `(table, "n")`), so the
+//! disk shows no id and no order. The store keeps the keys in memory to read a range in order
+//! ([`Store::hidden`]); an entry's writes stay in its pending rows until its batch commits, as the
+//! system state's do. Each table records its layout's version (`(table, "version")`) with its
+//! first write, and a group whose table holds another version than this release reads is refused
+//! as it opens ([`VERSIONS`]).
+
+use std::sync::Arc;
+
+use calimero_client::receipt::{JobEvidence, StepRunProof};
+use calimero_collections::encoding::key::KeyPart;
+use calimero_collections::table::FieldSet;
+use calimero_log::{GroupState, StateTx};
+
+use super::action::ActionRecord;
+use super::pipelines::{ItemRow, PipelineRun};
+use super::runs::RunRecord;
+use super::step_cache::CacheEntry;
+use super::xcall::{DeadLetter, Outgoing};
+use crate::app::rows;
+use crate::attest::AttestationDoc;
+use crate::system::rows::{Collection, Rows, Store};
+use crate::system::{LogRows, LogTx};
+
+/// A table of one key type and one value type, no index.
+macro_rules! table {
+    ($(#[$doc:meta])* $ty:ident, $name:literal, $key:ty, $value:ty) => {
+        $(#[$doc])*
+        pub struct $ty;
+
+        impl Collection for $ty {
+            const NAME: &'static str = $name;
+            type Key = $key;
+            type Value = $value;
+        }
+    };
+}
+
+table!(
+    /// The actions started and not ended, by id.
+    Actions, "actions", String, ActionRecord
+);
+table!(
+    /// The xcall outbox, by sequence number.
+    Outbox, "outbox", u64, Outgoing
+);
+table!(
+    /// The newest dead letters, by their position in the ring.
+    DeadLetters, "deadLetters", u64, DeadLetter
+);
+table!(
+    /// Pipeline run records, without their steps' item rows, by pipeline run id.
+    Pipelines, "pipelines", String, PipelineRun
+);
+table!(
+    /// The pipeline run a keyed start made, by the key's hash; dropped with the run.
+    PipelineKeys, "pipelineKeys", String, String
+);
+table!(
+    /// What a step run made, by `(pipeline run, step, index)`: a step's rows are one key range.
+    StepItems, "stepItems", (String, String, u32), ItemRow
+);
+table!(
+    /// The proof of each step run that ran, by step run id.
+    StepProofs, "stepProofs", String, StepRunProof
+);
+table!(
+    /// What each step run's job report signs beyond its proof, by step run id.
+    JobReports, "jobReports", String, JobEvidence
+);
+table!(
+    /// The attestation of each job node a pipeline run's steps ran on, by `(pipeline run, job key)`.
+    JobAttestations, "jobAttestations", (String, String), AttestationDoc
+);
+
+/// Compute run records, active or among the last finished, by run id, indexed by the pipeline
+/// run and step a run belongs to (none for a run a call started): a pipeline run's runs, or one
+/// step's, are a range of the `pipeline` index.
+pub struct Runs;
+
+impl Collection for Runs {
+    const NAME: &'static str = "runs";
+    type Key = String;
+    type Value = RunRecord;
+    const INDEXES: &'static [FieldSet] = &[("pipeline", &["pipeline", "step"])];
+
+    fn field(value: &RunRecord, field: &str) -> KeyPart {
+        let Some(link) = &value.pipeline else {
+            return KeyPart::None;
+        };
+        match field {
+            "pipeline" => KeyPart::Str(link.run.clone()),
+            "step" => KeyPart::Str(link.step.clone()),
+            _ => KeyPart::None,
+        }
+    }
+}
+
+/// The pipeline step cache, by cache key, indexed by age (`seq`, rising with each write or use):
+/// the oldest entry is the first of the `age` index.
+pub struct StepCache;
+
+impl Collection for StepCache {
+    const NAME: &'static str = "stepCache";
+    type Key = String;
+    type Value = CacheEntry;
+    const INDEXES: &'static [FieldSet] = &[("age", &["seq"])];
+
+    fn field(value: &CacheEntry, field: &str) -> KeyPart {
+        match field {
+            "seq" => KeyPart::Int(i128::from(value.seq)),
+            _ => KeyPart::None,
+        }
+    }
+}
+
+/// Every table of an app group with the version of its layout this release reads and writes.
+/// A table's layout changes by raising its version here, with a step that brings its rows
+/// forward.
+pub const VERSIONS: &[(&str, u32)] = &[
+    (Actions::NAME, Actions::VERSION),
+    (Outbox::NAME, Outbox::VERSION),
+    (DeadLetters::NAME, DeadLetters::VERSION),
+    (Runs::NAME, Runs::VERSION),
+    (Pipelines::NAME, Pipelines::VERSION),
+    (PipelineKeys::NAME, PipelineKeys::VERSION),
+    (StepItems::NAME, StepItems::VERSION),
+    (StepProofs::NAME, StepProofs::VERSION),
+    (JobReports::NAME, JobReports::VERSION),
+    (JobAttestations::NAME, JobAttestations::VERSION),
+    (StepCache::NAME, StepCache::VERSION),
+];
+
+/// An app group's tables over its store. With no group (a state not yet opened) the store holds
+/// its rows itself.
+///
+/// A clone is a copy: it reads the same group, and what one writes the other does not see.
+#[derive(Default)]
+pub struct AppTables {
+    store: Store,
+}
+
+impl Clone for AppTables {
+    fn clone(&self) -> Self {
+        Self {
+            store: self.store.copy(),
+        }
+    }
+}
+
+impl std::fmt::Debug for AppTables {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AppTables")
+    }
+}
+
+impl AppTables {
+    /// The tables of `state`'s group, as its rows hold them.
+    ///
+    /// # Errors
+    /// A row that does not read, or a table at another version than [`VERSIONS`] names.
+    pub fn open(state: GroupState) -> eyre::Result<Self> {
+        Ok(Self {
+            store: Store::hidden(Arc::new(LogRows(state)), rows::TABLES, VERSIONS)?,
+        })
+    }
+
+    /// A copy that reads `state` (the group's rows with those of the entries in flight over
+    /// them), for a machine applying ahead of the log.
+    #[must_use]
+    pub fn fork(&self, state: GroupState) -> Self {
+        Self {
+            store: self.store.rebase(Arc::new(LogRows(state))),
+        }
+    }
+
+    /// The store the tables read and write.
+    #[must_use]
+    pub const fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn actions(&self) -> Rows<Actions> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn outbox(&self) -> Rows<Outbox> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn dead_letters(&self) -> Rows<DeadLetters> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn runs(&self) -> Rows<Runs> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn pipelines(&self) -> Rows<Pipelines> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn pipeline_keys(&self) -> Rows<PipelineKeys> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn step_items(&self) -> Rows<StepItems> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn step_proofs(&self) -> Rows<StepProofs> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_reports(&self) -> Rows<JobReports> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_attestations(&self) -> Rows<JobAttestations> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn step_cache(&self) -> Rows<StepCache> {
+        Rows::over(self.store.clone())
+    }
+
+    /// Forget a fault a reader outside the log met: it is not the next entry's.
+    pub(crate) fn forget_fault(&self) {
+        let _before = self.store.take_fault();
+    }
+
+    /// Hand the rows the entry wrote to its batch; a row it could not read or write fails it.
+    pub(crate) fn flush(&self, tx: &mut StateTx<'_>) {
+        if let Some(fault) = self.store.take_fault() {
+            tx.fail(format_args!("an app table: {fault}"));
+        }
+        self.store.flush(&mut LogTx(tx));
+    }
+
+    /// The batch committed: the store lets go of what it held for it.
+    pub(crate) fn committed(&self) {
+        self.store.committed();
+    }
+}
+
+/// The hidden key of `table`'s record at `key`, for a test that writes a row under the tables.
+#[cfg(test)]
+pub fn record_key(table: &str, key: &[KeyPart]) -> Vec<u8> {
+    let mut parts = vec![KeyPart::Str(table.into()), KeyPart::Str("r".into())];
+    parts.extend_from_slice(key);
+    calimero_collections::encoding::key::encode(&parts)
+}

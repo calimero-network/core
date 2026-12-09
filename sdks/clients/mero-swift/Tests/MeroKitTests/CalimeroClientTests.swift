@@ -247,6 +247,36 @@ final class CalimeroClientTests: XCTestCase {
         XCTAssertEqual(second.attests, 1, "the next node is attested before anything is sent to it")
     }
 
+    func testSendsARequestAboutAnAppToTheHolderARelayNamedAndBackWhenTheHolderRefuses() async throws {
+        var answer = FakeCloudAnswer.json(["index": 1, "result": "relayed"])
+        answer.headers.append(("x-calimero-holders", "https://n2.test/, https://n3.test"))
+        let relayed = answer
+        let entry = FakeCloudNode(baseURL: "https://n1.test") { _ in relayed }
+        let holder = FakeCloudNode(baseURL: "https://n2.test") { _ in .json(["index": 1, "result": "held"]) }
+        FakeCloudNode.install([entry, holder])
+        let cloud = client("https://n1.test", nodes: ["https://n2.test"])
+        let first = try await cloud.view("a1", "get")
+        XCTAssertEqual(first.result, "relayed")
+        let second = try await cloud.view("a1", "get")
+        XCTAssertEqual(second.result, "held")
+        XCTAssertEqual(entry.requests.count, 1)
+        XCTAssertEqual(holder.requests.count, 1)
+
+        // What the hint was about only: another app goes to the node in use first.
+        let other = try await cloud.view("a2", "get")
+        XCTAssertEqual(other.result, "relayed")
+        XCTAssertEqual(entry.requests.count, 2)
+
+        // A holder that answers 421 is forgotten; the node in use answers, and the client stays on it.
+        holder.setHandler { _ in .error(421, "WRONG_NODE") }
+        let back = try await cloud.view("a1", "get")
+        XCTAssertEqual(back.result, "relayed")
+        XCTAssertEqual(entry.requests.count, 3)
+        XCTAssertEqual(holder.requests.count, 2)
+        let now = await cloud.nodeUrl
+        XCTAssertEqual(now, "https://n1.test")
+    }
+
     func testAWrongNodeWithNoOtherNodeReachesTheCaller() async throws {
         FakeCloudNode { _ in .error(421, "WRONG_NODE") }.install()
         do {
@@ -285,6 +315,26 @@ final class CalimeroClientTests: XCTestCase {
         let confirmed = try XCTUnwrap(node.requests.last?.json)
         XCTAssertEqual(confirmed["confirm"]?["challengeId"], "c9")
         XCTAssertEqual(confirmed["idempotencyKey"], node.requests.first?.json?["idempotencyKey"])
+    }
+
+    func testAnswersTheConfirmRequiredOfAWholeAppExportAndReturnsTheStream() async throws {
+        let node = FakeCloudNode { request in
+            if request.json?["confirm"] == nil {
+                return .error(
+                    412, "CONFIRM_REQUIRED",
+                    details: [
+                        "challengeId": "c9", "challenge": .string(b64url(Data(repeating: 3, count: 32))),
+                        "rpId": "localhost",
+                    ])
+            }
+            return FakeCloudAnswer(
+                status: 200, headers: [("content-type", "application/vnd.calimero.stream")], chunks: [Data([1, 2, 3])])
+        }
+        node.install()
+        let stream = try await client().apps.exportApp(app: "a1", passkey: SoftPasskey())
+        XCTAssertEqual(stream, Data([1, 2, 3]))
+        XCTAssertEqual(node.requests.map(\.path), ["/apps/a1/export", "/apps/a1/export"])
+        XCTAssertEqual(node.requests.last?.json?["confirm"]?["challengeId"], "c9")
     }
 
     func testADeclinedConfirmationIsConfirmCancelled() async throws {
@@ -336,7 +386,7 @@ final class CalimeroClientTests: XCTestCase {
                 ])
             case ("GET", "/consent/r1/result"):
                 return .json(["requestId": "r1", "kind": "upgrade", "status": "approved", "decidedAt": 2])
-            case ("POST", "/apps"): return .json(["appId": "a1", "contextId": "c"])
+            case ("POST", "/apps"): return .json(["appId": "a1"])
             default: return .json([:])
             }
         }
@@ -425,8 +475,30 @@ final class CalimeroClientTests: XCTestCase {
         }
     }
 
+    func testASignedRetryNamesTheIntegerVersionItsStatementMade() async throws {
+        let signer = try Ed25519OperatorKey(raw: Data(repeating: 9, count: 32))
+        for (args, expected) in [(#"{"version":7}"#, 7), (#"{"version":"2.3.0"}"#, nil)] as [(String, Double?)] {
+            let node = FakeCloudNode { request in
+                if request.json?["operatorProof"] != nil { return .json(["deadlines": []]) }
+                return .error(
+                    428, "OPERATOR_SIGNATURE_REQUIRED",
+                    details: [
+                        "subject": "cluster", "method": "m", "args": .string(args), "nonce": "n1", "cluster": "c",
+                        "message": .string(Data("m".utf8).base64EncodedString()),
+                    ])
+            }
+            node.install()
+            _ = try await client().ops.releaseDeadlineLift(version: "1.0.0", operatorSigner: signer)
+            XCTAssertEqual(node.requests.count, 2)
+            let retry = try XCTUnwrap(node.requests[1].json)
+            XCTAssertEqual(retry["version"], expected.map { JSONValue.number($0) })
+        }
+    }
+
     func testMembershipsCredentialsAndInvitesAreApprovedWithAPasskey() async throws {
-        let node = Self.stepUpNode(["token": "inv_1", "credentialId": "cred2", "keyId": "k1", "key": "cal_x"])
+        let node = Self.stepUpNode([
+            "token": "inv_1", "credentialId": "cred2", "keyId": "k1", "key": "cal_x", "then": [],
+        ])
         node.install()
         let cloud = client()
         let passkey = SoftPasskey()
@@ -568,36 +640,6 @@ final class CalimeroClientTests: XCTestCase {
         let session = try await cloud.refresh()
         XCTAssertEqual(session.refreshToken, "rt_new")
         XCTAssertEqual(right.requests.first?.json?["refreshToken"], "rt_x", "the same token, not yet spent")
-    }
-
-    func testBlobsCarryTheirContentTypeAndAGrantedDownloadNeedsNoSession() async throws {
-        let node = FakeCloudNode { request in
-            if request.method == "POST" {
-                return .json(["blobId": "B1", "id": "aa", "size": .number(Double(request.body.count))])
-            }
-            return FakeCloudAnswer(status: 200, headers: [("content-type", "image/png")], chunks: [Data([1, 2, 3])])
-        }
-        node.install()
-        let cloud = client()
-        // core documents the upload as `application/octet-stream` beside `*/*` and stores the
-        // type the request names: the caller's `contentType`, else `application/octet-stream`.
-        let uploaded = try await cloud.answer(as: BlobInfo.self) {
-            try await cloud.apps.blobUpload(app: "a1", body: Data([1, 2, 3]), contentType: "image/png")
-        }
-        XCTAssertEqual(uploaded.size, 3)
-        XCTAssertEqual(node.requests[0].headers["content-type"], "image/png")
-        _ = try await cloud.answerJSON { try await cloud.apps.blobUpload(app: "a1", body: Data([4])) }
-        XCTAssertEqual(node.requests[1].headers["content-type"], "application/octet-stream")
-        _ = try await cloud.answerJSON {
-            try await cloud.apps.blobUpload(app: "a1", body: Data([5]), contentType: nil)
-        }
-        XCTAssertEqual(node.requests[2].headers["content-type"], "application/octet-stream")
-        let content = try await cloud.blobContent("a1", "B1")
-        XCTAssertEqual(content, BlobContent(data: Data([1, 2, 3]), contentType: "image/png"))
-        let granted = try await cloud.apps.blobDownload(app: "a1", id: "B1", grant: "g+/=1")
-        XCTAssertEqual(granted, Data([1, 2, 3]))
-        XCTAssertEqual(node.requests.last?.path, "/apps/a1/blobs/B1?grant=g%2B%2F%3D1")
-        XCTAssertNil(node.requests.last?.bearer)
     }
 
     func testXcallsDeploymentsAndDeployers() async throws {

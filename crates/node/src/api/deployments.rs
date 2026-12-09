@@ -40,10 +40,25 @@ fn deployer_of(key: &str) -> Result<Deployer, ApiError> {
     })
 }
 
+/// The organizations `account`'s standing is read from for the deployment
+/// rules, from their own shards (`Node::deployment_standings`), as the map the
+/// `_with` readers take.
+async fn judged(
+    node: &Node,
+    account: &str,
+    deployment: Option<&str>,
+    also: &[&Deployer],
+) -> std::collections::BTreeMap<crate::types::OrgId, crate::types::Org> {
+    crate::system::SystemState::judged_orgs(
+        node.deployment_standings(&[account], deployment, also)
+            .await,
+    )
+}
+
 /// Refused `403` once the cluster's owner grants its deployers: the
 /// operator no longer may.
 async fn operator_grants_deployers(node: &Node) -> Result<(), ApiError> {
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     if node.sys(|s| s.deployers_owner().is_some()) {
         return Err(ApiError::forbidden(
             "this cluster's owner grants its deployers, not its operator",
@@ -58,12 +73,13 @@ async fn operator_grants_deployers(node: &Node) -> Result<(), ApiError> {
 async fn owner_granting(node: &Node, headers: &HeaderMap) -> Result<Principal, ApiError> {
     let p = holder(node, headers).await?;
     let account = p.account()?;
-    let _caught_up = node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    let judged = judged(node, &account, None, &[]).await;
     node.sys(|s| match s.deployers_owner() {
         None => Err(ApiError::forbidden(
             "this cluster's operator grants its deployers",
         )),
-        Some(owner) if s.acts_for(owner, &account) => Ok(()),
+        Some(owner) if s.acts_for_with(owner, &account, &judged) => Ok(()),
         Some(_) => Err(ApiError::forbidden(
             "only the cluster's owner grants its deployers",
         )),
@@ -97,6 +113,7 @@ async fn ops_deployer_grant(
             actor: crate::system::OPERATOR.to_owned(),
             proof: Some(proof),
             consent: None,
+            standings: Vec::new(),
         })
         .await?,
     ))
@@ -111,7 +128,7 @@ async fn ops_deployer_revoke(
     body: axum::body::Bytes,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let body = ops_proof_body(&body)?;
+    let body = ops_proof_body::<OpsProofBody>(&body)?;
     let deployer = deployer_of(&key)?;
     operator_grants_deployers(&node).await?;
     let proof = operator_proof(
@@ -128,6 +145,7 @@ async fn ops_deployer_revoke(
             actor: crate::system::OPERATOR.to_owned(),
             proof: Some(proof),
             consent: None,
+            standings: Vec::new(),
         })
         .await?,
     ))
@@ -142,8 +160,8 @@ async fn ops_deployments_granted(
     body: axum::body::Bytes,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let body = ops_proof_body(&body)?;
-    let _caught_up = node.sys_fresh().await;
+    let body = ops_proof_body::<OpsProofBody>(&body)?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     if node.sys(|s| s.governance().deployments == Deployments::Granted) {
         return Err(ApiError::conflict(
             "this cluster's deployments are granted already",
@@ -170,14 +188,14 @@ async fn ops_cluster_owner(
     Json(body): Json<ClusterOwnerBody>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let _caught_up = node.sys_fresh().await;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
     node.sys(|s| {
         if s.governance().deployers != Deployers::Owner {
             return Err(ApiError::conflict(
                 "this cluster was deployed with its deployers granted by its operator",
             ));
         }
-        if s.cluster_owner.is_some() {
+        if s.deployments.cluster_owner.is_some() {
             return Err(ApiError::conflict("this cluster's owner is named already"));
         }
         Ok(())
@@ -216,14 +234,17 @@ async fn deployer_grant(
         body.confirm,
     )
     .await?;
+    let actor = p.account()?;
+    let standings = node.deployment_standings(&[&actor], None, &[]).await;
     Ok(Json(
         node.sys_write(&SystemCmd::GrantDeployer {
             deployer: body.deployer,
             until,
             at: now_secs(),
-            actor: p.account()?,
+            actor,
             proof: None,
             consent: Some(consent),
+            standings,
         })
         .await?,
     ))
@@ -248,13 +269,16 @@ async fn deployer_revoke(
         confirm,
     )
     .await?;
+    let actor = p.account()?;
+    let standings = node.deployment_standings(&[&actor], None, &[]).await;
     Ok(Json(
         node.sys_write(&SystemCmd::RevokeDeployer {
             deployer,
             at: now_secs(),
-            actor: p.account()?,
+            actor,
             proof: None,
             consent: Some(consent),
+            standings,
         })
         .await?,
     ))
@@ -264,15 +288,21 @@ async fn deployer_revoke(
 /// the owner and every grant. For the operator (its token) and for whoever
 /// acts for the cluster's owner; the governance itself is public
 /// (`GET /releases`, and every receipt key's attestation).
-async fn deployer_list(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
+async fn deployer_list(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<DeployerList>> {
     if operator(&node, &headers).is_err() {
         let p = signed_in(&node, &headers).await?;
+        p.beyond_instance(&node)?;
         let account = p.account()?;
         let _caught_up = node.sys_fresh_from(p.sys_index).await;
+        let judged = judged(&node, &account, None, &[]).await;
         let owner = node.sys(|s| {
-            s.cluster_owner
+            s.deployments
+                .cluster_owner
                 .as_ref()
-                .is_some_and(|o| s.acts_for(o, &account))
+                .is_some_and(|o| s.acts_for_with(o, &account, &judged))
         });
         if !owner {
             return Err(ApiError::forbidden(
@@ -280,30 +310,29 @@ async fn deployer_list(State(node): State<Arc<Node>>, headers: HeaderMap) -> Api
             ));
         }
     } else {
-        let _caught_up = node.sys_fresh().await;
+        crate::node::require_caught_up(node.sys_fresh().await)?;
     }
     Ok(Json(node.sys(|s| {
         let g = s.governance();
-        let grants: Vec<Value> = s
+        let grants = s
+            .deployments
             .deployers
             .iter()
-            .map(|(key, grant)| {
-                json!({
-                    "key": key,
-                    "deployer": Deployer::from_key(key),
-                    "until": grant.until.map(crate::system::rfc3339),
-                    "untilSecs": grant.until,
-                    "grantedAt": crate::system::rfc3339(grant.granted_at),
-                    "grantedBy": grant.granted_by,
-                })
+            .map(|(key, grant)| DeployerGrantView {
+                key: key.clone(),
+                deployer: Deployer::from_key(key),
+                until: grant.until.map(crate::system::rfc3339),
+                until_secs: grant.until,
+                granted_at: crate::system::rfc3339(grant.granted_at),
+                granted_by: grant.granted_by.clone(),
             })
             .collect();
-        json!({
-            "deployments": g.deployments,
-            "deployers": g.deployers,
-            "owner": s.cluster_owner,
-            "grants": grants,
-        })
+        DeployerList {
+            deployments: g.deployments,
+            deployers: g.deployers,
+            owner: s.deployments.cluster_owner.clone(),
+            grants,
+        }
     })))
 }
 
@@ -313,6 +342,16 @@ pub(super) struct DeploymentBody {
     name: String,
     owner: Deployer,
     /// The creator's passkey, once the node asked for it (`412`).
+    #[serde(default)]
+    confirm: Option<ConfirmBody>,
+}
+
+/// An offer of a deployment to another owner, or its acceptance, naming the receiver.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct DeploymentTransferBody {
+    to: Deployer,
+    /// The manager's passkey, once the node asked for it (`412`).
     #[serde(default)]
     confirm: Option<ConfirmBody>,
 }
@@ -333,13 +372,14 @@ pub(super) struct OfferBody {
 async fn managed_deployment(node: &Node, p: &Principal, id: &str) -> Result<Deployment, ApiError> {
     let account = p.account()?;
     let account = account.as_str();
-    let _caught_up = node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    let judged = judged(node, account, Some(id), &[]).await;
     node.sys(|s| {
         let d = s
             .deployments
-            .get(id)
+            .records.get(id)
             .ok_or_else(|| ApiError::not_found("no such deployment"))?;
-        if !s.acts_for(&d.owner, account) {
+        if !s.acts_for_with(&d.owner, account, &judged) {
             return Err(ApiError::forbidden(
                 "only the deployment's owner, or MANAGE_APPLICATION in its organization, manages it",
             ));
@@ -348,23 +388,248 @@ async fn managed_deployment(node: &Node, p: &Principal, id: &str) -> Result<Depl
     })
 }
 
+/// A deployment as the owner it is offered to reads it before accepting: what it offers,
+/// who runs it and until when the offer waits; never the accounts of the offering side.
+fn offered_json(
+    s: &crate::system::SystemState,
+    d: &Deployment,
+    t: &crate::system::PendingTransfer,
+) -> OfferedDeployment {
+    let (owner, owner_name) = s.deployer_named(&d.owner);
+    OfferedDeployment {
+        id: d.id.clone(),
+        name: d.name.clone(),
+        owner: owner.to_owned(),
+        owner_name,
+        apps: d
+            .apps
+            .iter()
+            .map(|(app, o)| PublicDeploymentApp {
+                app: app.clone(),
+                package: o.package.clone(),
+                version: o.version.clone(),
+            })
+            .collect(),
+        to: t.to.clone(),
+        offered_at: crate::system::rfc3339(t.offered_at),
+        expires_at: crate::system::rfc3339(
+            t.offered_at
+                .saturating_add(crate::system::TRANSFER_TTL_SECS),
+        ),
+    }
+}
+
 /// A deployment as its managers read it.
-fn deployment_json(node: &Node, d: &Deployment) -> Value {
-    json!({
-        "id": d.id,
-        "host": node.deployment_host(&d.id),
-        "name": d.name,
-        "owner": d.owner,
-        "apps": d.apps.iter().map(|(app, o)| json!({
-            "app": app,
-            "package": o.package,
-            "version": o.version,
-            "addedBy": o.added_by,
-            "addedAt": crate::system::rfc3339(o.added_at),
-        })).collect::<Vec<_>>(),
-        "createdBy": d.created_by,
-        "createdAt": crate::system::rfc3339(d.created_at),
-    })
+fn deployment_json(node: &Node, d: &Deployment) -> DeploymentView {
+    DeploymentView {
+        id: d.id.clone(),
+        host: node.deployment_host(&d.id),
+        name: d.name.clone(),
+        owner: d.owner.clone(),
+        apps: d
+            .apps
+            .iter()
+            .map(|(app, o)| DeploymentOffer {
+                app: app.clone(),
+                package: o.package.clone(),
+                version: o.version.clone(),
+                added_by: o.added_by.clone(),
+                added_at: crate::system::rfc3339(o.added_at),
+            })
+            .collect(),
+        created_by: d.created_by.clone(),
+        created_at: crate::system::rfc3339(d.created_at),
+        transfer: d.transfer.as_ref().map(|t| TransferShown {
+            to: t.to.clone(),
+            offered_by: t.offered_by.clone(),
+            offered_at: crate::system::rfc3339(t.offered_at),
+            expires_at: crate::system::rfc3339(
+                t.offered_at
+                    .saturating_add(crate::system::TRANSFER_TTL_SECS),
+            ),
+        }),
+        transferred: d.transferred.as_ref().map(|t| TransferredShown {
+            from: t.from.clone(),
+            at: crate::system::rfc3339(t.at),
+        }),
+    }
+}
+
+/// `GET /deployers`: the cluster's deployment rules, its owner and every grant.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct DeployerList {
+    deployments: crate::system::Deployments,
+    deployers: crate::system::Deployers,
+    owner: Option<Deployer>,
+    grants: Vec<DeployerGrantView>,
+}
+
+/// One grant of [`DeployerList`]: `until` RFC 3339, `untilSecs` Unix seconds.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DeployerGrantView {
+    key: String,
+    deployer: Option<Deployer>,
+    until: Option<String>,
+    until_secs: Option<u64>,
+    granted_at: String,
+    granted_by: String,
+}
+
+/// A deployment as its managers read it (`#Deployment`): its offers, who added each and when.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DeploymentView {
+    id: String,
+    host: Option<String>,
+    name: String,
+    owner: Deployer,
+    apps: Vec<DeploymentOffer>,
+    created_by: String,
+    created_at: String,
+    transfer: Option<TransferShown>,
+    transferred: Option<TransferredShown>,
+}
+
+/// The offer of a [`DeploymentView`] to another owner, waiting for acceptance.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TransferShown {
+    to: Deployer,
+    offered_by: String,
+    offered_at: String,
+    expires_at: String,
+}
+
+/// Whom a [`DeploymentView`] came from at its last hand-over.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct TransferredShown {
+    from: Deployer,
+    at: String,
+}
+
+/// One offer of a [`DeploymentView`].
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DeploymentOffer {
+    app: String,
+    package: String,
+    version: String,
+    added_by: String,
+    added_at: String,
+}
+
+/// `GET /deployments`.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct DeploymentList {
+    deployments: Vec<DeploymentView>,
+    offered: Vec<OfferedDeployment>,
+}
+
+/// A deployment offered to an owner the caller acts for, as [`DeploymentList`] lists it.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OfferedDeployment {
+    id: String,
+    name: String,
+    owner: String,
+    owner_name: Option<String>,
+    apps: Vec<PublicDeploymentApp>,
+    to: Deployer,
+    offered_at: String,
+    expires_at: String,
+}
+
+/// `POST /deployments`: the record the log made, and its frontend host.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct DeploymentCreated {
+    #[serde(flatten)]
+    made: crate::system::DeploymentMade,
+    host: Option<String>,
+}
+
+/// `GET /deployments/{id}`, public: its name, whose it is, and what it offers.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct PublicDeployment {
+    id: String,
+    host: Option<String>,
+    name: String,
+    owner: DeploymentOwner,
+    apps: Vec<PublicDeploymentApp>,
+}
+
+/// The owner of a [`PublicDeployment`]: its kind and name.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct DeploymentOwner {
+    kind: String,
+    name: Option<String>,
+}
+
+/// One offer of a [`PublicDeployment`].
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct PublicDeploymentApp {
+    app: String,
+    package: String,
+    version: String,
+}
+
+/// `GET /deployments/{id}/secrets`: each name its offers declare or it holds a value for.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct DeploymentSecrets {
+    deployment: String,
+    secrets: BTreeMap<String, DeploymentSecretView>,
+}
+
+/// One secret of [`DeploymentSecrets`]: never its value.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DeploymentSecretView {
+    apps: Vec<String>,
+    declared_by: Vec<SecretDeclarer>,
+    set: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    set_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    set_at: Option<u64>,
+}
+
+/// A release that declares a secret.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct SecretDeclarer {
+    package: String,
+    version: String,
+}
+
+/// `GET /deployments/{id}/orgs`: the customer organizations, by counts only.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DeploymentOrgs {
+    deployment: String,
+    orgs: Vec<DeploymentCustomer>,
+    outside_orgs: u64,
+}
+
+/// One customer organization of [`DeploymentOrgs`].
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DeploymentCustomer {
+    org_id: String,
+    name: Option<String>,
+    member_count: u64,
+    #[serde(rename = "activeMembers30d")]
+    active_members_30d: u64,
+    instances: u64,
+    apps: Vec<CustomerApp>,
+    first_created_at: String,
+}
+
+/// An app a customer runs, and its version.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct CustomerApp {
+    app: String,
+    version: String,
 }
 
 /// Create a deployment of `owner` (the caller's own account, or an
@@ -375,17 +640,25 @@ async fn deployment_create(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Json(body): Json<DeploymentBody>,
-) -> ApiResult {
+) -> ApiResult<Json<DeploymentCreated>> {
     deployment_name_fits(&body.name).map_err(malformed)?;
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    let _caught_up = node.sys_fresh_from(p.sys_index).await;
-    if !node.sys(|s| s.acts_for(&body.owner, &account)) {
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    let standings = node
+        .deployment_standings(&[&account], None, &[&body.owner])
+        .await;
+    let judged = crate::system::SystemState::judged_orgs(standings.clone());
+    if !node.sys(|s| s.acts_for_with(&body.owner, &account, &judged)) {
         return Err(ApiError::forbidden(
             "a deployment is created by its owner account, or by MANAGE_APPLICATION in its organization",
         ));
     }
     node.refuse_undeployable(&account).await?;
+    // An organization's deployment needs its recovery key: refused first, as apply would.
+    if !node.sys(|s| s.keeps_recoverable(&body.owner)) {
+        return Err(crate::node::rejected(crate::system::RECOVERY_KEY_REQUIRED));
+    }
     let consent = consent(
         &node,
         &p,
@@ -401,7 +674,7 @@ async fn deployment_create(
         .ok_or_else(|| ApiError::internal("the consent names no nonce"))?;
     let id = deployment_id(nonce);
     let host = node.deployment_host(&id);
-    let mut out = node
+    let out = node
         .sys_write(&SystemCmd::CreateDeployment {
             id,
             name: body.name,
@@ -409,11 +682,12 @@ async fn deployment_create(
             actor: account,
             at: now_secs(),
             consent,
+            standings,
         })
         .await?;
     // Its frontend host, `app_host::deployment_label`, for the resolver.
-    out["host"] = json!(host);
-    Ok(Json(out))
+    let made = serde_json::from_value(out).map_err(|e| ApiError::internal(&e.to_string()))?;
+    Ok(Json(DeploymentCreated { made, host }))
 }
 
 /// Offer an installed release the manager sees as `app` (adding it, or
@@ -430,12 +704,7 @@ async fn deployment_offer(
     let account = p.account()?;
     let _d = managed_deployment(&node, &p, &id).await?;
     node.refuse_undeployable(&account).await?;
-    let seen = node.sys(|s| {
-        s.packages
-            .get(&body.package)
-            .and_then(|p| p.versions.get(&body.version))
-            .is_some_and(|v| s.sees_release(v, &account))
-    });
+    let seen = node.release_used_fresh(&body.package, &body.version, &account);
     if !seen {
         return Err(ApiError::not_found(
             "no such release; install it before offering it",
@@ -450,6 +719,8 @@ async fn deployment_offer(
         body.confirm,
     )
     .await?;
+    let serving = node.release_org_view(&body.package).into_values().collect();
+    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
     Ok(Json(
         node.sys_write(&SystemCmd::OfferApp {
             deployment: id,
@@ -459,6 +730,8 @@ async fn deployment_offer(
             actor: account,
             at: now_secs(),
             consent,
+            serving,
+            standings,
         })
         .await?,
     ))
@@ -489,12 +762,14 @@ async fn deployment_withdraw(
         confirm,
     )
     .await?;
+    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
     Ok(Json(
         node.sys_write(&SystemCmd::WithdrawApp {
             deployment: id,
             app,
             actor: account,
             consent,
+            standings,
         })
         .await?,
     ))
@@ -521,31 +796,258 @@ async fn deployment_delete(
         confirm,
     )
     .await?;
+    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
     Ok(Json(
         node.sys_write(&SystemCmd::DeleteDeployment {
             deployment: id,
             actor: account,
             consent,
+            standings,
+        })
+        .await?,
+    ))
+}
+
+/// Offer a deployment the caller may hand over (its owner account, or an owner or admin of
+/// its organization) to another owner, with a passkey assertion over
+/// `deployment:{id} / __offer_deployment / { to }`; one offer waits at a time.
+async fn deployment_transfer_offer(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<DeploymentTransferBody>,
+) -> ApiResult {
+    let p = holder(&node, &headers).await?;
+    let account = p.account()?;
+    let d = managed_deployment(&node, &p, &id).await?;
+    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
+    let judged = crate::system::SystemState::judged_orgs(standings.clone());
+    if !node.sys(|s| s.hands_over_with(&d.owner, &account, &judged)) {
+        return Err(crate::node::rejected(crate::system::NOT_HANDING_OVER));
+    }
+    if !node.sys(|s| s.exists(&body.to)) {
+        return Err(ApiError::not_found("no such account or organization"));
+    }
+    if body.to == d.owner {
+        return Err(ApiError::bad_request(
+            "SAME_OWNER",
+            "the deployment is that owner's already",
+        ));
+    }
+    let at = now_secs();
+    if d.transfer.as_ref().is_some_and(|t| t.live(at)) {
+        return Err(crate::node::rejected(crate::system::TRANSFER_PENDING));
+    }
+    let consent = consent(
+        &node,
+        &p,
+        &format!("deployment:{id}"),
+        "__offer_deployment",
+        &json!({ "to": body.to }),
+        body.confirm,
+    )
+    .await?;
+    Ok(Json(
+        node.sys_write(&SystemCmd::OfferDeployment {
+            deployment: id,
+            to: body.to,
+            actor: account,
+            at,
+            consent,
+            standings,
+        })
+        .await?,
+    ))
+}
+
+/// Accept a deployment offered to `to`, an owner the caller acts for, with a passkey
+/// assertion over `deployment:{id} / __accept_deployment / { to }`: `to` becomes its owner.
+/// Judged first as apply judges it, so no passkey is asked for what would be refused.
+async fn deployment_transfer_accept(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<DeploymentTransferBody>,
+) -> ApiResult {
+    let p = holder(&node, &headers).await?;
+    let account = p.account()?;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    let at = now_secs();
+    let standings = node
+        .deployment_standings(&[&account], Some(&id), &[&body.to])
+        .await;
+    let judged = crate::system::SystemState::judged_orgs(standings.clone());
+    let offered_at = node.sys(|s| {
+        let d = s
+            .deployments
+            .records.get(&id)
+            .ok_or_else(|| ApiError::not_found("no such deployment"))?;
+        if !s.acts_for_with(&body.to, &account, &judged) {
+            return Err(ApiError::forbidden(
+                "a deployment is accepted by the account it is offered to, or by MANAGE_APPLICATION in that organization",
+            ));
+        }
+        let t = d
+            .transfer
+            .as_ref()
+            .filter(|t| t.to == body.to)
+            .ok_or_else(|| crate::node::rejected(crate::system::NO_TRANSFER))?;
+        if !s.hands_over_with(&d.owner, &t.offered_by, &judged) {
+            return Err(crate::node::rejected(crate::system::TRANSFER_STALE));
+        }
+        if !t.live(at) {
+            return Err(crate::node::rejected(crate::system::TRANSFER_LAPSED));
+        }
+        if !s.granted(&body.to, at) {
+            return Err(crate::node::not_a_deployer());
+        }
+        if !s.keeps_recoverable(&body.to) {
+            return Err(crate::node::rejected(crate::system::RECOVERY_KEY_REQUIRED));
+        }
+        if s.deployments.records.values().filter(|d| d.owner == body.to).count()
+            >= crate::system::MAX_DEPLOYMENTS_PER_OWNER
+        {
+            return Err(crate::node::rejected("quota exceeded: deployments per owner"));
+        }
+        Ok(t.offered_at)
+    })?;
+    let consent = consent(
+        &node,
+        &p,
+        &format!("deployment:{id}"),
+        "__accept_deployment",
+        &json!({ "to": body.to, "offeredAt": offered_at }),
+        body.confirm,
+    )
+    .await?;
+    Ok(Json(
+        node.sys_write(&SystemCmd::AcceptDeployment {
+            deployment: id,
+            to: body.to,
+            offered_at,
+            actor: account,
+            at,
+            consent,
+            standings,
+        })
+        .await?,
+    ))
+}
+
+/// Drop the offer of a deployment, as a manager of its owner or of the owner it is
+/// offered to, with a passkey assertion over
+/// `deployment:{id} / __cancel_deployment_transfer / {}`.
+async fn deployment_transfer_cancel(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Option<Json<ConfirmOnlyBody>>,
+) -> ApiResult {
+    let p = holder(&node, &headers).await?;
+    let account = p.account()?;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
+    let judged = crate::system::SystemState::judged_orgs(standings.clone());
+    node.sys(|s| {
+        let d = s
+            .deployments
+            .records.get(&id)
+            .ok_or_else(|| ApiError::not_found("no such deployment"))?;
+        let receiver = d
+            .transfer
+            .as_ref()
+            .is_some_and(|t| s.acts_for_with(&t.to, &account, &judged));
+        if !s.acts_for_with(&d.owner, &account, &judged) && !receiver {
+            return Err(ApiError::forbidden(
+                "an offer of a deployment is cancelled by a manager of its owner or of the owner it is offered to",
+            ));
+        }
+        if d.transfer.is_none() {
+            return Err(crate::node::rejected(crate::system::NO_TRANSFER));
+        }
+        Ok(())
+    })?;
+    let confirm = body.and_then(|Json(b)| b.confirm);
+    let consent = consent(
+        &node,
+        &p,
+        &format!("deployment:{id}"),
+        "__cancel_deployment_transfer",
+        &json!({}),
+        confirm,
+    )
+    .await?;
+    Ok(Json(
+        node.sys_write(&SystemCmd::CancelDeploymentTransfer {
+            deployment: id,
+            actor: account,
+            consent,
+            standings,
         })
         .await?,
     ))
 }
 
 /// The deployments the caller manages: its own account's, and those of the
-/// organizations where it holds `MANAGE_APPLICATION` org-wide.
-async fn deployment_list(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
+/// organizations where it holds `MANAGE_APPLICATION` org-wide; and, in `offered`, those
+/// offered to an owner it acts for, waiting for its acceptance.
+async fn deployment_list(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<DeploymentList>> {
     let p = signed_in(&node, &headers).await?;
     p.unbound()?;
     let account = p.account()?;
     let _caught_up = node.sys_fresh_from(p.sys_index).await;
-    let deployments: Vec<Value> = node.sys(|s| {
-        s.deployments
-            .values()
-            .filter(|d| s.acts_for(&d.owner, &account))
-            .map(|d| deployment_json(&node, d))
-            .collect()
+    let now = now_secs();
+    // Every owner a deployment names, every owner one is offered to, and who offered it:
+    // an organization's standing is read for the accounts named only, and an offer is
+    // listed once its offerer is judged a manager of the owner (`hands_over_with`).
+    let (owners, offerers) = node.sys(|s| {
+        let mut owners: Vec<Deployer> = Vec::new();
+        let mut offerers = std::collections::BTreeSet::new();
+        for d in s.deployments.records.values() {
+            owners.push(d.owner.clone());
+            if let Some(t) = &d.transfer {
+                owners.push(t.to.clone());
+                offerers.insert(t.offered_by.clone());
+            }
+        }
+        (owners, offerers)
     });
-    Ok(Json(json!({ "deployments": deployments })))
+    let accounts: Vec<&str> = std::iter::once(account.as_str())
+        .chain(offerers.iter().map(String::as_str))
+        .collect();
+    let judged = crate::system::SystemState::judged_orgs(
+        node.deployment_standings(&accounts, None, &owners.iter().collect::<Vec<_>>())
+            .await,
+    );
+    let (deployments, offered) = node.sys(|s| {
+        let managed = s
+            .deployments
+            .records
+            .values()
+            .filter(|d| s.acts_for_with(&d.owner, &account, &judged))
+            .map(|d| deployment_json(&node, d))
+            .collect();
+        let offered = s
+            .deployments
+            .records
+            .values()
+            .filter_map(|d| {
+                let t = d.transfer.as_ref()?;
+                (t.live(now)
+                    && s.acts_for_with(&t.to, &account, &judged)
+                    && s.hands_over_with(&d.owner, &t.offered_by, &judged))
+                .then(|| offered_json(s, d, t))
+            })
+            .collect();
+        (managed, offered)
+    });
+    Ok(Json(DeploymentList {
+        deployments,
+        offered,
+    }))
 }
 
 /// A deployment as anyone may read it, by id: its name, its owner's kind
@@ -553,23 +1055,32 @@ async fn deployment_list(State(node): State<Arc<Node>>, headers: HeaderMap) -> A
 /// the customer's consent. Never its managers, members or customers.
 /// Read on fresh state: a replica behind would still serve a deployment
 /// deleted, or an app withdrawn, elsewhere.
-async fn deployment_get(State(node): State<Arc<Node>>, Path(id): Path<String>) -> ApiResult {
+async fn deployment_get(
+    State(node): State<Arc<Node>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<PublicDeployment>> {
     let _caught_up = node.sys_fresh().await;
     node.sys(|s| {
-        let d = s.deployments.get(&id)?;
-        let (kind, name) = match &d.owner {
-            Deployer::Account(a) => ("account", s.accounts.get(a).map(|a| a.name.clone())),
-            Deployer::Org(o) => ("org", s.orgs.get(o).map(|o| o.name.clone())),
-        };
-        Some(json!({
-            "id": d.id,
-            "host": node.deployment_host(&d.id),
-            "name": d.name,
-            "owner": { "kind": kind, "name": name },
-            "apps": d.apps.iter().map(|(app, o)| json!({
-                "app": app, "package": o.package, "version": o.version,
-            })).collect::<Vec<_>>(),
-        }))
+        let d = s.deployments.records.get(&id)?;
+        let (kind, name) = s.deployer_named(&d.owner);
+        Some(PublicDeployment {
+            id: d.id.clone(),
+            host: node.deployment_host(&d.id),
+            name: d.name.clone(),
+            owner: DeploymentOwner {
+                kind: kind.to_owned(),
+                name,
+            },
+            apps: d
+                .apps
+                .iter()
+                .map(|(app, o)| PublicDeploymentApp {
+                    app: app.clone(),
+                    package: o.package.clone(),
+                    version: o.version.clone(),
+                })
+                .collect(),
+        })
     })
     .map(Json)
     .ok_or_else(|| ApiError::not_found("no such deployment"))
@@ -590,30 +1101,36 @@ pub(super) struct DeploymentSecretBody {
 /// references one that does (none: the value is kept, unused, until cleared),
 /// the releases that declare it (`declaredBy`), and, when it holds a value,
 /// its fingerprint, who set it and when. Never a value.
-fn deployment_secrets_json(s: &crate::system::SystemState, d: &Deployment) -> Value {
-    let held = s.deployment_secrets.get(&d.id);
-    let empty = || json!({ "apps": [], "declaredBy": [], "set": false });
-    let mut rows: BTreeMap<String, Value> = s
+fn deployment_secrets_json(s: &crate::system::SystemState, d: &Deployment) -> DeploymentSecrets {
+    let held = s.deployments.deployment_secrets.get(&d.id);
+    let mut rows: BTreeMap<String, DeploymentSecretView> = s
         .deployment_declarers(d)
         .into_iter()
         .map(|(name, by)| {
-            let declared_by: Vec<Value> = by
+            let declared_by = by
                 .declared_by
                 .into_iter()
-                .map(|(package, version)| json!({ "package": package, "version": version }))
+                .map(|(package, version)| SecretDeclarer { package, version })
                 .collect();
-            let row = json!({ "apps": by.apps, "declaredBy": declared_by, "set": false });
+            let row = DeploymentSecretView {
+                apps: by.apps.into_iter().collect(),
+                declared_by,
+                ..DeploymentSecretView::default()
+            };
             (name, row)
         })
         .collect();
     for (name, secret) in held.into_iter().flatten() {
-        let row = rows.entry(name.clone()).or_insert_with(empty);
-        row["set"] = json!(true);
-        row["fingerprint"] = json!(secret.fingerprint);
-        row["setBy"] = json!(secret.set_by);
-        row["setAt"] = json!(secret.set_at);
+        let row = rows.entry(name.clone()).or_default();
+        row.set = true;
+        row.fingerprint = Some(secret.fingerprint.clone());
+        row.set_by = Some(secret.set_by.clone());
+        row.set_at = Some(secret.set_at);
     }
-    json!({ "deployment": d.id, "secrets": rows })
+    DeploymentSecrets {
+        deployment: d.id.clone(),
+        secrets: rows,
+    }
 }
 
 /// The deployment's secrets, for its managers ([`deployment_secrets_json`]),
@@ -622,7 +1139,7 @@ async fn deployment_secrets(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> ApiResult {
+) -> ApiResult<Json<DeploymentSecrets>> {
     let p = signed_in(&node, &headers).await?;
     p.unbound()?;
     let d = managed_deployment(&node, &p, &id).await?;
@@ -630,8 +1147,7 @@ async fn deployment_secrets(
 }
 
 /// Set the deployment's value of a secret a release it offers declares, or a
-/// release one of those references (`uses`, for the apps it creates; then
-/// `Feature::DeploymentUsedSecrets` too): every instance created from it uses
+/// release one of those references (`uses`, for the apps it creates): every instance created from it uses
 /// the value unless it set its own, only toward that secret's declared hosts,
 /// and only where the instance's own release declares it. With a passkey
 /// assertion over `deployment:{id} / __set_secret / { name, fingerprint }`
@@ -642,33 +1158,15 @@ async fn deployment_secret_set(
     Path((id, name)): Path<(String, String)>,
     Json(body): Json<DeploymentSecretBody>,
 ) -> ApiResult {
-    if !calimero_bundle::is_secret_name(&name) {
-        return Err(ApiError::bad_request(
-            "BAD_SECRET",
-            "a secret's name is A-Z, 0-9 and _, starting with a letter",
-        ));
-    }
     let value = crate::component::SecretValue(body.value);
-    if !value.fits() {
-        return Err(bad_secret_value());
-    }
+    check_secret(&name, &value)?;
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     let d = managed_deployment(&node, &p, &id).await?;
-    // Judged as apply judges it: the offered releases first, and only past them the
-    // releases they reference, which an older node does not apply.
-    let (offered, used) = node.sys(|s| {
-        let offered = s.deployment_declares(&d, &name);
-        (offered, !offered && s.deployment_uses_declare(&d, &name))
-    });
-    if !offered && !used {
+    // Judged as apply judges it: the offered releases, and the releases they reference.
+    if !node.sys(|s| s.deployment_declares(&d, &name) || s.deployment_uses_declare(&d, &name)) {
         return Err(crate::node::undeclared_secret());
     }
-    let mut features = vec![Feature::DeploymentSecrets];
-    if used {
-        features.push(Feature::DeploymentUsedSecrets);
-    }
-    node.require_features(&features).await?;
     let consent = consent(
         &node,
         &p,
@@ -678,6 +1176,7 @@ async fn deployment_secret_set(
         body.confirm,
     )
     .await?;
+    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
     Ok(Json(
         node.sys_write(&SystemCmd::SetDeploymentSecret {
             deployment: id,
@@ -686,7 +1185,7 @@ async fn deployment_secret_set(
             actor: account,
             at: now_secs(),
             consent,
-            used,
+            standings,
         })
         .await?,
     ))
@@ -705,14 +1204,14 @@ async fn deployment_secret_clear(
     let account = p.account()?;
     let _d = managed_deployment(&node, &p, &id).await?;
     let held = node.sys(|s| {
-        s.deployment_secrets
+        s.deployments
+            .deployment_secrets
             .get(&id)
             .is_some_and(|h| h.contains_key(&name))
     });
     if !held {
         return Err(crate::node::rejected(crate::system::NO_DEPLOYMENT_SECRET));
     }
-    node.require_features(&[Feature::DeploymentSecrets]).await?;
     let confirm = body.and_then(|Json(b)| b.confirm);
     let consent = consent(
         &node,
@@ -723,12 +1222,14 @@ async fn deployment_secret_clear(
         confirm,
     )
     .await?;
+    let standings = node.deployment_standings(&[&account], Some(&id), &[]).await;
     Ok(Json(
         node.sys_write(&SystemCmd::ClearDeploymentSecret {
             deployment: id,
             name,
             actor: account,
             consent,
+            standings,
         })
         .await?,
     ))
@@ -748,34 +1249,27 @@ struct Customer<'a> {
 /// instances it has from here, which of the deployment's apps they are and
 /// the releases they run, when its first was created, and how many members
 /// it has and how many of them were active in the last 30 days. Never who
-/// the members are, teams, instance names or app data; instances outside an
-/// organization are counted only (`outsideOrgs`).
+/// the members are, teams, instance names or app data. `outsideOrgs` stays in
+/// the answer for its readers and is always 0: every instance is in an organization.
 async fn deployment_orgs(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> ApiResult {
+) -> ApiResult<Json<DeploymentOrgs>> {
     let p = signed_in(&node, &headers).await?;
     p.unbound()?;
     let d = managed_deployment(&node, &p, &id).await?;
     let now = now_secs();
+    let used = session_use(&node, now);
     Ok(Json(node.sys(|s| {
-        let used = session_use(s, now);
         let mut orgs: BTreeMap<&str, Customer<'_>> = BTreeMap::new();
-        let mut outside = 0u64;
         for a in s
             .apps
+            .records
             .values()
             .filter(|a| a.deployment.as_deref() == Some(id.as_str()))
         {
-            // A personal organization is one person's: before organizations are
-            // ordinary its instances are only counted (`outsideOrgs`), never named.
-            // After, it is an organization like any other.
             let org = a.org.as_str();
-            if s.orgs.get(org).is_some_and(|o| s.acts_personal(o)) {
-                outside += 1;
-                continue;
-            }
             let entry = orgs.entry(org).or_insert(Customer {
                 instances: 0,
                 apps: std::collections::BTreeSet::new(),
@@ -783,42 +1277,48 @@ async fn deployment_orgs(
             });
             entry.instances += 1;
             entry.first = entry.first.min(a.created_at);
+            // The release the record names: a release found by its WASM could be a private
+            // sibling of the one the instance runs.
             for (app, o) in &d.apps {
-                let version = s.packages.get(&o.package).and_then(|p| {
-                    p.versions
-                        .values()
-                        .find(|v| v.app_parts().values().any(|h| *h == a.bundle))
-                });
-                if let Some(v) = version {
-                    let _new = entry.apps.insert((app.as_str(), v.version.as_str()));
+                if let Some(r) = a.release.as_ref().filter(|r| r.package == o.package) {
+                    let _new = entry.apps.insert((app.as_str(), r.version.as_str()));
                 }
             }
         }
-        let orgs: Vec<Value> = orgs
+        let orgs = orgs
             .into_iter()
             .map(|(org, c)| {
                 // Counts only: how many people, and how many were active in
                 // the last 30 days; never who.
-                let members = s.orgs.get(org).map(|o| o.members.keys());
+                let members = s.orgs.records.get(org).map(|o| o.members.keys());
                 let (count, active) = members.into_iter().flatten().fold((0, 0), |(n, a), m| {
                     let recent =
                         last_active(s, m, &used).is_some_and(|t| t + ACTIVE_WINDOW_SECS > now);
                     (n + 1, a + u64::from(recent))
                 });
-                json!({
-                    "orgId": org,
-                    "name": s.orgs.get(org).map(|o| o.name.clone()),
-                    "memberCount": count,
-                    "activeMembers30d": active,
-                    "instances": c.instances,
-                    "apps": c.apps.iter().map(|(app, version)| json!({
-                        "app": app, "version": version,
-                    })).collect::<Vec<_>>(),
-                    "firstCreatedAt": crate::system::rfc3339(c.first),
-                })
+                DeploymentCustomer {
+                    org_id: org.to_owned(),
+                    name: s.orgs.records.get(org).map(|o| o.name.clone()),
+                    member_count: count,
+                    active_members_30d: active,
+                    instances: c.instances,
+                    apps: c
+                        .apps
+                        .iter()
+                        .map(|(app, version)| CustomerApp {
+                            app: (*app).to_owned(),
+                            version: (*version).to_owned(),
+                        })
+                        .collect(),
+                    first_created_at: crate::system::rfc3339(c.first),
+                }
             })
             .collect();
-        json!({ "deployment": id, "orgs": orgs, "outsideOrgs": outside })
+        DeploymentOrgs {
+            deployment: id.clone(),
+            orgs,
+            outside_orgs: 0,
+        }
     })))
 }
 
@@ -839,9 +1339,294 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/deployments/{id}/apps", post(deployment_offer))
         .route("/deployments/{id}/apps/{app}", delete(deployment_withdraw))
         .route("/deployments/{id}/orgs", get(deployment_orgs))
+        .route(
+            "/deployments/{id}/transfer",
+            post(deployment_transfer_offer).delete(deployment_transfer_cancel),
+        )
+        .route(
+            "/deployments/{id}/transfer/accept",
+            post(deployment_transfer_accept),
+        )
         .route("/deployments/{id}/secrets", get(deployment_secrets))
         .route(
             "/deployments/{id}/secrets/{name}",
             put(deployment_secret_set).delete(deployment_secret_clear),
         )
+}
+
+/// The typed answers write the bytes the `json!` they replaced wrote: each
+/// test keeps the replaced expression and compares the serialized text, key order included.
+#[cfg(test)]
+mod answer_tests {
+    use serde::Serialize;
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    fn same<T: Serialize>(typed: &T, before: &Value) {
+        assert_eq!(
+            serde_json::to_string(typed).expect("serializes"),
+            serde_json::to_string(before).expect("serializes")
+        );
+    }
+
+    fn deployment() -> Deployment {
+        serde_json::from_value(json!({
+            "id": "d1", "name": "acme", "owner": { "org": "o1" },
+            "apps": { "kv": { "package": "p1", "version": "1.0.0", "addedBy": "alice", "addedAt": 5 } },
+            "createdBy": "alice", "createdAt": 4
+        }))
+        .expect("a deployment")
+    }
+
+    #[test]
+    fn deployers_answer_as_before() {
+        for until in [Some(1_800_000_000_u64), None] {
+            let typed = DeployerList {
+                deployments: crate::system::Deployments::Granted,
+                deployers: crate::system::Deployers::Owner,
+                owner: None,
+                grants: vec![DeployerGrantView {
+                    key: "account:alice".to_owned(),
+                    deployer: Deployer::from_key("account:alice"),
+                    until: until.map(crate::system::rfc3339),
+                    until_secs: until,
+                    granted_at: crate::system::rfc3339(7),
+                    granted_by: "operator".to_owned(),
+                }],
+            };
+            let grant = json!({
+                "key": "account:alice",
+                "deployer": Deployer::from_key("account:alice"),
+                "until": until.map(crate::system::rfc3339),
+                "untilSecs": until,
+                "grantedAt": crate::system::rfc3339(7),
+                "grantedBy": "operator",
+            });
+            let before = json!({
+                "deployments": crate::system::Deployments::Granted,
+                "deployers": crate::system::Deployers::Owner,
+                "owner": Option::<Deployer>::None,
+                "grants": [grant],
+            });
+            same(&typed, &before);
+        }
+    }
+
+    #[test]
+    fn deployments_answer_as_before() {
+        let d = deployment();
+        for host in [Some("d1.apps.example.com".to_owned()), None] {
+            // `deployment_json`, with the host the node would name.
+            let view = DeploymentView {
+                id: d.id.clone(),
+                host: host.clone(),
+                name: d.name.clone(),
+                owner: d.owner.clone(),
+                apps: d
+                    .apps
+                    .iter()
+                    .map(|(app, o)| DeploymentOffer {
+                        app: app.clone(),
+                        package: o.package.clone(),
+                        version: o.version.clone(),
+                        added_by: o.added_by.clone(),
+                        added_at: crate::system::rfc3339(o.added_at),
+                    })
+                    .collect(),
+                created_by: d.created_by.clone(),
+                created_at: crate::system::rfc3339(d.created_at),
+                transfer: Some(TransferShown {
+                    to: Deployer::Account("bob".to_owned()),
+                    offered_by: "alice".to_owned(),
+                    offered_at: crate::system::rfc3339(5),
+                    expires_at: crate::system::rfc3339(5 + crate::system::TRANSFER_TTL_SECS),
+                }),
+                transferred: Some(TransferredShown {
+                    from: Deployer::Org("o1".to_owned()),
+                    at: crate::system::rfc3339(3),
+                }),
+            };
+            let before = json!({
+                "id": d.id,
+                "host": host,
+                "name": d.name,
+                "owner": d.owner,
+                "apps": d.apps.iter().map(|(app, o)| json!({
+                    "app": app,
+                    "package": o.package,
+                    "version": o.version,
+                    "addedBy": o.added_by,
+                    "addedAt": crate::system::rfc3339(o.added_at),
+                })).collect::<Vec<_>>(),
+                "createdBy": d.created_by,
+                "createdAt": crate::system::rfc3339(d.created_at),
+                "transfer": json!({
+                    "to": Deployer::Account("bob".to_owned()),
+                    "offeredBy": "alice",
+                    "offeredAt": crate::system::rfc3339(5),
+                    "expiresAt": crate::system::rfc3339(5 + crate::system::TRANSFER_TTL_SECS),
+                }),
+                "transferred": json!({
+                    "from": Deployer::Org("o1".to_owned()),
+                    "at": crate::system::rfc3339(3),
+                }),
+            });
+            same(&view, &before);
+            let offered = OfferedDeployment {
+                id: d.id.clone(),
+                name: d.name.clone(),
+                owner: "org".to_owned(),
+                owner_name: None,
+                apps: vec![PublicDeploymentApp {
+                    app: "a".to_owned(),
+                    package: "p".to_owned(),
+                    version: "1.0.0".to_owned(),
+                }],
+                to: Deployer::Account("bob".to_owned()),
+                offered_at: crate::system::rfc3339(5),
+                expires_at: crate::system::rfc3339(5 + crate::system::TRANSFER_TTL_SECS),
+            };
+            let offered_before = json!({
+                "id": d.id,
+                "name": d.name,
+                "owner": "org",
+                "ownerName": Option::<String>::None,
+                "apps": [json!({ "app": "a", "package": "p", "version": "1.0.0" })],
+                "to": Deployer::Account("bob".to_owned()),
+                "offeredAt": crate::system::rfc3339(5),
+                "expiresAt": crate::system::rfc3339(5 + crate::system::TRANSFER_TTL_SECS),
+            });
+            same(
+                &DeploymentList {
+                    deployments: vec![view],
+                    offered: vec![offered],
+                },
+                &json!({ "deployments": [before], "offered": [offered_before] }),
+            );
+            let public = PublicDeployment {
+                id: d.id.clone(),
+                host: host.clone(),
+                name: d.name.clone(),
+                owner: DeploymentOwner {
+                    kind: "org".to_owned(),
+                    name: None,
+                },
+                apps: d
+                    .apps
+                    .iter()
+                    .map(|(app, o)| PublicDeploymentApp {
+                        app: app.clone(),
+                        package: o.package.clone(),
+                        version: o.version.clone(),
+                    })
+                    .collect(),
+            };
+            let name: Option<String> = None;
+            same(
+                &public,
+                &json!({
+                    "id": d.id,
+                    "host": host,
+                    "name": d.name,
+                    "owner": { "kind": "org", "name": name },
+                    "apps": d.apps.iter().map(|(app, o)| json!({
+                        "app": app, "package": o.package, "version": o.version,
+                    })).collect::<Vec<_>>(),
+                }),
+            );
+            // `POST /deployments`: the log's answer, then the host.
+            let mut out = json!(crate::system::DeploymentMade {
+                id: d.id.clone(),
+                deployment: d.clone(),
+            });
+            let mut before = json!({ "id": d.id, "deployment": d });
+            assert_eq!(out, before);
+            let made = serde_json::from_value(out.clone()).expect("reads back");
+            out["host"] = json!(host);
+            before["host"] = json!(host);
+            same(
+                &DeploymentCreated {
+                    made,
+                    host: host.clone(),
+                },
+                &before,
+            );
+        }
+    }
+
+    #[test]
+    fn secrets_and_customers_answer_as_before() {
+        // A declared name with no value, and one with a value.
+        let mut rows = BTreeMap::new();
+        let _new = rows.insert(
+            "API_KEY".to_owned(),
+            DeploymentSecretView {
+                apps: vec!["kv".to_owned()],
+                declared_by: vec![SecretDeclarer {
+                    package: "p1".to_owned(),
+                    version: "1.0.0".to_owned(),
+                }],
+                ..DeploymentSecretView::default()
+            },
+        );
+        let _new = rows.insert(
+            "TOKEN".to_owned(),
+            DeploymentSecretView {
+                set: true,
+                fingerprint: Some("fp".to_owned()),
+                set_by: Some("account:alice".to_owned()),
+                set_at: Some(9),
+                ..DeploymentSecretView::default()
+            },
+        );
+        let mut before_rows: BTreeMap<String, Value> = BTreeMap::new();
+        let declared: Vec<Value> = vec![json!({ "package": "p1", "version": "1.0.0" })];
+        let _new = before_rows.insert(
+            "API_KEY".to_owned(),
+            json!({ "apps": ["kv"], "declaredBy": declared, "set": false }),
+        );
+        let mut held = json!({ "apps": [], "declaredBy": [], "set": false });
+        held["set"] = json!(true);
+        held["fingerprint"] = json!("fp");
+        held["setBy"] = json!("account:alice");
+        held["setAt"] = json!(9_u64);
+        let _new = before_rows.insert("TOKEN".to_owned(), held);
+        same(
+            &DeploymentSecrets {
+                deployment: "d1".to_owned(),
+                secrets: rows,
+            },
+            &json!({ "deployment": "d1", "secrets": before_rows }),
+        );
+        let (count, active) = (3, 1_u64);
+        let instances = 2_u64;
+        same(
+            &DeploymentOrgs {
+                deployment: "d1".to_owned(),
+                orgs: vec![DeploymentCustomer {
+                    org_id: "o2".to_owned(),
+                    name: Some("Customer".to_owned()),
+                    member_count: count,
+                    active_members_30d: active,
+                    instances,
+                    apps: vec![CustomerApp {
+                        app: "kv".to_owned(),
+                        version: "1.0.0".to_owned(),
+                    }],
+                    first_created_at: crate::system::rfc3339(4),
+                }],
+                outside_orgs: 1,
+            },
+            &json!({ "deployment": "d1", "orgs": [json!({
+                "orgId": "o2",
+                "name": Some("Customer"),
+                "memberCount": count,
+                "activeMembers30d": active,
+                "instances": instances,
+                "apps": [json!({ "app": "kv", "version": "1.0.0" })],
+                "firstCreatedAt": crate::system::rfc3339(4),
+            })], "outsideOrgs": 1_u64 }),
+        );
+    }
 }

@@ -12,15 +12,17 @@
 //! no-op on every replica alike.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use calimero_log::{Bytes, GroupState, Machine, StateTx};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
+use crate::component::blobs::EgressState;
 use crate::types::{AppId, EventRecord};
 
-/// Idempotency retention's classes and floors (`crate::idempotency`, D74).
+/// Idempotency retention's classes and floors (`crate::idempotency`).
 pub use crate::idempotency::{IDEMPOTENCY_MIN_KEEP, IDEMPOTENCY_TTL_MS, NODE_KEY_PREFIX};
 
 /// What a node without wasmer answers for an SDK 0.12 app: every call, view and
@@ -47,6 +49,15 @@ pub enum Status {
     AppError,
     /// The call trapped (out of gas, panic, unknown method).
     Trap,
+}
+
+impl Status {
+    /// Whether an answer of this status carries what the app's code returned: a result, or an
+    /// error with the fields it chose.
+    #[must_use]
+    pub(crate) const fn carries_app_data(&self) -> bool {
+        matches!(self, Self::Ok | Self::AppError)
+    }
 }
 
 /// What `apply` answers for a call.
@@ -79,42 +90,24 @@ pub(crate) mod rows {
 
     /// A component's storage (`crate::component`): its stored keys.
     pub const CKV: u8 = b'c';
-    /// A component's compute runs: one record per run, keyed by run id.
-    pub const CRUN: u8 = b'u';
-    /// A component's pipeline runs: one record per run, keyed by pipeline run id.
-    pub const CPIPE: u8 = b'p';
-    /// A component's pipeline step runs: one row per run, keyed `<pipeline run>/<step>/<index>`.
-    pub const CITEM: u8 = b'y';
-    /// A component's step run proofs: one per step run that ran, keyed by run id.
-    pub const CPROOF: u8 = b'v';
-    /// The attestation of each job node a pipeline run's steps ran on: one per pipeline run and
-    /// job key, keyed [`cjob`].
-    pub const CJOB: u8 = b'w';
-    /// What each step run's job report signs beyond its proof, keyed by run id. Kept apart from
-    /// the proof so a release before this reads its proof rows unchanged.
-    pub const CREPORT: u8 = b'g';
-    /// A component's pipeline step cache: one entry per cache key.
-    pub const CCACHE: u8 = b'x';
+    /// The node's own records of a component app, `calimero-collections` tables (actions, the
+    /// xcall outbox and dead letters, compute and pipeline runs, step items, proofs, reports,
+    /// job attestations and the step cache; `crate::component::tables`): each row's hidden key
+    /// is its tuple key, led by the table's name.
+    pub const TABLES: u8 = b't';
     /// A component's idempotency records, by `caller|key`.
     pub const CIDEM: u8 = b'j';
     /// A component's idempotency keys per class in the order they were recorded:
-    /// `q ‖ class ‖ n` (D74).
+    /// `q ‖ class ‖ n`.
     pub const CORDER: u8 = b'q';
-    /// A component's blobs (R8, `crate::component::blobs`): its record of each, by SHA-256.
+    /// A component's blobs (`crate::component::blobs`): its record of each, by SHA-256.
     pub const CBLOB: u8 = b'b';
-    /// A component's xcall outbox (D25, `crate::component::xcall`): `o ‖ seq`.
-    pub const COUT: u8 = b'o';
-    /// A component's dead letters (D29): `d ‖ n`.
-    pub const CDEAD: u8 = b'd';
-    /// A component's pending actions (D17, `crate::component::action`): `a ‖ id`.
-    pub const CACT: u8 = b'a';
     /// A component's own secret values (`crate::component::InstanceSecrets`), one row:
     /// `s ‖ all`. Never in the app's storage: no run reads it, only the node's outbound gate.
     pub const CSECRET: u8 = b's';
-
-    pub fn cjob(pipeline_run: &str, job_key: &str) -> String {
-        format!("{pipeline_run}/{job_key}")
-    }
+    /// A pipeline run's scope, the runs that hold it (`crate::component::run_scope`), keyed by
+    /// the run id. Never in a backup or a recovery file.
+    pub const CRUNSCOPE: u8 = b'r';
 
     pub fn corder(class: u8, n: u64) -> Vec<u8> {
         let mut k = vec![CORDER, class];
@@ -185,7 +178,7 @@ struct Head {
 /// The bundle and compute component a state's head (its [`rows::HEAD`] row)
 /// runs: what a backup of the state is restored onto (`crate::node::restore`).
 pub(crate) fn backup_code(head: &[u8]) -> eyre::Result<(Option<String>, Option<String>)> {
-    let head: Head = serde_json::from_slice(head)?;
+    let head: Head = crate::stored::read(head)?;
     Ok((head.bundle, head.component.and_then(|c| c.compute_bundle)))
 }
 
@@ -270,10 +263,29 @@ impl AppState {
 /// Entities touched per entry, kept in memory for search to catch up from.
 pub const TOUCHED_RING: usize = 4096;
 
+/// Changes a slow watcher may fall behind by before it treats every watch as changed.
+pub const CHANGES_BUFFER: usize = 1024;
+
+/// What an applied entry changed in a component's storage, for watched views: the stored
+/// keys its diff wrote (none: it still moved the index and clock a view reads), or `None`
+/// for everything (a snapshot replaced the state, or a new bundle the code).
+#[derive(Clone, Debug)]
+pub struct Changed {
+    /// The entry (`AppState::last_index` once it applied).
+    pub index: u64,
+    pub keys: Option<Vec<Vec<u8>>>,
+    /// The entry changed what `files.info` answers for one of the app's files.
+    pub blobs: bool,
+}
+
 pub struct AppMachine {
     pub app_id: AppId,
     pub state: AppState,
     pub events_tx: broadcast::Sender<EventRecord>,
+    /// Every applied change to a component's storage, while anyone watches.
+    pub changes_tx: broadcast::Sender<Arc<Changed>>,
+    /// The stored keys the entry being applied wrote, for its [`Changed`].
+    pub changed_keys: Vec<Vec<u8>>,
     /// `(index, record keys)` of recent entries that touched any; empty after a
     /// restart or a snapshot, which makes search rebuild instead.
     pub touched: VecDeque<(u64, Vec<String>)>,
@@ -284,7 +296,7 @@ pub struct AppMachine {
     /// part of the state, and not in a production build.
     #[cfg(feature = "testing")]
     pub ticks: crate::component::Ticks,
-    /// Idempotency floors and cap (D74's; tests scale them down).
+    /// Idempotency floors and cap (tests scale them down).
     pub(crate) idem_limits: crate::idempotency::Limits,
 }
 
@@ -292,10 +304,13 @@ impl AppMachine {
     #[must_use]
     pub fn new(app_id: AppId) -> Self {
         let (events_tx, _) = broadcast::channel(1024);
+        let (changes_tx, _) = broadcast::channel(CHANGES_BUFFER);
         Self {
             app_id,
             state: AppState::default(),
             events_tx,
+            changes_tx,
+            changed_keys: Vec::new(),
             touched: VecDeque::new(),
             touched_since: u64::MAX,
             #[cfg(feature = "testing")]
@@ -307,7 +322,7 @@ impl AppMachine {
     /// Append `rec` to the event ring, dropping the oldest past [`EVENT_RING`],
     /// and hand it to live subscribers.
     pub(crate) fn push_event(&mut self, tx: &mut StateTx<'_>, rec: EventRecord) {
-        match serde_json::to_vec(&rec) {
+        match crate::stored::row(&rec) {
             Ok(v) => tx.put(rows::event(self.state.events_next), v),
             Err(e) => tx.fail(e),
         }
@@ -330,7 +345,7 @@ impl AppMachine {
             if k.first() != Some(&rows::EVENT) {
                 return Ok(false);
             }
-            let rec: EventRecord = serde_json::from_slice(v)?;
+            let rec: EventRecord = crate::stored::read(v)?;
             if rec.index >= from {
                 out.push(rec);
             }
@@ -393,20 +408,18 @@ impl AppMachine {
         self.is_component() && self.state.component.blobs.holds_segment(hash)
     }
 
-    /// The account that uploaded the sealed file `id`; none for a file a call or a run made.
+    /// The segments the sealed files of this app list.
     #[must_use]
-    pub fn file_uploader(&self, id: &[u8; 32]) -> Option<String> {
-        let record = self.state.component.blobs.records.get(id)?;
-        record.file.as_ref()?.uploader.clone()
-    }
-
-    /// A component app's blob `id` as a download judges it: whether it is a published
-    /// output (served only through a grant) and its revocation count; `None` if not held.
-    #[must_use]
-    pub fn blob_standing(&self, id: &[u8; 32]) -> Option<(bool, u32)> {
-        let record = self.state.component.blobs.records.get(id)?;
-        self.is_component()
-            .then_some((record.charged, record.epoch))
+    pub fn listed_segments(&self) -> Vec<String> {
+        if !self.is_component() {
+            return Vec::new();
+        }
+        self.state
+            .component
+            .blobs
+            .listed_segments()
+            .cloned()
+            .collect()
     }
 
     fn is_component(&self) -> bool {
@@ -416,23 +429,39 @@ impl AppMachine {
     /// Whether `id` is one of a component app's sealed files, which only its code reads.
     #[must_use]
     pub fn is_sealed_file(&self, id: &[u8; 32]) -> bool {
-        self.state
-            .component
-            .blobs
-            .records
-            .get(id)
-            .is_some_and(|r| r.file.is_some())
+        self.state.component.blobs.records.contains_key(id)
+    }
+
+    /// The app's bytes egress switch and, with `log`, its egress log, oldest first.
+    #[must_use]
+    pub fn bytes_egress(&self, log: bool) -> EgressState {
+        let blobs = &self.state.component.blobs;
+        EgressState {
+            switch: blobs.egress.clone(),
+            rows: if log {
+                blobs.egress_log.rows.iter().cloned().collect()
+            } else {
+                Vec::new()
+            },
+            totals: blobs.egress_log.totals,
+            export_rows: if log {
+                blobs.export_log.rows.iter().cloned().collect()
+            } else {
+                Vec::new()
+            },
+            export_totals: blobs.export_log.totals,
+        }
     }
 
     /// A sealed file's plaintext size and seal; `None` for anything else.
     #[must_use]
     pub fn file_record(&self, id: &[u8; 32]) -> Option<(u64, crate::component::blobs::FileSeal)> {
         let record = self.state.component.blobs.records.get(id)?;
-        Some((record.size, record.file.clone()?))
+        Some((record.size, record.file.clone()))
     }
 
     /// The app's blobs and what its storage holds besides. A component's storage
-    /// is its own keyspace, in memory; its blobs are host records beside it (R8). An
+    /// is its own keyspace, in memory; its blobs are host records beside it. An
     /// SDK 0.12 app's is not read: it is reported empty.
     #[must_use]
     pub fn storage_stats(&self) -> StorageStats {
@@ -444,27 +473,26 @@ impl AppMachine {
         StorageStats {
             keys: kv.len() as u64,
             bytes: kv.iter().map(|(k, v)| (k.len() + v.len()) as u64).sum(),
-            blobs: blobs
-                .iter()
-                .filter(|(_, r)| r.file.is_none())
-                .map(|(id, r)| (*id, r.size))
-                .collect(),
             files: blobs
                 .iter()
                 .filter_map(|(id, r)| {
-                    let seal = r.file.as_ref().filter(|f| !f.log)?;
+                    let seal = Some(&r.file).filter(|f| !f.log && f.leaves())?;
                     let sha256 = <[u8; 32]>::try_from(seal.sha256.0.as_slice());
                     Some((*id, r.size, sha256.ok()?))
                 })
                 .collect(),
-            blob_bytes: blobs
-                .values()
-                .map(|r| {
-                    r.file
-                        .as_ref()
-                        .map_or(r.size, |_| crate::files::sealed_len(r.size))
+            content_types: blobs
+                .iter()
+                .filter_map(|(id, r)| {
+                    let t = r.file.content_type.clone()?;
+                    Some((hex::encode(id), t))
                 })
-                .sum(),
+                .collect(),
+            hidden_files: blobs
+                .values()
+                .filter(|r| !r.file.log && !r.file.leaves())
+                .count() as u64,
+            blob_bytes: blobs.values().map(|r| r.size).sum(),
         }
     }
 
@@ -518,6 +546,10 @@ pub(crate) fn applied_bytes<T: Serialize>(index: u64, answer: &T) -> Vec<u8> {
 
 impl Machine for AppMachine {
     fn attach(&mut self, state: GroupState) {
+        // The tables read the group from here; `restore`, which follows, opens them again and
+        // answers a table it cannot open (a row that does not read, another version).
+        self.state.component.tables =
+            crate::component::tables::AppTables::open(state.clone()).unwrap_or_default();
         self.state.kv.state = Some(state);
     }
 
@@ -532,17 +564,34 @@ impl Machine for AppMachine {
             Some(Kind::Wasmer) => false,
             None => crate::component::ComponentCmd::is_component(command),
         };
+        let blobs_before = self.state.component.blobs.visible_changes;
+        let bundle_before = self.state.bundle.clone();
+        self.changed_keys.clear();
+        self.state.component.tables.forget_fault();
         let out = if component {
             self.apply_component(tx, index, command)
         } else {
             Self::unsupported(index)
         };
+        // The rows the entry wrote to the node's tables join its batch; a row it could not
+        // read or write fails it.
+        self.state.component.tables.flush(tx);
+        let keys = std::mem::take(&mut self.changed_keys);
+        // Every entry that applies moves the index (and maybe the clock) a view reads, so
+        // each one is sent, once, with the keys it wrote; a new bundle changes every view.
+        if self.changes_tx.receiver_count() > 0 && !tx.failed() {
+            let _receivers = self.changes_tx.send(Arc::new(Changed {
+                index,
+                keys: (self.state.bundle == bundle_before).then_some(keys),
+                blobs: self.state.component.blobs.visible_changes != blobs_before,
+            }));
+        }
         if tx.failed() {
             // The group stops on this entry (`StateTx::fail`): it never applied.
             return out;
         }
         self.state.last_index = index;
-        match serde_json::to_vec(&self.state.head()) {
+        match crate::stored::row(&self.state.head()) {
             Ok(h) => tx.put(rows::HEAD.to_vec(), h),
             Err(e) => tx.fail(e),
         }
@@ -556,13 +605,17 @@ impl Machine for AppMachine {
             None => None,
         };
         let head = match raw {
-            Some(raw) => serde_json::from_slice(&raw)?,
+            Some(raw) => crate::stored::read(&raw)?,
             None => Head::default(),
         };
         self.state.set_head(head);
         // A component's storage, in memory again from its rows.
         self.state.component.kv = crate::component::Kv::default();
         self.state.component.blobs = crate::component::blobs::BlobTable::default();
+        self.state.component.tables = match self.state.kv.state.clone() {
+            Some(state) => crate::component::tables::AppTables::open(state)?,
+            None => crate::component::tables::AppTables::default(),
+        };
         if self.is_component() {
             if let Some(state) = self.state.kv.state.clone() {
                 self.state.component.load(&state)?;
@@ -571,7 +624,44 @@ impl Machine for AppMachine {
         // What search knows to catch up from is gone with the old state.
         self.touched.clear();
         self.touched_since = u64::MAX;
+        // Watched views may have read anything that changed.
+        if self.changes_tx.receiver_count() > 0 {
+            let _receivers = self.changes_tx.send(Arc::new(Changed {
+                index: self.state.last_index,
+                keys: None,
+                blobs: true,
+            }));
+        }
         Ok(())
+    }
+
+    fn committed(&mut self) {
+        self.state.component.tables.committed();
+    }
+
+    /// A copy that reads `state` (the group's rows with those of the calls in flight over them),
+    /// for the leader to run the next call on before the ones ahead of it commit
+    /// (`calimero_log::Group::propose_pipelined`). Its storage, blobs and records are shared
+    /// until written (persistent maps, `Arc::make_mut`); its events and changes reach no
+    /// subscriber, and it keeps no search ring.
+    fn fork(&self, state: GroupState) -> Option<Self> {
+        let (events_tx, _) = broadcast::channel(1);
+        let (changes_tx, _) = broadcast::channel(1);
+        let mut copy = Self {
+            app_id: self.app_id.clone(),
+            state: self.state.clone(),
+            events_tx,
+            changes_tx,
+            changed_keys: Vec::new(),
+            touched: VecDeque::new(),
+            touched_since: u64::MAX,
+            #[cfg(feature = "testing")]
+            ticks: crate::component::Ticks::new(),
+            idem_limits: self.idem_limits,
+        };
+        copy.state.component.tables = self.state.component.tables.fork(state.clone());
+        copy.state.kv.state = Some(state);
+        Some(copy)
     }
 }
 
@@ -583,11 +673,16 @@ pub struct StorageStats {
     pub keys: u64,
     /// Their keys' and values' bytes, as the app sees them (before sealing).
     pub bytes: u64,
-    #[serde(skip)]
-    pub blobs: Vec<([u8; 32], u64)>,
-    /// A component's sealed files: id, plaintext size and plaintext SHA-256.
+    /// A component's sealed files that may leave: id, plaintext size and plaintext SHA-256. A run's
+    /// log and a pipeline run's held files are not among them.
     #[serde(skip)]
     pub files: Vec<([u8; 32], u64, [u8; 32])>,
+    /// The content type of each file that has one, by hex id.
+    #[serde(skip)]
+    pub content_types: BTreeMap<String, String>,
+    /// Sealed files held inside pipeline runs: in no list, but part of the app's file count.
+    #[serde(skip)]
+    pub hidden_files: u64,
     pub blob_bytes: u64,
 }
 
@@ -712,7 +807,7 @@ mod tests {
         assert_eq!(m.state.last_index, 1);
     }
 
-    /// Review finding A6: an answer that did not serialize was sent as empty bytes, with
+    /// An answer that did not serialize was sent as empty bytes, with
     /// nothing logged. It is now a fault that says why, readable as either `Applied`.
     #[test]
     fn an_answer_that_does_not_serialize_is_a_fault_never_empty_bytes() {
@@ -736,5 +831,13 @@ mod tests {
             conflict: false,
         };
         assert_eq!(applied_bytes(3, &fine), serde_json::to_vec(&fine).unwrap());
+    }
+
+    /// Only a trap carries nothing the app returned, so only its answer needs no egress row.
+    #[test]
+    fn only_a_trap_carries_no_app_data() {
+        assert!(Status::Ok.carries_app_data());
+        assert!(Status::AppError.carries_app_data());
+        assert!(!Status::Trap.carries_app_data());
     }
 }

@@ -1,25 +1,82 @@
 //! The API's routes for calls, views, events, compute runs and presence.
 
+use super::call_body::{
+    body_call, body_content_type, is_byte_body, recorded, refused_body, store_body,
+};
 #[allow(
     clippy::wildcard_imports,
     reason = "the handlers moved here from `api.rs` read its items"
 )]
-use super::files::files_gate;
 use super::*;
+use crate::event_streams::Full;
+use crate::event_streams::StreamSlot;
+use crate::idempotency::{FOLLOW_UP_KEY_PREFIX, PAGE_KEY_PREFIX};
+use crate::system::cluster_version::Feature;
+use axum::extract::FromRequest;
+
+/// A page session's key as the leader keeps it: with the page prefix once the cluster version
+/// brings its retention class, else as before, so an older API node sends the same key.
+fn page_key(node: &Node, key: String) -> String {
+    if node.feature_logged(Feature::PageKeyRetention) {
+        format!("{PAGE_KEY_PREFIX}{key}")
+    } else {
+        key
+    }
+}
+
+/// A request's `args` as the bytes the client sent, read without building a JSON tree: a
+/// route parses them only after the caller passed `gate`, and refuses past
+/// [`MAX_RAW_ARGS_BYTES`] without parsing them at all. A tree of small values costs tens of
+/// bytes per byte of body (`serde_json`'s `preserve_order` map), so parsing a large body
+/// before knowing the caller let anyone with a sealed session run a node out of memory.
+#[derive(Default, Deserialize)]
+#[serde(transparent)]
+pub(super) struct Args(Option<Box<serde_json::value::RawValue>>);
+
+/// The longest `args` a route reads, as sent: [`crate::node::MAX_ARGS_BYTES`] of compact
+/// JSON, with room for a client's whitespace. The compact form is held to the limit itself
+/// once parsed.
+pub(super) const MAX_RAW_ARGS_BYTES: usize = 2 * crate::node::MAX_ARGS_BYTES;
+
+impl Args {
+    /// Args already parsed (a byte-body call's header).
+    pub(super) fn from_value(v: &Value) -> Self {
+        Self(serde_json::value::to_raw_value(v).ok())
+    }
+
+    /// The args as JSON (`null` when absent), refused `413 ARGS_TOO_LARGE` past
+    /// [`MAX_RAW_ARGS_BYTES`] before parsing.
+    pub(super) fn parse(self) -> Result<Value, ApiError> {
+        let Some(raw) = self.0 else {
+            return Ok(Value::Null);
+        };
+        if raw.get().len() > MAX_RAW_ARGS_BYTES {
+            return Err(crate::node::args_too_large());
+        }
+        serde_json::from_str(raw.get())
+            .map_err(|_| ApiError::bad_request("BAD_ARGS", "args are not JSON"))
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct IntentBody {
     method: String,
     #[serde(default)]
-    args: Value,
+    args: Args,
     #[serde(default)]
     idempotency_key: Option<String>,
     #[serde(default)]
     confirm: Option<ConfirmBody>,
+    #[serde(skip)]
+    body: Option<Body>,
+    /// The body's `Content-Type`, when it is one a file may carry.
+    #[serde(skip)]
+    body_type: Option<String>,
 }
 
-/// The 422/503 of a component's run that did not end `Ok` (spec section 5, D23, D36).
+/// The 422/503 of a component's run that did not end `Ok`: `422` for an app error or a
+/// trap; a run past its deadline is a retryable `503 TIMEOUT`, not a `422 TRAP`.
 pub(super) fn component_failure(
     index: u64,
     status: &Status,
@@ -65,41 +122,61 @@ fn applied_refusal(a: &crate::component::Applied) -> Option<ApiError> {
 }
 
 /// A component call's answer. Its events are the ones the caller is in the
-/// audience of (R9).
-fn component_answer(
+/// audience of (a team or org audience is resolved at delivery).
+pub(super) fn component_answer(
     node: &Node,
     app_id: &str,
-    caller: &Caller,
+    p: &Principal,
     a: crate::component::Applied,
 ) -> Response {
     if let Some(e) = applied_refusal(&a) {
         return e.into_response();
     }
-    let account = caller.account();
-    let events: Vec<Value> = node.sys(|s| {
-        let Some(app) = s.apps.get(app_id) else {
+    let account = p.caller.account();
+    let org = node
+        .sys(|s| s.apps.records.get(app_id).map(|a| a.org.clone()))
+        .and_then(|o| node.org_of(&o));
+    let events: Vec<AppEvent> = node.sys(|s| {
+        let Some(app) = s
+            .apps
+            .records
+            .get(app_id)
+            .filter(|app| p.reaches(s, app, org.as_ref()))
+        else {
             return Vec::new();
         };
         a.events
             .iter()
-            .filter(|e| s.receives(app, &e.audience, account, account))
-            .map(|e| json!({ "kind": e.kind, "data": e.data }))
+            .filter(|e| s.hears(app, &e.audience, account, account, org.as_ref()))
+            .map(|e| AppEvent {
+                kind: e.kind.clone(),
+                data: e.data.clone(),
+            })
             .collect()
     });
     let receipt = node.receipt(app_id, a.index, &a.result);
-    Json(json!({ "index": a.index, "result": a.result, "events": events, "receipt": receipt }))
-        .into_response()
+    Json(IntentResult {
+        index: a.index,
+        result: a.result,
+        events,
+        receipt,
+    })
+    .into_response()
 }
 
 /// `/intents` for a component app: the ABI of the bundle the app group runs
-/// (Ruling 40) decides whether it is a view and whether it needs a passkey.
+/// (not the app record) decides whether it is a view and whether it needs a passkey.
 async fn component_intents(
     node: &Node,
     app: &crate::types::AppRecord,
     p: Principal,
-    body: IntentBody,
+    mut body: IntentBody,
 ) -> Result<Response, ApiError> {
-    app.require_app_component()?;
+    crate::types::require_app_component(app)?;
+    let args = std::mem::take(&mut body.args).parse()?;
+    if p.bound_app().is_some() {
+        body.idempotency_key = (body.idempotency_key.take()).map(|k| page_key(node, k));
+    }
     let app_id = app.app_id.clone();
     let method = node
         .prepared_for(&node.running_bundle(app))
@@ -108,7 +185,12 @@ async fn component_intents(
         .methods
         .get(&body.method)
         .cloned();
-    let caller = p.caller.clone();
+    if body.body.is_some() && !method.as_ref().is_some_and(|m| m.accepts_body) {
+        return Err(ApiError::bad_request(
+            "NO_BODY_EXPECTED",
+            "this method takes no request body",
+        ));
+    }
     // A declared view runs as one, whichever way it is invoked: it
     // reads the latest state and writes nothing.
     if method
@@ -116,20 +198,19 @@ async fn component_intents(
         .is_some_and(|m| m.kind == calimero_app_host::MethodKind::View && !m.confirm)
     {
         let a = node
-            .view(&ViewRequest {
-                app_id: app_id.clone(),
-                method: body.method,
-                args: body.args,
-                caller: p.caller,
-                strong: true,
-                min_index: 0,
-                via: None,
-            })
+            .view(&ViewRequest::new(
+                app_id.clone(),
+                body.method,
+                args,
+                p.caller.clone(),
+            ))
+            .await?;
+        node.egress_reads(&app_id, &p.caller, p.bound_app().is_some(), &a.opened, true)
             .await?;
         return Ok(component_answer(
             node,
             &app_id,
-            &caller,
+            &p,
             crate::component::Applied {
                 index: a.index,
                 status: a.status,
@@ -141,20 +222,37 @@ async fn component_intents(
             },
         ));
     }
-    // Confirm flags come from the running bundle's ABI (S5), never from the app record.
+    // Confirm flags come from the running bundle's ABI, never from the app record.
     let consent_value = if method.as_ref().is_some_and(|m| m.confirm) {
-        Some(consent(node, &p, &app_id, &body.method, &body.args, body.confirm).await?)
+        Some(consent(node, &p, &app_id, &body.method, &args, body.confirm).await?)
     } else {
         None
     };
     let unconfirmed = consent_value.is_none();
-    let (method_name, args) = (body.method.clone(), body.args.clone());
-    let applied = match node
-        .call_component(&CallRequest {
+    let method_name = body.method.clone();
+    let (call_body, _hold) = match body.body.take() {
+        Some(bytes) => {
+            let sent = hex::encode(calimero_identity::sha256(&bytes));
+            let key = body.idempotency_key.as_deref();
+            if let Some(done) =
+                recorded(node, &app_id, &p, key, (&sent, &body.method, &args)).await?
+            {
+                return Ok(done);
+            }
+            let (call_body, hold) = store_body(node, app, &p, bytes, body.body_type.take()).await?;
+            (Some(call_body), Some(hold))
+        }
+        None => (None, None),
+    };
+    let (applied, opened) = match node
+        .call_component_reading(&CallRequest {
             idempotency_key: body.idempotency_key,
             consent: consent_value,
             sys_index: p.sys_index,
-            ..CallRequest::new(app_id.clone(), body.method, body.args, p.caller.clone())
+            site: p.site(),
+            body: call_body,
+            own_page: p.bound_app().is_some(),
+            ..CallRequest::new(app_id.clone(), body.method, args.clone(), p.caller.clone())
         })
         .await
     {
@@ -169,7 +267,16 @@ async fn component_intents(
         }
         other => other?,
     };
-    Ok(component_answer(node, &app_id, &caller, applied))
+    if applied.status.carries_app_data() {
+        node.egress_recheck(&app_id, &p.caller, p.bound_app().is_some(), &opened)
+            .await?;
+    }
+    // A call (never a view, which a replica answers itself) names the app's leader.
+    Ok(with_leader_hint(
+        node,
+        app,
+        component_answer(node, &app_id, &p, applied),
+    ))
 }
 
 /// A confirm method's call under a consent already verified (an API key's
@@ -181,11 +288,17 @@ pub(super) async fn call_consented(
     idempotency_key: String,
     consent: Value,
 ) -> Result<(u64, Value), ApiError> {
-    let a = node
-        .call_component(&CallRequest {
-            idempotency_key: Some(idempotency_key),
+    let (a, opened) = node
+        .call_component_reading(&CallRequest {
+            idempotency_key: Some(if p.bound_app().is_some() {
+                page_key(node, idempotency_key)
+            } else {
+                idempotency_key
+            }),
             consent: Some(consent),
             sys_index: p.sys_index,
+            site: p.site(),
+            own_page: p.bound_app().is_some(),
             ..CallRequest::new(
                 follow_up.app.clone(),
                 follow_up.method.clone(),
@@ -194,6 +307,10 @@ pub(super) async fn call_consented(
             )
         })
         .await?;
+    if a.status.carries_app_data() {
+        node.egress_recheck(&follow_up.app, &p.caller, p.bound_app().is_some(), &opened)
+            .await?;
+    }
     applied_refusal(&a).map_or(Ok((a.index, a.result)), Err)
 }
 
@@ -204,10 +321,8 @@ async fn intents(
     Json(body): Json<IntentBody>,
 ) -> Result<Response, ApiError> {
     not_reserved(&body.method)?;
-    if body
-        .idempotency_key
-        .as_deref()
-        .is_some_and(|k| k.starts_with(crate::idempotency::FOLLOW_UP_KEY_PREFIX))
+    if (body.idempotency_key.as_deref())
+        .is_some_and(|k| k.starts_with(FOLLOW_UP_KEY_PREFIX) || k.starts_with(PAGE_KEY_PREFIX))
     {
         return Err(ApiError::bad_request(
             "RESERVED_IDEMPOTENCY_KEY",
@@ -225,7 +340,7 @@ async fn intents(
 
 /// The node's commands and the runtime's exports are not an app's methods
 /// (`node::reserved_method`): a client naming one would otherwise reach
-/// `__upgrade` or `__blob` past the API's authority checks.
+/// `__upgrade` past the API's authority checks.
 pub(super) fn not_reserved(method: &str) -> Result<(), ApiError> {
     if crate::node::reserved_method(method) {
         return Err(ApiError::bad_request(
@@ -241,7 +356,7 @@ pub(super) fn not_reserved(method: &str) -> Result<(), ApiError> {
 pub(super) struct ViewBody {
     method: String,
     #[serde(default)]
-    args: Value,
+    args: Args,
     #[serde(default)]
     consistency: Option<String>,
     #[serde(default)]
@@ -258,24 +373,30 @@ async fn views(
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, &body.method, false).await?;
+    let args = body.args.parse()?;
     let a = node
-        .view(&ViewRequest {
-            app_id: app_id.clone(),
-            method: body.method,
-            args: body.args,
-            caller: p.caller,
+        .view_streamed(&ViewRequest {
             strong: body.consistency.as_deref() != Some("stale"),
             min_index: body.min_index,
-            via: None,
+            ..ViewRequest::new(app_id.clone(), body.method, args, p.caller.clone())
         })
+        .await?;
+    node.egress_reads(&app_id, &p.caller, p.bound_app().is_some(), &a.opened, true)
         .await?;
     Ok(
         match component_failure(a.index, &a.status, &a.error, a.timeout) {
             Some(e) => e.into_response(),
+            None if !a.stream.is_empty() => {
+                return super::view_stream::serve_session(&node, &app, &p, &a.stream).await;
+            }
             None => {
                 let receipt = node.receipt(&app_id, a.index, &a.result);
-                Json(json!({ "index": a.index, "result": a.result, "receipt": receipt }))
-                    .into_response()
+                Json(ViewResult {
+                    index: a.index,
+                    result: a.result,
+                    receipt,
+                })
+                .into_response()
             }
         },
     )
@@ -285,34 +406,40 @@ async fn views(
 pub(super) struct EventsQuery {
     #[serde(default)]
     from: u64,
+    /// A watch stream (`api::watches`) instead of the app's events.
+    #[serde(default)]
+    watch: bool,
+    /// The watch stream to resume.
+    #[serde(default)]
+    stream: Option<String>,
+    /// The index of the last notice seen, for a client that cannot set `Last-Event-ID`.
+    #[serde(default)]
+    last: Option<u64>,
 }
 
-/// The most event streams one node serves at once (Xil's review, issue 12).
-pub const MAX_EVENT_STREAMS: usize = 4096;
-
-/// One open event stream, counted until the stream is dropped.
-struct StreamSlot(Arc<std::sync::atomic::AtomicUsize>);
-
-impl StreamSlot {
-    fn take(node: &Node) -> Result<Self, ApiError> {
-        use std::sync::atomic::Ordering;
-        let open = node.event_streams.fetch_add(1, Ordering::SeqCst);
-        let slot = Self(Arc::clone(&node.event_streams));
-        if open >= MAX_EVENT_STREAMS {
-            return Err(ApiError::new(
-                429,
-                "RATE_LIMITED",
-                "this node serves as many event streams as it can; try another node or later",
-            ));
-        }
-        Ok(slot)
-    }
-}
-
-impl Drop for StreamSlot {
-    fn drop(&mut self) {
-        let _was = self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
+/// A slot for one event or presence stream of `p` on `app_id`, released when the stream
+/// drops. A caller without an account counts toward the app's and the node's shares only.
+pub(super) fn stream_slot(
+    node: &Node,
+    p: &Principal,
+    app_id: &str,
+) -> Result<StreamSlot, ApiError> {
+    node.event_streams
+        .take(p.caller.account(), app_id)
+        .map_err(|full| {
+            let why = match full {
+                Full::Account => {
+                    "this account has reached the per-account limit of event streams on this node; close one or try another node"
+                }
+                Full::App => {
+                    "this app has reached the per-app limit of event streams on this node; try another node or later"
+                }
+                Full::Node => {
+                    "this node serves as many event streams as it can; try another node or later"
+                }
+            };
+            ApiError::new(429, "RATE_LIMITED", why)
+        })
 }
 
 async fn events(
@@ -325,9 +452,22 @@ async fn events(
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
     let subscriber = p.caller.account().map(str::to_owned);
-    let slot = StreamSlot::take(&node)?;
-    if let Some(stream) = local_events(&node, &app_id, q.from, subscriber.clone(), Some(p.clone()))
-    {
+    let slot = stream_slot(&node, &p, &app_id)?;
+    if q.watch {
+        let last = q
+            .last
+            .or_else(|| super::watches::last_event_index(&headers));
+        return super::watches::watch_events(&node, &app, &p, q.stream.as_deref(), last, slot)
+            .await;
+    }
+    if let Some(stream) = local_events(
+        &node,
+        &app_id,
+        q.from,
+        subscriber.clone(),
+        Some(p.clone()),
+        false,
+    ) {
         let stream = stream.map(move |e| {
             let _held = &slot;
             e
@@ -340,16 +480,17 @@ async fn events(
         .sys(|s| {
             app.replicas
                 .iter()
-                .find_map(|r| s.nodes.get(r).map(|n| n.addr.clone()))
+                .find_map(|r| s.fleet.nodes.get(r).map(|n| n.addr.clone()))
         })
         .ok_or_else(|| ApiError::unavailable("no replica known"))?;
     let resp = node
         .peer_stream(
             &addr,
             &format!(
-                "internal/events?app={app_id}&from={}&subscriber={}",
+                "internal/events?app={app_id}&from={}&subscriber={}&reached={}",
                 q.from,
-                subscriber.unwrap_or_default()
+                subscriber.unwrap_or_default(),
+                p.site().is_some()
             ),
         )
         .await
@@ -427,11 +568,13 @@ async fn presence_get(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
-) -> ApiResult {
+) -> ApiResult<Json<PresenceList>> {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let _p = gate(&node, &headers, &app, "*", false).await?;
-    Ok(Json(json!({ "present": node.presence.snapshot(&app_id) })))
+    Ok(Json(PresenceList {
+        present: node.presence.snapshot(&app_id),
+    }))
 }
 
 /// Presence as a stream: a `snapshot` event, then a `presence` event per change
@@ -446,7 +589,7 @@ async fn presence_stream(
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let p = gate(&node, &headers, &app, "*", false).await?;
-    let slot = StreamSlot::take(&node)?;
+    let slot = stream_slot(&node, &p, &app_id)?;
     let (now, rx) = node.presence.subscribe(&app_id);
     let first = futures_util::stream::once(async move {
         Ok::<_, Infallible>(
@@ -481,31 +624,42 @@ async fn presence_stream(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct MethodBody {
     #[serde(default)]
-    args: Value,
+    pub(super) args: Args,
     #[serde(default)]
-    idempotency_key: Option<String>,
+    pub(super) idempotency_key: Option<String>,
     #[serde(default)]
-    confirm: Option<ConfirmBody>,
+    pub(super) confirm: Option<ConfirmBody>,
     #[serde(default)]
-    consistency: Option<String>,
+    pub(super) consistency: Option<String>,
     #[serde(default)]
-    min_index: u64,
+    pub(super) min_index: u64,
 }
 
-/// One route per method, as the app's OpenAPI document lists them: a view (one the ABI of
-/// the running bundle declares a view, without `confirm`) is answered by [`views`], anything
-/// else by [`intents`], each with its own gate, step-up and limits, so the two spellings of a
-/// call behave the same. A method the ABI does not declare, or an ABI this node cannot read
-/// yet, goes to `intents`, which refuses it as it would.
+/// One route per method: a view goes to [`views`], anything else to [`intents`], so both
+/// spellings of a call behave the same. A body that is not JSON is the call's byte body, with
+/// its args and key in headers, and goes to `intents`.
 async fn app_method(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path((app_id, method)): Path<(String, String)>,
-    Json(body): Json<MethodBody>,
+    req: axum::extract::Request,
 ) -> Result<Response, ApiError> {
+    let body_type = body_content_type(&headers);
+    let (body, bytes) = if is_byte_body(&headers) {
+        match Body::from_request(req, &()).await {
+            Ok(bytes) => (body_call(&headers)?, Some(bytes)),
+            Err(rejection) => return refused_body(rejection.status(), rejection),
+        }
+    } else {
+        match Json::<MethodBody>::from_request(req, &()).await {
+            Ok(Json(body)) => (body, None),
+            Err(rejection) => return refused_body(rejection.status(), rejection),
+        }
+    };
     not_reserved(&method)?;
     let app = node.app(&node.canonical_app_id(&app_id)).await?;
-    let view = app.executor == crate::types::Executor::Component
+    let view = bytes.is_none()
+        && app.executor == crate::types::Executor::Component
         && node
             .prepared_for(&node.running_bundle(&app))
             .await
@@ -529,6 +683,8 @@ async fn app_method(
         args: body.args,
         idempotency_key: body.idempotency_key,
         confirm: body.confirm,
+        body: bytes,
+        body_type,
     };
     intents(State(node), headers, Path(app_id), Json(body)).await
 }
@@ -546,48 +702,19 @@ async fn app_run(
         return Err(ApiError::not_found("no such run"));
     }
     let p = gate(&node, &headers, &app, "*", false).await?;
-    let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
+    let files = may_handle_files(&node, &app, p.caller.account());
     let answer = node
-        .view(&ViewRequest {
+        .view(&ViewRequest::new(
             app_id,
-            method: crate::node::RUN_VIEW.to_owned(),
-            args: json!({ "run": run, "files": files }),
-            caller: p.caller,
-            strong: true,
-            min_index: 0,
-            via: None,
-        })
+            crate::node::RUN_VIEW.to_owned(),
+            json!({ "run": run, "files": files }),
+            p.caller,
+        ))
         .await?;
     if answer.result.is_null() {
         return Err(ApiError::not_found("no such run"));
     }
     Ok(Json(answer.result))
-}
-
-/// Deprecated (`api-deprecations.toml`): `{ logs: [] }` for a run those who may handle the app's
-/// files can read. A run keeps no log, as an app's log lines may hold user data, and a log an
-/// earlier release kept is answered to no one.
-async fn app_run_logs(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Path((app_id, run)): Path<(String, String)>,
-) -> ApiResult {
-    let (app, account) = files_gate(&node, &headers, &app_id, false).await?;
-    let answer = node
-        .view(&ViewRequest {
-            app_id: app.app_id,
-            method: crate::node::RUN_VIEW.to_owned(),
-            args: json!({ "run": run, "files": true }),
-            caller: Caller::Account { account },
-            strong: true,
-            min_index: 0,
-            via: None,
-        })
-        .await?;
-    if answer.result.is_null() {
-        return Err(ApiError::not_found("no such run"));
-    }
-    Ok(Json(json!({ "logs": [] })))
 }
 
 #[derive(Deserialize)]
@@ -613,7 +740,7 @@ async fn app_runs(
         return Err(ApiError::not_found("no such run"));
     }
     let p = gate(&node, &headers, &app, "*", false).await?;
-    let files = node.sys(|s| may_handle_files(s, &app, p.caller.account()));
+    let files = may_handle_files(&node, &app, p.caller.account());
     let limit = match q.limit {
         None => Value::Null,
         Some(l) => json!(l
@@ -621,15 +748,12 @@ async fn app_runs(
             .map_err(|_| { ApiError::bad_request("BAD_LIMIT", "limit is a whole number") })?),
     };
     let answer = node
-        .view(&ViewRequest {
+        .view(&ViewRequest::new(
             app_id,
-            method: crate::node::RUN_VIEW.to_owned(),
-            args: json!({ "limit": limit, "before": q.before, "files": files }),
-            caller: p.caller,
-            strong: true,
-            min_index: 0,
-            via: None,
-        })
+            crate::node::RUN_VIEW.to_owned(),
+            json!({ "limit": limit, "before": q.before, "files": files }),
+            p.caller,
+        ))
         .await?;
     Ok(Json(answer.result))
 }
@@ -637,12 +761,22 @@ async fn app_runs(
 /// This area's routes, merged into [`super::router`].
 pub(super) fn routes() -> Router<Arc<Node>> {
     Router::new()
-        .route("/apps/{app}/methods/{method}", post(app_method))
+        .route(
+            "/apps/{app}/methods/{method}",
+            post(app_method).layer(axum::extract::DefaultBodyLimit::max(
+                crate::files::PART_BYTES,
+            )),
+        )
         .route("/apps/{app}/runs", get(app_runs))
         .route("/apps/{app}/runs/{run}", get(app_run))
-        .route("/apps/{app}/runs/{run}/logs", get(app_run_logs))
         .route("/pipelines/validate", post(pipelines::validate))
         .route("/apps/{app}/pipelines/{name}/runs", post(pipelines::start))
+        .route(
+            "/apps/{app}/pipelines/{name}/inputs",
+            post(pipelines::add_input).layer(axum::extract::DefaultBodyLimit::max(
+                crate::files::PART_BYTES,
+            )),
+        )
         .route(
             "/apps/{app}/pipelines/{name}/estimate",
             post(pipelines::estimate_run),
@@ -673,4 +807,52 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/apps/{app}/intents", post(intents))
         .route("/apps/{app}/views", post(views))
         .route("/apps/{app}/events", get(events))
+        .route("/apps/{app}/actions/{id}/stream", get(actions::stream))
+}
+
+/// An event a call emitted that the caller is in the audience of: its kind and data (the
+/// app's own value).
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct AppEvent {
+    kind: String,
+    data: Value,
+}
+
+/// What a call (`/intents`) answers: the log index of its entry, the app's result, the events
+/// the caller receives, and the answering node's receipt.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct IntentResult {
+    index: u64,
+    result: Value,
+    events: Vec<AppEvent>,
+    receipt: calimero_client::attest::Receipt,
+}
+
+/// What a view (`/views`) answers: the log index it read at, the app's result, and the
+/// answering node's receipt.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct ViewResult {
+    index: u64,
+    result: Value,
+    receipt: calimero_client::attest::Receipt,
+}
+
+/// What `POST /apps/{app}/methods/{method}` answers: a call's answer, or a view's (no
+/// `events`), as the method is. The handler answers one of [`IntentResult`] and [`ViewResult`];
+/// this is their schema together, for the API's document.
+#[cfg(test)]
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct MethodResult {
+    index: u64,
+    result: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    events: Option<Vec<AppEvent>>,
+    receipt: calimero_client::attest::Receipt,
+}
+
+/// `GET /apps/{app}/presence`: who is here, on which device, and their state (`null`: none
+/// set).
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct PresenceList {
+    present: Vec<crate::presence::PresenceDiff>,
 }

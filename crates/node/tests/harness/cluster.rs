@@ -15,6 +15,8 @@ use calimero_node::{run, Config, Running};
 pub mod poll;
 
 pub const ORIGIN: &str = "http://localhost:3000";
+pub const PORTS_FROM: u16 = 12_000; // first port `free_port` hands out
+const PORTS_SPAN: u16 = 20_000; // how many ports it chooses among, ending below 32768
 
 /// The kv fixture (`apps/fixture-kv`: `set`, `get`, `entries`, `remove`, ...) as a
 /// component, built on first use and cached by source hash under
@@ -31,19 +33,9 @@ pub fn fixture(dir: &str) -> Vec<u8> {
     let _one_at_a_time = BUILDING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let sdk = root.join("crates/sdk");
-    let macros = root.join("crates/sdk-macros");
-    let alias = root.join("crates/app-sdk");
-    let wit = root.join("crates/app-wit");
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| root.join("target"), std::path::PathBuf::from);
-    calimero_app_build::build_component_cached(
-        &root.join(dir),
-        &[&sdk, &macros, &alias, &wit],
-        &target.join("app-components"),
-    )
-    .unwrap_or_else(|e| panic!("build {dir}: {e}"))
+    calimero_app_build::build_bytes_in_repo_cache(Path::new(dir))
+        .unwrap_or_else(|e| panic!("build {dir}: {e}"))
+        .app
 }
 
 /// The operator key test clusters start with (`Config::operator_key`).
@@ -86,12 +78,16 @@ pub fn operator_sign(message: &[u8]) -> Vec<u8> {
         .to_vec()
 }
 
+/// A port nothing is bound to, from below the range the OS gives outgoing connections
+/// (Linux starts it at 32768, macOS at 49152). A port handed out here may stay unbound
+/// for seconds, or be freed by a node that restarts on it, and another test's client
+/// socket takes a port from that range in the meantime.
 pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    let start = u16::from_le_bytes(calimero_identity::random::<2>()) % PORTS_SPAN;
+    (0..PORTS_SPAN)
+        .map(|i| PORTS_FROM + (start + i) % PORTS_SPAN)
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("a free port below the OS's outgoing range")
 }
 
 /// Node `id`'s configuration in a test cluster of `peers`, stored in `dir`.
@@ -126,12 +122,22 @@ pub fn node_config(id: u64, peers: &BTreeMap<u64, String>, dir: &std::path::Path
             election_min_ms: 500,
             election_max_ms: 1000,
             snapshot_every: 200,
+            snapshot_scale_bytes: None,
+            ..calimero_log::Config::default()
         },
         read_wait: Duration::from_secs(2),
+        // Shorter than production's `TENANT_DROP_GRACE`, so a test of placement waits less.
+        tenant_drop_grace: Duration::from_secs(3),
+        sys_read_lease: Duration::ZERO,
+        app_read_lease: Some(true),
         // Every refresh exchanges its token in the log, as the tests of
         // rotation and reuse expect; `tests/it/refresh.rs` runs the production
         // `api::REFRESH_ROTATE_AFTER`.
         refresh_rotate_after: Duration::ZERO,
+        // Tests sign up many accounts on one node; a test of the pace sets its own.
+        sign_ups_per_minute: 100_000,
+        sealed_handshakes_per_second: None,
+        max_inflight_requests: 0,
         tee_release: None,
         tee_profile: None,
         peer_measurements: calimero_client::Measurements::None,
@@ -167,7 +173,32 @@ pub fn cluster_name() -> String {
     )
 }
 
+/// The environment variable that starts every [`Cluster`] sparse: set (to anything but
+/// empty or `0`), `Cluster::start(n)` starts `n` nodes that hold no copy of any organization
+/// and [`SPARSE_HOLDERS`] more that hold them all. CI runs the cluster tests this way too
+/// (`ci-checks.yml`, "Cluster tests on nodes without a copy").
+pub const SPARSE_ENV: &str = "CALIMERO_TEST_SPARSE";
+
+/// The nodes a sparse cluster adds after the ones a test asked for: an organization's tenant
+/// group votes on [`calimero_node`]'s three placed voters, and an app has three replicas, so
+/// three nodes hold every organization and app.
+pub const SPARSE_HOLDERS: usize = 3;
+
+/// Whether this process starts its clusters sparse ([`SPARSE_ENV`]).
+pub fn sparse() -> bool {
+    std::env::var(SPARSE_ENV).is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
 /// `n` nodes started in this process, each in its own temp dir.
+///
+/// Started sparse ([`SPARSE_ENV`]), the cluster has [`SPARSE_HOLDERS`] nodes more than `n`,
+/// at indexes `n..`: placement never picks nodes `0..n` (`testing::never_place`), so no
+/// tenant group votes on them and no app is placed on them, and a test's client, which talks
+/// to one of those, reaches a node that holds no copy of the organization or app it names. A
+/// route that judges such an organization there instead of relaying it to a holder fails the
+/// test, and as the cluster drops it asserts that no node counted a fresh read without a copy
+/// (`calimero_org_fresh_reads_without_copy_total`,
+/// [reads](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/reads.mdx)).
 pub struct Cluster {
     /// The cluster's name, its own in this process and run: the peer secret
     /// is derived from it, so a node of another test's cluster that a reused
@@ -176,6 +207,9 @@ pub struct Cluster {
     pub nodes: Vec<Option<Running>>,
     pub urls: Vec<String>,
     pub _dirs: Vec<tempfile::TempDir>,
+    /// The nodes the test asked for, which hold no copy when the cluster is sparse; `None` in
+    /// a cluster started as usual.
+    pub sparse: Option<usize>,
 }
 
 impl Cluster {
@@ -184,6 +218,32 @@ impl Cluster {
     }
 
     pub async fn start_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
+        if sparse() {
+            Self::start_sparse_with(n, configure).await
+        } else {
+            Self::start_dense_with(n, configure).await
+        }
+    }
+
+    /// [`Self::start_with`] with every node meant to hold every organization, sparse or not:
+    /// for a test about which nodes hold what (placement, replica moves, a group's quorum),
+    /// which names the nodes it stops or asks by index. Say why at the call.
+    pub async fn start_dense_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
+        Self::start_on(n, None, configure).await
+    }
+
+    /// [`Self::start_dense_with`] with no change to the nodes' configuration.
+    pub async fn start_dense(n: u64) -> Self {
+        Self::start_dense_with(n, |_| {}).await
+    }
+
+    /// `n` nodes that hold no copy of any organization and [`SPARSE_HOLDERS`] that hold them
+    /// all (see [`Cluster`]).
+    pub async fn start_sparse_with(n: u64, configure: impl Fn(&mut Config)) -> Self {
+        Self::start_on(n + SPARSE_HOLDERS as u64, Some(n as usize), configure).await
+    }
+
+    async fn start_on(n: u64, sparse: Option<usize>, configure: impl Fn(&mut Config)) -> Self {
         // `free_port` hands the port back before a node binds it, so another
         // test can take it meanwhile: a cluster that loses that race starts
         // again on other ports.
@@ -201,6 +261,10 @@ impl Cluster {
                 .map(|(i, u)| (i as u64 + 1, u.clone()))
                 .collect();
             let name = cluster_name();
+            if let Some(unplaced) = sparse {
+                let ids: Vec<u64> = (1..=unplaced as u64).collect();
+                calimero_node::testing::never_place(&name, &ids);
+            }
             let mut nodes = Vec::new();
             let mut dirs = Vec::new();
             let mut failed = None;
@@ -234,6 +298,7 @@ impl Cluster {
             nodes,
             urls,
             _dirs: dirs,
+            sparse,
         };
         // Wait for the system group to elect and every node to know them all.
         for _ in 0..300 {
@@ -241,7 +306,7 @@ impl Cluster {
                 .nodes
                 .iter()
                 .flatten()
-                .all(|r| r.node.sys(|s| s.nodes.len() == n as usize));
+                .all(|r| r.node.sys(|s| s.fleet.nodes.len() == n as usize));
             if ready {
                 return c;
             }
@@ -251,7 +316,7 @@ impl Cluster {
             .nodes
             .iter()
             .flatten()
-            .map(|r| r.node.sys(|s| format!("nodes {}", s.nodes.len())))
+            .map(|r| r.node.sys(|s| format!("nodes {}", s.fleet.nodes.len())))
             .collect();
         panic!("cluster did not form: {seen:?}");
     }
@@ -273,6 +338,41 @@ impl Cluster {
         }
     }
 
+    /// Panics if a node of this sparse cluster judged an organization it holds no copy of
+    /// (`Node::fresh_without_copy`), or if one placement keeps out votes in an organization's
+    /// group. A cluster started as usual passes.
+    pub fn assert_relayed(&self) {
+        let Some(unplaced) = self.sparse else {
+            return;
+        };
+        let counted: Vec<(u64, u64)> = self
+            .nodes
+            .iter()
+            .flatten()
+            .map(|r| (r.node.config.node_id, r.node.fresh_without_copy()))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        assert!(
+            counted.is_empty(),
+            "fresh reads of an organization on a node without a copy (node, count): {counted:?}; \
+             a route naming it judged it there instead of relaying it to a holder"
+        );
+        let Some(r) = self.nodes.iter().flatten().next() else {
+            return;
+        };
+        let voting: Vec<(String, Vec<u64>)> = r.node.sys(|s| {
+            s.tenant_groups
+                .iter()
+                .filter_map(|(org, g)| Some((org.to_string(), s.group_voters.get(g)?.clone())))
+                .filter(|(_, v)| v.iter().any(|id| *id <= unplaced as u64))
+                .collect()
+        });
+        assert!(
+            voting.is_empty(),
+            "organizations' groups vote on nodes placement keeps out: {voting:?}"
+        );
+    }
+
     pub fn app_leader(&self, app: &str) -> Option<usize> {
         self.nodes.iter().enumerate().find_map(|(i, r)| {
             let r = r.as_ref()?;
@@ -281,6 +381,14 @@ impl Cluster {
                 .filter(|g| g.status().is_leader)
                 .map(|_| i)
         })
+    }
+}
+
+impl Drop for Cluster {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.assert_relayed();
+        }
     }
 }
 
@@ -327,4 +435,25 @@ pub fn typed<T: serde::Serialize + serde::de::DeserializeOwned>(body: serde_json
         "the request type drops part of {body}"
     );
     typed
+}
+
+/// Append a forged system command (written as JSON, logged as the node logs one, never
+/// judged by the API) to the
+/// log of the shard it routes to (`Node::write_routed`): on whichever node
+/// leads that shard, as a node that skipped every check would. Its output, or
+/// the refusal `apply` answered.
+pub async fn append_routed(
+    c: &Cluster,
+    cmd: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let bytes = calimero_node::stored::entry(cmd).unwrap();
+    for _ in 0..100 {
+        for r in c.nodes.iter().flatten() {
+            if let Ok((_index, out)) = r.node.write_routed(bytes.clone()).await {
+                return calimero_node::system::output(&out).map_err(|e| e.to_string());
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("no node leads the command's shard");
 }

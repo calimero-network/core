@@ -21,7 +21,7 @@ export interface paths {
         put?: never;
         /**
          * Create an app instance
-         * @description From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. Below cluster version 1.0.0-rc.32 an instance naming none goes to the caller's personal organization, and `newOrg` is `409 FEATURE_NOT_ACTIVE`. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; any grant needs cluster version 1.0.0-rc.33, `409 FEATURE_NOT_ACTIVE`; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
+         * @description From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an uploaded `bundle`. Every app is in an organization, chosen by the release's signed `instanceOrg` (a raw bundle: `either`): `standalone` makes a new organization with the instance (its name `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION` with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks, else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed; `compute` says whether the app has a compute component.
          *
          *     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
          */
@@ -50,7 +50,7 @@ export interface paths {
         post?: never;
         /**
          * Delete an app
-         * @description The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`), and an instance with members waits for every node to run 1.0.0-rc.32 (`409 FEATURE_NOT_ACTIVE`).
+         * @description The owner or an organization admin. An instance whose release created apps with it (`uses` with `mode: create`, its `links`) is deleted with every one of them, theirs included, listed in `members`; a member is not deleted alone while its instance stands (`409 UNIT_MEMBER`).
          *
          *     **Who:** a passkey session (an API key is refused).
          */
@@ -93,11 +93,33 @@ export interface paths {
         put?: never;
         /**
          * Set who may reach an app
-         * @description `grants` replace the instance's grant list (#Grant; empty: the owner alone; cluster version 1.0.0-rc.33, else `409 FEATURE_NOT_ACTIVE`). Its owner, or whoever manages the organization's apps (on each team it admits, before and after). A package-bound session: only its own package's app, from one of its package's teams to another.
+         * @description `grants` replace the instance's grant list (#Grant; empty: the owner alone). Its owner, or whoever manages the organization's apps (on each team it admits, before and after). A package-bound session: only its own package's app, from one of its package's teams to another.
          *
          *     **Who:** a passkey session (an API key is refused).
          */
         post: operations["app_access"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/apps/{app}/actions/{id}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An action's live answer as server-sent events
+         * @description The redacted text of each streamed answer the action reads (an outbound request with `calimero-stream: sse`, at the JSON Pointer its credential's binding declares as `stream.text`), as the node reads it: for the account that started the action only, from any node; anyone else gets the `404` of an action that does not exist. A subscriber gets what was sent so far first. Kept in memory on the node running the action, never logged or replicated: at most 1 MiB per action (past it, `end` with `failed: "stream too large"`; the app's answer stays whole), and 60 s after the end.
+         *
+         *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+         */
+        get: operations["actions_stream"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -120,104 +142,6 @@ export interface paths {
         get: operations["app_attestation"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/apps/{app}/blobs": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List an app's blobs
-         * @description Plain blobs only.
-         *
-         *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-         */
-        get: operations["blob_list"];
-        put?: never;
-        /**
-         * Upload a blob
-         * @description A plain blob, stored with the request's `Content-Type`, which a component app's download answers with: any media type (printable ASCII, 127 bytes at most; another is `400 BAD_REQUEST`), `application/octet-stream` when the request names none. Send the blob's own type, not `*\/*`, which would be stored as its type. Any `sealed` parameter, `true` or `false`, is refused `400 USE_FILES_API`: sealed files go through `/files`.
-         *
-         *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-         */
-        post: operations["blob_upload"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/apps/{app}/blobs/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Download a blob
-         * @description `{id}` is base58 or hex; `grant` is a link the app made (`BlobRef::grant`).
-         *
-         *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-         */
-        get: operations["blob_download"];
-        put?: never;
-        post?: never;
-        /**
-         * Forget a blob
-         * @description The owner or an organization admin.
-         *
-         *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-         */
-        delete: operations["blob_delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/apps/{app}/blobs/{id}/info": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * A blob's size
-         * @description **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-         */
-        get: operations["blob_info"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/apps/{app}/blobs/{id}/revoke": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Invalidate a blob's grants
-         * @description The grants made so far for a published blob; the owner or an organization admin.
-         *
-         *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-         */
-        post: operations["blob_revoke"];
         delete?: never;
         options?: never;
         head?: never;
@@ -283,7 +207,7 @@ export interface paths {
         };
         /**
          * Where an app's unit may send data
-         * @description For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination (`outbound` prefix, and a declared secret's host no prefix names) of the release the instance runs and of each app it created with it (`links`, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). `members`: each member by its path (`<name>`, a member's own `<name>/<name>`) with its app id, release, signer and own destinations. A development bundle declares none. `egress`: `off` while its organization (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are absent while it is on), when none of the destinations is reached and `summary` says the app cannot send data outside the cluster.
+         * @description For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination (`outbound` prefix, and a declared secret's host no prefix names) of the release the instance runs and of each app it created with it (`links`, transitively; never an attached app), sorted; empty when no data leaves Calimero. An external endpoint, a TEE included, is listed like any other: the platform never vouches for one (an app that trusts one verifies it in its own code). `members`: each member by its path (`<name>`, a member's own `<name>/<name>`) with its app id, release, signer and own destinations. A development bundle declares none. `egress`: `off` while its organization (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are absent while it is on), when none of the destinations is reached and `summary` says the app cannot send data outside the cluster, naming the origins its page can still connect to (`frontend.connect`), which the switch does not cover.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -302,6 +226,56 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/apps/{app}/egress/bytes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An app's bytes egress switch
+         * @description Whether the app's release declares `bytes.egress`, whether callers outside the organization may receive the app's bytes (declared and switched on; members and the owner stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend).
+         */
+        get: operations["bytes_egress_read"];
+        put?: never;
+        /**
+         * Turn an app's bytes egress on or off
+         * @description Whether a view's stream may go to a caller who is neither the app's owner nor a member of its organization: off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+         */
+        post: operations["bytes_egress_set"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/apps/{app}/egress/bytes/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An app's bytes egress log
+         * @description Every stream that started to a caller who is neither the app's owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend).
+         */
+        get: operations["bytes_egress_log"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/apps/{app}/events": {
         parameters: {
             query?: never;
@@ -311,7 +285,7 @@ export interface paths {
         };
         /**
          * An app's events as server-sent events
-         * @description Committed events from index `from`, then live ones, each to its audience.
+         * @description Committed events from index `from`, then live ones, each to its audience. With `watch=true`, a watch stream instead: its first frame is `event: stream` with `{ stream }`, then `event: view-result` (`id: <index>:<seq>`, `{ sub, index, answer }`, or `{ sub, index, error }` for an app error) when a watched view's answer changed (the first change at once, then at most one per the watch's interval), `event: view-changed` (`{ sub, index }`) when the new answer is over 64 KiB (read it), and `event: watch-ended` (`{ sub, reason }`: `access-lost`, `view-refused` or `read-set-unbounded`) when a watch is dropped. `stream` with `last` (or `Last-Event-ID`) resumes a stream within 30 s: each watch touched after `last` is sent its current answer again; a stream that is gone comes back as a new one followed by `event: watch-reset` (`{}`), and its watches must be added again.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -324,33 +298,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/apps/{app}/files": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List an app's sealed files
-         * @description **Who:** signed in (a session or an API key).
-         */
-        get: operations["files_list"];
-        put?: never;
-        /**
-         * Upload a sealed file
-         * @description Up to 16 MiB in one request; the owner and the organization's members.
-         *
-         *     **Who:** signed in (a session or an API key).
-         */
-        post: operations["files_upload"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/apps/{app}/files/uploads": {
+    "/apps/{app}/export": {
         parameters: {
             query?: never;
             header?: never;
@@ -360,19 +308,19 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Begin a file upload
-         * @description A session for a file of `size` bytes, sent in parts of `partBytes`.
+         * Export the whole app
+         * @description The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do, or when the file it is sending becomes run-scoped.
          *
-         *     **Who:** signed in (a session or an API key).
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
-        post: operations["upload_begin"];
+        post: operations["export_app"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/apps/{app}/files/uploads/{upload}": {
+    "/apps/{app}/export/log": {
         parameters: {
             query?: never;
             header?: never;
@@ -380,23 +328,21 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Where an upload is
-         * @description **Who:** signed in (a session or an API key).
+         * An app's export log
+         * @description Every export made through `POST /apps/{app}/export` and `POST /apps/{app}/export/{reference}` by the app's owner or an organization member, as core logged it before any byte left (the app cannot write or drop a row), the last 1,000 (a single-file row goes before a whole-export row), with `by` as `account:<id>`, `refs` the file's id or for a whole export the state's SHA-256 followed by the first files, and `bytes`; the egress log holds none of them. The app's owner or an admin of its organization.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend).
          */
-        get: operations["upload_status"];
+        get: operations["export_log"];
         put?: never;
         post?: never;
-        /**
-         * Abort an upload
-         * @description **Who:** signed in (a session or an API key).
-         */
-        delete: operations["upload_abort"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/apps/{app}/files/uploads/{upload}/complete": {
+    "/apps/{app}/export/{reference}": {
         parameters: {
             query?: never;
             header?: never;
@@ -406,100 +352,12 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Commit an upload
-         * @description Charges and commits the file; a retry answers the same file. `409 UPLOAD_INCOMPLETE` names the part still missing.
+         * Export one file of the app
+         * @description The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: an API key made for pipelines reaches only the files of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
          *
          *     **Who:** signed in (a session or an API key).
          */
-        post: operations["upload_complete"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/apps/{app}/files/uploads/{upload}/parts/{k}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Send one part
-         * @description Part `k` (from 0), raw bytes; a part out of order (`409 PART_OUT_OF_ORDER`), or one that differs from the part sent before as `k` (`409 PART_CONFLICT`), answers the next one expected in `details.next`.
-         *
-         *     **Who:** signed in (a session or an API key).
-         */
-        put: operations["upload_part"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/apps/{app}/files/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * One sealed file
-         * @description Its plaintext size and SHA-256, never its key.
-         *
-         *     **Who:** signed in (a session or an API key).
-         */
-        get: operations["file_info"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/apps/{app}/files/{id}/export": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Export a sealed file's key
-         * @description The owner and the organization's members. `recipient` is an X25519 public key (64 hex characters); the file's data key comes back wrapped to it, with the file's `segments` (each one's hash, hex) and `ephemeral` public key. The node never answers plaintext or a key in the clear. 30 a minute per account.
-         *
-         *     **Who:** signed in (a session or an API key).
-         */
-        post: operations["exports_export"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/apps/{app}/files/{id}/segments/{k}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * One segment of a sealed file
-         * @description Segment `k` (from 0) of the file's ciphertext, raw; the owner and the organization's members.
-         *
-         *     **Who:** signed in (a session or an API key).
-         */
-        get: operations["exports_segment"];
-        put?: never;
-        post?: never;
+        post: operations["export_ref"];
         delete?: never;
         options?: never;
         head?: never;
@@ -517,7 +375,7 @@ export interface paths {
         put?: never;
         /**
          * Call a method
-         * @description A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` is the node's own (an API key's follow-ups): `400 RESERVED_IDEMPOTENCY_KEY`.
+         * @description A logged call: the result, the events of the call the caller receives, and the answering node's receipt. A `confirm` method answers `412` first. An app error is `422 APP_ERROR` with `details { index, code, fields }`; a trap `422 TRAP`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. An `idempotencyKey` starting `node:apikey:` (an API key's follow-ups) or `page:` (a page session's keys) is the node's own: `400 RESERVED_IDEMPOTENCY_KEY`.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -661,7 +519,7 @@ export interface paths {
         put?: never;
         /**
          * Call a method by its path
-         * @description The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+         * @description The body of `/intents` or `/views` without `method`, which the path names, as the app's OpenAPI document lists it: a view the running bundle's ABI declares (without `confirm`) is answered as `/views`, anything else as `/intents`, with that route's gate, step-up and limits. Retry-safe as a view always, as a call with `idempotencyKey`. `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A body of any media type but JSON is the call's byte body, up to 16 MiB: a method marked `acceptsBody` in the ABI takes it (any other is `400 NO_BODY_EXPECTED`, a view included), the node stores it as a file of the app, charged to the app's payer, on a majority of its replicas before the method runs, and `bytes.body` answers the file's id in that run. The args go in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB; `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`. A body no majority took is `503 BYTES_UNAVAILABLE` with `Retry-After`: nothing is logged and the key is not spent. A key already spent answers only the body it was spent on: another body, or none, is `409 KEY_BODY_MISMATCH`. A body the method does not store is collected as an unreferenced file is, and each such body counts as at least 16 MiB: an account whose bodies no call kept came to 256 MiB in the last day, per app, is refused another, as is any account once the app's came to 4 GiB: `429 TOO_MANY_UNUSED_BODIES`. A view that answers a stream is answered as `/views` does.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account). **Step-up:** when the method is a `confirm` method of the app's ABI, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -716,6 +574,62 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/apps/{app}/origins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An instance's web origins
+         * @description The web origins its managers registered for the instance: a site of their own whose people sign in there, with passkeys of its own rp-id, and reach this instance alone.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend).
+         */
+        get: operations["app_origins"];
+        put?: never;
+        /**
+         * Register a web origin for an instance
+         * @description By whoever manages the instance (its owner or an admin of its organization), with a passkey step-up over `{ origin, rpId }`. A passkey ceremony there opens a session bound to the instance's package that reaches this instance alone; what the account may do in it is the instance's grants'. Answers the origin as registered (the one already there, when the same origin is registered again).
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+         */
+        post: operations["app_origin_add"];
+        /**
+         * Remove an instance's web origin
+         * @description Whoever manages the instance, with a passkey step-up. The sessions opened there end.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+         */
+        delete: operations["app_origin_remove"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/apps/{app}/outbound-log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An app's outbound requests
+         * @description The owner or an organization admin: the outbound HTTPS requests the instance's runs made, sent or refused, newest first, at most 100 (`MAX_AUDIT_ENTRIES`) and none older than 7 days (`AUDIT_RETENTION_MS`). Each replica keeps those its own runs made, in memory, until it restarts; `partial` says a replica did not answer. An entry holds no secret value, body, query string or header.
+         *
+         *     **Who:** signed in (a session or an API key).
+         */
+        get: operations["app_outbound_log"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/apps/{app}/pipeline-runs": {
         parameters: {
             query?: never;
@@ -725,7 +639,7 @@ export interface paths {
         };
         /**
          * An app's pipeline runs
-         * @description The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files.
+         * @description The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -747,7 +661,7 @@ export interface paths {
         };
         /**
          * One pipeline run
-         * @description Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`cost` and `costSoFar` for a run with a cap). Sizes, hashes and results only for callers who may list the app's files.
+         * @description Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -837,11 +751,39 @@ export interface paths {
         put?: never;
         /**
          * Retry a pipeline run
-         * @description The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set.
+         * @description The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.
          *
          *     **Who:** signed in (a session or an API key).
          */
         post: operations["pipelines_retry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/apps/{app}/pipeline-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An app's pipeline settings
+         * @description `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
+         *
+         *     **Who:** signed in (a session or an API key).
+         */
+        get: operations["app_pipeline_settings"];
+        /**
+         * Set how long an app's pipeline results are kept
+         * @description Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90;
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+         */
+        put: operations["app_pipeline_settings_set"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -870,6 +812,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/apps/{app}/pipelines/{name}/inputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add a pipeline input
+         * @description Who may start a run of the pipeline (a pipeline key only one it names). The body, up to 16 MiB, becomes a file of the app with the request's content type, charged to the app's payer, on a majority of its replicas; `id` is what a start names in `inputs`. It is held an hour unless a run takes it in, and counts toward the unused-body caps of `POST /apps/{app}/methods/{method}` until then.
+         *
+         *     **Who:** signed in (a session or an API key).
+         */
+        post: operations["pipelines_add_input"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/apps/{app}/pipelines/{name}/runs": {
         parameters: {
             query?: never;
@@ -881,7 +845,7 @@ export interface paths {
         put?: never;
         /**
          * Start a pipeline run
-         * @description The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxCost` (micro-units, a decimal string) caps the run, and `worstCase` answers it.
+         * @description The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -957,7 +921,7 @@ export interface paths {
         put?: never;
         /**
          * Make a public link of an instance
-         * @description A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.33.
+         * @description A link whose token lets anyone call the instance's `#[app::public]` methods as an anonymous visitor (`Caller::Visitor { link, key }`), whatever its access: send `Authorization: Bearer vis1.<token>.<visitor key>.<at>.<signature>`, the visitor's own Ed25519 key (64 hex) signing `"calimero.visitor.v1\0" ‖ link ‖ 0 ‖ key ‖ 0 ‖ at` (hex) with `at` within 5 minutes of the node's clock. Whoever may change the instance's access, while its organization allows public links (`409 PUBLIC_LINKS_OFF`). `ratePerMinute` (1 to 600, default 60) bounds each visitor's calls on each node; `expiresAt` (Unix seconds) is optional. The token is answered once; the log keeps only its public key (`link`). At most 16 per instance. `412` first;
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -985,6 +949,28 @@ export interface paths {
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
         delete: operations["public_link_revoke"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/apps/{app}/public/{method}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a public view
+         * @description A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, `413 TOO_LARGE`), a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has it on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any other method is `405`; `Range` is not supported.
+         *
+         *     **Who:** anyone.
+         */
+        get: operations["public_view_read"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1034,28 +1020,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/apps/{app}/runs/{run}/logs": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * A compute run's attempt logs
-         * @description Deprecated: always `{ logs: [] }`. A run keeps no log, as an app's log lines (stdout, stderr, `log`) may hold user data, which neither Calimero nor the operator may see; a log a release up to 1.0.0-rc.35 kept is answered to no one, and the files export does not know it. Only for those who may handle the app's files. To read a compute method's log lines, run it locally (`meroctl local compute run`).
-         *
-         *     **Who:** signed in (a session or an API key).
-         */
-        get: operations["app_run_logs"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/apps/{app}/secrets": {
         parameters: {
             query?: never;
@@ -1065,7 +1029,7 @@ export interface paths {
         };
         /**
          * The secrets an app's release declares
-         * @description For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `cluster` (the operator's, if it bound one). Never a value. The owner, or whoever manages the organization's apps.
+         * @description For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line ("sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -1088,7 +1052,7 @@ export interface paths {
         get?: never;
         /**
          * Set an app's own value of a declared secret
-         * @description Attached by the node only where the secret's binding says (its host, header or body field), never shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{ name, fingerprint }`: the value is never in the consent. `404` for a name the release does not declare; 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while a node runs an earlier release.
+         * @description Attached by the node only where the secret's binding says (its host, header or body field), never shown again (`app_secrets` answers its fingerprint), kept in the app's log on its replicas, out of the app's own reach. The owner, or whoever manages the organization's apps, with a step-up over `{ name, fingerprint }`: the value is never in the consent. `404` for a name the release does not declare; `403 SECRET_MANAGED`, before any step-up, for one a secret of the cluster operator's covers (`managed` in `app_secrets`); 1 to 4,096 bytes (`400 BAD_SECRET`); `409 CLUSTER_NOT_UPGRADED` while a node runs an earlier release.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -1115,7 +1079,7 @@ export interface paths {
         };
         /**
          * What an app stores
-         * @description Keys, bytes and blobs held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
+         * @description Keys, bytes and the bytes of files held, and `lastWriteAt` (Unix seconds of its last committed write, `null` before one).
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -1139,7 +1103,7 @@ export interface paths {
         put?: never;
         /**
          * Hand an app to another account
-         * @description The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for; below cluster version 1.0.0-rc.32 an app in a personal organization went to the new owner's personal one). Answers `null`.
+         * @description The owner (for an organization's app, while a member and in the app's team), or an organization admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for). Answers `null`.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -1167,7 +1131,7 @@ export interface paths {
         put?: never;
         /**
          * Undo an app's last upgrade
-         * @description An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (`apps[].lostWrites`, as `GET` showed it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again). `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+         * @description An owner or admin of the app's organization, within a week of the upgrade (judged on the logged times), with a step-up over `<app> / __undo_upgrade / { apps: { <app>: { to, bundle, from, restorePoint } } }`. The app, and the members its unit's upgrade moved, go back to the release they ran before and, where the upgrade ran on their group, to their restore point's state in a new group (seeded by the node that holds it, as a restore is): the one move to an older release. Whatever they wrote since the restore point is lost (`apps[].lostWrites`, as `GET` showed it). Answers once each group takes calls again, or after a minute with `restored: false` (calls answer `409 APP_RESTORING` meanwhile; sending the undo again seeds it again). `409 NO_RESTORE_POINT`, `UNDO_WINDOW_PASSED`, `UNDO_STALE` (the app moved on), `UNDO_RELEASE_GONE` (the release it would return to is no longer installed), `UNDO_NOT_AS_NAMED` (a member its unit's run moved: undo its instance), `RESTORE_POINT_UNAVAILABLE` (its node does not answer), each before the step-up. A pinned instance (its record's `lineage`) goes back only to a release of its own package and publisher, an older one included: `409 OUTSIDE_LINEAGE`, before the step-up.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -1187,7 +1151,7 @@ export interface paths {
         };
         /**
          * Whether an update is available for an app
-         * @description For whoever may read the app (`GET /apps/{app}`'s rule; a session bound to its package's frontend included), so its frontend can offer the update and open the consent page. `available` carries the update classifier's verdict (`calimero_bundle::update::classify`; absent for an instance on a development bundle), over the whole unit when the instance has members, as `upgrade-unit` would move them, else the app alone: `class` `red` when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, or a release newly calls another app as the person (`reasons` lists each), else `green`; `egress`: the unit's destinations `before` and `after` (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those `added` and `removed`; `newMethods` and `removedMethods` (a member's as `<path>.<method>`). `available`: for an instance from a deployment, the release the deployment offers for its package when it is not the one running (`source: deployment`); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (`source: release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's organization), `operator` where the cluster gives it app upgrades, or `managers` on a cluster still below 1.0.0-rc.32 (the rule before: the owner or `MANAGE_APPLICATION` holders, or the publisher's). `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one plain line for a banner (the new destinations it adds, else "Nothing changes where your data goes" when green, else its first reason), the same words the consent page and the node's updates page use; the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second that cover this app (its own, or its unit's).
+         * @description For whoever may read the app (`GET /apps/{app}`'s rule; a session bound to its package's frontend included), so its frontend can offer the update and open the consent page. `available` carries the update classifier's verdict (`calimero_bundle::update::classify`; absent for an instance on a development bundle), over the whole unit when the instance has members and the caller is a member of its organization or may use every release they move to, as `upgrade-unit` would move them, else the app alone: `class` `red` when the signer changes, egress grows, a state version changes, a member with egress joins or leaves, a release newly calls another app as the person, a release declaring `lineage: pinned` pins an instance that was not, or a release newly declares `files.grants = export` (`reasons` lists each), else `green`; `egress`: the unit's destinations `before` and `after` (empty: no data leaves Calimero; an external endpoint, a TEE included, is a destination like any other), with those `added` and `removed`; `newMethods` and `removedMethods` (a member's as `<path>.<method>`). `available`: for an instance from a deployment, the release the deployment offers for its package, only while that offer serves (someone acting for the deployment's owner may use it), when it is not the one running (`source: deployment`); for any other, the newest release of its package the caller sees, newer than the running one, that the upgrade would take (`source: release`, as a report's `latestReachable`); else `null`. `unit`: whether the instance has apps of its own (`links`), which move with it: review it with `upgradeUnit`. `mayApprove`: whether the caller may approve the upgrade. `approvers`: `owner-and-admins` (the owner and admins of the app's organization), `operator` where the cluster gives it app upgrades. `policy`: the update policy the app follows and its `source`. `available.summary`: the update in one plain line for a banner (the new destinations it adds, else "Nothing changes where your data goes" when green, else its first reason), the same words the consent page and the node's updates page use; the design's `GET /apps/{app}/updates` is this route. `available.approvalsNeeded`: 2 for a red (or unclassified) update where the policy asks for a second approver, else 1; `available.approvedBy`: who approved it first, while that approval waits. `pendingApprovals`: the first approvals waiting for their second that cover this app (its own, or its unit's). `deployment`: the deployment the instance comes from, which chooses its updates, else `null`.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
@@ -1211,7 +1175,7 @@ export interface paths {
         put?: never;
         /**
          * Upgrade an app instance
-         * @description To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up; on a cluster still below 1.0.0-rc.32, as before: whoever the manifest names), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.35, before the step-up.
+         * @description To a release (`version`, of the app's own package unless `package` names another) or a `bundle`, code only: the state stays and is read by the new code. An owner or admin of the app's organization, whatever the package's manifest declares (`403 FORBIDDEN` for anyone else, before the step-up), with a step-up over `{ bundle, migrate, manifest }`; an upgrade key signs in place of it, and its account is judged the same. A refused or failed upgrade leaves the app on its release and answers `422 UPGRADE_FAILED` with the app log's error in `details` (`MigrationsNotSupported` when `migrate` is named: there are no migrations in this version). `error` is the app log's error value (`null` when it ran), free-form: the app's own. An instance created from a deployment moves only to the release its deployment offers for its package (naming no version accepts that offer): another version, another package or a `bundle` is `409 OUTSIDE_DEPLOYMENT`, before the step-up. Where the app's policy asks for a second approver, an update the log cannot classify (a part's release no longer installed) is classified `red` (`unclassified`) and needs the second approver. An instance of a release declaring `lineage: pinned` (its record's `lineage`) moves only to a release of that package, signed by the same publisher: another package or a `bundle` is `409 OUTSIDE_LINEAGE`, an older release `409 LINEAGE_OLDER_RELEASE`, before the step-up.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -1233,7 +1197,7 @@ export interface paths {
         put?: never;
         /**
          * Approve a red update first, for a second approver to apply
-         * @description Where the app's policy asks for a second approver (`409 ONE_APPROVAL` otherwise, and for a green update), a red update needs two distinct owners or admins of its organization: this logs the first approval, its own consent over `<app> / __approve_upgrade / { package, version, targets, class }` (the class the classifier gives now, over the unit with `unit`). Another owner or admin then applies it with `POST /apps/{app}/upgrade` (or `/upgrade-unit` for a unit's approval), which until then answers `409 SECOND_APPROVAL_REQUIRED`. One waits per app, for a week at most; a newer one replaces it, and another approver's of the same update is `409 APPROVAL_PENDING` (apply it instead). `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34, and for an update the log cannot classify (a part's release no longer installed: class `red` with `unclassified` reasons) below 1.0.0-rc.35, before the step-up.
+         * @description Where the app's policy asks for a second approver (`409 ONE_APPROVAL` otherwise, and for a green update), a red update needs two distinct owners or admins of its organization: this logs the first approval, its own consent over `<app> / __approve_upgrade / { package, version, targets, class }` (the class the classifier gives now, over the unit with `unit`). Another owner or admin then applies it with `POST /apps/{app}/upgrade` (or `/upgrade-unit` for a unit's approval), which until then answers `409 SECOND_APPROVAL_REQUIRED`. One waits per app, for a week at most; a newer one replaces it, and another approver's of the same update is `409 APPROVAL_PENDING` (apply it instead).
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -1261,7 +1225,7 @@ export interface paths {
         put?: never;
         /**
          * Set an app's own update policy
-         * @description An owner or admin of the app's organization, with a step-up over `org:<org> / __set_upgrade_policy / { app, policy }`. `policy: null` (or left out) drops it: the app follows its organization's again. `holdHours` outside 24 to 168 is `400 BAD_UPGRADE_POLICY` before the step-up. A move to another organization drops it. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+         * @description An owner or admin of the app's organization, with a step-up over `org:<org> / __set_upgrade_policy / { app, policy }`. `policy: null` (or left out) drops it: the app follows its organization's again. `holdHours` outside 24 to 168 is `400 BAD_UPGRADE_POLICY` before the step-up. A move to another organization drops it.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -1283,7 +1247,7 @@ export interface paths {
         put?: never;
         /**
          * Upgrade an app and the apps it created, in one consent
-         * @description An instance created with apps of its own (`links`): it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members; `409 CONFLICT` when the target release creates a member the instance lacks.
+         * @description An instance created with apps of its own (`links`): it moves to `version` of its package, and each member the target release's `uses` gives a release other than the one it runs moves to that release (its lock's, else the newest installed one inside the range), all under one step-up over `{ app, package, version, targets }`. Answers the run (`GET /orgs/{org}/upgrades/{run}` follows it); each app is upgraded on its own as an organization's run does. `400 NOT_A_UNIT` for an app with no members; `409 CONFLICT` when the target release creates a member the instance lacks. A version the caller may not use answers as one that is not installed, as `POST /apps` installs one (`404 NOT_FOUND`, `400 NO_REGISTRY`), and for an instance from a deployment anything but its offer that still serves `409 OUTSIDE_DEPLOYMENT`, before anything of it is read.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -1327,12 +1291,56 @@ export interface paths {
         put?: never;
         /**
          * Read with a view method
-         * @description Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them.
+         * @description Read linearizably (`consistency: "strong"`, the default; any value but `"stale"` reads as it): the replica answering waits until it applied the index the app's leader names once it confirmed it leads, and sends the view to the leader if it cannot catch up; or (`"stale"`) on the replica answering, as it stands; `minIndex` waits until the replica applied it (`503 NOT_CAUGHT_UP`). `args`, `result` and each event's `data` are the app's own JSON, free-form here: the app's ABI (`GET /apps/{app}/abi`, or its OpenAPI document) types them. A view that answers a stream of byte parts (`bytes.answer-stream`) is answered not with a `ViewResult` but with `Content-Type: application/vnd.calimero.stream`: a 4-byte big-endian length and that many bytes of JSON record (`{ size, pieces: [{ segment, segmentLen, offset, len }] }`: the total length and each piece's segment hash as stored), then the bytes of the pieces in order, then the 32-byte SHA-256 of those bytes. A client checks each whole segment against its stored hash as it arrives, and the trailer at the end, which alone confirms a ranged piece; a body that ends before the trailer is cut short. A node serves at most 16 streams at once, 4 to one account, 2 to the callers of one app that have no account and 8 to one app (`503 BUSY` past the first, `429 RATE_LIMITED` past a share, with `Retry-After`), sends at most 256 KiB at a time, drops a reader that takes nothing for 30 seconds and cuts a stream that lasts longer than 60 seconds plus its size at 64 KiB a second; an answer whose distinct segments are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`; the view's own value is dropped, and the stream goes to whoever the view answered.
          *
          *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
          */
         post: operations["views"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/apps/{app}/watches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Watch a subscribable view
+         * @description Runs `view` (a view the app's ABI marks `subscribable`) as the caller, with `/views`' gate, records what it read and keeps it on `stream` (a watch stream of `/events?watch=true`): the stream then carries this watch's new answer, `sub`, when an entry that writes what it read (or, for a view that read the directory or the clock, a system change) changes it. `index` is the app's last entry in the state it read and `answer` its answer. The view runs again at most once per the interval its app sets (`watchIntervalMs` in the ABI, default 1000); `intervalMs` can only lengthen it, up to 10000. A stream holds at most 64 watches and a node 2,048; `args` is at most 4 KiB.
+         *
+         *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+         */
+        post: operations["watch_add"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/apps/{app}/watches/{sub}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Stop watching a view
+         * @description Forgets watch `sub`, which the caller holds.
+         *
+         *     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
+         */
+        delete: operations["watch_remove"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1369,7 +1377,7 @@ export interface paths {
         };
         /**
          * The node's attestation
-         * @description In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists. A client checks it before it seals anything to the key. The node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
+         * @description In the clear. A TDX quote binding the node's transport key (or, with `purpose=receipts`, its receipt key and the governance; with `purpose=kms`, what it verified of its KMS; with `purpose=orchestrator`, the cluster identity this replica holds) to `nonce`; `app`/`appHash` bind an app's bundle hash: `app` only an app anyone may reach (public), any other answering `404` as an unknown id does, so it never says that a private app exists; `appHash` only the bundle of an app placed on this node, any other hash answering `404`, so a quote never binds a bundle the node does not run. A client checks it before it seals anything to the key. `form=interval` (without `purpose`) answers from the quote the node makes once a minute over its interval key, with `interval`: that key's signature over this nonce, so no quote is made for the request; a node with no current interval quote answers as without it. Otherwise the node makes one quote at a time and lets a few requests wait for it: past that `503 BUSY` with `Retry-After: 1`, ask again then.
          *
          *     **Who:** anyone.
          */
@@ -1489,7 +1497,7 @@ export interface paths {
         put?: never;
         /**
          * Make an API key
-         * @description Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. A node before 1.0.0-rc.36 ignores `then` and makes a plain key: a client checks that the `412` lists `then` and that the answer's `then` is as long as its own. `412` first. The key is shown once.
+         * @description Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `pipelines` (1 to 64 names, with `apps`: `400 BAD_PIPELINE_SCOPE`) makes a pipeline key, which runs those pipelines of those apps, calls no app method (`methods` may name only `__blob`, to upload the files a run takes in, at most 1000 files and 1 GiB per key, `429 KEY_UPLOAD_LIMIT`: it then reads only the files its pipelines' runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is `403 PIPELINE_KEY_ONLY` off the pipeline and method routes; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -1529,41 +1537,13 @@ export interface paths {
         };
         /**
          * The account's own apps
-         * @description The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases` (below cluster version 1.0.0-rc.32 its personal organization's): each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`.
+         * @description The apps the account owns, in any organization (a package-bound session: its package's), with its only organization's `approvedReleases`: each app's release, the newer releases it may upgrade to, its last upgrade, its replicas' releases and `lastWriteAt`.
          *
          *     **Who:** signed in (a session or an API key).
          */
         get: operations["account_apps"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/auth/backup-key": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * The account's backup key
-         * @description The X25519 public key the recovery-disk backups of the account's personal apps are sealed to (`key`, `null` while none is set).
-         *
-         *     **Who:** an account holder (a passkey session not bound to an app's frontend).
-         */
-        get: operations["account_backup_key"];
-        put?: never;
-        /**
-         * Set the account's backup key
-         * @description `publicKey`: 64 lowercase hex, an X25519 public key whose private half the account holder keeps (never a node), for its personal apps, where owners upgrade apps. `412` first.
-         *
-         *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-         */
-        post: operations["account_set_backup_key"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1621,7 +1601,7 @@ export interface paths {
         };
         /**
          * The caller's account
-         * @description The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (`personal`: one a sign-up made before cluster version 1.0.0-rc.32, an organization like any other from that version; a sign-up makes none from then on), recovery state, and how the caller came (`via`).
+         * @description The account, its passkeys (with `addedAt` and `lastSignInAt`), organizations (a sign-up makes none; `personal` is always false, kept for older clients), recovery state, and how the caller came (`via`). A session opened on an instance's own site reads the account's id and name and that instance's organization alone: `passkeys` empty, no recovery state.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -1645,7 +1625,7 @@ export interface paths {
         put?: never;
         /**
          * Start a sign-in
-         * @description A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+         * @description A WebAuthn challenge for any passkey of the cluster. `origin` is an app frontend's registered origin, whose rp-id the ceremony then uses. `holderKey` (base64url of an uncompressed P-256 public point, a browser's non-extractable key) binds the session to that key: the challenge states it, its refresh token is used only with the key's `holderProof` and lives 7 days rather than 30. `then` names outbound approvals the same passkey makes with the sign-in (in `org`, or in a new organization `newOrg` the sign-in creates): the challenge states them, the ceremony asks for a verified user, and each runs once the session opens. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
          *
          *     **Who:** anyone.
          */
@@ -1687,7 +1667,7 @@ export interface paths {
         put?: never;
         /**
          * Start a sign-up
-         * @description Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up. `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
+         * @description Creation options for a new passkey. `invite` is an organization or cluster sign-up invite token, which the policy may require; `403 SIGN_UP_REFUSED` when the policy would refuse the sign-up; `429 RATE_LIMITED`, with `Retry-After`, while this node has taken as many sign-ups as it takes per minute (the retry of `register/finish` spends one, invited or not). `options` are the WebAuthn options to hand to the browser as they are: free-form here, their shape is WebAuthn's.
          *
          *     **Who:** anyone.
          */
@@ -1709,7 +1689,7 @@ export interface paths {
         put?: never;
         /**
          * Finish a sign-up
-         * @description The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account.
+         * @description The new passkey's registration. Answers `412 CONFIRM_REQUIRED` first: the new passkey signs the account it creates; the retry with `confirm` (and the same `invite`) opens a session, and redeems `invite` for the new account. `holderKey` on the first finish binds that session to a device key, as on `/auth/passkey/login/begin`.
          *
          *     **Who:** anyone. **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -1915,7 +1895,7 @@ export interface paths {
         put?: never;
         /**
          * Refresh a session
-         * @description A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened.
+         * @description A new session and the refresh token to use next (the same one until it is an hour old). A reused, superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`: `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over `"calimero.refresh-holder.v1\0" ‖ b64url(SHA-256(refreshToken)) ‖ "\0" ‖ at ‖ "\0"`, `at` being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401 BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is refused the same way and ends nothing.
          *
          *     **Who:** anyone.
          */
@@ -2115,7 +2095,7 @@ export interface paths {
         };
         /**
          * Deployments
-         * @description The deployments the caller manages.
+         * @description The deployments the caller manages, and in `offered` those offered to an owner it acts for, waiting for its acceptance (`POST /deployments/{id}/transfer/accept`).
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -2123,7 +2103,7 @@ export interface paths {
         put?: never;
         /**
          * Create a deployment
-         * @description A named set of releases an owner (an account or organization) offers for others to instantiate. Answers its id, the record as made (no apps yet) and its frontend host (`null` on a node with no apps domain).
+         * @description A named set of releases an owner (an account or organization) offers for others to instantiate. Answers its id, the record as made (no apps yet) and its frontend host (`null` on a node with no apps domain). An organization owns a deployment only holding a recovery key (`POST /orgs/{org}/recovery`), so a lost passkey never locks it: `409 RECOVERY_KEY_REQUIRED` before the step-up.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -2209,7 +2189,7 @@ export interface paths {
         };
         /**
          * The organizations a deployment serves
-         * @description For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339); instances outside an organization, or (below cluster version 1.0.0-rc.32) in a personal organization, are only counted (`outsideOrgs`). Never who the members are.
+         * @description For its managers: each organization with instances from it, its name (`null` when unknown), member counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run, and when its first was created (RFC 3339); instances outside an organization are only counted (`outsideOrgs`). Never who the members are.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -2254,7 +2234,7 @@ export interface paths {
         get?: never;
         /**
          * Set a deployment's value of a secret
-         * @description Every instance created from the deployment uses it unless the instance set its own (`app_secret_set`), and only where the secret's binding says (its host, header or body field), for an instance whose release declares the name; it wins over the operator's. Kept in the system group's state, sealed, never shown again (`deployment_secrets` answers its fingerprint) and out of every app's reach. A manager of the deployment, with a step-up over `deployment:{id} / __set_secret / { name, fingerprint }`: the value is never in the consent. `404 UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of those references in its signed `uses` (an installed release of the package inside the reference's range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`); `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.32.
+         * @description Every instance created from the deployment uses it unless the instance set its own (`app_secret_set`), and only where the secret's binding says (its host, header or body field), for an instance whose release declares the name; it wins over a node's operator value, and is not used for a release a secret of the cluster operator's of that name covers (`managed` in `app_secrets`). Kept in the system group's state, sealed, never shown again (`deployment_secrets` answers its fingerprint) and out of every app's reach. A manager of the deployment, with a step-up over `deployment:{id} / __set_secret / { name, fingerprint }`: the value is never in the consent. `404 UNDECLARED_SECRET` unless a release the deployment offers declares the name, or a release one of those references in its signed `uses` (an installed release of the package inside the reference's range), whose value reaches the apps an instance creates with it; a name of A-Z, 0-9 and `_` and a value of 1 to 4,096 bytes (`400 BAD_SECRET`); at most 16 per deployment (`429 QUOTA_EXCEEDED`);
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -2267,6 +2247,56 @@ export interface paths {
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
         delete: operations["deployment_secret_clear"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/deployments/{id}/transfer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Offer a deployment to another owner
+         * @description The deployment's owner account, or an owner or admin of its organization (managing it, `MANAGE_APPLICATION`, is not enough: `403`), offers it to `to`, another account or organization, with a step-up over `deployment:{id} / __offer_deployment / { to }`. It changes hands only when a manager of `to` accepts within 7 days. One offer waits at a time: `409 TRANSFER_PENDING` until it is cancelled or lapses. `400 SAME_OWNER` for its own owner, `404` for an unknown receiver.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+         */
+        post: operations["deployment_transfer_offer"];
+        /**
+         * Cancel the offer of a deployment
+         * @description A manager of its owner, or of the owner it is offered to, drops the offer, with a step-up over `deployment:{id} / __cancel_deployment_transfer / {}`. `404 NO_TRANSFER` when none waits.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+         */
+        delete: operations["deployment_transfer_cancel"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/deployments/{id}/transfer/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept a deployment offered to an owner
+         * @description A manager of `to` (the account itself, or `MANAGE_APPLICATION` org-wide in the organization) accepts the offer to `to`, with a step-up over `deployment:{id} / __accept_deployment / { to, offeredAt }` (the offer it accepts): `to` becomes the owner, and the deployment's offers and customers' instances stay with it. The previous owner's secret values are dropped (`secretsDropped` names them): the new owner sets its own. Until a person approves an update of a customer's instance on a sheet that names the new owner, none applies on its own. Refused before the step-up: `404 NO_TRANSFER` when it is not offered to `to`, `409 TRANSFER_STALE` once whoever offered it may no longer hand it over, `409 TRANSFER_LAPSED` 7 days after the offer, `403 DEPLOY_NOT_GRANTED` where deployments are granted and `to` holds no live deployer grant of its own, `409 RECOVERY_KEY_REQUIRED` for an organization without a recovery key, `429` past the receiver's 16 deployments. Each customer's next update sheet names the new owner.
+         *
+         *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
+         */
+        post: operations["deployment_transfer_accept"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2371,7 +2401,7 @@ export interface paths {
         put?: never;
         /**
          * Restore an app from its sealed backup
-         * @description Signed over `<app> / __restore_app / { backup, sha256 }`. The receiving node holds the backup (`backup`, else the newest, in `{backup-dir}/{app}/`) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's.
+         * @description Signed over `<app> / __restore_app / { backup, sha256 }`, and for a pinned instance (its record's `lineage`) `bundle` and `computeBundle` too, what the restore runs. The receiving node holds the backup (`backup`, else the newest, in `{backup-dir}/{app}/`) and seeds the restore; answers once every replica holds the restored state: the rows restored, the backup (`format` 0, with `merod` and `release` `null`, for one written before manifests) and the app group's Raft status. `recovery` restores from a recovery-disk file instead (in the app's holder's directory under `--recover-from`, else `--recovery-dir`), opened with the data key its holder opened from it (hex); `backup` is then the file's name and `sha256` its body's. A pinned instance (its record's `lineage`) is restored only from a backup whose bundle a release of its own package and publisher ships (`409 OUTSIDE_LINEAGE`), never one older than its `floor` (`409 LINEAGE_OLDER_RELEASE`), whoever signs it, each before the signature is asked for.
          *
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -2393,7 +2423,7 @@ export interface paths {
         put?: never;
         /**
          * Upgrade an app as the operator
-         * @description To a release the operator installed, where the operator holds app upgrades. `error` is the app log's error value (`null` when it ran), free-form: the app's own.
+         * @description To a release the operator installed, where the operator holds app upgrades. A pinned instance (its record's `lineage`) is held to its package, publisher and forward order as for anyone (`409 OUTSIDE_LINEAGE`, `409 LINEAGE_OLDER_RELEASE`). `error` is the app log's error value (`null` when it ran), free-form: the app's own.
          *
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -2415,7 +2445,7 @@ export interface paths {
         put?: never;
         /**
          * Snapshot the apps this node leads
-         * @description Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote.
+         * @description Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the backup.
          *
          *     **Who:** the ops token.
          */
@@ -2584,6 +2614,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ops/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The control-plane groups on this node
+         * @description Root, every tenant group (`key`: its organization) and every session group (`key`: its shard) this node hosts, by group id: this node's `role` in each (`leader`, `voter`, `learner`, `none`), the leader, members, `lastLog`, `applied`, `lag` (entries logged here and not yet applied) and `stateBytes` (as last checkpointed here). Ids and counts only, as this node sees them now. Two reads' `applied` give a group's entries per second; `after` is a group id.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_groups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ops/job-nodes/{id}/attestation": {
         parameters: {
             query?: never;
@@ -2600,6 +2652,34 @@ export interface paths {
         get: operations["ops_job_node_attestation"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ops/managed-packages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The packages the operator manages
+         * @description On fresh state: each package the operator manages, with the signer it manages it as.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_managed_packages"];
+        put?: never;
+        /**
+         * Manage a package
+         * @description In any governance. While the operator manages a package (installed, and still signed by `signer`), only its approval (`POST /ops/outbound`) lets the package's apps call out, in every organization, and an organization's approval of it is refused `403 OPERATOR_MANAGED`; an organization's egress switch still turns its apps' requests off. `managed: false` stops managing it. Signed over `cluster / __manage_package / { package, signer, managed }`; `400 REJECTED` for a package not installed or signed by another signer, or past 64 managed packages.
+         *
+         *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+         */
+        post: operations["ops_managed_package_set"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2662,7 +2742,7 @@ export interface paths {
         post?: never;
         /**
          * Remove a node
-         * @description One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`.
+         * @description One no app keeps a replica on; the system leader (elsewhere `421 NOT_LEADER`); signed over `__remove_node / { id }`. `503 UNAVAILABLE` while a tenant or session group still votes on the node or is led by it: the first such answer drains the node (on the same signature, unspent) and each group's leader moves its vote off it. Nothing is removed meanwhile, and the same signed request succeeds once no group needs the node, within a reconcile or two.
          *
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -2743,7 +2823,7 @@ export interface paths {
         put?: never;
         /**
          * Approve outbound prefixes
-         * @description Where the operator holds outbound approvals.
+         * @description Where the operator holds outbound approvals, or, whoever holds them, for a package the operator manages (`POST /ops/managed-packages`): the approval covers its apps in every organization.
          *
          *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -3036,6 +3116,134 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ops/secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The operator's secrets
+         * @description On fresh state: each secret's fingerprint, scope and grants; never a value.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_secrets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ops/secrets/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One of the operator's secrets
+         * @description Its fingerprint, scope and grants; never its value. `404` when the operator holds none of that name.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_secret"];
+        /**
+         * Set an operator's secret
+         * @description A value for every instance it grants whose release declares the name, runs a package in `packages` signed by one of `signers`, and binds it to one of `hosts`; an instance's own value and its deployment's come first. Setting it again keeps its grants. Signed over `cluster / __set_operator_secret / { name, fingerprint, digest, packages, signers, hosts, version }`, never the value; `version` is the operator's secrets' change count plus one, which the `428` names (`args.version`); the signed request sends it back as `version` beside `operatorProof` (`400` without it), and one another change outdated is refused `409 OPERATOR_SECRET_VERSION` before its signature is judged. `400 BAD_SECRET` for a name outside A-Z, 0-9 and `_` or a value outside 1 to 4,096 bytes; `400 REJECTED` for `packages`, `signers` (`did:key` of an Ed25519 key) or `hosts` (lowercase, no port, at most 253 bytes) not each 1 to 16; at most 16 secrets (`429 QUOTA_EXCEEDED`); `limits` sets its monthly ceiling per grantee (#SecretLimits; none: no ceiling, which an operator granting a paid credential should not leave), signed as `limits` beside the rest when given, `400 REJECTED` when malformed, `409 FEATURE_NOT_ACTIVE` below the cluster version that brings it.
+         *
+         *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+         */
+        put: operations["ops_secret_set"];
+        post?: never;
+        /**
+         * Remove an operator's secret
+         * @description Its instances fall back to this node's operator values. Signed over `cluster / __clear_operator_secret / { name, version }`, the body carrying `version` beside `operatorProof` as for a set; `404` when the operator holds none of that name.
+         *
+         *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+         */
+        delete: operations["ops_secret_clear"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ops/secrets/{name}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whom an operator's secret is granted to
+         * @description On fresh state; `404` when the operator holds none of that name.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_secret_grants"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ops/secrets/{name}/grants/{grantee}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Grant an operator's secret
+         * @description To one instance (`app:<id>`) or every instance of an organization (`org:<id>`), which need not exist yet, or every instance created from a deployment (`deployment:<id>`), its units' members included, which must exist; an organization's grant reaches an instance only while it is in that organization, and an instance deleted, moved or handed on loses its grant (on a sharded cluster once root's mirror of its organization takes the change), as does an organization or a deployment deleted. Granting one it holds changes nothing. Signed over `cluster / __grant_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a grantee not shaped as the cluster mints ids or a deployment that does not exist, `404` when the operator holds none of that name, at most 4,096 grants per secret (`429 QUOTA_EXCEEDED`).
+         *
+         *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+         */
+        put: operations["ops_secret_grant"];
+        post?: never;
+        /**
+         * Revoke a grant of an operator's secret
+         * @description Revoking one it does not hold changes nothing. Signed over `cluster / __revoke_operator_secret / { name, grantee, version }`, the body carrying `version` beside `operatorProof` as for a set; `400 REJECTED` for a malformed grantee, `404` when the operator holds none of that name.
+         *
+         *     **Who:** the ops token. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
+         */
+        delete: operations["ops_secret_revoke"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ops/secrets/{name}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What each grantee spent with an operator's secret this month
+         * @description On fresh state: in all (`total`) and for each grantee, the requests sent carrying the secret and the units its runs reported, under each pattern of its limits, this UTC month, as the system log holds them (each node logs its runs' use every 10 s); `404` when the operator holds none of that name.
+         *
+         *     **Who:** the ops token.
+         */
+        get: operations["ops_secret_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ops/served-origins": {
         parameters: {
             query?: never;
@@ -3179,7 +3387,7 @@ export interface paths {
         put?: never;
         /**
          * Create an organization
-         * @description `recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default; `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. From cluster version 1.0.0-rc.32 a sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to; before, every account also had a personal organization from sign-up (`personal` in `/auth/me`).
+         * @description `recoveryKey` is the public half of an organization recovery key. `capabilities` (bits) is what members can do unless set for them, in place of the default. A sign-up makes no organization: an account's are those it creates here (or with a `standalone` instance) or is invited to.
          *
          *     **Who:** a passkey session (an API key is refused).
          */
@@ -3199,7 +3407,7 @@ export interface paths {
         };
         /**
          * One organization
-         * @description As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Those four are absent from a node older than they are (1.0.0-rc.1 sends none of them).
+         * @description As the directory records it, with only the teams the caller reaches or manages and the people they see; and its `mode` (from its app teams), the accounts that may approve its releases (`releaseApprovers`), the keys it publishes under (`publishes`), and `newWorkStopped`: the release whose passed deadline stops new work in it (`after`, RFC 3339), `null` when none does. Teams and members come in pages of `limit` (1 to 1000, default 1000), by id after `teamsAfter` and by account after `membersAfter`; `nextTeamsAfter` and `nextMembersAfter` are the cursors of the next pages, `null` on the last.
          *
          *     **Who:** signed in (a session or an API key).
          */
@@ -3379,7 +3587,7 @@ export interface paths {
         put?: never;
         /**
          * Make an invite
-         * @description A token for `role` and `teams`, `uses` times within `ttlSecs`; `allApps` (an admin's) also gives every app added later; `capabilities` (bits) is what a new member gets as their own setting, no more than the creator holds (`403`), and `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.29. `412` first.
+         * @description A token for `role` and `teams`, `uses` times within `ttlSecs`; `allApps` (an admin's) also gives every app added later; `capabilities` (bits) is what a new member gets as their own setting, no more than the creator holds (`403`). `412` first.
          *
          *     **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -3565,7 +3773,7 @@ export interface paths {
         put?: never;
         /**
          * Approve outbound prefixes for the organization's apps
-         * @description The owner; `412` first. `409 EGRESS_OFF` while the organization's egress is off.
+         * @description The owner; `412` first. `409 EGRESS_OFF` while the organization's egress is off; `403 OPERATOR_MANAGED` for a package the operator manages, whose prefixes only the operator approves.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -3587,7 +3795,7 @@ export interface paths {
         put?: never;
         /**
          * Upgrade every instance of a publisher's package
-         * @description An upgrade run, by an owner or admin of the publisher organization, over the apps that run the package in the organizations they are an owner or admin of (the publisher's own included), never another organization's: those are upgraded by their own owner and admins. On a cluster still below 1.0.0-rc.32, as before: by the publisher's `MANAGE_APPLICATION` holders, over every instance its publisher upgrades.
+         * @description An upgrade run, by an owner or admin of the publisher organization, over the apps that run the package in the organizations they are an owner or admin of (the publisher's own included), never another organization's: those are upgraded by their own owner and admins.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -3631,7 +3839,7 @@ export interface paths {
         put?: never;
         /**
          * Set the organization's recovery key
-         * @description Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first.
+         * @description Set or rotate it (`publicKey`: base64url Ed25519 public key), or remove it (`publicKey: null`; an absent `publicKey` removes it too); the owner; cancels a recovery under way. `412` first. An organization that owns a deployment keeps its key: removing it is `409 RECOVERY_KEY_REQUIRED` before the step-up (rotating stays allowed).
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -3741,7 +3949,7 @@ export interface paths {
         put?: never;
         /**
          * Change the organization's settings
-         * @description `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. A setting left out is kept; none is `400`. The owner or an admin; `412` first. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.33.
+         * @description `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an `account` grant) that are not members, where the instance's release allows them too (`guests: allowed` in its signed manifest); off, every guest stops reaching its instances at their next request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off, creating one is refused and existing ones admit nobody at the visitor's next call. A setting left out is kept; none is `400`. The owner or an admin; `412` first.
          *
          *     **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -3796,7 +4004,7 @@ export interface paths {
         post: operations["team_update"];
         /**
          * Delete a team
-         * @description With the teams below it. The instances only those teams admit (each of whose team grants goes, with no grant to the organization) are deleted with it (`apps`), unless `keepApps: true`: then they stay (`keptApps`), each without those teams' grants and with its other grants (named members, guests, `anyone`, public links), or, with none left, an empty grant list (only its owner reaches it); `keepApps` needs cluster version 1.0.0-rc.33 (`409 FEATURE_NOT_ACTIVE`). An instance another team or the organization admits only loses the deleted teams' grants either way. With such instances, the passkey is over `{ team, apps }` (plus `keepApps: true` when set), and the `412`'s details list `apps` and `keepApps`, so the approver sees what happens to them. A package-bound session: only its own package's teams (its app team and the teams below it): a team below its app team whose apps are all its package's.
+         * @description With the teams below it. The instances only those teams admit (each of whose team grants goes, with no grant to the organization) are deleted with it (`apps`), unless `keepApps: true`: then they stay (`keptApps`), each without those teams' grants and with its other grants (named members, guests, `anyone`, public links), or, with none left, an empty grant list (only its owner reaches it). An instance another team or the organization admits only loses the deleted teams' grants either way. With such instances, the passkey is over `{ team, apps }` (plus `keepApps: true` when set), and the `412`'s details list `apps` and `keepApps`, so the approver sees what happens to them. A package-bound session: only its own package's teams (its app team and the teams below it): a team below its app team whose apps are all its package's.
          *
          *     **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -3883,7 +4091,7 @@ export interface paths {
         put?: never;
         /**
          * Start an upgrade run
-         * @description Upgrade every app of the organization (or of `team`, with `cascade` its subtree) that runs `package` to `version`, with one passkey assertion over the whole run; the organization's owner or an admin (on a cluster still below 1.0.0-rc.32, whoever holds `MANAGE_APPLICATION` there). Each app is upgraded as `POST /apps/{app}/upgrade` would; `GET /orgs/{org}/upgrades/{run}` follows it.
+         * @description Upgrade every app of the organization (or of `team`, with `cascade` its subtree) that runs `package` to `version`, with one passkey assertion over the whole run; the organization's owner or an admin. Each app is upgraded as `POST /apps/{app}/upgrade` would; `GET /orgs/{org}/upgrades/{run}` follows it.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -3911,7 +4119,7 @@ export interface paths {
         put?: never;
         /**
          * Set the organization's update policy
-         * @description The owner or an admin, with a step-up over `org:<org> / __set_upgrade_policy / { app: null, policy }`; `policy: null` (or left out) drops it (the defaults). `holdHours` outside 24 to 168 is `400 BAD_UPGRADE_POLICY` before the step-up. `409 FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34.
+         * @description The owner or an admin, with a step-up over `org:<org> / __set_upgrade_policy / { app: null, policy }`; `policy: null` (or left out) drops it (the defaults). `holdHours` outside 24 to 168 is `400 BAD_UPGRADE_POLICY` before the step-up.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -4037,7 +4245,7 @@ export interface paths {
         put?: never;
         /**
          * Upload a signed release
-         * @description A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`.
+         * @description A signed `.mpk`, checked as an install from the registry is (signature, artifact digests, `minRuntimeVersion`, the package's pinned signer, every service compiles). Only with `--dev`; otherwise `403 UPLOADS_DISABLED`. An upload is private to the organization `org` names (the caller a member, else `404`), else the caller's only one: `400 ORG_REQUIRED` in several; in none, it is private to the accounts that install it.
          *
          *     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
          */
@@ -4059,7 +4267,9 @@ export interface paths {
         put?: never;
         /**
          * Install a release from the registry
-         * @description **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
+         * @description For the organization `org` names (the caller a member, else `404`), else the caller's only one (`400 ORG_REQUIRED` in several). A release the registry serves without its credential is public: everyone here uses it. Else it is fetched with the credential and the caller's account, and is private: only the members of the organizations it was installed for use it, and an install for another adds that one; installed for none (the caller is in none), only the accounts that install it use it. `404` when the registry serves it to neither; `403 ACCOUNT_NOT_LINKED` when the registry refuses the caller's account as linked to no Calimero Cloud developer (link it in Calimero Cloud, under node accounts).
+         *
+         *     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
          */
         post: operations["package_install"];
         delete?: never;
@@ -4125,11 +4335,33 @@ export interface paths {
         };
         /**
          * A release's capabilities
-         * @description What the release is and may do, read from its signed manifest and the ABI its service component embeds, before any app of it exists: `bundle` is the service WASM's hash, `outbound` the sorted prefixes it may call out to and `abi` the embedded `calimero:abi` verbatim (`null` when it embeds none). `destinations` is where an instance of it could send data, over the release and every app its `uses` would create with it (`members`, by path, each with its release, signer and own destinations), empty when no data leaves Calimero; both `null` while a release its `uses` would create is not installed here. `service` names the service whose card to read (default: the release's only one). A session bound to the package reads every release of it. `404` for a release the caller may not see, `400 NO_SUCH_SERVICE` for an unknown service or no `service` on a release with several, `400 BAD_REQUEST` for an over-long `service`.
+         * @description What the release is and may do, read from its signed manifest and the ABI its service component embeds, before any app of it exists: `bundle` is the service WASM's hash, `outbound` the sorted prefixes it may call out to and `abi` the embedded `calimero:abi` verbatim (`null` when it embeds none). `destinations` is where an instance of it could send data, over the release and every app its `uses` would create with it (`members`, by path, each with its release, signer and own destinations), empty when no data leaves Calimero; both `null` while a release its `uses` would create is not installed here. `service` names the service whose card to read (default: the release's only one). A session bound to the package reads what its account does (every release of it recorded before releases were public or private). `404` for a release the caller may not see, `400 NO_SUCH_SERVICE` for an unknown service or no `service` on a release with several, `400 BAD_REQUEST` for an over-long `service`.
          *
          *     **Who:** signed in (a session or an API key).
          */
         get: operations["package_capabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/packages/{package}/{version}/frontend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A release's frontend files
+         * @description Every file the node serves for the release's frontend (at `/{version}/{path}` on the package's origin), with its SHA-256 and size, and the entry. The node verified each against the publisher's signature at install; a client that attested this node checks the page it was served against this list, so a TLS terminator or a certificate holder cannot swap the page unseen. Public, as the files are. `404` for a release that ships no frontend or that the cluster does not hold.
+         *
+         *     **Who:** anyone.
+         */
+        get: operations["package_frontend"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4152,6 +4384,28 @@ export interface paths {
          *     **Who:** signed in (a session or an API key).
          */
         get: operations["package_pipelines"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/packages/{package}/{version}/recipes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A release's recipes
+         * @description The recipes the release ships, by name: the SHA-256 `hash` and the `source` of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. `404` for a release the caller may not see.
+         *
+         *     **Who:** signed in (a session or an API key).
+         */
+        get: operations["package_recipes"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4215,7 +4469,7 @@ export interface paths {
         put?: never;
         /**
          * Bring an organization's or account's apps back from its recovery files
-         * @description Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had.
+         * @description Sent by the holder's own device, over the sealed channel: its newest `holder` file (`slice`), each app's file and the code files, in the receiving node's `--recovery-dir` (or `--recover-from`) under `org-<id>/` or `account-<id>/`, each with the data key the holder opened from it with its backup key (hex). The cluster admits it with the operator's signature over `cluster / __recover_holder / { holder, slice, apps: [{ app, file, sha256 }] }` (`428` first, naming it). Where owners upgrade apps, and only for an organization, account, apps and passkeys the cluster does not hold; the receiving node seeds each app, which answers `409 APP_RESTORING` until its replicas hold it. People sign in again with the passkeys they had. A pinned app keeps its `lineage` (taken again from its release where the record lost it), and is refused `409 OUTSIDE_LINEAGE` where its package here has another publisher.
          *
          *     **Who:** anyone. **Operator signature:** answers `428 OPERATOR_SIGNATURE_REQUIRED` first; send it again with `operatorProof`, the operator key's signature over `details.message` and its `nonce`.
          */
@@ -4324,6 +4578,1794 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description The request body of `POST /orgs/{org}/all-apps`. */
+        AllAppsBody: {
+            account: string;
+            allApps: boolean;
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /orgs/{org}/backup-key`. */
+        BackupKeyBody: {
+            publicKey: string;
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /orgs/{org}/capabilities`. */
+        CapabilitiesBody: {
+            account?: string;
+            team?: string;
+            /** Format: int64 */
+            capabilities: number;
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /ops/deployers`, `POST /deployers`. */
+        DeployerBody: {
+            deployer: components["schemas"]["Deployer"];
+            until?: string;
+            operatorProof?: components["schemas"]["OperatorProof"];
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /deployments`. */
+        DeploymentBody: {
+            name: string;
+            owner: components["schemas"]["Deployer"];
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `PUT /deployments/{id}/secrets/{name}`. */
+        DeploymentSecretBody: {
+            value: string;
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /orgs/{org}/invites`. */
+        InviteBody: {
+            role: components["schemas"]["OrgRole"];
+            teams?: string[];
+            /** Format: int64 */
+            ttlSecs?: number;
+            /** Format: int64 */
+            uses?: number;
+            allApps?: boolean;
+            /** Format: int64 */
+            capabilities?: number;
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /orgs/{org}/members`. */
+        MemberBody: {
+            account: string;
+            role: components["schemas"]["OrgRole"];
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /apps/{app}/metadata`, `POST /orgs/{org}/metadata`, `POST /orgs/{org}/members/{account}/metadata`. */
+        MetadataBody: {
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            metadata: unknown;
+        };
+        /** @description The request body of `POST /deployments/{id}/apps`. */
+        OfferBody: {
+            app: string;
+            package: string;
+            version: string;
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /orgs`. */
+        OrgBody: {
+            name: string;
+            recoveryKey?: string;
+            /** Format: int64 */
+            capabilities?: number;
+        };
+        /** @description The request body of `POST /orgs/{org}/settings`. */
+        OrgSettingsBody: {
+            allowGuests?: boolean;
+            allowPublicLinks?: boolean;
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /orgs/{org}/upgrade`, `POST /ops/orgs/{org}/upgrade`. */
+        OrgUpgradeBody: {
+            package: string;
+            version: string;
+            team?: string;
+            cascade?: boolean;
+            migrate?: string;
+            confirm?: components["schemas"]["Confirm"];
+            operatorProof?: components["schemas"]["OperatorProof"];
+        };
+        /** @description The request body of `POST /orgs/{org}/publishers`. */
+        PublisherBody: {
+            signerId: string;
+            publicKey: string;
+            signature: string;
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /orgs/{org}/packages/{package}/upgrade`. */
+        PublisherUpgradeBody: {
+            version: string;
+            migrate?: string;
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /orgs/{org}/recovery`. */
+        RecoveryKeyBody: {
+            publicKey?: string | null;
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /orgs/{org}/recovery/start`. */
+        RecoveryStartBody: {
+            nonce: string;
+            signature: string;
+        };
+        /** @description The request body of `POST /orgs/{org}/name`. */
+        RenameOrgBody: {
+            name: string;
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /orgs/{org}/app-teams`. */
+        ScopeAppsBody: {
+            apps?: {
+                package: string;
+                name?: string;
+                instances?: string[];
+                join?: components["schemas"]["TeamJoin"];
+                keep?: string[];
+                childTeams?: boolean;
+            }[];
+            shared?: boolean;
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /orgs/{org}/teams`. */
+        TeamBody: {
+            name: string;
+            parent?: string;
+            join: components["schemas"]["TeamJoin"];
+        };
+        /** @description `DELETE /orgs/{org}/teams/{team}`'s body: whether the instances only the team admits stay, and the passkey confirmation after the `412`. */
+        TeamDeleteBody: {
+            keepApps?: boolean;
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `DELETE /orgs/{org}/members/{account}/teams`. */
+        TeamIdsBody: {
+            teams: string[];
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /orgs/{org}/teams/{team}/members`. */
+        TeamMemberBody: {
+            account: string;
+            lead?: boolean;
+            role?: components["schemas"]["TeamRole"];
+            /** Format: int64 */
+            capabilities?: number;
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /orgs/{org}/members/{account}/teams`. */
+        TeamRowsBody: {
+            teams: {
+                team: string;
+                role?: components["schemas"]["TeamRole"];
+                /** Format: int64 */
+                capabilities?: number;
+            }[];
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description The request body of `POST /orgs/{org}/teams/{team}`. */
+        TeamUpdateBody: {
+            name?: string;
+            join?: components["schemas"]["TeamJoin"];
+            parent?: string | null;
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            metadata?: unknown;
+        };
+        /** @description A policy to set at one scope; `null` drops it (an app then follows its organization's, an organization the defaults). */
+        UpgradePolicyBody: {
+            policy?: {
+                /** @enum {string} */
+                autoApply?: "never" | "noDestinations";
+                /** Format: int64 */
+                holdHours?: number;
+                secondApprover?: boolean;
+            } | null;
+            confirm?: components["schemas"]["Confirm"];
+        };
+        /** @description One replica's receipt-key attestation, or the error fetching it. */
+        ReplicaAttestation: {
+            /** Format: int64 */
+            node: number;
+            attestation: components["schemas"]["AttestationDoc"];
+        } | {
+            /** Format: int64 */
+            node: number;
+            error: string;
+        };
+        /**
+         * @description How a release holds an app it references (`uses`): `create`, made with the instance and upgraded with it as one unit; `attach`, an app its owner already runs, linked.
+         * @enum {string}
+         */
+        UseMode: "create" | "attach";
+        /** @description `GET /apps/{app}/abi`: the bundle the app group runs and the ABI it embeds (`null`: none). */
+        AppAbi: {
+            bundle: string;
+            abi: unknown | null;
+        };
+        /** @description `GET /apps/{app}/attestation`: the app, the cluster each replica's quote must bind, and each replica's receipt-key attestation (or why it could not be fetched). */
+        AppAttestations: {
+            appId: string;
+            cluster: string;
+            replicas: components["schemas"]["ReplicaAttestation"][];
+        };
+        /** @description What `POST /apps` answers: the new instance, its app group and replicas, whether its release ships a compute component, and the apps it created with it by name. */
+        AppCreated: {
+            appId: string;
+            /** Format: int64 */
+            group: number;
+            replicas: number[];
+            compute: boolean;
+            links: {
+                [key: string]: string;
+            };
+        };
+        /** @description What `DELETE /apps/{app}` answers: the app, and the members of its unit that went with it. */
+        AppDeleted: {
+            appId: string;
+            deleted: boolean;
+            members: string[];
+        };
+        /** @description An event a call emitted that the caller is in the audience of: its kind and data (the app's own value). */
+        AppEvent: {
+            kind: string;
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            data: unknown;
+        };
+        /** @description `GET /apps/{app}/invites`: the instance's invites. */
+        AppInviteList: {
+            invites: components["schemas"]["AppInviteView"][];
+        };
+        /** @description What `POST /apps/{app}/invites` answers: the invite's token, shown once. */
+        AppInviteMade: {
+            token: string;
+        };
+        /** @description An instance invite: its key, uses left, expiry, maker and the grant scope it carries. */
+        AppInviteView: {
+            inviteKey: string;
+            /** Format: int64 */
+            usesLeft: number;
+            /** Format: int64 */
+            expiresAt: number;
+            expired: boolean;
+            createdBy: string;
+            /** Format: int64 */
+            createdAt: number;
+            scope: unknown | null;
+        };
+        /** @description `GET /apps/{app}/links`: each reference of the release the instance runs and what is linked. */
+        AppLinkList: {
+            app: string;
+            links: components["schemas"]["LinkRow"][];
+        };
+        /** @description `GET /apps`: the instances the caller reaches. */
+        AppList: {
+            apps: components["schemas"]["AppEntry"][];
+        };
+        /** @description What `POST /apps/{app}/move` answers: where the app went, its access there, whether an app team was made, the accounts brought in and the invites revoked. */
+        AppMoved: {
+            appId: string;
+            from: string;
+            org: string;
+            grants: components["schemas"]["Grant"][];
+            created: boolean;
+            added: string[];
+            /** Format: int64 */
+            revokedInvites: number;
+        };
+        /** @description `GET /apps/{app}/openapi.json`: the app's OpenAPI document, generated from its ABI. */
+        AppOpenApi: {
+            [key: string]: unknown;
+        };
+        /** @description An app restored from a backup or a recovery file: its new group, the rows seeded, the backup it came from and the group's status once every replica holds it. */
+        AppRestored: {
+            app: string;
+            /** Format: int64 */
+            group: number;
+            /** Format: int64 */
+            rows: number;
+            backup: {
+                name: string | null;
+                /** Format: int64 */
+                index: number;
+                /** Format: int64 */
+                format: number;
+                merod: string | null;
+                release: string | null;
+            };
+            status: components["schemas"]["GroupStatus"];
+        };
+        /** @description `GET /apps/{app}/secrets`: each secret the release declares, by name. */
+        AppSecrets: {
+            secrets: {
+                [key: string]: {
+                    host: string;
+                    paths: string[];
+                    header?: string;
+                    format?: string;
+                    bodyField?: string;
+                    binding: string;
+                    description: string;
+                    required: boolean;
+                    /** @enum {string} */
+                    source: "app" | "deployment" | "operator" | "cluster";
+                    fingerprint?: string;
+                    setBy?: string;
+                    /** Format: int64 */
+                    setAt?: number;
+                    managed?: boolean;
+                };
+            };
+        };
+        /** @description `GET /apps/{app}/storage`: keys, bytes, the bytes of its files (`blobBytes`), and when it last committed a write (Unix seconds; `null` before its first). */
+        AppStorage: {
+            /** Format: int64 */
+            keys: number;
+            /** Format: int64 */
+            bytes: number;
+            /** Format: int64 */
+            blobBytes: number;
+            /** Format: int64 */
+            lastWriteAt: number | null;
+        };
+        /** @description `GET /apps/{app}/usage`: today, and the 30 days before it, oldest first. */
+        AppUsage: {
+            today: components["schemas"]["UsageDay"];
+            days: components["schemas"]["UsageDay"][];
+        };
+        /** @description `POST /apps/{app}/upgrade-approvals`: the first approval logged. */
+        ApprovalLogged: {
+            app: string;
+            approval: components["schemas"]["PendingApproval"];
+        };
+        /** @description `GET /orgs/{org}/apps` and `GET /auth/apps`: a page of one approval scope's apps, with the scope's approved releases and the releases the cluster's nodes run. */
+        AppsReport: {
+            scope: components["schemas"]["AppScope"];
+            governance: components["schemas"]["Governance"];
+            approvedReleases: string[] | null;
+            clusterReleases: components["schemas"]["ClusterRelease"][];
+            apps: components["schemas"]["ReportApp"][];
+            next: string | null;
+        };
+        /** @description What `POST /ops/backup` answers: how many backups were written (`written`), the subjects (an app id, `system`, a session or tenant group's subject) whose backup the directory now holds (`backedUp`), the groups the node stopped holding while the backup ran and so skipped (`skipped`), and the groups backed up from a snapshot behind what the node applied, or with none (`behind`). Each list is left out when empty, as a node before 1.0.0-rc.43 leaves all three. */
+        BackupWritten: {
+            /** Format: int64 */
+            written: number;
+            backedUp?: string[];
+            skipped?: string[];
+            behind?: components["schemas"]["BackupBehind"][];
+        };
+        /** @description A group `POST /ops/backup` backed up behind what the node applied: the fresh snapshot it asked for did not come in time, so it took the one before (`index`; `null`: the group had none) of what the node had applied (`applied`). */
+        BackupBehind: {
+            subject: string;
+            /** Format: int64 */
+            index: number | null;
+            /** Format: int64 */
+            applied: number;
+        };
+        /** @description `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release, its signer, outbound prefixes, the origins its page may connect to (`connect`), secrets, `uses`, `publicViews` (the views it serves to anyone) and ABI, as the consent page shows each side of an upgrade), and where an instance of it could send data (`null`: a member release is not installed here). */
+        CapabilityCard: {
+            package: string;
+            version: string;
+            service: string | null;
+            bundle: string;
+            mpk: string;
+            manifestHash: string;
+            signer: string;
+            name: string | null;
+            author: string | null;
+            outbound: string[];
+            connect?: string[];
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            secrets: unknown;
+            secretBindings: string[];
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            uses: unknown;
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            abi: unknown;
+            bytesEgress?: boolean;
+            publicViews?: string[];
+            destinations: string[] | null;
+            members: {
+                [key: string]: components["schemas"]["UnitMember"];
+            } | null;
+        };
+        /** @description `GET /ops/cluster`: the cluster's name and identity key, which a job node is started with. */
+        ClusterIdentity: {
+            cluster: string;
+            identity: string;
+        };
+        /** @description What `SetClusterOwner` answers: the owner named. */
+        ClusterOwnerNamed: {
+            owner: components["schemas"]["Deployer"];
+        };
+        /** @description What `PUT /apps/{app}/delegations/{target}` answers: the methods the caller let `source` call on `target` as them. */
+        DelegationMade: {
+            source: string;
+            target: string;
+            methods: string[];
+        };
+        /** @description `GET /apps/{app}/delegations`: what the caller lets `source` do as them, by target. */
+        Delegations: {
+            source: string;
+            delegations: {
+                [key: string]: string[];
+            };
+        };
+        /** @description `GET /apps/{app}/egress`: where the instance's unit may send data now (`destinations`, `members`), and whether its egress switch is on. */
+        EgressView: {
+            app: string;
+            destinations: string[];
+            members: {
+                [key: string]: components["schemas"]["UnitMember"];
+            };
+            /** @enum {string} */
+            egress: "on" | "off";
+            /** @enum {string} */
+            offBy?: "organization" | "instance";
+            summary?: string;
+        };
+        /** @description What `SetDeploymentsGranted` answers: the cluster's governance after. */
+        GovernanceSet: {
+            governance: components["schemas"]["Governance"];
+        };
+        /** @description What `POST /recover/holder` answers: each app restored from the holder's files. */
+        HolderRecovered: {
+            apps: components["schemas"]["AppRestored"][];
+        };
+        /** @description What a call (`/intents`) answers: the log index of its entry, the app's result, the events the caller receives, and the answering node's receipt. */
+        IntentResult: {
+            /** Format: int64 */
+            index: number;
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            result: unknown;
+            events: components["schemas"]["AppEvent"][];
+            receipt: components["schemas"]["Receipt"];
+        };
+        /** @description `GET /ops/job-nodes/{id}/attestation`: the leader's check of a job node. */
+        JobNodeVerdict: {
+            /** @enum {string} */
+            state: "admitted";
+            /** Format: int64 */
+            node: number;
+            release: string;
+        } | {
+            /** @enum {string} */
+            state: "refused" | "unreachable";
+            /** Format: int64 */
+            node: number;
+            reason: string;
+        };
+        /** @description One link of an instance: the reference (`null` fields for one its release no longer names), the app linked, its release and whether it is in the reference's range (`null`: nothing linked). */
+        LinkRow: {
+            name: string;
+            package: string | null;
+            range: string | null;
+            mode: components["schemas"]["UseMode"] | null;
+            app: string | null;
+            version: string | null;
+            inRange: boolean | null;
+        };
+        /** @description A link as its list shows it: its key and terms, never a token. */
+        LinkView: {
+            link: string;
+            label: string | null;
+            /** Format: int64 */
+            expiresAt: number | null;
+            expired: boolean;
+            /** Format: int64 */
+            ratePerMinute: number;
+            createdBy: string;
+            /** Format: int64 */
+            createdAt: number;
+        };
+        /** @description What `POST /apps/{app}/methods/{method}` answers: a call's answer, or a view's (no `events`), as the method is. The handler answers one of [`IntentResult`] and [`ViewResult`]; this is their schema together, for the API's document. */
+        MethodResult: {
+            /** Format: int64 */
+            index: number;
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            result: unknown;
+            events?: components["schemas"]["AppEvent"][];
+            receipt: components["schemas"]["Receipt"];
+        };
+        /** @description What `DELETE /ops/nodes/{id}` answers: the system group's status after. */
+        NodeRemoved: {
+            status: components["schemas"]["GroupStatus"];
+        };
+        /** @description `GET /ops/apps`: a page of what every app runs, for the operator. */
+        OpsApps: {
+            fresh: boolean;
+            governance: components["schemas"]["Governance"];
+            apps: components["schemas"]["ReportApp"][];
+            next: string | null;
+        };
+        /** @description `GET /ops/orgs`: a page of organizations and the releases approved to hold their apps. */
+        OpsOrgs: {
+            fresh: boolean;
+            governance: components["schemas"]["Governance"];
+            orgs: {
+                org: string;
+                approvedReleases: string[] | null;
+            }[];
+            next: string | null;
+        };
+        /** @description `GET /ops/groups`: a page of the control-plane groups node `node` hosts, by group id. */
+        OpsGroups: {
+            /** Format: int64 */
+            node: number;
+            groups: {
+                family: string;
+                key: string;
+                /** Format: int64 */
+                group: number;
+                role: string;
+                /** Format: int64 */
+                leader: number | null;
+                /** Format: int64 */
+                term: number;
+                /** Format: int64 */
+                lastLog: number | null;
+                /** Format: int64 */
+                applied: number;
+                /** Format: int64 */
+                lag: number;
+                voters: number[];
+                learners: number[];
+                /** Format: int64 */
+                stateBytes: number | null;
+                stopped: boolean;
+            }[];
+            next: string | null;
+        };
+        /** @description `GET /ops/pools`: the pools, and the runs each takes at once. */
+        OpsPools: {
+            pools: {
+                [key: string]: {
+                    /** Format: int64 */
+                    runsPerNode: number;
+                    /** Format: int64 */
+                    maxMemoryMib: number;
+                };
+            };
+            capacity: {
+                [key: string]: number;
+            };
+        };
+        /** @description `GET /ops/secrets`: the operator's secrets by name, never a value. */
+        OperatorSecretList: {
+            secrets: {
+                [key: string]: components["schemas"]["OperatorSecretView"];
+            };
+        };
+        /** @description An operator's secret, never its value: its fingerprint (the first 16 hex digits of the value's SHA-256), when it was set (Unix seconds), the packages, signers and hosts it is scoped to, and the instances it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`; none: no instance gets it). */
+        OperatorSecretView: {
+            name: string;
+            fingerprint: string;
+            /** Format: int64 */
+            setAt: number;
+            packages: string[];
+            signers: string[];
+            hosts: string[];
+            grants: string[];
+            limits?: components["schemas"]["SecretLimits"];
+        };
+        /** @description The operator's monthly ceiling on one of its secrets, per grantee (each instance and each organization it grants) and in `total` over every grantee and instance it reached, whatever grant reached it, reset when the UTC month turns: `requests`, the requests the node sent carrying it; `units`, by pattern (a unit's name, or a prefix ending in `*`; at most 16), what the runs that carried it reported with `env::usage`. Unit limits need a request limit beside them, per grantee and in `total`: units are the app's word, requests the node's count. Reached, a request that would carry the secret is refused `SecretLimitReached` and the secret is not attached. */
+        SecretLimits: {
+            /** Format: int64 */
+            requests?: number;
+            units?: {
+                [key: string]: number;
+            };
+            total?: {
+                /** Format: int64 */
+                requests?: number;
+                units?: {
+                    [key: string]: number;
+                };
+            };
+        };
+        /** @description `GET /ops/secrets/{name}/usage`: the UTC month (`yyyymm`), the secret's limits, what every run that carried it spent that month (`total`) and what each grantee spent, as the system log holds them. */
+        OperatorSecretUsage: {
+            /** Format: int64 */
+            month: number;
+            limits: components["schemas"]["SecretLimits"];
+            total: {
+                /** Format: int64 */
+                requests: number;
+                units: {
+                    [key: string]: number;
+                };
+            };
+            grantees: {
+                [key: string]: {
+                    /** Format: int64 */
+                    requests: number;
+                    units: {
+                        [key: string]: number;
+                    };
+                };
+            };
+        };
+        /** @description `GET /ops/secrets/{name}/grants`: the instances, organizations and deployments it is granted to (`app:<id>`, `org:<id>`, `deployment:<id>`). */
+        OperatorSecretGrants: {
+            grants: string[];
+        };
+        /** @description What `ClearOperatorSecret` answers. */
+        OperatorSecretCleared: {
+            name: string;
+        };
+        /** @description `GET /ops/status`: this node's view of the cluster: its system group, governance, the app groups it hosts, the registered nodes, counts, its rollback counter (`null`: unprotected), and its outbound HTTPS service (`[outbound]`): on or off, whether it allows any host an app declares (`*`), and how many hosts it names; never which hosts or any secret. */
+        OpsStatus: {
+            /** Format: int64 */
+            node: number;
+            system: components["schemas"]["GroupStatus"];
+            governance: components["schemas"]["Governance"];
+            groups: {
+                app: string;
+                status: components["schemas"]["GroupStatus"];
+            }[];
+            nodes: components["schemas"]["NodeRecord"][];
+            /** Format: int64 */
+            apps: number;
+            /** Format: int64 */
+            accounts: number;
+            rollback: components["schemas"]["RollbackStatus"] | null;
+            outbound?: {
+                enabled: boolean;
+                anyHost: boolean;
+                /** Format: int64 */
+                hosts: number;
+            };
+        };
+        /** @description What `POST /apps/{app}/pipeline-runs/{run}/cancel` answers: the run cancelled. */
+        PipelineCancelled: {
+            run: string;
+        };
+        /** @description `GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first. */
+        PipelineRunList: {
+            runs: components["schemas"]["PipelineRunView"][];
+        };
+        /** @description Who started a pipeline run. */
+        PipelineCaller: {
+            /** @enum {string} */
+            kind: "account";
+            account: string;
+        } | {
+            /** @enum {string} */
+            kind: "apiKey";
+            key: string;
+            account: string;
+        } | {
+            /** @enum {string} */
+            kind: "public";
+        } | {
+            /** @enum {string} */
+            kind: "app";
+            app: string;
+        } | {
+            /** @enum {string} */
+            kind: "system";
+        } | {
+            /** @enum {string} */
+            kind: "visitor";
+            link: string;
+            key: string;
+        };
+        /** @description An amount of fuel and wall time, both decimal strings; `wallMs` is the total of the jobs' own wall time, not the clock's. */
+        PipelineUsage: {
+            fuel: string;
+            wallMs: string;
+        };
+        /** @description The usage budget of a pipeline run: the most all its jobs may use together, and what the pipeline could use at its caps. */
+        PipelineRunBudget: {
+            maxUsage: components["schemas"]["PipelineUsage"];
+            worstCase: components["schemas"]["PipelineUsage"];
+        };
+        /** @description The cost cap of a pipeline run that started before usage budgets, and the price table it was admitted under; the figures that can pass 2^53 are decimal strings. */
+        PipelineRunCost: {
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
+            maxCost: string;
+            /** Format: int64 */
+            priceVersion: number;
+            table: {
+                /** Format: int64 */
+                version: number;
+                /** Format: int64 */
+                fuelPerVcpuSecond: number;
+                /** Format: int64 */
+                vcpuSecond: number;
+                /** Format: int64 */
+                gibSecond: number;
+                /** Format: int64 */
+                connectorGib: number;
+                /** Format: int64 */
+                storageGibMonth: number;
+                /** Format: int64 */
+                egressGib: number;
+            };
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
+            worstCase: string;
+        };
+        /** @description A file a pipeline step made or a run took in: its size and hash only to those who handle the app's files. */
+        PipelineRunOutput: {
+            id: string;
+            /** Format: int64 */
+            size?: number;
+            sha256?: string;
+        };
+        /** @description One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap of a run that started before usage budgets. */
+        PipelineRunStep: {
+            /** @enum {string} */
+            status: "pending" | "running" | "succeeded" | "failed" | "skipped" | "upstreamFailed" | "cancelled";
+            runs?: string[];
+            resultsTooLarge: boolean;
+            reason: string | null;
+            fan: {
+                /** Format: int64 */
+                total: number;
+                /** Format: int64 */
+                items: number;
+                /** Format: int64 */
+                batch: number;
+                /** Format: int64 */
+                allowed: number;
+            };
+            /** Format: int64 */
+            finished: number;
+            /** Format: int64 */
+            failedItems: number;
+            /** Format: int64 */
+            cachedCount?: number;
+            /** Format: int64 */
+            cachedItems: number;
+            cachedKeys?: {
+                [key: string]: string;
+            };
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
+            cost?: string;
+            capped?: boolean;
+            /** Format: int64 */
+            legacyItems?: number;
+            cached: boolean;
+            outputs?: components["schemas"]["PipelineRunOutput"][];
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            result?: unknown;
+            results?: unknown[] | null;
+        };
+        /** @description A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap of a run that started before usage budgets. `usage` and `usageSoFar` are under a usage budget. */
+        PipelineRunView: {
+            id: string;
+            pipeline: string;
+            version: string;
+            hash: string;
+            computeBundle: string;
+            modules?: {
+                [key: string]: string;
+            };
+            owner: string;
+            inputs: {
+                [key: string]: string[];
+            };
+            inputFiles?: {
+                [key: string]: components["schemas"]["PipelineRunOutput"];
+            };
+            params: {
+                [key: string]: unknown;
+            };
+            caller: components["schemas"]["PipelineCaller"];
+            payer: string;
+            /** Format: int64 */
+            startTsMs: number;
+            /** @enum {string} */
+            state: "running" | "succeeded" | "succeededWithFailures" | "failed" | "cancelled";
+            cancelRequested: boolean;
+            failFast: boolean;
+            stopping: boolean;
+            steps: {
+                [key: string]: components["schemas"]["PipelineRunStep"];
+            };
+            /** Format: int64 */
+            endTsMs: number | null;
+            cost?: components["schemas"]["PipelineRunCost"];
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
+            costSoFar?: string;
+            usage?: components["schemas"]["PipelineRunBudget"];
+            usageSoFar?: components["schemas"]["PipelineUsage"];
+            retryOf?: string;
+            limits?: {
+                [key: string]: {
+                    /** Format: int64 */
+                    fuel: number | null;
+                    /** Format: int64 */
+                    memoryMib: number | null;
+                    /** Format: int64 */
+                    wallSecs: number | null;
+                };
+            };
+            secretParams?: string[];
+        };
+        /** @description What adding a pipeline input answers: the file's id (hex), size and SHA-256 (hex). */
+        PipelineInput: {
+            id: string;
+            /** Format: int64 */
+            size: number;
+            sha256: string;
+        };
+        /** @description What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it retries. */
+        PipelineStarted: {
+            run: string;
+            worstCase?: components["schemas"]["PipelineUsage"];
+            retryOf?: string;
+        };
+        /** @description An app's group and replica nodes. */
+        PlacedApp: {
+            app: string;
+            /** Format: int64 */
+            group: number;
+            replicas: number[];
+        };
+        /** @description A node's zone, role, attested release (`null`: unknown) and how many apps it holds. */
+        PlacedNode: {
+            /** Format: int64 */
+            id: number;
+            zone: string;
+            role: components["schemas"]["NodeRole"];
+            release: string | null;
+            /** Format: int64 */
+            apps: number;
+        };
+        /** @description `GET /ops/placement`: where every app's replicas are, and each node's zone, role, attested release and app count; ids and counts only. */
+        Placement: {
+            fresh: boolean;
+            apps: components["schemas"]["PlacedApp"][];
+            nodes: components["schemas"]["PlacedNode"][];
+            clusterVersion: string | null;
+        };
+        /** @description A change a stream reports: an author's new state, or `None` when they left. */
+        PresenceDiff: {
+            account: string;
+            device: string;
+            state: string | null;
+        };
+        /** @description `GET /apps/{app}/presence`: who is here, on which device, and their state (`null`: none set). */
+        PresenceList: {
+            present: components["schemas"]["PresenceDiff"][];
+        };
+        /** @description `GET /ops/prices`: the price table, every field absent until one is set. */
+        PriceTableView: {
+            /** Format: int64 */
+            version?: number;
+            /** Format: int64 */
+            fuelPerVcpuSecond?: number;
+            /** Format: int64 */
+            vcpuSecond?: number;
+            /** Format: int64 */
+            gibSecond?: number;
+            /** Format: int64 */
+            connectorGib?: number;
+            /** Format: int64 */
+            storageGibMonth?: number;
+            /** Format: int64 */
+            egressGib?: number;
+        };
+        /** @description `POST /apps/{app}/public-links`: the link's key and, this once, its token. */
+        PublicLinkMade: {
+            link: string;
+            token: string;
+        };
+        /** @description `GET /apps/{app}/public-links`. */
+        PublicLinks: {
+            links: components["schemas"]["LinkView"][];
+        };
+        /** @description `GET /ops/nodes/{id}/receipt-key`: the receipt key this node holds for node `id`, the release it attested (`null`: unknown) and when. */
+        ReceiptKey: {
+            /** Format: int64 */
+            node: number;
+            key: string;
+            release: string | null;
+            /** Format: int64 */
+            attestedAt: number;
+        };
+        /** @description `GET /ops/recovery-files`: a holder and its recovery files, each with its signed header. */
+        RecoveryFiles: {
+            holder: {
+                /** @enum {string} */
+                kind: "org";
+                id: string;
+            } | {
+                /** @enum {string} */
+                kind: "account";
+                id: string;
+            } | {
+                /** @enum {string} */
+                kind: "operator";
+            };
+            files: {
+                name: string;
+                header: string;
+                signature: string;
+            }[];
+        };
+        /** @description A registered pipeline: its hash, worst-case fuel (a decimal string), the module releases it pins, and its canonical JSON. */
+        ReleasePipeline: {
+            hash: string;
+            worstCaseFuel: string;
+            modules: {
+                [key: string]: {
+                    package: string;
+                    version: string;
+                    compute: string;
+                };
+            };
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            pipeline: unknown;
+        };
+        /** @description `GET /packages/{package}/{version}/pipelines`: the release's pipelines by name. */
+        ReleasePipelines: {
+            [key: string]: components["schemas"]["ReleasePipeline"];
+        };
+        /** @description A recipe: the SHA-256 of its source (lowercase hex) and the source. */
+        ReleaseRecipe: {
+            hash: string;
+            source: string;
+        };
+        /** @description `GET /packages/{package}/{version}/recipes`: the release's recipes by name. */
+        ReleaseRecipes: {
+            [key: string]: components["schemas"]["ReleaseRecipe"];
+        };
+        /** @description What `POST /ops/apps/{app}/replicas` answers: the app group's status after, and whether the set was already the one asked for. */
+        ReplicasSet: {
+            status: components["schemas"]["GroupStatus"];
+            unchanged: boolean;
+        };
+        /** @description What `POST /apps/{app}/pipelines/{name}/estimate` answers: per step its runs and fuel, the whole run's fuel, and its cost and the price table's version when the cluster has one; every figure a decimal string. */
+        RunEstimate: {
+            steps: {
+                [key: string]: components["schemas"]["StepEstimate"];
+            };
+            fuel: string;
+            cost?: string;
+            /** Format: int64 */
+            priceVersion?: number;
+        };
+        /** @description `GET /apps/{app}/runs`: a page of the app's compute runs, newest first, and the cursor of the next page (`null`: none). */
+        RunList: {
+            runs: components["schemas"]["Run"][];
+            next: string | null;
+        };
+        /** @description `GET /apps/{app}/pipeline-settings`: the days a pipeline run's final outputs are held after it ends. */
+        PipelineSettings: {
+            /** Format: int64 */
+            resultDays: number;
+        };
+        /** @description What `PUT /apps/{app}/pipeline-settings` answers: the days and the app log's entry. */
+        PipelineSettingsSet: {
+            /** Format: int64 */
+            resultDays: number;
+            /** Format: int64 */
+            index: number;
+        };
+        /** @description What `DELETE /apps/{app}/secrets/{name}` answers: the app log's entry. */
+        SecretCleared: {
+            name: string;
+            /** Format: int64 */
+            index: number;
+        };
+        /** @description What `PUT /apps/{app}/secrets/{name}` answers: the value's fingerprint and the app log's entry. */
+        SecretSet: {
+            name: string;
+            fingerprint: string;
+            /** Format: int64 */
+            index: number;
+        };
+        /** @description `GET /ops/served-origins`: the origins the operator serves frontends on, each with its host, its package's label and when it was added (RFC 3339). */
+        ServedOrigins: {
+            fresh: boolean;
+            origins: {
+                origin: string;
+                host: string;
+                label: string;
+                addedAt: string;
+            }[];
+        };
+        /** @description `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it. */
+        SignedPipelineReceipt: {
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            receipt: unknown;
+            /** Format: int64 */
+            node: number;
+            signature: string;
+        };
+        /** @description One step's estimate: its runs, fuel and (with a price table) cost, as decimal strings. */
+        StepEstimate: {
+            runs: string;
+            fuel: string;
+            cost?: string;
+        };
+        /** @description What `POST /ops/recover` answers: the apps and accounts the system state was founded with again, and the index of the `system` file it came from. */
+        SystemRecovered: {
+            /** Format: int64 */
+            apps: number;
+            /** Format: int64 */
+            accounts: number;
+            /** Format: int64 */
+            index: number;
+        };
+        /** @description What `POST /apps/{app}/undo` answers: each app group restored (its restore point's index, `null` when none), whether every group takes calls again, and each app reverted. */
+        UndoDone: {
+            app: string;
+            groups: {
+                [key: string]: number | null;
+            };
+            restored: boolean;
+            apps: components["schemas"]["UndoPart"][];
+        };
+        /** @description `GET /apps/{app}/undo`: whether the app's last upgrade may be undone now (else the refusal's `reason`), until when, and each app it reverts. */
+        UndoView: {
+            app: string;
+            available: boolean;
+            reason: {
+                code: string;
+                message: string;
+            } | null;
+            /** Format: int64 */
+            undoUntil?: number;
+            apps: components["schemas"]["UndoPart"][];
+        };
+        /** @description `GET /apps/{app}/update`: the release the instance runs, the update available to it (with the classifier's verdict), who may approve it, the policy in force and the live first approvals. */
+        UpdateView: {
+            app: string;
+            running: {
+                package: string;
+                version: string;
+            } | null;
+            available: {
+                package: string;
+                version: string;
+                /** @enum {string} */
+                source: "deployment" | "release";
+                /** @enum {string} */
+                class?: "green" | "red";
+                reasons?: components["schemas"]["UpdateReason"][];
+                egress?: {
+                    before: string[];
+                    after: string[];
+                    added: string[];
+                    removed: string[];
+                } | null;
+                stateVersionChanged?: boolean | null;
+                newMethods?: string[] | null;
+                removedMethods?: string[] | null;
+                signerChanged?: boolean | null;
+                summary?: string;
+                /** Format: int64 */
+                approvalsNeeded: number;
+                approvedBy?: string;
+            } | null;
+            unit: boolean;
+            mayApprove: boolean;
+            /** @enum {string} */
+            approvers: "owner-and-admins" | "operator" | "managers";
+            policy: {
+                /** @enum {string} */
+                autoApply: "never" | "noDestinations";
+                /** Format: int64 */
+                holdHours: number;
+                secondApprover: boolean;
+                /** @enum {string} */
+                source: "app" | "org" | "default";
+            };
+            pendingApprovals: components["schemas"]["PendingApproval"][];
+            deployment: components["schemas"]["DeploymentShown"] | null;
+        };
+        /** @description What `POST /apps/{app}/upgrade` answers: the app log's entry, how it ended, the app's error (`null` when it ended `ok`) and whether the release ships a compute component. */
+        UpgradeApplied: {
+            /** Format: int64 */
+            index: number;
+            /** @enum {string} */
+            status: "ok" | "appError" | "trap";
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            error: unknown;
+            compute: boolean;
+        };
+        /** @description What a view (`/views`) answers: the log index it read at, the app's result, and the answering node's receipt. */
+        ViewResult: {
+            /** Format: int64 */
+            index: number;
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            result: unknown;
+            receipt: components["schemas"]["Receipt"];
+        };
+        /** @description `POST /apps/{app}/watches`: the watch's id, which the stream's frames name, the app's last entry in the state the view read (a `last` to resume from) and the view's answer. */
+        WatchAdded: {
+            sub: string;
+            /** Format: int64 */
+            index: number;
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            answer: unknown;
+        };
+        /** @description `GET /apps/{app}/xcalls`: messages waiting, and those never delivered. */
+        XcallsReport: {
+            /** Format: int64 */
+            pending: number;
+            deadLetters: components["schemas"]["DeadLetter"][];
+        };
+        /** @description `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, whether callers outside the organization may receive the app's bytes (declared and switched on), and the switch as last set (absent while it never was: off, and for a member). */
+        BytesEgress: {
+            declared: boolean;
+            on?: boolean;
+            switch: {
+                on: boolean;
+                by: string;
+                /** Format: int64 */
+                atMs: number;
+                /** Format: int64 */
+                epoch: number;
+            } | null;
+        };
+        /** @description `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower. */
+        BytesEgressLog: {
+            rows: {
+                /** Format: int64 */
+                seq: number;
+                refs: string[];
+                /** Format: int64 */
+                refCount: number;
+                by: string;
+                /** Format: int64 */
+                bytes: number;
+                /** Format: int64 */
+                atMs: number;
+                /** Format: int64 */
+                count: number;
+                whole?: boolean;
+            }[];
+            totals: {
+                /** Format: int64 */
+                rows: number;
+                /** Format: int64 */
+                bytes: number;
+            };
+        };
+        /** @description A change logged on the app: the index of its entry. */
+        Logged: {
+            /** Format: int64 */
+            index: number;
+        };
+        /** @description A mero-tee release's end-of-new-work deadline: `after` RFC 3339, `afterSecs` Unix seconds. */
+        VersionDeadline: {
+            version: string;
+            after: string;
+            /** Format: int64 */
+            afterSecs: number;
+        };
+        /** @description `POST /bundles`: the stored WASM's hash (development only). */
+        BundleStored: {
+            hash: string;
+        };
+        /** @description `GET /releases`: the cluster's governance and the deadlines set on mero-tee releases, oldest release first. */
+        ClusterReleases: {
+            governance: components["schemas"]["Governance"];
+            deadlines: components["schemas"]["VersionDeadline"][];
+        };
+        /** @description `POST /consent/requests`: the request, the page to send the person to, when it lapses and the code the page shows. */
+        ConsentRequestMade: {
+            requestId: string;
+            url: string;
+            code: string;
+            /** Format: int64 */
+            expiresAt: number;
+        };
+        /** @description `GET /consent/{request}/result`: the request's decision (`decidedAt` `null` while it is pending) and, once approved, what the approval made. */
+        ConsentResult: {
+            requestId: string;
+            /** @enum {string} */
+            kind: "release" | "upgrade" | "upgradeUnit" | "delegate" | "outbound" | "createOrg" | "createInvite" | "acceptInvite" | "leaveOrg" | "removeMember" | "setMemberRole" | "setMemberTeams" | "removeMemberTeams" | "revokeInvite" | "renameOrg" | "deleteOrg" | "setCapabilities" | "setAllApps" | "setEgress" | "install" | "updatePolicy" | "updates" | "createPublicLink" | "revokePublicLink";
+            /** @enum {string} */
+            status: "pending" | "approved" | "declined";
+            /** Format: int64 */
+            decidedAt: number | null;
+            outcome?: {
+                orgId?: string;
+                teamId?: string;
+                token?: string;
+                org?: string;
+                name?: string;
+                apps?: string[];
+                appId?: string;
+                links?: {
+                    [key: string]: string;
+                };
+                app?: string;
+                link?: string;
+            };
+        };
+        /** @description `GET /health`, in the clear: the node, the system group's leader (`null`: none known), its release, the newest cluster version it supports and the cluster's rollback epoch (`null`: a node without a rollback counter). */
+        Health: {
+            ok: boolean;
+            /** Format: int64 */
+            node: number;
+            /** Format: int64 */
+            systemLeader: number | null;
+            release: string;
+            clusterVersion: string;
+            /** Format: int64 */
+            rollbackEpoch: number | null;
+        };
+        /** @description What redeeming an invite answers: the organization joined; for an instance invite, the instance and whether the account is a member of its organization (else a guest). */
+        InviteRedeemed: {
+            app?: string;
+            org: string;
+            member?: boolean;
+        };
+        /** @description `GET /package-origins/{package}`: the origins registered for a package. */
+        OriginList: {
+            package: string;
+            origins: components["schemas"]["PackageOrigin"][];
+        };
+        /** @description `GET /apps/{app}/origins`: the origins registered for an instance. */
+        AppOriginList: {
+            app: string;
+            origins: components["schemas"]["PackageOrigin"][];
+        };
+        /** @description What removing an origin answers. */
+        OriginRemoved: {
+            package: string;
+            origin: string;
+            removed: boolean;
+        };
+        /** @description A release installed: its package, version, pinned signer and services (name to bundle hash). */
+        PackageInstalled: {
+            package: string;
+            version: string;
+            signerId: string;
+            services: {
+                [key: string]: string;
+            };
+        };
+        /** @description The packages the caller may see. */
+        PackageList: {
+            packages: components["schemas"]["Package"][];
+        };
+        /** @description One error in a pipeline: where (a path into it, empty for the whole), its code and what is wrong. */
+        PipelineError: {
+            path: string;
+            code: string;
+            message: string;
+        };
+        /** @description `POST /pipelines/validate`: whether the pipeline compiles (and, against a release, checks), every error, its canonical JSON, and its worst-case fuel and cost (decimal strings). */
+        PipelineValidation: {
+            ok: boolean;
+            errors: components["schemas"]["PipelineError"][];
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            pipeline?: unknown;
+            worstCaseFuel?: string;
+            worstCaseCost?: string;
+        };
+        /** @description Which organization publishes the packages a signing key signs. */
+        PublisherBinding: {
+            signerId: string;
+            cluster: string;
+            /** Format: int64 */
+            generation: number;
+            bound: boolean;
+        };
+        /** @description The cluster's sign-up policy and live invites (keys and terms, never a token), and who runs sign-up (`owner` or `operator`). */
+        SignUpInviteList: {
+            signUp: components["schemas"]["SignUpState"];
+            /** @enum {string} */
+            runBy: "owner" | "operator";
+            invites: components["schemas"]["SignUpInvite"][];
+        };
+        /** @description A sign-up invite the owner just made: its terms, then its token, answered this once. */
+        SignUpInviteMade: {
+            inviteKey: string;
+            /** Format: int64 */
+            uses: number;
+            expiresAt: string;
+            /** Format: int64 */
+            expiresAtSecs: number;
+            createdBy: string;
+            createdAt: string;
+            token: string;
+        };
+        /** @description `GET /packages/{package}/{version}/frontend`: the release's frontend entry and every file, by path relative to the frontend root, with its SHA-256 (lowercase hex) and size in bytes. */
+        FrontendDigests: {
+            package: string;
+            version: string;
+            entry: string;
+            files: components["schemas"]["FrontendFileDigest"][];
+        };
+        /** @description One frontend file: its path relative to the frontend root (served at `/{version}/{path}`), its SHA-256 (lowercase hex) and its size in bytes. */
+        FrontendFileDigest: {
+            path: string;
+            sha256: string;
+            /** Format: int64 */
+            size: number;
+        };
+        /** @description `GET /sign-up`: the policy and what it implies, the cluster's name and the tag a sign-in uses to pick the person's passkey for it. */
+        SignUpPublic: {
+            policy: components["schemas"]["SignUp"];
+            orgInvites: boolean;
+            signUpInvites: boolean;
+            inviteRequired: boolean;
+            cluster: string;
+            passkeyTag: string;
+        };
+        /** @description One organization of an [`AccountView`]: the caller's role; `personal` is always false (a 1.0 cluster has no personal organization), kept for older clients. */
+        AccountOrg: {
+            orgId: string;
+            name: string;
+            role: components["schemas"]["OrgRole"];
+            personal: boolean;
+        };
+        /** @description One passkey of an [`AccountView`]: its label, and when it was added and last signed in (`null`: before the node kept it). */
+        AccountPasskey: {
+            id: string;
+            /** Format: int64 */
+            signCount: number;
+            label: string | null;
+            /** Format: int64 */
+            addedAt: number | null;
+            /** Format: int64 */
+            lastSignInAt: number | null;
+        };
+        /** @description An account recovery under way: the passkey it would add, when it started and when it may finish (Unix seconds). */
+        AccountRecoveryPending: {
+            accountId: string;
+            credentialId: string;
+            /** Format: int64 */
+            startedAt: number;
+            /** Format: int64 */
+            readyAt: number;
+        };
+        /** @description `GET /auth/usage`: what the account uses against the quotas, and its developer usage today (64-bit sums as decimal strings). */
+        AccountUsage: {
+            /** Format: int64 */
+            apps: number;
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
+            bundleBytes: string;
+            /** Format: int64 */
+            apiKeys: number;
+            /** Format: int64 */
+            orgsOwned: number;
+            fileBytes: {
+                [key: string]: number;
+            };
+            quotas: components["schemas"]["Quotas"];
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
+            developerFuelToday: string;
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
+            developerWritesToday: string;
+        };
+        /** @description `GET /auth/me`: the caller's account, its passkeys and organizations, how the caller came and its recovery state. */
+        AccountView: {
+            accountId: string;
+            name: string;
+            passkeys: components["schemas"]["AccountPasskey"][];
+            orgs: components["schemas"]["AccountOrg"][];
+            /** @enum {string} */
+            via: "session" | "apiKey";
+            passkeyId: string | null;
+            app: string | null;
+            origin: string | null;
+            recoveryCode: boolean;
+            recoveryPending: components["schemas"]["AccountRecoveryPending"] | null;
+        };
+        /** @description `GET /auth/activity`: what the account's passkeys did, newest first. */
+        ActivityList: {
+            activity: components["schemas"]["ActivityView"][];
+        };
+        /** @description One activity entry: a sign-in (its package and origin) or an approval (its method and subject), every key present, those its kind does not have `null`. */
+        ActivityView: {
+            /** Format: int64 */
+            at: number;
+            passkey: string;
+            /** @enum {string} */
+            kind: "signIn" | "approval";
+            app: string | null;
+            origin: string | null;
+            method: string | null;
+            subject: string | null;
+        };
+        /** @description `GET /auth/aliases`: the account's names for apps. */
+        AliasList: {
+            aliases: {
+                [key: string]: string;
+            };
+        };
+        /** @description `GET /auth/aliases/{alias}`. */
+        AliasView: {
+            alias: string;
+            appId: string;
+        };
+        /** @description `GET /auth/apikeys`: the account's keys, never a key itself. */
+        ApiKeyList: {
+            keys: components["schemas"]["ApiKey"][];
+        };
+        /** @description `POST /auth/apikeys`: the key, answered once, and what the calls made with it answered. */
+        ApiKeyMade: {
+            keyId: string;
+            key: string;
+            then: {
+                /** Format: int64 */
+                index: number;
+                /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+                result: unknown;
+                receipt: components["schemas"]["Receipt"];
+            }[];
+        };
+        /** @description A passkey added to the account. */
+        PasskeyAdded: {
+            credentialId: string;
+        };
+        /** @description A WebAuthn ceremony begun: its challenge id, and the options to hand the browser as they are (`navigator.credentials.create` or `.get`; WebAuthn's shape, not this API's). */
+        PasskeyChallenge: {
+            challengeId: string;
+            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+            options: unknown;
+        };
+        /** @description `POST /auth/recovery`: the account's recovery code, shown once. */
+        RecoveryCode: {
+            code: string;
+        };
+        /** @description `GET /auth/sessions`: the account's live sessions, latest active first. */
+        SessionList: {
+            sessions: components["schemas"]["SessionView"][];
+        };
+        /** @description One live session: its passkey, the package and origin it is bound to, when it opened (`null`: before the node kept it), when it was last active and whether it is the caller's. */
+        SessionView: {
+            session: string;
+            passkey: string | null;
+            app: string | null;
+            origin: string | null;
+            /** Format: int64 */
+            openedAt: number | null;
+            /** Format: int64 */
+            lastActiveAt: number;
+            current: boolean;
+        };
+        /** @description What `RevokeAllSessions` answers: how many sessions ended. */
+        SessionsRevoked: {
+            /** Format: int64 */
+            revoked: number;
+        };
+        /** @description What `OfferApp` answers: the offer now in force. */
+        AppOffered: {
+            deployment: string;
+            app: string;
+            offer: components["schemas"]["Offer"];
+        };
+        /** @description `GET /orgs/{org}/app-teams`: the organization's mode and its app teams. */
+        AppTeamList: {
+            /** @enum {string} */
+            mode: "legacy" | "standalone" | "shared";
+            appTeams: components["schemas"]["AppTeamRow"][];
+        };
+        /** @description What `ScopeApps` answers: the organization's mode after, and each package's app team. */
+        AppTeamsScoped: {
+            /** @enum {string} */
+            mode: "legacy" | "standalone" | "shared";
+            teams: components["schemas"]["ScopedTeam"][];
+        };
+        /** @description What `WithdrawApp` answers. */
+        AppWithdrawn: {
+            deployment: string;
+            app: string;
+        };
+        /** @description What `GrantDeployer` answers: the grant's key, whom it names and its terms. */
+        DeployerGranted: {
+            key: string;
+            deployer: components["schemas"]["Deployer"];
+            grant: components["schemas"]["DeployerGrant"];
+        };
+        /** @description `GET /deployers`: the cluster's deployment rules, its owner and every grant. */
+        DeployerList: {
+            /** @enum {string} */
+            deployments: "open" | "granted";
+            /** @enum {string} */
+            deployers: "operator" | "owner";
+            owner: components["schemas"]["Deployer"] | null;
+            grants: components["schemas"]["DeployerGrantView"][];
+        };
+        /** @description What `RevokeDeployer` answers: the key of the grant withdrawn. */
+        DeployerRevoked: {
+            key: string;
+        };
+        /** @description `POST /deployments`: the record the log made, and its frontend host. */
+        DeploymentCreated: {
+            id: string;
+            deployment: components["schemas"]["DeploymentRecord"];
+            host: string | null;
+        };
+        /** @description What `DeleteDeployment` answers. */
+        DeploymentDeleted: {
+            deployment: string;
+        };
+        /** @description `POST /deployments/{id}/transfer`: the offer as logged (`offeredAt`: Unix seconds). */
+        DeploymentOffered: {
+            deployment: string;
+            transfer: {
+                to: components["schemas"]["Deployer"];
+                offeredBy: string;
+                /** Format: int64 */
+                offeredAt: number;
+            };
+        };
+        /** @description `POST /deployments/{id}/transfer/accept`: its new owner, the owner it came from, and the secret names whose values were dropped. */
+        DeploymentAccepted: {
+            deployment: string;
+            owner: components["schemas"]["Deployer"];
+            from: components["schemas"]["Deployer"];
+            secretsDropped: string[];
+        };
+        /** @description `DELETE /deployments/{id}/transfer`. */
+        DeploymentTransferCancelled: {
+            deployment: string;
+        };
+        /** @description `GET /deployments`. */
+        DeploymentList: {
+            deployments: components["schemas"]["Deployment"][];
+            offered: {
+                id: string;
+                name: string;
+                /** @enum {string} */
+                owner: "account" | "org";
+                ownerName: string | null;
+                apps: {
+                    app: string;
+                    package: string;
+                    version: string;
+                }[];
+                to: components["schemas"]["Deployer"];
+                offeredAt: string;
+                expiresAt: string;
+            }[];
+        };
+        /** @description `GET /deployments/{id}/orgs`: the customer organizations, by counts only. */
+        DeploymentOrgs: {
+            deployment: string;
+            orgs: components["schemas"]["DeploymentCustomer"][];
+            /** Format: int64 */
+            outsideOrgs: number;
+        };
+        /** @description What `ClearDeploymentSecret` answers. */
+        DeploymentSecretCleared: {
+            deployment: string;
+            name: string;
+        };
+        /** @description What `SetDeploymentSecret` answers: never the value, its fingerprint. */
+        DeploymentSecretSet: {
+            deployment: string;
+            name: string;
+            fingerprint: string;
+            setBy: string;
+            /** Format: int64 */
+            setAt: number;
+        };
+        /** @description `GET /deployments/{id}/secrets`: each name its offers declare or it holds a value for. */
+        DeploymentSecrets: {
+            deployment: string;
+            secrets: {
+                [key: string]: components["schemas"]["DeploymentSecretView"];
+            };
+        };
+        /** @description What `SetEgress` answers: the switch as set, the organization's own, and the instance when one was named. */
+        EgressSet: {
+            org: string;
+            app?: string;
+            egress: boolean;
+            orgEgressOff: boolean;
+        };
+        /** @description `GET /orgs/{org}/invites`. */
+        InviteList: {
+            invites: components["schemas"]["InviteView"][];
+        };
+        /** @description `POST /orgs/{org}/invites`: the invite's token, answered once. */
+        InviteMade: {
+            token: string;
+        };
+        /** @description What `CreateOrg` answers: the new organization, and its app team when it is made with one (the consent page's `createOrg` for a package). */
+        OrgCreated: {
+            orgId: string;
+            teamId?: string;
+        };
+        /** @description What `DeleteOrg` answers: the instances deleted with it. */
+        OrgDeleted: {
+            apps: string[];
+        };
+        /** @description `GET /orgs/{org}/members?detail=security`: each member the caller sees, with what tells whether their account is safe. */
+        MemberSecurityList: {
+            orgId: string;
+            members: components["schemas"]["MemberSecurity"][];
+        };
+        /** @description What `RenameOrg` answers. */
+        OrgRenamed: {
+            orgId: string;
+            name: string;
+        };
+        /** @description What `SetOrgSettings` answers: the settings after the change. */
+        OrgSettingsSet: {
+            org: string;
+            allowGuests: boolean;
+            allowPublicLinks: boolean;
+        };
+        /** @description `GET /orgs/{org}/updates`: a page of its apps with an update or a pending approval, each as `GET /apps/{app}/update` shows it with its `name`, and the organization's policy. */
+        OrgUpdates: {
+            org: string;
+            policy: components["schemas"]["UpgradePolicy"];
+            updates: unknown[];
+            next: string | null;
+        };
+        /** @description `GET /orgs/{org}/usage`: the apps billed to it, its developer usage today (decimal strings) and the cluster's quotas. */
+        OrgUsage: {
+            /** Format: int64 */
+            apps: number;
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
+            developerFuelToday: string;
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
+            developerWritesToday: string;
+            quotas: components["schemas"]["Quotas"];
+        };
+        /** @description `GET /deployments/{id}`, public: its name, whose it is, and what it offers. */
+        PublicDeployment: {
+            id: string;
+            host: string | null;
+            name: string;
+            owner: components["schemas"]["DeploymentOwner"];
+            apps: components["schemas"]["PublicDeploymentApp"][];
+        };
+        /** @description What `BindPublisher` answers: the key's binding generation now. */
+        PublisherBound: {
+            /** Format: int64 */
+            generation: number;
+        };
+        /** @description What an organization recovery's finish answers: the organization and the owners it replaced. */
+        RecoveryFinished: {
+            org: string;
+            previousOwners: string[];
+        };
+        /** @description What an organization recovery's start answers: when it started and when it may finish (Unix seconds). */
+        RecoveryStarted: {
+            /** Format: int64 */
+            startedAt: number;
+            /** Format: int64 */
+            readyAt: number;
+        };
+        /** @description What `CreateTeam` answers. */
+        TeamCreated: {
+            teamId: string;
+        };
+        /** @description What `DeleteTeam` answers: the teams deleted (the team and those below it), the instances deleted with them, and with `keepApps` those kept instead (`apps` then empty). */
+        TeamDeleted: {
+            teams: string[];
+            apps: string[];
+            keptApps?: string[];
+        };
+        /** @description One app team: its package, how many are in it, the capabilities a new member gets (`null`: the organization's), and whether the caller is in it or manages it. */
+        AppTeamRow: {
+            package: string;
+            teamId: string;
+            name: string;
+            join: components["schemas"]["TeamJoin"];
+            /** Format: int64 */
+            memberCount: number;
+            /** Format: int64 */
+            defaultCapabilities: number | null;
+            member: boolean;
+            manages: boolean;
+        };
+        /** @description An app a customer runs from the deployment, and its version. */
+        CustomerApp: {
+            app: string;
+            version: string;
+        };
+        /** @description A deployer grant: whom it names (`null`: a key no deployer parses), until when (`until` RFC 3339, `untilSecs` Unix seconds; `null`: no end), who granted it and when. */
+        DeployerGrantView: {
+            key: string;
+            deployer: components["schemas"]["Deployer"] | null;
+            until: string | null;
+            /** Format: int64 */
+            untilSecs: number | null;
+            grantedAt: string;
+            grantedBy: string;
+        };
+        /** @description A customer organization of a deployment, by counts only: its members, those active in the last 30 days, its instances and the releases they run, and when its first was made (RFC 3339). */
+        DeploymentCustomer: {
+            orgId: string;
+            name: string | null;
+            /** Format: int64 */
+            memberCount: number;
+            /** Format: int64 */
+            activeMembers30d: number;
+            /** Format: int64 */
+            instances: number;
+            apps: components["schemas"]["CustomerApp"][];
+            firstCreatedAt: string;
+        };
+        /** @description An app a deployment offers, as its managers list it: the release, who offered it and when (RFC 3339). */
+        DeploymentOffer: {
+            app: string;
+            package: string;
+            version: string;
+            addedBy: string;
+            addedAt: string;
+        };
+        /** @description Whose deployment it is: an account or an organization, and its name (`null`: gone). */
+        DeploymentOwner: {
+            /** @enum {string} */
+            kind: "account" | "org";
+            name: string | null;
+        };
+        /** @description A secret of a deployment, never its value: the offered apps and releases that declare it, whether a value is set, and its fingerprint, setter and time when it is. */
+        DeploymentSecretView: {
+            apps: string[];
+            declaredBy: components["schemas"]["SecretDeclarer"][];
+            set: boolean;
+            fingerprint?: string;
+            setBy?: string;
+            /** Format: int64 */
+            setAt?: number;
+        };
+        /** @description An organization invite as its list shows it, never its token: `createdBy`/`createdAt` `null` for one made before they were kept. */
+        InviteView: {
+            inviteKey: string;
+            role: components["schemas"]["OrgRole"];
+            teams: string[];
+            /** Format: int64 */
+            usesLeft: number;
+            /** Format: int64 */
+            expiresAt: number;
+            expired: boolean;
+            createdBy: string | null;
+            /** Format: int64 */
+            createdAt: number | null;
+            allApps: boolean;
+        };
+        /** @description A member as the security listing shows them: their teams, how many passkeys (a number below 3, else `"3+"`), whether they hold a recovery code, the last UTC day they were active (`null`: never seen) and their live sessions. */
+        MemberSecurity: {
+            account: string;
+            name: string | null;
+            role: components["schemas"]["OrgRole"];
+            teams: string[];
+            passkeys: number | "3+";
+            recoveryCode: boolean;
+            lastActiveDay: string | null;
+            /** Format: int64 */
+            sessions: number;
+        };
+        /** @description An app a deployment offers: the release new instances run, who offered it and when (Unix seconds). */
+        Offer: {
+            package: string;
+            version: string;
+            addedBy: string;
+            /** Format: int64 */
+            addedAt: number;
+        };
+        /** @description An app a deployment offers, and the release its new instances run. */
+        PublicDeploymentApp: {
+            app: string;
+            package: string;
+            version: string;
+        };
+        /** @description One package's app team after a scope: whether it was made, the instances moved onto it, the rows added, how it is joined now (`null`: not changed) and how many lost it by a close. */
+        ScopedTeam: {
+            package: string;
+            teamId: string;
+            created: boolean;
+            apps: string[];
+            /** Format: int64 */
+            added: number;
+            join: components["schemas"]["TeamJoin"] | null;
+            /** Format: int64 */
+            dropped: number;
+        };
+        /** @description A release that declares a secret. */
+        SecretDeclarer: {
+            package: string;
+            version: string;
+        };
         /** @description An error answer: `error` is the code. `details`, absent for most codes, has the schema `x-calimero-details` names for the code on the operation's response (every code's: `x-calimero-error-details` at the document's root); a code it names no schema for carries none, or a value clients need not read. */
         Error: {
             /** Format: int64 */
@@ -4379,13 +6421,22 @@ export interface components {
             attestationObject: string;
             clientDataJson: string;
         };
-        /** @description A session: its token (15 minutes, by the issuing node) and the refresh token for `/auth/refresh`. */
+        /** @description A session: its token (15 minutes, by the issuing node) and the refresh token for `/auth/refresh`. `then`: what each step-up a sign-in approved with it answered, in order. */
         Session: {
             accountId: string;
             sessionToken: string;
             /** Format: int64 */
             expiresAt: number;
             refreshToken: string;
+            then?: {
+                /** Format: int64 */
+                index: number;
+                org: string;
+                /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+                result?: unknown;
+                /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+                error?: unknown;
+            }[];
         };
         /** @description A holder's backup key: who holds it (`{ kind: "operator" }`, `{ kind: "org", id }` or `{ kind: "account", id }`), the X25519 public key the recovery disk seals their apps' backups to (`null` while none is set), and how many apps that covers. */
         BackupKeyAnswer: {
@@ -4459,6 +6510,11 @@ export interface components {
                 };
             }[];
         };
+        /** @description `details` of a `400 VERSION_REQUIRED` for a package named with no version and no release of it the caller may use (other `VERSION_REQUIRED` answers carry none): `notVisible`, one is installed that a session the package's frontend opened may use (a release recorded before releases were public or private), so open it from there or install it yourself; `notInstalled`, none is, or only a private release the caller may not see, which answers the same so nothing of it shows. */
+        VersionRequired: {
+            /** @enum {string} */
+            reason: "notInstalled" | "notVisible";
+        };
         /** @description `details` of a `409 RELEASE_DEADLINE`: the mero-tee release whose deadline passed, and the deadline (`after` RFC 3339, `afterSecs` Unix seconds). Approving that release (or a newer one) lifts it. */
         ReleaseDeadline: {
             release: string;
@@ -4507,7 +6563,7 @@ export interface components {
             /** Format: int64 */
             next: number;
         };
-        /** @description `details` of a `503 TIMEOUT` or `503 FILES_UNAVAILABLE`: the seconds to wait before sending the same request (with the same idempotency key) again. */
+        /** @description `details` of a `503 TIMEOUT`, `503 FILES_UNAVAILABLE`, `503 BYTES_UNAVAILABLE`, `429 TOO_MANY_BODIES` or a `429 RATE_LIMITED` that carries `Retry-After`: the seconds to wait before sending the same request (with the same idempotency key) again. */
         RetryAfter: {
             /** Format: int64 */
             retryAfter: number;
@@ -4517,7 +6573,7 @@ export interface components {
             service: string;
             compute?: boolean;
         };
-        /** @description The sealed channel's own refusal, outside the envelope and in the clear: not an `Error`. `busy` (`503`, with `Retry-After: 1`): too many sealed requests or sessions at once, send it again; the other codes (`400`, `malformed` and the like) say the envelope could not be opened. */
+        /** @description The sealed channel's own refusal, outside the envelope and in the clear: not an `Error`. `busy` (`503`, with `Retry-After: 1`): too many sealed requests or sessions at once, send it again; `resent_request_may_have_run` (`409`): a resend after `unknown_session` whose original request this node may already have run, so it is not run again; the other codes (`400`, `malformed` and the like) say the envelope could not be opened. */
         SealedRefusal: {
             error: {
                 code: string;
@@ -4535,7 +6591,7 @@ export interface components {
             key: string;
             signature: string;
         };
-        /** @description One way into an instance; an instance's `grants` are a list of them, and none is its owner alone. `org`: every member of its organization (not beside a team grant); `team`: members of that team; `account`: one person, a member of the organization (a named member) or not (a guest, admitted only while the instance's release says `guests: allowed` and its organization's `allowGuests` is on), with an optional `scope` the app defines and reads for its caller (opaque JSON, at most 256 bytes; the platform admits, the app scopes); `anyone`: any signed-in account, a member or not; never a caller without an account, who comes in only through a public link; `link`: a public link, whose token's holders call the instance's public methods as anonymous visitors (its key, never a token; made and revoked on `/apps/{app}/public-links` only, shown to whoever may change the instance's access, and kept as they are by `POST /apps/{app}/access`). At most 16 teams and 1000 accounts. */
+        /** @description One way into an instance; an instance's `grants` are a list of them, and none is its owner alone. `org`: every member of its organization (not beside a team grant); `team`: members of that team; `account`: one person, a member of the organization (a named member) or not (a guest, admitted only while the instance's release says `guests: allowed` and its organization's `allowGuests` is on), with an optional `scope` the app defines and reads for its caller (opaque JSON, at most 256 bytes; the platform admits, the app scopes); `anyone`: any signed-in account, a member or not; never a caller without an account, who comes in only through a public link; `site`: the sessions opened on one of the instance's own registered origins (`/apps/{app}/origins`), while that registration holds, never a session of the cluster's own page or of another instance's origin (once per list; needs cluster version `siteGrants`); `link`: a public link, whose token's holders call the instance's public methods as anonymous visitors (its key, never a token; made and revoked on `/apps/{app}/public-links` only, shown to whoever may change the instance's access, and kept as they are by `POST /apps/{app}/access`). At most 16 teams and 1000 accounts. */
         Grant: {
             /** @enum {string} */
             kind: "org";
@@ -4552,6 +6608,9 @@ export interface components {
         } | {
             /** @enum {string} */
             kind: "anyone";
+        } | {
+            /** @enum {string} */
+            kind: "site";
         } | {
             /** @enum {string} */
             kind: "link";
@@ -4602,7 +6661,7 @@ export interface components {
             version: string;
             profile: string;
         };
-        /** @description A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`; `jobKey` only from a job node, never from this API. */
+        /** @description A node's attestation: the TDX quote (base64), the key it binds (hex) and what it was asked for. `receiptKey` and `governance` with `purpose=receipts`, `kms` with `purpose=kms` on a node with a KMS record, `clusterIdentity` with `purpose=orchestrator`, `interval` with `form=interval` (the quote is then the node's interval quote); `jobKey` and `scratch` (where it keeps its runs' files: `kms-disk` with `kms.disk`, `memory`, or `sealed` under a key it holds in memory) only from a job node, never from this API. */
         AttestationDoc: {
             quote: string;
             transportKey: string;
@@ -4618,6 +6677,16 @@ export interface components {
             kms?: components["schemas"]["KmsKeys"];
             jobKey?: string;
             clusterIdentity?: string;
+            interval?: components["schemas"]["IntervalProof"];
+            scratch?: string;
+        };
+        /** @description With `form=interval`: the node's interval key (Ed25519, hex) that its quote binds, the quote's own nonce (hex) and when it was made (Unix seconds), and that key's signature (hex) over the request's nonce, app hash and transport key. */
+        IntervalProof: {
+            key: string;
+            quoteNonce: string;
+            /** Format: int64 */
+            issuedAt: number;
+            signature: string;
         };
         /** @description What a node verified of the mero-kms replicas it took its keys from: the storage key `merod` fetched, and the data disk's key the boot script fetched; each absent without a record. */
         KmsKeys: {
@@ -4682,7 +6751,7 @@ export interface components {
             role: components["schemas"]["NodeRole"];
             pool?: string;
         };
-        /** @description The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. */
+        /** @description The per-account limits, and the compute and file limits of each organization (or personal account) that has no override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers. `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports, at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default). */
         Quotas: {
             /** Format: int64 */
             maxAppsPerAccount: number;
@@ -4700,14 +6769,38 @@ export interface components {
             maxConcurrentRunsPerOrg: number;
             /** Format: int64 */
             computeFuelPerOrg: number;
-            /** @description an unsigned 64-bit integer as a decimal string (D20) */
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             maxFuelPerDeveloperPerDay: string;
+            /** Format: int64 */
+            maxTeamsPerOrg: number;
+            /** Format: int64 */
+            maxMetadataBytesPerOrg: number;
+            /** Format: int64 */
+            maxMetadataBytesPerAccount: number;
+            /** Format: int64 */
+            maxBodiesPerAccount: number;
+            /** Format: int64 */
+            maxViewStreamsPerNode: number;
+            /** Format: int64 */
+            maxViewStreamsPerAccount: number;
+            /** Format: int64 */
+            maxViewStreamsPerApp: number;
+            /** Format: int64 */
+            maxAnonymousViewStreamsPerApp: number;
+            /** Format: int64 */
+            maxAnonymousViewStreamsPerNode: number;
+            /** Format: int64 */
+            maxEgressStartsPerMinute: number;
+            /** Format: int64 */
+            maxExportStreamsPerNode: number;
+            /** Format: int64 */
+            maxRefExportStreamsPerNode: number;
         };
         /** @description One payer's limits in place of the cluster's; a limit left out is the cluster's. */
         OrgQuotas: {
             /** Format: int64 */
             maxConcurrentRuns?: number;
-            /** @description an unsigned 64-bit integer as a decimal string (D20) */
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             computeFuel?: string;
             /** Format: int64 */
             maxFileBytes?: number;
@@ -4730,8 +6823,32 @@ export interface components {
             maxConcurrentRunsPerOrg: number;
             /** Format: int64 */
             computeFuelPerOrg: number;
-            /** @description an unsigned 64-bit integer as a decimal string (D20) */
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             maxFuelPerDeveloperPerDay: string;
+            /** Format: int64 */
+            maxTeamsPerOrg: number;
+            /** Format: int64 */
+            maxMetadataBytesPerOrg: number;
+            /** Format: int64 */
+            maxMetadataBytesPerAccount: number;
+            /** Format: int64 */
+            maxBodiesPerAccount: number;
+            /** Format: int64 */
+            maxViewStreamsPerNode: number;
+            /** Format: int64 */
+            maxViewStreamsPerAccount: number;
+            /** Format: int64 */
+            maxViewStreamsPerApp: number;
+            /** Format: int64 */
+            maxAnonymousViewStreamsPerApp: number;
+            /** Format: int64 */
+            maxAnonymousViewStreamsPerNode: number;
+            /** Format: int64 */
+            maxEgressStartsPerMinute: number;
+            /** Format: int64 */
+            maxExportStreamsPerNode: number;
+            /** Format: int64 */
+            maxRefExportStreamsPerNode: number;
             orgs: {
                 [key: string]: components["schemas"]["OrgQuotas"];
             };
@@ -4781,7 +6898,7 @@ export interface components {
             signer: string;
             destinations: string[];
         };
-        /** @description Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. */
+        /** @description Why an update is red (`calimero_bundle::update::Reason`): `member` names a member by its path, `null` for the instance itself. `secretBindingChanged`: the release declares secret `name` it did not (`before` null) or binds it elsewhere (another host or place, or a path its earlier binding did not cover; fewer paths is not a change), each binding in one line. `unclassified`: the release a part runs or moves to (`package`, `version`) is no longer installed, so the update could not be classified and is taken as red. `pinsLineage`: the part, not pinned yet, moves into a release of `package` declaring `lineage: pinned`, so from then on it moves only to that package's newer releases by the same publisher. `bytesEgress`: the part moves into a release of `package` declaring `bytes.egress` from one that does not, so its views may stream bytes to callers outside the organization once the owner turns that on. */
         UpdateReason: {
             /** @enum {string} */
             code: "signerChanged";
@@ -4825,6 +6942,16 @@ export interface components {
             name: string;
             before: string | null;
             after: string;
+        } | {
+            /** @enum {string} */
+            code: "pinsLineage";
+            member: string | null;
+            package: string;
+        } | {
+            /** @enum {string} */
+            code: "bytesEgress";
+            member: string | null;
+            package: string;
         } | {
             /** @enum {string} */
             code: "unclassified";
@@ -4891,20 +7018,43 @@ export interface components {
                 message: string;
             } | null;
         };
+        /** @description One outbound request of an instance: `atMs` (Unix milliseconds, the node's clock), `method`, `host` and `path` (no query string, at most 128 bytes, `pathTruncated` when cut; both empty for a URL that did not parse), the host's `status` or, absent that, the `failure` that stopped it (`malformed`, `refused` by a gate, `notApproved`, `awaitingApproval`, `egressOff` (egress turned off), `secret` (a credential binding refused, or a `{{secret:` placeholder), `failed` in transit), the names of the credential bindings the node attached in `secrets` (for a `secret` refusal, the binding refused), and the request's and response's body sizes. Never a secret value, a body, a query string or a header. */
+        OutboundAuditEntry: {
+            /** Format: int64 */
+            atMs: number;
+            method: string;
+            host: string;
+            path: string;
+            pathTruncated: boolean;
+            /** Format: int64 */
+            status?: number;
+            /** @enum {string} */
+            failure?: "malformed" | "refused" | "notApproved" | "awaitingApproval" | "egressOff" | "secret" | "failed";
+            secrets: string[];
+            /** Format: int64 */
+            requestBytes: number;
+            /** Format: int64 */
+            responseBytes: number;
+        };
+        /** @description An instance's outbound requests, newest first (`entries`), merged from every replica; `partial`: a replica did not answer, so its runs' requests may be missing. */
+        OutboundLog: {
+            entries: components["schemas"]["OutboundAuditEntry"][];
+            partial: boolean;
+        };
         /** @description What an app's runs used on one UTC day (`date`, `YYYY-MM-DD`), each figure a decimal string; `wallMs` is information only. */
         UsageDay: {
             date: string;
-            /** @description an unsigned 64-bit integer as a decimal string (D20) */
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             runs: string;
-            /** @description an unsigned 64-bit integer as a decimal string (D20) */
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             fuel: string;
-            /** @description an unsigned 64-bit integer as a decimal string (D20) */
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             wallMs: string;
-            /** @description an unsigned 64-bit integer as a decimal string (D20) */
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             writes: string;
-            /** @description an unsigned 64-bit integer as a decimal string (D20) */
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             bytesWritten: string;
-            /** @description an unsigned 64-bit integer as a decimal string (D20) */
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             events: string;
         };
         /** @description A file a run reads or wrote: its id, and its plaintext size and SHA-256 (hex) only for a caller who may list the app's files. */
@@ -5003,7 +7153,7 @@ export interface components {
             /** Format: int64 */
             expiresAt: number;
         };
-        /** @description A custom frontend origin of a package: the rp-id its passkeys use, who registered it and when (RFC 3339), and whether the cluster serves the package's frontend there. */
+        /** @description A custom frontend origin of a package: the rp-id its passkeys use, who registered it and when (RFC 3339), whether the cluster serves the package's frontend there, and the instance its sessions reach alone (`app`, an instance's origin). */
         PackageOrigin: {
             package: string;
             origin: string;
@@ -5011,6 +7161,7 @@ export interface components {
             addedBy: string;
             addedAt: string;
             served: boolean;
+            app?: string;
         };
         /** @description The sign-up policy and what it implies: whether organization invites and cluster sign-up invites admit a new account, and whether one is required. */
         SignUpState: {
@@ -5028,18 +7179,19 @@ export interface components {
             signer: string;
             approval: components["schemas"]["OutboundApproval"];
         };
+        /** @description The packages the operator manages, by name, with the signer (`did:key`) it manages each as. */
+        ManagedPackages: {
+            managedPackages: {
+                [key: string]: string;
+            };
+        };
         /** @description The versions an uninstall removed. */
         Uninstalled: {
             removed: string[];
         };
         /** @description Every release deadline after the change, oldest release first (`after` RFC 3339, `afterSecs` Unix seconds). */
         Deadlines: {
-            deadlines: {
-                version: string;
-                after: string;
-                /** Format: int64 */
-                afterSecs: number;
-            }[];
+            deadlines: components["schemas"]["VersionDeadline"][];
         };
         /** @description The cluster's governance and sign-up policy after the change. */
         SignUpSet: {
@@ -5073,7 +7225,7 @@ export interface components {
                 };
             };
         };
-        /** @description An app instance (a context) as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on. */
+        /** @description An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to see: a member who does not manage its grants is answered neither (`grants` holds the others and their own). `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned` pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to releases of that package, never one older than `floor`. */
         App: {
             appId: string;
             name: string;
@@ -5090,13 +7242,15 @@ export interface components {
             /** Format: int64 */
             createdAt: number;
             /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-            initArgs: unknown;
+            initArgs?: unknown;
             computeBundle?: string;
             /** @enum {string} */
             components?: "computeOnly";
             /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
             metadata: unknown;
             lastUpgrade?: components["schemas"]["Upgrade"];
+            /** Format: int64 */
+            ownerSeenAt?: number;
             deployment?: string;
             release?: components["schemas"]["PackageRef"];
             restore?: {
@@ -5116,18 +7270,25 @@ export interface components {
                 [key: string]: string;
             };
             restorePoint?: components["schemas"]["RestorePoint"];
+            /** Format: int64 */
+            egressEpoch?: number;
             egressOff?: boolean;
+            lineage?: {
+                package: string;
+                signerId: string;
+                floor: string;
+            };
         };
-        /** @description An app as `GET /apps` lists it: `package` and `version` name the release its bundle came from (`null` for a raw upload), `deployment` the deployment it was created from (`null` for none; absent from an older node, as 1.0.0-rc.1). */
+        /** @description An app as `GET /apps` lists it: `package` and `version` name the release it runs where the caller may read it (`null` otherwise, and for a raw upload); `?package=` keeps the instances whose row names that package, `deployment` the deployment it was created from (`null` for none). */
         AppEntry: {
             appId: string;
             name: string;
             owner: string;
-            org: string | null;
+            org: string;
             bundle: string;
             package: string | null;
             version: string | null;
-            deployment?: string | null;
+            deployment: string | null;
         };
         /** @description One service of one package release: `service` is absent for a single-service bundle, `compute` (absent: false) marks the service's compute component. */
         PackageRef: {
@@ -5136,7 +7297,7 @@ export interface components {
             service?: string;
             compute?: boolean;
         };
-        /** @description The last upgrade tried on an app, done or failed: `from` and `to` are bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it applied (absent before cluster version 1.0.0-rc.34, for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone). */
+        /** @description The last upgrade tried on an app, done or failed: `from` and `to` are bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone). */
         Upgrade: {
             from: string;
             to: string;
@@ -5157,7 +7318,7 @@ export interface components {
             auto?: boolean;
             undo?: boolean;
         };
-        /** @description A package and the releases of it the caller may see, oldest first; `latest` is the newest of those. */
+        /** @description A package and the releases of it the caller may see, oldest first; `latest` is the newest of those. A release's `visibility`: `public` (everyone here uses it; a release the operator installed, the cluster's catalog, is always), `private` (members of the organizations it was installed for; none: the accounts that installed it), absent for one recorded before the node kept it. `orgs`: of a private release's organizations, only those the caller is a member of. */
         Package: {
             package: string;
             signerId: string;
@@ -5181,6 +7342,12 @@ export interface components {
                 installedBy: string;
                 /** Format: int64 */
                 installedAt: number;
+                /** @enum {string} */
+                visibility?: "public" | "private";
+                orgs?: {
+                    orgId: string;
+                    name: string;
+                }[];
             }[];
         };
         /** @description An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key. */
@@ -5190,6 +7357,7 @@ export interface components {
             label: string;
             apps: string[] | null;
             methods: string[] | null;
+            pipelines?: string[];
             readOnly: boolean;
             allowConfirm: boolean;
             /** Format: int64 */
@@ -5201,7 +7369,7 @@ export interface components {
                 proofKey: string;
             };
         };
-        /** @description An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later, `personal` unless it is a personal organization a sign-up made before cluster version 1.0.0-rc.33 (from that version it is an organization like any other). `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`; absent from a node before 1.0.0-rc.33). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none). */
+        /** @description An organization as `GET /orgs/{org}` answers it. `members` maps each account to its role, `capabilities` and `defaultCapabilities` are capability bits, `outboundApprovals` is keyed by package signer, `upgradeRuns` by run id; `recovery` is absent when the organization set no recovery key, `allApps` when no member gets every app added later. `allowGuests`: whether its instances take guests (its owner or an admin sets it, `POST /orgs/{org}/settings`). `egressOff`: its egress switch is off, so none of its apps sends anything out of the cluster (`POST /orgs/{org}/egress`). `upgradePolicy`, `appUpgradePolicies` and `pendingUpgrades`: its update policy, its apps' own and the first approvals of red updates waiting for a second (absent when none). */
         Org: {
             orgId: string;
             name: string;
@@ -5277,6 +7445,8 @@ export interface components {
                 release: string;
                 after: string;
             } | null;
+            nextTeamsAfter?: string | null;
+            nextMembersAfter?: string | null;
         };
         /** @description A team as its organization records it: `members` maps each direct row to whether it is a lead; `capabilities` are capability bits per row; `defaultCapabilities` is absent when unset. */
         Team: {
@@ -5318,26 +7488,47 @@ export interface components {
             apps: {
                 appId: string;
                 name: string;
-                contextId: string;
             }[];
             myRole: components["schemas"]["TeamRole"] | null;
             member: boolean;
         };
-        /** @description A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. */
+        /** @description A deployment as its managers list it. `host` is its frontend host, `null` on a node with no apps domain; times are RFC 3339. `transfer`: the offer of it to another owner waiting for acceptance (`expiresAt`: 7 days after `offeredAt`), else `null`; `transferred`: whom it came from at its last hand-over, else `null`. */
         Deployment: {
             id: string;
             host: string | null;
             name: string;
             owner: components["schemas"]["Deployer"];
-            apps: {
-                app: string;
-                package: string;
-                version: string;
-                addedBy: string;
-                addedAt: string;
-            }[];
+            apps: components["schemas"]["DeploymentOffer"][];
             createdBy: string;
             createdAt: string;
+            transfer: {
+                to: components["schemas"]["Deployer"];
+                offeredBy: string;
+                offeredAt: string;
+                expiresAt: string;
+            } | null;
+            transferred: {
+                from: components["schemas"]["Deployer"];
+                at: string;
+            } | null;
+        };
+        /** @description The deployment an instance comes from, as its customers are shown it: names are not unique, so always with its id and its owner's kind and name (`null` once the owner is gone); once it changed hands, whom it came from and when (`transferred`, RFC 3339). */
+        DeploymentShown: {
+            id: string;
+            name: string;
+            owner: {
+                /** @enum {string} */
+                kind: "account" | "org";
+                name: string | null;
+            };
+            transferred?: {
+                from: {
+                    /** @enum {string} */
+                    kind: "account" | "org";
+                    name: string | null;
+                };
+                at: string;
+            };
         };
         /** @description A cross-app call that was never delivered: its sequence number, the target app and method, why, and when (`atMs`, Unix milliseconds). */
         DeadLetter: {
@@ -5369,7 +7560,7 @@ export interface components {
             prefixes: string[];
             reviewed: string[];
         };
-        /** @description The scope whose approvals cover an app: its organization (`personal: true` when it is its owner's personal organization, below cluster version 1.0.0-rc.32 only). `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are. */
+        /** @description The scope whose approvals cover an app: its organization. `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are. */
         AppScope: {
             /** @enum {string} */
             kind: "org";
@@ -5477,6 +7668,17 @@ export interface components {
             createdBy: string;
             /** Format: int64 */
             createdAt: number;
+            transfer?: {
+                to: components["schemas"]["Deployer"];
+                offeredBy: string;
+                /** Format: int64 */
+                offeredAt: number;
+            };
+            transferred?: {
+                from: components["schemas"]["Deployer"];
+                /** Format: int64 */
+                at: number;
+            };
         };
         /** @description A grant to install where deployments are granted: until when (Unix seconds; absent: it does not end), when and by whom it was granted. */
         DeployerGrant: {
@@ -5501,11 +7703,17 @@ export interface components {
         ProofOnly: {
             operatorProof?: components["schemas"]["OperatorProof"];
         };
+        /** @description A change of the operator's secrets that names nothing else: none at first, then the operator's proof and the `version` the `428` named (its `args.version`). */
+        OperatorSecretChange: {
+            /** Format: int64 */
+            version?: number;
+            operatorProof?: components["schemas"]["OperatorProof"];
+        };
         /** @description The body of a step-up that names nothing else: none (or `{}`) at first, the passkey assertion after the `412`. */
         ConfirmOnly: {
             confirm?: components["schemas"]["Confirm"];
         };
-        /** @description The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`. */
+        /** @description The limits `POST /ops/quotas` changes, each optional: without `org`, the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`. */
         QuotaChanges: {
             org?: string;
             operatorProof?: components["schemas"]["OperatorProof"];
@@ -5527,11 +7735,35 @@ export interface components {
             maxConcurrentRunsPerOrg?: number;
             /** Format: int64 */
             computeFuelPerOrg?: number;
-            /** @description an unsigned 64-bit integer as a decimal string (D20) */
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             maxFuelPerDeveloperPerDay?: string;
             /** Format: int64 */
+            maxTeamsPerOrg?: number;
+            /** Format: int64 */
+            maxMetadataBytesPerOrg?: number;
+            /** Format: int64 */
+            maxMetadataBytesPerAccount?: number;
+            /** Format: int64 */
+            maxBodiesPerAccount?: number;
+            /** Format: int64 */
+            maxViewStreamsPerNode?: number;
+            /** Format: int64 */
+            maxViewStreamsPerAccount?: number;
+            /** Format: int64 */
+            maxViewStreamsPerApp?: number;
+            /** Format: int64 */
+            maxAnonymousViewStreamsPerApp?: number;
+            /** Format: int64 */
+            maxAnonymousViewStreamsPerNode?: number;
+            /** Format: int64 */
+            maxEgressStartsPerMinute?: number;
+            /** Format: int64 */
+            maxExportStreamsPerNode?: number;
+            /** Format: int64 */
+            maxRefExportStreamsPerNode?: number;
+            /** Format: int64 */
             maxConcurrentRuns?: number | null;
-            /** @description an unsigned 64-bit integer as a decimal string (D20) */
+            /** @description an unsigned 64-bit integer as a decimal string, exact past 2^53 */
             computeFuel?: string | null;
             /** Format: int64 */
             maxFileBytes?: number | null;
@@ -5563,9 +7795,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        apps: components["schemas"]["AppEntry"][];
-                    };
+                    "application/json": components["schemas"]["AppList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -5623,17 +7862,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        appId: string;
-                        contextId: string;
-                        /** Format: int64 */
-                        group: number;
-                        replicas: number[];
-                        compute: boolean;
-                    };
+                    "application/json": components["schemas"]["AppCreated"];
                 };
             };
-            /** @description `ACCESS_REMOVED`; `AMBIGUOUS_COMPUTE`; `BAD_REQUEST`: the request is malformed; `NOT_OFFERED`; `NO_SUCH_SERVICE`; `ORG_INSTANCE`; `ORG_REQUIRED`; `STANDALONE_INSTANCE`; `VERSION_REQUIRED` */
+            /** @description `ACCESS_REMOVED`; `AMBIGUOUS_COMPUTE`; `BAD_REQUEST`: the request is malformed; `NOT_OFFERED`; `NO_SUCH_SERVICE`; `ORG_INSTANCE`; `ORG_REQUIRED`; `STANDALONE_INSTANCE`; `VERSION_REQUIRED`. `details` of `VERSION_REQUIRED`: a `VersionRequired`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5651,7 +7883,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ACCOUNT_NOT_LINKED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5662,6 +7894,15 @@ export interface operations {
             };
             /** @description `FEATURE_NOT_ACTIVE`; `NO_ORGANIZATION`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5727,6 +7968,15 @@ export interface operations {
                     "application/json": components["schemas"]["App"];
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -5773,11 +8023,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        appId: string;
-                        deleted: boolean;
-                        members?: string[];
-                    };
+                    "application/json": components["schemas"]["AppDeleted"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -5791,6 +8046,15 @@ export interface operations {
             };
             /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5835,11 +8099,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        bundle: string;
-                        /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                        abi: unknown;
-                    };
+                    "application/json": components["schemas"]["AppAbi"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -5888,6 +8157,15 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -5906,8 +8184,112 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
             421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    actions_stream: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server-sent events: `delta { text }` as the redaction releases it, `reset {}` when a retry starts over, then `end { failed: string | null }`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAVAILABLE`: the cluster cannot answer now */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5936,124 +8318,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        appId: string;
-                        cluster: string;
-                        replicas: ({
-                            /** Format: int64 */
-                            node: number;
-                            attestation: components["schemas"]["AttestationDoc"];
-                        } | {
-                            /** Format: int64 */
-                            node: number;
-                            error: string;
-                        })[];
-                    };
+                    "application/json": components["schemas"]["AppAttestations"];
                 };
             };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    blob_list: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                app: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        blobs: {
-                            blobId: string;
-                            id: string;
-                            /** Format: int64 */
-                            size: number;
-                        }[];
-                    };
-                };
-            };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    blob_upload: {
-        parameters: {
-            query?: {
-                sealed?: boolean;
-            };
-            header?: never;
-            path: {
-                app: string;
-            };
-            cookie?: never;
-        };
-        /** @description the blob; its `Content-Type` is the type it is stored and served with */
-        requestBody: {
-            content: {
-                "application/octet-stream": string;
-                "*/*": string;
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        blobId: string;
-                        id: string;
-                        /** Format: int64 */
-                        size: number;
-                        /** Format: int64 */
-                        index: number;
-                    };
-                };
-            };
-            /** @description `USE_FILES_API` */
+            /** @description `BAD_REQUEST`: the request is malformed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6064,273 +8332,6 @@ export interface operations {
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `TOO_LARGE` */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `QUOTA_EXCEEDED` */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    blob_download: {
-        parameters: {
-            query?: {
-                grant?: string;
-            };
-            header?: never;
-            path: {
-                app: string;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK: the blob: a component app's under the MIME type it was stored with, otherwise `application/octet-stream`. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": string;
-                };
-            };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `UNAVAILABLE`: the cluster cannot answer now */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    blob_delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                app: string;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        index: number;
-                    };
-                };
-            };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    blob_info: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                app: string;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        blobId: string;
-                        id: string;
-                        /** Format: int64 */
-                        size: number;
-                    };
-                };
-            };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `NOT_SUPPORTED` */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    blob_revoke: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                app: string;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        index: number;
-                    };
-                };
-            };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
-            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6366,16 +8367,29 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        source: string;
-                        delegations: {
-                            [key: string]: string[];
-                        };
-                    };
+                    "application/json": components["schemas"]["Delegations"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6418,14 +8432,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        source: string;
-                        target: string;
-                        methods: string[];
-                    };
+                    "application/json": components["schemas"]["DelegationMade"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6443,7 +8453,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6472,6 +8482,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6509,6 +8537,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": Record<string, never>;
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -6566,18 +8603,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        app: string;
-                        destinations: string[];
-                        members: {
-                            [key: string]: components["schemas"]["UnitMember"];
-                        };
-                        /** @enum {string} */
-                        egress: "on" | "off";
-                        /** @enum {string} */
-                        offBy?: "organization" | "instance";
-                        summary?: string;
-                    };
+                    "application/json": components["schemas"]["EgressView"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -6633,15 +8668,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        org: string;
-                        app?: string;
-                        egress: boolean;
-                        orgEgressOff: boolean;
-                    };
+                    "application/json": components["schemas"]["EgressSet"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6659,7 +8689,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CONSENT_PAGE_REQUIRED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `CONSENT_PAGE_REQUIRED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6686,177 +8716,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    events: {
-        parameters: {
-            query?: {
-                from?: number;
-            };
-            header?: never;
-            path: {
-                app: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Server-sent events: each committed event the caller is in the audience of. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "text/event-stream": string;
-                };
-            };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `RATE_LIMITED`: a node's limit on open streams or ceremonies */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `UNAVAILABLE`: the cluster cannot answer now */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    files_list: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                app: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        files: {
-                            blobId: string;
-                            id: string;
-                            /** Format: int64 */
-                            size: number;
-                            sha256: string;
-                        }[];
-                    };
-                };
-            };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    files_upload: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                app: string;
-            };
-            cookie?: never;
-        };
-        /** @description the file */
-        requestBody: {
-            content: {
-                "application/octet-stream": string;
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        blobId: string;
-                        id: string;
-                        /** Format: int64 */
-                        size: number;
-                        sha256: string;
-                        /** Format: int64 */
-                        index: number;
-                    };
-                };
-            };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `TOO_LARGE` */
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -6865,72 +8725,8 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `QUOTA_EXCEEDED` */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    upload_begin: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                app: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    /** Format: int64 */
-                    size: number;
-                };
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        uploadId: string;
-                        /** Format: int64 */
-                        partBytes: number;
-                        /** Format: int64 */
-                        parts: number;
-                        /** Format: int64 */
-                        expiresAt: number;
-                    };
-                };
-            };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `TOO_LARGE` */
-            413: {
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6947,24 +8743,14 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `QUOTA_EXCEEDED` */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
         };
     };
-    upload_status: {
+    bytes_egress_read: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 app: string;
-                upload: string;
             };
             cookie?: never;
         };
@@ -6976,385 +8762,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        uploadId: string;
-                        /** Format: int64 */
-                        partBytes: number;
-                        /** Format: int64 */
-                        parts: number;
-                        /** Format: int64 */
-                        expiresAt: number;
-                        /** Format: int64 */
-                        size: number;
-                        /** Format: int64 */
-                        next: number;
-                    };
-                };
-            };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    upload_abort: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                app: string;
-                upload: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": Record<string, never>;
-                };
-            };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    upload_complete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                app: string;
-                upload: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        blobId: string;
-                        id: string;
-                        /** Format: int64 */
-                        size: number;
-                        sha256: string;
-                        /** Format: int64 */
-                        index: number;
-                    };
-                };
-            };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `UPLOAD_INCOMPLETE`. `details` of `UPLOAD_INCOMPLETE`: a `UploadPosition`. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    upload_part: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                app: string;
-                upload: string;
-                k: string;
-            };
-            cookie?: never;
-        };
-        /** @description the part */
-        requestBody: {
-            content: {
-                "application/octet-stream": string;
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        next: number;
-                    };
-                };
-            };
-            /** @description `BAD_PART`; `BAD_REQUEST`: the request is malformed */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `PART_CONFLICT`; `PART_OUT_OF_ORDER`. `details` of `PART_CONFLICT`: a `UploadPosition`, `PART_OUT_OF_ORDER`: a `UploadPosition`. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `FILES_UNAVAILABLE`. `details` of `FILES_UNAVAILABLE`: a `RetryAfter`. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    file_info: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                app: string;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        blobId: string;
-                        id: string;
-                        /** Format: int64 */
-                        size: number;
-                        sha256: string;
-                    };
-                };
-            };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    exports_export: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                app: string;
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    recipient: string;
-                };
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        app: string;
-                        id: string;
-                        /** Format: int64 */
-                        size: number;
-                        sha256: string;
-                        segments: string[];
-                        ephemeral: string;
-                        wrapped: string;
-                    };
-                };
-            };
-            /** @description `BAD_RECIPIENT`; `BAD_REQUEST`: the request is malformed */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `TOO_MANY_EXPORTS` */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    exports_segment: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                app: string;
-                id: string;
-                k: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK: the segment's ciphertext, `application/octet-stream`. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": string;
+                    "application/json": components["schemas"]["BytesEgress"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed */
@@ -7384,7 +8792,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `NOT_FOUND`: no such object, or one the caller may not see; `NO_SUCH_SEGMENT` */
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -7395,6 +8803,535 @@ export interface operations {
             };
             /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
             421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    bytes_egress_set: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    on: boolean;
+                    confirm?: components["schemas"]["Confirm"];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Logged"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BYTES_EGRESS_NOT_DECLARED` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    bytes_egress_log: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BytesEgressLog"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    events: {
+        parameters: {
+            query?: {
+                from?: number;
+                watch?: boolean;
+                stream?: string;
+                last?: number;
+            };
+            header?: never;
+            path: {
+                app: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server-sent events: each committed event the caller is in the audience of, or a watch stream's notices. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAVAILABLE`: the cluster cannot answer now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    export_app: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    confirm?: components["schemas"]["Confirm"];
+                };
+            };
+        };
+        responses: {
+            /** @description OK: the stream, `application/vnd.calimero.stream`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/vnd.calimero.stream": string;
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_SUPPORTED` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`); `TOO_MANY_EXPORTS`. `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BUSY`; `UNAVAILABLE`: the cluster cannot answer now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    export_log: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BytesEgressLog"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    export_ref: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+                reference: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK: the stream, `application/vnd.calimero.stream`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/vnd.calimero.stream": string;
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`); `TOO_MANY_EXPORTS`. `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BUSY` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7431,21 +9368,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        index: number;
-                        /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                        result: unknown;
-                        events: {
-                            kind: string;
-                            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                            data: unknown;
-                        }[];
-                        receipt: components["schemas"]["Receipt"];
-                    };
+                    "application/json": components["schemas"]["IntentResult"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `RESERVED_IDEMPOTENCY_KEY`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EGRESS_NOT_LOGGABLE`; `EXPIRED_CHALLENGE`; `RESERVED_IDEMPOTENCY_KEY`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7463,7 +9389,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7481,7 +9407,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `RELEASE_DEADLINE`. `details` of `RELEASE_DEADLINE`: a `ReleaseDeadline`. */
+            /** @description `FEATURE_NOT_ACTIVE`; `RELEASE_DEADLINE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `RELEASE_DEADLINE`: a `ReleaseDeadline`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7499,8 +9425,17 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `ARGS_TOO_LARGE` */
+            /** @description `ARGS_TOO_LARGE`; `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
             413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7526,7 +9461,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `QUOTA_EXCEEDED` */
+            /** @description `QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -7563,21 +9498,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        invites: {
-                            inviteKey: string;
-                            /** Format: int64 */
-                            usesLeft: number;
-                            /** Format: int64 */
-                            expiresAt: number;
-                            expired: boolean;
-                            createdBy: string;
-                            /** Format: int64 */
-                            createdAt: number;
-                            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                            scope: unknown;
-                        }[];
-                    };
+                    "application/json": components["schemas"]["AppInviteList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -7647,9 +9577,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        token: string;
-                    };
+                    "application/json": components["schemas"]["AppInviteMade"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
@@ -7670,7 +9598,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7699,6 +9627,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7752,7 +9698,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7770,7 +9716,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -7790,6 +9736,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7825,18 +9789,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        app: string;
-                        links: {
-                            name: string;
-                            package: string | null;
-                            range: string | null;
-                            mode: string | null;
-                            app: string | null;
-                            version: string | null;
-                            inRange: boolean | null;
-                        }[];
-                    };
+                    "application/json": components["schemas"]["AppLinkList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -7884,18 +9846,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        name: string;
-                        package: string | null;
-                        range: string | null;
-                        mode: string | null;
-                        app: string | null;
-                        version: string | null;
-                        inRange: boolean | null;
-                    };
+                    "application/json": components["schemas"]["LinkRow"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `NOT_ATTACHABLE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `NOT_ATTACHABLE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7913,8 +9867,17 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7933,6 +9896,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7978,7 +9959,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7996,7 +9977,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8005,7 +9986,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `NOT_ATTACHED` */
+            /** @description `NOT_ATTACHED`; `NOT_FOUND`: no such object, or one the caller may not see */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -8025,6 +10006,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8054,10 +10053,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                    metadata: unknown;
-                };
+                "application/json": components["schemas"]["MetadataBody"];
             };
         };
         responses: {
@@ -8070,6 +10066,15 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -8079,8 +10084,26 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `TOO_LARGE` */
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
             413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8102,7 +10125,12 @@ export interface operations {
     app_method: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The call's args: base64url of their JSON, at most 8 KiB (`400 BAD_ARGS_HEADER`). Only with a byte body. */
+                "x-calimero-args"?: string;
+                /** @description The call's idempotency key, as `idempotencyKey` is in the JSON body. Only with a byte body. */
+                "idempotency-key"?: string;
+            };
             path: {
                 app: string;
                 method: string;
@@ -8121,6 +10149,7 @@ export interface operations {
                     /** Format: int64 */
                     minIndex?: number;
                 };
+                "application/octet-stream": string;
             };
         };
         responses: {
@@ -8130,21 +10159,11 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        index: number;
-                        /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                        result: unknown;
-                        events?: {
-                            kind: string;
-                            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                            data: unknown;
-                        }[];
-                        receipt: components["schemas"]["Receipt"];
-                    };
+                    "application/json": components["schemas"]["MethodResult"];
+                    "application/vnd.calimero.stream": string;
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `RESERVED_IDEMPOTENCY_KEY`; `RESERVED_METHOD`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_ARGS_HEADER`; `BAD_BODY`; `BAD_REQUEST`: the request is malformed; `EGRESS_NOT_LOGGABLE`; `EXPIRED_CHALLENGE`; `NO_BODY_EXPECTED`; `RESERVED_IDEMPOTENCY_KEY`; `RESERVED_METHOD`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8162,7 +10181,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8180,7 +10199,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `RELEASE_DEADLINE`. `details` of `RELEASE_DEADLINE`: a `ReleaseDeadline`. */
+            /** @description `FEATURE_NOT_ACTIVE`; `KEY_BODY_MISMATCH`; `RELEASE_DEADLINE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `RELEASE_DEADLINE`: a `ReleaseDeadline`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8198,7 +10217,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `ARGS_TOO_LARGE` */
+            /** @description `ARGS_TOO_LARGE`; `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -8216,7 +10235,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `APP_ERROR`; `TRAP`. `details` of `APP_ERROR`: a `AppError`, `TRAP`: a `Trap`. */
+            /** @description `APP_ERROR`; `STREAM_TOO_SPARSE`; `TRAP`. `details` of `APP_ERROR`: a `AppError`, `TRAP`: a `Trap`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -8225,7 +10244,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `QUOTA_EXCEEDED` */
+            /** @description `QUOTA_EXCEEDED`; `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`); `TOO_MANY_BODIES`; `TOO_MANY_UNUSED_BODIES`. `details` of `RATE_LIMITED`: a `RetryAfter`, `TOO_MANY_BODIES`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -8234,7 +10253,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `NOT_CAUGHT_UP`; `TIMEOUT`; `UNAVAILABLE`: the cluster cannot answer now. `details` of `TIMEOUT`: a `RetryAfter`. */
+            /** @description `BYTES_UNAVAILABLE`; `NOT_CAUGHT_UP`; `TIMEOUT`; `UNAVAILABLE`: the cluster cannot answer now. `details` of `BYTES_UNAVAILABLE`: a `RetryAfter`, `TIMEOUT`: a `RetryAfter`. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -8270,19 +10289,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        appId: string;
-                        from: string | null;
-                        org: string;
-                        grants: components["schemas"]["Grant"][];
-                        created: boolean;
-                        added: string[];
-                        /** Format: int64 */
-                        revokedInvites: number;
-                    };
+                    "application/json": components["schemas"]["AppMoved"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8300,8 +10310,17 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8320,6 +10339,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8355,9 +10392,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AppOpenApi"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -8407,6 +10451,361 @@ export interface operations {
             };
         };
     };
+    app_origins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppOriginList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    app_origin_add: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    origin: string;
+                    rpId?: string;
+                    confirm?: components["schemas"]["Confirm"];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackageOrigin"];
+                };
+            };
+            /** @description `BAD_ORIGIN`; `BAD_REQUEST`: the request is malformed; `BAD_RP_ID`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`; `ORIGIN_TAKEN`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `QUOTA_EXCEEDED` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    app_origin_remove: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    origin: string;
+                    confirm?: components["schemas"]["Confirm"];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OriginRemoved"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    app_outbound_log: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboundLog"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     pipelines_list: {
         parameters: {
             query?: {
@@ -8426,12 +10825,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["PipelineRunList"];
                 };
             };
-            /** @description `BAD_LIMIT` */
+            /** @description `BAD_LIMIT`; `BAD_REQUEST`: the request is malformed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8487,9 +10884,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["PipelineRunView"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -8539,9 +10943,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        run: string;
-                    };
+                    "application/json": components["schemas"]["PipelineCancelled"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -8603,6 +11014,15 @@ export interface operations {
                     "text/event-stream": string;
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -8661,16 +11081,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                        receipt: unknown;
-                        /** Format: int64 */
-                        node: number;
-                        signature: string;
-                    };
+                    "application/json": components["schemas"]["SignedPipelineReceipt"];
                 };
             };
-            /** @description `BAD_VERSION` */
+            /** @description `BAD_REQUEST`: the request is malformed; `BAD_VERSION` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8749,7 +11163,11 @@ export interface operations {
                             wallSecs?: number;
                         };
                     };
-                    maxCost?: string;
+                    maxUsage?: {
+                        fuel: string;
+                        wallMs: string;
+                    };
+                    idempotencyKey?: string;
                 };
             };
         };
@@ -8760,14 +11178,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        run: string;
-                        retryOf: string;
-                        worstCase?: string;
-                    };
+                    "application/json": components["schemas"]["PipelineStarted"];
                 };
             };
-            /** @description `BAD_LIMITS`; `BAD_MAX_COST`; `LIMIT_EXCEEDS_CAP` */
+            /** @description `BAD_IDEMPOTENCY_KEY`; `BAD_LIMITS`; `BAD_MAX_USAGE`; `BAD_REQUEST`: the request is malformed; `LIMIT_EXCEEDS_CAP`; `MAX_USAGE_REQUIRED` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8803,7 +11217,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CLUSTER_NOT_UPGRADED`; `NO_PRICE_TABLE`; `STILL_RUNNING` */
+            /** @description `CLUSTER_NOT_UPGRADED`; `FEATURE_NOT_ACTIVE`; `IDEMPOTENCY_KEY_REUSED`; `STILL_RUNNING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8812,8 +11226,26 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `OUTPUT_EXPIRED` */
+            /** @description `INPUT_EXPIRED` */
             410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8841,6 +11273,184 @@ export interface operations {
             };
             /** @description `UNAVAILABLE`: the cluster cannot answer now */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    app_pipeline_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineSettings"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    app_pipeline_settings_set: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: int64 */
+                    resultDays: number;
+                    confirm?: components["schemas"]["Confirm"];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineSettingsSet"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `BAD_RESULT_DAYS`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8882,22 +11492,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        steps: {
-                            [key: string]: {
-                                runs: string;
-                                fuel: string;
-                                cost?: string;
-                            };
-                        };
-                        fuel: string;
-                        cost?: string;
-                        /** Format: int64 */
-                        priceVersion?: number;
-                    };
+                    "application/json": components["schemas"]["RunEstimate"];
                 };
             };
-            /** @description `BAD_INPUTS`; `BAD_PARAMS` */
+            /** @description `BAD_INPUTS`; `BAD_PARAMS`; `BAD_REQUEST`: the request is malformed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8933,8 +11531,126 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
             421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    pipelines_add_input: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        /** @description the file's bytes */
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineInput"];
+                };
+            };
+            /** @description `BAD_BODY`; `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see; `NO_SUCH_PIPELINE` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `QUOTA_EXCEEDED`; `TOO_MANY_BODIES`; `TOO_MANY_UNUSED_BODIES`. `details` of `TOO_MANY_BODIES`: a `RetryAfter`. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BYTES_UNAVAILABLE`; `UNAVAILABLE`: the cluster cannot answer now. `details` of `BYTES_UNAVAILABLE`: a `RetryAfter`. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8963,7 +11679,11 @@ export interface operations {
                     params?: {
                         [key: string]: unknown;
                     };
-                    maxCost?: string;
+                    maxUsage?: {
+                        fuel: string;
+                        wallMs: string;
+                    };
+                    idempotencyKey?: string;
                 };
             };
         };
@@ -8974,13 +11694,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        run: string;
-                        worstCase?: string;
-                    };
+                    "application/json": components["schemas"]["PipelineStarted"];
                 };
             };
-            /** @description `BAD_INPUTS`; `BAD_MAX_COST`; `BAD_PARAMS` */
+            /** @description `BAD_IDEMPOTENCY_KEY`; `BAD_INPUTS`; `BAD_MAX_USAGE`; `BAD_PARAMS`; `BAD_REQUEST`: the request is malformed; `MAX_USAGE_REQUIRED` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9016,7 +11733,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CLUSTER_NOT_UPGRADED`; `NO_PRICE_TABLE` */
+            /** @description `CLUSTER_NOT_UPGRADED`; `FEATURE_NOT_ACTIVE`; `IDEMPOTENCY_KEY_REUSED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9025,8 +11742,26 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `OUTPUT_EXPIRED` */
+            /** @description `INPUT_EXPIRED` */
             410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9089,13 +11824,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        present: {
-                            account: string;
-                            device: string;
-                            state: string | null;
-                        }[];
-                    };
+                    "application/json": components["schemas"]["PresenceList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -9146,7 +11884,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `BAD_STATE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `BAD_STATE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9164,8 +11902,17 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `TOO_LARGE` */
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
             413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9202,6 +11949,15 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": string;
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -9241,20 +11997,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        links: {
-                            link: string;
-                            label: string | null;
-                            /** Format: int64 */
-                            expiresAt: number | null;
-                            expired: boolean;
-                            /** Format: int64 */
-                            ratePerMinute: number;
-                            createdBy: string;
-                            /** Format: int64 */
-                            createdAt: number;
-                        }[];
-                    };
+                    "application/json": components["schemas"]["PublicLinks"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -9323,10 +12075,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        link: string;
-                        token: string;
-                    };
+                    "application/json": components["schemas"]["PublicLinkMade"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
@@ -9347,7 +12096,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9376,6 +12125,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9429,7 +12196,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9447,7 +12214,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9474,8 +12241,97 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
             421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    public_view_read: {
+        parameters: {
+            query?: {
+                args?: string;
+                minIndex?: number;
+            };
+            header?: never;
+            path: {
+                app: string;
+                method: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK: the view's value as JSON, or the stream's bytes. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": string;
+                };
+            };
+            /** @description `BAD_QUERY`; `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_MANY_READS` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_CAUGHT_UP` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9505,13 +12361,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        runs: components["schemas"]["Run"][];
-                        next: string | null;
-                    };
+                    "application/json": components["schemas"]["RunList"];
                 };
             };
-            /** @description `BAD_CURSOR`; `BAD_LIMIT` */
+            /** @description `BAD_CURSOR`; `BAD_LIMIT`; `BAD_REQUEST`: the request is malformed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9570,63 +12423,13 @@ export interface operations {
                     "application/json": components["schemas"]["Run"];
                 };
             };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    app_run_logs: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                app: string;
-                run: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        logs: {
-                            /** Format: int64 */
-                            attempt: number;
-                            id: string;
-                            /** Format: int64 */
-                            size: number;
-                            sha256: string;
-                        }[];
-                    };
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -9675,26 +12478,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        secrets: {
-                            [key: string]: {
-                                host: string;
-                                paths: string[];
-                                header?: string;
-                                format?: string;
-                                bodyField?: string;
-                                binding: string;
-                                description: string;
-                                required: boolean;
-                                /** @enum {string} */
-                                source: "app" | "deployment" | "cluster";
-                                fingerprint?: string;
-                                setBy?: string;
-                                /** Format: int64 */
-                                setAt?: number;
-                            };
-                        };
-                    };
+                    "application/json": components["schemas"]["AppSecrets"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -9760,15 +12553,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        name: string;
-                        fingerprint: string;
-                        /** Format: int64 */
-                        index: number;
-                    };
+                    "application/json": components["schemas"]["SecretSet"];
                 };
             };
-            /** @description `BAD_SECRET`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `BAD_SECRET`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9786,7 +12574,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SECRET_MANAGED`; `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9815,6 +12603,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9856,14 +12662,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        name: string;
-                        /** Format: int64 */
-                        index: number;
-                    };
+                    "application/json": components["schemas"]["SecretCleared"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9881,7 +12683,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9917,6 +12719,24 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
             421: {
                 headers: {
@@ -9945,18 +12765,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        keys: number;
-                        /** Format: int64 */
-                        bytes: number;
-                        /** Format: int64 */
-                        blobs: number;
-                        /** Format: int64 */
-                        blobBytes: number;
-                        /** Format: int64 */
-                        lastWriteAt?: number | null;
-                    };
+                    "application/json": components["schemas"]["AppStorage"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -10006,7 +12824,7 @@ export interface operations {
                     "application/json": null;
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10024,8 +12842,17 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10035,6 +12862,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10070,17 +12915,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        app: string;
-                        available: boolean;
-                        reason: {
-                            code: string;
-                            message: string;
-                        } | null;
-                        /** Format: int64 */
-                        undoUntil?: number | null;
-                        apps: components["schemas"]["UndoPart"][];
-                    };
+                    "application/json": components["schemas"]["UndoView"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -10135,17 +12979,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        app: string;
-                        groups: {
-                            [key: string]: number | null;
-                        };
-                        restored: boolean;
-                        apps: components["schemas"]["UndoPart"][];
-                    };
+                    "application/json": components["schemas"]["UndoDone"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10163,7 +13000,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10181,7 +13018,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FEATURE_NOT_ACTIVE`; `NO_RESTORE_POINT`; `RESTORE_POINT_UNAVAILABLE`; `UNDO_NOT_AS_NAMED`; `UNDO_RELEASE_GONE`; `UNDO_STALE`; `UNDO_WINDOW_PASSED`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`. */
+            /** @description `FEATURE_NOT_ACTIVE`; `NO_RESTORE_POINT`; `OUTSIDE_LINEAGE`; `RESTORE_POINT_UNAVAILABLE`; `UNDO_NOT_AS_NAMED`; `UNDO_RELEASE_GONE`; `UNDO_STALE`; `UNDO_WINDOW_PASSED`; `UPGRADE_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `UPGRADE_PENDING`: a `UpgradePending`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10192,6 +13029,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10227,50 +13082,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        app: string;
-                        running: {
-                            package: string;
-                            version: string;
-                        } | null;
-                        available: {
-                            package: string;
-                            version: string;
-                            /** @enum {string} */
-                            source: "deployment" | "release";
-                            /** @enum {string} */
-                            class?: "green" | "red";
-                            reasons?: components["schemas"]["UpdateReason"][];
-                            egress?: {
-                                before: string[];
-                                after: string[];
-                                added: string[];
-                                removed: string[];
-                            } | null;
-                            stateVersionChanged?: boolean | null;
-                            newMethods?: string[] | null;
-                            removedMethods?: string[] | null;
-                            signerChanged?: boolean | null;
-                            summary?: string;
-                            /** Format: int64 */
-                            approvalsNeeded: number;
-                            approvedBy?: string;
-                        } | null;
-                        unit: boolean;
-                        mayApprove: boolean;
-                        /** @enum {string} */
-                        approvers: "owner-and-admins" | "operator" | "managers";
-                        policy: {
-                            /** @enum {string} */
-                            autoApply: "never" | "noDestinations";
-                            /** Format: int64 */
-                            holdHours: number;
-                            secondApprover: boolean;
-                            /** @enum {string} */
-                            source: "app" | "org" | "default";
-                        };
-                        pendingApprovals: components["schemas"]["PendingApproval"][];
-                    };
+                    "application/json": components["schemas"]["UpdateView"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -10330,17 +13151,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        index: number;
-                        status: string;
-                        /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                        error: unknown;
-                        compute: boolean;
-                    };
+                    "application/json": components["schemas"]["UpgradeApplied"];
                 };
             };
-            /** @description `AMBIGUOUS_COMPUTE`; `BAD_BUNDLE`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `VERSION_REQUIRED`. `details` of `BAD_BUNDLE`: a `ServiceRefused`. */
+            /** @description `AMBIGUOUS_COMPUTE`; `BAD_BUNDLE`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `VERSION_REQUIRED`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `VERSION_REQUIRED`: a `VersionRequired`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10358,7 +13172,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10367,7 +13181,16 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `OUTSIDE_DEPLOYMENT`; `OUTSIDE_UNIT_RANGE`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`. */
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `LINEAGE_OLDER_RELEASE`; `OUTSIDE_DEPLOYMENT`; `OUTSIDE_LINEAGE`; `OUTSIDE_UNIT_RANGE`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`, `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10378,6 +13201,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10430,13 +13271,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        app: string;
-                        approval: components["schemas"]["PendingApproval"];
-                    };
+                    "application/json": components["schemas"]["ApprovalLogged"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10454,7 +13292,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10483,6 +13321,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10519,6 +13375,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PolicyView"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -10561,16 +13426,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    policy?: {
-                        /** @enum {string} */
-                        autoApply?: "never" | "noDestinations";
-                        /** Format: int64 */
-                        holdHours?: number;
-                        secondApprover?: boolean;
-                    } | null;
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["UpgradePolicyBody"];
             };
         };
         responses: {
@@ -10583,7 +13439,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyView"];
                 };
             };
-            /** @description `BAD_UPGRADE_POLICY`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `BAD_UPGRADE_POLICY`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10601,7 +13457,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10630,6 +13486,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10675,7 +13549,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpgradeRun"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `NOT_A_UNIT`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `NOT_A_UNIT`; `NO_REGISTRY`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10693,7 +13567,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10702,7 +13576,16 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `USES_NOT_INSTALLED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CONFLICT`: the state does not allow it now; `FEATURE_NOT_ACTIVE`; `OUTSIDE_DEPLOYMENT`; `USES_NOT_INSTALLED`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10713,6 +13596,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10748,10 +13649,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        today: components["schemas"]["UsageDay"];
-                        days: components["schemas"]["UsageDay"][];
-                    };
+                    "application/json": components["schemas"]["AppUsage"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -10812,17 +13719,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        index: number;
-                        /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                        result: unknown;
-                        receipt: components["schemas"]["Receipt"];
-                    };
+                    "application/json": components["schemas"]["ViewResult"];
+                    "application/vnd.calimero.stream": string;
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10839,7 +13768,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `APP_ERROR`; `TRAP`. `details` of `APP_ERROR`: a `AppError`, `TRAP`: a `Trap`. */
+            /** @description `APP_ERROR`; `STREAM_TOO_SPARSE`; `TRAP`. `details` of `APP_ERROR`: a `AppError`, `TRAP`: a `Trap`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -10848,8 +13777,190 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `NOT_CAUGHT_UP`; `TIMEOUT`. `details` of `TIMEOUT`: a `RetryAfter`. */
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BUSY`; `NOT_CAUGHT_UP`; `TIMEOUT`. `details` of `TIMEOUT`: a `RetryAfter`. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    watch_add: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    stream: string;
+                    view: string;
+                    /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
+                    args?: unknown;
+                    /** Format: int64 */
+                    intervalMs?: number;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatchAdded"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `NOT_A_VIEW`; `NOT_SUBSCRIBABLE` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNKNOWN_STREAM` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ARGS_TOO_LARGE`; `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `APP_ERROR`; `READ_SET_UNBOUNDED`; `TRAP`. `details` of `APP_ERROR`: a `AppError`, `TRAP`: a `Trap`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_MANY_WATCHES` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TIMEOUT`. `details` of `TIMEOUT`: a `RetryAfter`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    watch_remove: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                app: string;
+                sub: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNKNOWN_WATCH` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10876,11 +13987,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        pending: number;
-                        deadLetters: components["schemas"]["DeadLetter"][];
-                    };
+                    "application/json": components["schemas"]["XcallsReport"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -10928,6 +14044,7 @@ export interface operations {
                 app?: string;
                 appHash?: string;
                 purpose?: "receipts" | "kms" | "orchestrator";
+                form?: "interval";
             };
             header?: never;
             path?: never;
@@ -10944,7 +14061,7 @@ export interface operations {
                     "application/json": components["schemas"]["AttestationDoc"];
                 };
             };
-            /** @description `BAD_HASH`; `BAD_NONCE` */
+            /** @description `BAD_FORM`; `BAD_HASH`; `BAD_NONCE`; `BAD_REQUEST`: the request is malformed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10998,7 +14115,7 @@ export interface operations {
                     "application/json": components["schemas"]["AccountProof"];
                 };
             };
-            /** @description `BAD_AUDIENCE`; `BAD_NONCE` */
+            /** @description `BAD_AUDIENCE`; `BAD_NONCE`; `BAD_REQUEST`: the request is malformed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11018,6 +14135,24 @@ export interface operations {
             };
             /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11053,19 +14188,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        activity: {
-                            /** Format: int64 */
-                            at: number;
-                            passkey: string;
-                            /** @enum {string} */
-                            kind: "signIn" | "approval";
-                            app?: string | null;
-                            origin?: string | null;
-                            method?: string;
-                            subject?: string;
-                        }[];
-                    };
+                    "application/json": components["schemas"]["ActivityList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -11112,11 +14244,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        aliases: {
-                            [key: string]: string;
-                        };
-                    };
+                    "application/json": components["schemas"]["AliasList"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -11156,10 +14284,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        alias: string;
-                        appId: string;
-                    };
+                    "application/json": components["schemas"]["AliasView"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -11217,6 +14351,15 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -11228,6 +14371,24 @@ export interface operations {
             };
             /** @description `NOT_FOUND`: no such object, or one the caller may not see */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11266,6 +14427,15 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -11301,9 +14471,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        keys: components["schemas"]["ApiKey"][];
-                    };
+                    "application/json": components["schemas"]["ApiKeyList"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -11348,6 +14516,7 @@ export interface operations {
                     label?: string;
                     apps?: string[];
                     methods?: string[];
+                    pipelines?: string[];
                     readOnly?: boolean;
                     allowConfirm?: boolean;
                     /** Format: int64 */
@@ -11373,20 +14542,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        keyId: string;
-                        key: string;
-                        then?: {
-                            /** Format: int64 */
-                            index: number;
-                            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                            result: unknown;
-                            receipt: components["schemas"]["Receipt"];
-                        }[];
-                    };
+                    "application/json": components["schemas"]["ApiKeyMade"];
                 };
             };
-            /** @description `BAD_FOLLOW_UP`; `BAD_UPGRADE_KEY`; `EXPIRED_CHALLENGE`; `RESERVED_METHOD`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
+            /** @description `BAD_FOLLOW_UP`; `BAD_PIPELINE_SCOPE`; `BAD_REQUEST`: the request is malformed; `BAD_UPGRADE_KEY`; `EXPIRED_CHALLENGE`; `RESERVED_METHOD`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11404,7 +14563,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11431,7 +14590,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `ARGS_TOO_LARGE` */
+            /** @description `ARGS_TOO_LARGE`; `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -11494,7 +14653,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11512,7 +14671,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11532,6 +14691,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11568,109 +14745,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        scope: components["schemas"]["AppScope"];
-                        governance: components["schemas"]["Governance"];
-                        approvedReleases: string[] | null;
-                        clusterReleases: components["schemas"]["ClusterRelease"][];
-                        apps: components["schemas"]["ReportApp"][];
-                        next: string | null;
-                    };
+                    "application/json": components["schemas"]["AppsReport"];
                 };
             };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    account_backup_key: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["BackupKeyAnswer"];
-                };
-            };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    account_set_backup_key: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    publicKey: string;
-                    confirm?: components["schemas"]["Confirm"];
-                };
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["BackupKeyAnswer"];
-                };
-            };
-            /** @description `BAD_BACKUP_KEY`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11681,33 +14759,6 @@ export interface operations {
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
-            412: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11788,10 +14839,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        revoked: number;
-                    };
+                    "application/json": components["schemas"]["SessionsRevoked"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -11838,40 +14886,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        accountId: string;
-                        name: string;
-                        passkeys: {
-                            id: string;
-                            /** Format: int64 */
-                            signCount: number;
-                            label: string | null;
-                            /** Format: int64 */
-                            addedAt?: number | null;
-                            /** Format: int64 */
-                            lastSignInAt?: number | null;
-                        }[];
-                        orgs: {
-                            orgId: string;
-                            name: string;
-                            role: components["schemas"]["OrgRole"];
-                            personal?: boolean;
-                        }[];
-                        /** @enum {string} */
-                        via: "session" | "apiKey";
-                        passkeyId: string | null;
-                        app?: string | null;
-                        origin?: string | null;
-                        recoveryCode?: boolean;
-                        recoveryPending?: {
-                            accountId: string;
-                            credentialId: string;
-                            /** Format: int64 */
-                            startedAt: number;
-                            /** Format: int64 */
-                            readyAt: number;
-                        } | null;
-                    };
+                    "application/json": components["schemas"]["AccountView"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -11915,6 +14930,16 @@ export interface operations {
             content: {
                 "application/json": {
                     origin?: string;
+                    holderKey?: string;
+                    then?: {
+                        approveOutbound: {
+                            org?: string;
+                            newOrg?: string;
+                            package: string;
+                            prefixes: string[];
+                            replace?: boolean;
+                        };
+                    }[];
                 };
             };
         };
@@ -11925,14 +14950,46 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        challengeId: string;
-                        /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                        options: unknown;
-                    };
+                    "application/json": components["schemas"]["PasskeyChallenge"];
                 };
             };
-            /** @description `RATE_LIMITED`: a node's limit on open streams or ceremonies */
+            /** @description `BAD_FOLLOW_UP`; `BAD_HOLDER_KEY`; `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -11968,7 +15025,7 @@ export interface operations {
                     "application/json": components["schemas"]["Session"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11979,6 +15036,33 @@ export interface operations {
             };
             /** @description `PASSKEY_UNKNOWN_HERE` */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12020,11 +15104,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        challengeId: string;
-                        /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                        options: unknown;
-                    };
+                    "application/json": components["schemas"]["PasskeyChallenge"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `SIGN_UP_REFUSED` */
@@ -12036,7 +15125,25 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `RATE_LIMITED`: a node's limit on open streams or ceremonies */
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -12061,6 +15168,7 @@ export interface operations {
                     registration: components["schemas"]["Registration"];
                     invite?: string;
                     confirm?: components["schemas"]["Confirm"];
+                    holderKey?: string;
                 };
             };
         };
@@ -12074,7 +15182,7 @@ export interface operations {
                     "application/json": components["schemas"]["Session"];
                 };
             };
-            /** @description `BAD_REGISTRATION`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
+            /** @description `BAD_HOLDER_KEY`; `BAD_REGISTRATION`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12092,8 +15200,17 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `SIGN_UP_REFUSED` */
+            /** @description `ASSERTION_REFUSED`; `SIGN_COUNT_REPLAYED`; `SIGN_UP_REFUSED` */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12110,8 +15227,35 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
             421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12136,11 +15280,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        challengeId: string;
-                        /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                        options: unknown;
-                    };
+                    "application/json": components["schemas"]["PasskeyChallenge"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -12195,12 +15335,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        credentialId: string;
-                    };
+                    "application/json": components["schemas"]["PasskeyAdded"];
                 };
             };
-            /** @description `BAD_REGISTRATION`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
+            /** @description `BAD_REGISTRATION`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12218,7 +15356,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12229,6 +15367,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12273,6 +15429,15 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -12284,6 +15449,24 @@ export interface operations {
             };
             /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12327,7 +15510,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12345,7 +15528,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12356,6 +15539,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12394,12 +15595,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        code: string;
-                    };
+                    "application/json": components["schemas"]["RecoveryCode"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12417,7 +15616,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12428,6 +15627,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12469,7 +15686,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12487,7 +15704,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12498,6 +15715,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12537,11 +15772,34 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        challengeId: string;
-                        /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                        options: unknown;
-                    };
+                    "application/json": components["schemas"]["PasskeyChallenge"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
@@ -12553,7 +15811,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `RATE_LIMITED`: a node's limit on open streams or ceremonies */
+            /** @description `RATE_LIMITED`: a node's limit on open streams, ceremonies, sign-ups or stream starts (a stream share, a sign-up or a stream start with `Retry-After` and its `details`). `details` of `RATE_LIMITED`: a `RetryAfter`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -12587,7 +15845,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12605,7 +15863,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12616,6 +15874,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12659,7 +15935,7 @@ export interface operations {
                     "application/json": components["schemas"]["Session"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12670,6 +15946,15 @@ export interface operations {
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ASSERTION_REFUSED`; `SIGN_COUNT_REPLAYED` */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12688,6 +15973,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12729,17 +16032,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        accountId: string;
-                        credentialId: string;
-                        /** Format: int64 */
-                        startedAt: number;
-                        /** Format: int64 */
-                        readyAt: number;
-                    };
+                    "application/json": components["schemas"]["AccountRecoveryPending"];
                 };
             };
-            /** @description `BAD_REGISTRATION`; `WRONG_CHALLENGE` */
+            /** @description `BAD_REGISTRATION`; `BAD_REQUEST`: the request is malformed; `WRONG_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12766,6 +16062,24 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     refresh: {
@@ -12779,6 +16093,11 @@ export interface operations {
             content: {
                 "application/json": {
                     refreshToken: string;
+                    holderProof?: {
+                        /** Format: int64 */
+                        at: number;
+                        signature: string;
+                    };
                 };
             };
         };
@@ -12792,8 +16111,35 @@ export interface operations {
                     "application/json": components["schemas"]["Session"];
                 };
             };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BAD_HOLDER_PROOF`; `HOLDER_PROOF_REQUIRED`; `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12836,19 +16182,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        sessions: {
-                            session: string;
-                            passkey: string | null;
-                            app: string | null;
-                            origin: string | null;
-                            /** Format: int64 */
-                            openedAt: number | null;
-                            /** Format: int64 */
-                            lastActiveAt: number;
-                            current: boolean;
-                        }[];
-                    };
+                    "application/json": components["schemas"]["SessionList"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -12898,6 +16232,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": Record<string, never>;
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -12953,24 +16296,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        apps: number;
-                        /** @description an unsigned 64-bit integer as a decimal string (D20) */
-                        bundleBytes: string;
-                        /** Format: int64 */
-                        apiKeys: number;
-                        /** Format: int64 */
-                        orgsOwned: number;
-                        fileBytes: {
-                            [key: string]: number;
-                        };
-                        quotas: components["schemas"]["Quotas"];
-                        /** @description an unsigned 64-bit integer as a decimal string (D20) */
-                        developerFuelToday: string;
-                        /** @description an unsigned 64-bit integer as a decimal string (D20) */
-                        developerWritesToday: string;
-                    };
+                    "application/json": components["schemas"]["AccountUsage"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -13013,12 +16339,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        hash: string;
-                    };
+                    "application/json": components["schemas"]["BundleStored"];
                 };
             };
-            /** @description `BAD_BUNDLE`; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
+            /** @description `BAD_BUNDLE`; `BAD_REQUEST`: the request is malformed; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13045,7 +16369,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `TOO_LARGE` */
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -13072,7 +16396,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `QUOTA_EXCEEDED` */
+            /** @description `QUOTA_EXCEEDED`; `TOO_MANY_COMPILES` */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -13319,6 +16643,26 @@ export interface operations {
                         org?: string;
                     };
                     returnTo: string;
+                } | {
+                    /** @enum {string} */
+                    kind: "createPublicLink";
+                    subject: {
+                        app: string;
+                        label?: string;
+                        /** Format: int64 */
+                        expiresAt?: number;
+                        /** Format: int64 */
+                        ratePerMinute?: number;
+                    };
+                    returnTo: string;
+                } | {
+                    /** @enum {string} */
+                    kind: "revokePublicLink";
+                    subject: {
+                        app: string;
+                        link: string;
+                    };
+                    returnTo: string;
                 };
             };
         };
@@ -13329,13 +16673,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        requestId: string;
-                        url: string;
-                        code: string;
-                        /** Format: int64 */
-                        expiresAt: number;
-                    };
+                    "application/json": components["schemas"]["ConsentRequestMade"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed; `UNKNOWN_CAPABILITIES` */
@@ -13374,7 +16712,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `TOO_LARGE` */
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -13411,27 +16749,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        requestId: string;
-                        /** @enum {string} */
-                        kind: "release" | "upgrade" | "upgradeUnit" | "delegate" | "outbound" | "createOrg" | "createInvite" | "acceptInvite" | "leaveOrg" | "removeMember" | "setMemberRole" | "setMemberTeams" | "removeMemberTeams" | "revokeInvite" | "renameOrg" | "deleteOrg" | "setCapabilities" | "setAllApps" | "setEgress" | "install" | "updatePolicy" | "updates";
-                        /** @enum {string} */
-                        status: "pending" | "approved" | "declined";
-                        /** Format: int64 */
-                        decidedAt: number | null;
-                        outcome?: {
-                            orgId?: string;
-                            teamId?: string;
-                            token?: string;
-                            org?: string;
-                            name?: string;
-                            apps?: string[];
-                            appId?: string;
-                            links?: {
-                                [key: string]: string;
-                            };
-                        };
-                    };
+                    "application/json": components["schemas"]["ConsentResult"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -13496,22 +16823,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** @enum {string} */
-                        deployments: "open" | "granted";
-                        /** @enum {string} */
-                        deployers: "operator" | "owner";
-                        owner: components["schemas"]["Deployer"] | null;
-                        grants: {
-                            key: string;
-                            deployer: components["schemas"]["Deployer"] | null;
-                            until: string | null;
-                            /** Format: int64 */
-                            untilSecs: number | null;
-                            grantedAt: string;
-                            grantedBy: string;
-                        }[];
-                    };
+                    "application/json": components["schemas"]["DeployerList"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -13552,12 +16864,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    deployer: components["schemas"]["Deployer"];
-                    until?: string;
-                    operatorProof?: components["schemas"]["OperatorProof"];
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["DeployerBody"];
             };
         };
         responses: {
@@ -13567,14 +16874,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        key: string;
-                        deployer: components["schemas"]["Deployer"];
-                        grant: components["schemas"]["DeployerGrant"];
-                    };
+                    "application/json": components["schemas"]["DeployerGranted"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13592,7 +16895,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13603,6 +16906,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13643,12 +16964,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        key: string;
-                    };
+                    "application/json": components["schemas"]["DeployerRevoked"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13666,7 +16985,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13677,6 +16996,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13710,9 +17047,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        deployments: components["schemas"]["Deployment"][];
-                    };
+                    "application/json": components["schemas"]["DeploymentList"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -13744,11 +17079,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    name: string;
-                    owner: components["schemas"]["Deployer"];
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["DeploymentBody"];
             };
         };
         responses: {
@@ -13758,14 +17089,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        deployment: components["schemas"]["DeploymentRecord"];
-                        host: string | null;
-                    };
+                    "application/json": components["schemas"]["DeploymentCreated"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13783,8 +17110,17 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `RECOVERY_KEY_REQUIRED` */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13794,6 +17130,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13829,21 +17183,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        host: string | null;
-                        name: string;
-                        owner: {
-                            /** @enum {string} */
-                            kind: "account" | "org";
-                            name: string | null;
-                        };
-                        apps: {
-                            app: string;
-                            package: string;
-                            version: string;
-                        }[];
-                    };
+                    "application/json": components["schemas"]["PublicDeployment"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -13897,12 +17246,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        deployment: string;
-                    };
+                    "application/json": components["schemas"]["DeploymentDeleted"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13920,7 +17267,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13931,6 +17278,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13960,12 +17325,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    app: string;
-                    package: string;
-                    version: string;
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["OfferBody"];
             };
         };
         responses: {
@@ -13975,13 +17335,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        deployment: string;
-                        app: string;
-                    };
+                    "application/json": components["schemas"]["AppOffered"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13999,7 +17356,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14019,6 +17376,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14060,13 +17435,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        deployment: string;
-                        app: string;
-                    };
+                    "application/json": components["schemas"]["AppWithdrawn"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14084,7 +17456,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14104,6 +17476,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14139,26 +17529,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        deployment: string;
-                        orgs: {
-                            orgId: string;
-                            name: string | null;
-                            /** Format: int64 */
-                            memberCount: number;
-                            /** Format: int64 */
-                            activeMembers30d: number;
-                            /** Format: int64 */
-                            instances: number;
-                            apps: {
-                                app: string;
-                                version: string;
-                            }[];
-                            firstCreatedAt: string;
-                        }[];
-                        /** Format: int64 */
-                        outsideOrgs: number;
-                    };
+                    "application/json": components["schemas"]["DeploymentOrgs"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -14198,23 +17578,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        deployment: string;
-                        secrets: {
-                            [key: string]: {
-                                apps: string[];
-                                declaredBy: {
-                                    package: string;
-                                    version: string;
-                                }[];
-                                set: boolean;
-                                fingerprint?: string;
-                                setBy?: string;
-                                /** Format: int64 */
-                                setAt?: number;
-                            };
-                        };
-                    };
+                    "application/json": components["schemas"]["DeploymentSecrets"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -14267,10 +17640,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    value: string;
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["DeploymentSecretBody"];
             };
         };
         responses: {
@@ -14280,17 +17650,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        deployment: string;
-                        name: string;
-                        fingerprint: string;
-                        setBy: string;
-                        /** Format: int64 */
-                        setAt: number;
-                    };
+                    "application/json": components["schemas"]["DeploymentSecretSet"];
                 };
             };
-            /** @description `BAD_SECRET`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `BAD_SECRET`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14308,7 +17671,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14337,6 +17700,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14387,13 +17768,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        deployment: string;
-                        name: string;
-                    };
+                    "application/json": components["schemas"]["DeploymentSecretCleared"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14411,7 +17789,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14447,8 +17825,363 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
             421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    deployment_transfer_offer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    to: components["schemas"]["Deployer"];
+                    confirm?: components["schemas"]["Confirm"];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentOffered"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `SAME_OWNER`; `UNKNOWN_CHALLENGE` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`; `TRANSFER_PENDING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    deployment_transfer_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description May be absent. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ConfirmOnly"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentTransferCancelled"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see; `NO_TRANSFER` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    deployment_transfer_accept: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    to: components["schemas"]["Deployer"];
+                    confirm?: components["schemas"]["Confirm"];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentAccepted"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ASSERTION_REFUSED`; `DEPLOY_NOT_GRANTED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see; `NO_TRANSFER` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`; `OFFERS_NOT_USABLE`; `RECOVERY_KEY_REQUIRED`; `TRANSFER_LAPSED`; `TRANSFER_STALE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `QUOTA_EXCEEDED` */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14473,17 +18206,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        ok: boolean;
-                        /** Format: int64 */
-                        node: number;
-                        /** Format: int64 */
-                        systemLeader: number | null;
-                        release: string;
-                        clusterVersion: string;
-                        /** Format: int64 */
-                        rollbackEpoch: number | null;
-                    };
+                    "application/json": components["schemas"]["Health"];
                 };
             };
         };
@@ -14505,11 +18228,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        org: string;
-                        app?: string;
-                        member?: boolean;
-                    };
+                    "application/json": components["schemas"]["InviteRedeemed"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -14568,12 +18296,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        fresh: boolean;
-                        governance: components["schemas"]["Governance"];
-                        apps: components["schemas"]["ReportApp"][];
-                        next: string | null;
-                    };
+                    "application/json": components["schemas"]["OpsApps"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -14620,27 +18352,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        status: {
-                            /** Format: int64 */
-                            group: number;
-                            /** Format: int64 */
-                            leader: number | null;
-                            is_leader: boolean;
-                            /** Format: int64 */
-                            term: number;
-                            /** Format: int64 */
-                            last_log: number | null;
-                            /** Format: int64 */
-                            applied: number;
-                            voters: number[];
-                            learners: number[];
-                        };
-                        unchanged: boolean;
-                    };
+                    "application/json": components["schemas"]["ReplicasSet"];
                 };
             };
-            /** @description `DUPLICATE_REPLICA`; `JOB_NODE`; `TOO_FEW`; `UNKNOWN_NODE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `DUPLICATE_REPLICA`; `JOB_NODE`; `TOO_FEW`; `UNKNOWN_NODE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14669,6 +18384,24 @@ export interface operations {
             };
             /** @description `MOVE_IN_PROGRESS`; `RUNTIME_TOO_OLD`. `details` of `RUNTIME_TOO_OLD`: a `RuntimeTooOld`. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14724,23 +18457,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        app: string;
-                        /** Format: int64 */
-                        group: number;
-                        /** Format: int64 */
-                        rows: number;
-                        backup: {
-                            name: string;
-                            /** Format: int64 */
-                            index: number;
-                            /** Format: int64 */
-                            format: number;
-                            merod: string | null;
-                            release: string | null;
-                        };
-                        status: components["schemas"]["GroupStatus"];
-                    };
+                    "application/json": components["schemas"]["AppRestored"];
                 };
             };
             /** @description `BAD_BACKUP`; `BAD_RECOVERY_FILE`; `BAD_RECOVERY_KEY`; `BAD_REQUEST`: the request is malformed; `NOT_A_REPLICA_NODE`; `UNATTESTED_RECOVERY_FILE` */
@@ -14779,8 +18496,26 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `BACKUP_FROM_NEWER_RELEASE`; `BUNDLE_GONE`; `MOVE_IN_PROGRESS`; `NO_BACKUP_DIR`; `RECOVERY_SEGMENTS_MISSING`; `UNKNOWN_BACKUP_FORMAT`; `UPGRADE_PENDING`. `details` of `UPGRADE_PENDING`: a `UpgradePending`. */
+            /** @description `BACKUP_FROM_NEWER_RELEASE`; `BUNDLE_GONE`; `LINEAGE_OLDER_RELEASE`; `MOVE_IN_PROGRESS`; `NO_BACKUP_DIR`; `OUTSIDE_LINEAGE`; `RECOVERY_SEGMENTS_MISSING`; `UNKNOWN_BACKUP_FORMAT`; `UPGRADE_PENDING`. `details` of `UPGRADE_PENDING`: a `UpgradePending`. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14827,14 +18562,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        index: number;
-                        status: string;
-                        /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                        error: unknown;
-                        compute: boolean;
-                    };
+                    "application/json": components["schemas"]["UpgradeApplied"];
                 };
             };
             /** @description `AMBIGUOUS_COMPUTE`; `BAD_REQUEST`: the request is malformed */
@@ -14864,8 +18592,26 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `NOT_INSTALLED`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`. `details` of `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`. */
+            /** @description `LINEAGE_OLDER_RELEASE`; `NOT_INSTALLED`; `OUTSIDE_LINEAGE`; `RELEASE_DEADLINE`; `RUNTIME_TOO_OLD`. `details` of `RELEASE_DEADLINE`: a `ReleaseDeadline`, `RUNTIME_TOO_OLD`: a `RuntimeTooOld`. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14910,10 +18656,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        written: number;
-                    };
+                    "application/json": components["schemas"]["BackupWritten"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -14999,7 +18751,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupKeyAnswer"];
                 };
             };
-            /** @description `BAD_BACKUP_KEY` */
+            /** @description `BAD_BACKUP_KEY`; `BAD_REQUEST`: the request is malformed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -15035,6 +18787,24 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
             428: {
                 headers: {
@@ -15061,10 +18831,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        cluster: string;
-                        identity: string;
-                    };
+                    "application/json": components["schemas"]["ClusterIdentity"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -15109,9 +18876,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        owner: components["schemas"]["Deployer"];
-                    };
+                    "application/json": components["schemas"]["ClusterOwnerNamed"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -15141,6 +18915,24 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
             428: {
                 headers: {
@@ -15161,12 +18953,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    deployer: components["schemas"]["Deployer"];
-                    until?: string;
-                    operatorProof?: components["schemas"]["OperatorProof"];
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["DeployerBody"];
             };
         };
         responses: {
@@ -15176,11 +18963,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        key: string;
-                        deployer: components["schemas"]["Deployer"];
-                        grant: components["schemas"]["DeployerGrant"];
-                    };
+                    "application/json": components["schemas"]["DeployerGranted"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -15194,6 +18986,24 @@ export interface operations {
             };
             /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15234,9 +19044,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        key: string;
-                    };
+                    "application/json": components["schemas"]["DeployerRevoked"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -15250,6 +19067,15 @@ export interface operations {
             };
             /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15290,9 +19116,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        key: string;
-                    };
+                    "application/json": components["schemas"]["DeployerRevoked"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -15306,6 +19139,15 @@ export interface operations {
             };
             /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15344,9 +19186,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        governance: components["schemas"]["Governance"];
-                    };
+                    "application/json": components["schemas"]["GovernanceSet"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -15376,8 +19225,67 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_groups: {
+        parameters: {
+            query?: {
+                after?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsGroups"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15404,19 +19312,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** @enum {string} */
-                        state: "admitted";
-                        /** Format: int64 */
-                        node: number;
-                        release: string;
-                    } | {
-                        /** @enum {string} */
-                        state: "refused" | "unreachable";
-                        /** Format: int64 */
-                        node: number;
-                        reason: string;
-                    };
+                    "application/json": components["schemas"]["JobNodeVerdict"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -15448,6 +19353,136 @@ export interface operations {
             };
             /** @description `UNAVAILABLE`: the cluster cannot answer now */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_managed_packages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedPackages"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_managed_package_set: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    package: string;
+                    signer: string;
+                    managed?: boolean;
+                    operatorProof?: components["schemas"]["OperatorProof"];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedPackages"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `REJECTED`: the system log refused the command when it applied; `message` says why */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
+            428: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15526,7 +19561,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `BAD_ADDRESS`; `BAD_POOL`; `NODE_HOLDS_CLUSTER`; `POOL_FOR_JOB_NODES` */
+            /** @description `BAD_ADDRESS`; `BAD_POOL`; `BAD_REQUEST`: the request is malformed; `NODE_HOLDS_CLUSTER`; `POOL_FOR_JOB_NODES` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -15555,6 +19590,24 @@ export interface operations {
             };
             /** @description `ADDRESS_TAKEN` */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15595,26 +19648,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        status: {
-                            /** Format: int64 */
-                            group: number;
-                            /** Format: int64 */
-                            leader: number | null;
-                            is_leader: boolean;
-                            /** Format: int64 */
-                            term: number;
-                            /** Format: int64 */
-                            last_log: number | null;
-                            /** Format: int64 */
-                            applied: number;
-                            voters: number[];
-                            learners: number[];
-                        };
-                    };
+                    "application/json": components["schemas"]["NodeRemoved"];
                 };
             };
-            /** @description `LAST_NODE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `LAST_NODE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -15641,6 +19678,15 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `NOT_LEADER`: send it to the leader named in `details.leaderUrl`. `details` of `NOT_LEADER`: a `NotLeader`. */
             421: {
                 headers: {
@@ -15652,6 +19698,15 @@ export interface operations {
             };
             /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAVAILABLE`: the cluster cannot answer now */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15678,14 +19733,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        node: number;
-                        key: string;
-                        release: string;
-                        /** Format: int64 */
-                        attestedAt: number;
-                    };
+                    "application/json": components["schemas"]["ReceiptKey"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -15735,15 +19792,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        fresh: boolean;
-                        governance: components["schemas"]["Governance"];
-                        orgs: {
-                            org: string;
-                            approvedReleases: string[] | null;
-                        }[];
-                        next: string | null;
-                    };
+                    "application/json": components["schemas"]["OpsOrgs"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -15777,15 +19835,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    package: string;
-                    version: string;
-                    team?: string;
-                    cascade?: boolean;
-                    migrate?: string;
-                    confirm?: components["schemas"]["Confirm"];
-                    operatorProof?: components["schemas"]["OperatorProof"];
-                };
+                "application/json": components["schemas"]["OrgUpgradeBody"];
             };
         };
         responses: {
@@ -15796,6 +19846,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpgradeRun"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -15818,6 +19877,24 @@ export interface operations {
             };
             /** @description `NOT_FOUND`: no such object, or one the caller may not see */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15863,6 +19940,15 @@ export interface operations {
                     "application/json": components["schemas"]["OutboundApproved"];
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -15874,6 +19960,24 @@ export interface operations {
             };
             /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15907,9 +20011,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        packages: components["schemas"]["Package"][];
-                    };
+                    "application/json": components["schemas"]["PackageList"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -15952,17 +20054,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        package: string;
-                        version: string;
-                        signerId: string;
-                        services: {
-                            [key: string]: string;
-                        };
-                    };
+                    "application/json": components["schemas"]["PackageInstalled"];
                 };
             };
-            /** @description `BAD_BUNDLE`; `BAD_PACKAGE`; `COMPUTE_ABI_MISMATCH`; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `COMPUTE_ABI_MISMATCH`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
+            /** @description `BAD_BUNDLE`; `BAD_PACKAGE`; `BAD_REQUEST`: the request is malformed; `COMPUTE_ABI_MISMATCH`; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `COMPUTE_ABI_MISMATCH`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -15989,7 +20084,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `TOO_LARGE` */
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -16000,6 +20095,15 @@ export interface operations {
             };
             /** @description `COMPILE_TIMEOUT`. `details` of `COMPILE_TIMEOUT`: a `ServiceRefused`. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_MANY_COMPILES` */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16040,17 +20144,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        package: string;
-                        version: string;
-                        signerId: string;
-                        services: {
-                            [key: string]: string;
-                        };
-                    };
+                    "application/json": components["schemas"]["PackageInstalled"];
                 };
             };
-            /** @description `BAD_BUNDLE`; `COMPUTE_ABI_MISMATCH`; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `COMPUTE_ABI_MISMATCH`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
+            /** @description `BAD_BUNDLE`; `BAD_REQUEST`: the request is malformed; `COMPUTE_ABI_MISMATCH`; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `COMPUTE_ABI_MISMATCH`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -16077,8 +20174,17 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `TOO_LARGE` */
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
             413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16088,6 +20194,15 @@ export interface operations {
             };
             /** @description `COMPILE_TIMEOUT`. `details` of `COMPILE_TIMEOUT`: a `ServiceRefused`. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_MANY_COMPILES` */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16124,6 +20239,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Uninstalled"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -16167,6 +20291,15 @@ export interface operations {
                     "application/json": components["schemas"]["Uninstalled"];
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -16202,25 +20335,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        fresh: boolean;
-                        apps: {
-                            app: string;
-                            /** Format: int64 */
-                            group: number;
-                            replicas: number[];
-                        }[];
-                        nodes: {
-                            /** Format: int64 */
-                            id: number;
-                            zone: string;
-                            role: components["schemas"]["NodeRole"];
-                            release: string | null;
-                            /** Format: int64 */
-                            apps: number;
-                        }[];
-                        clusterVersion: string | null;
-                    };
+                    "application/json": components["schemas"]["Placement"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -16258,19 +20373,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        pools: {
-                            [key: string]: {
-                                /** Format: int64 */
-                                runsPerNode: number;
-                                /** Format: int64 */
-                                maxMemoryMib: number;
-                            };
-                        };
-                        capacity: {
-                            [key: string]: number;
-                        };
-                    };
+                    "application/json": components["schemas"]["OpsPools"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -16325,6 +20428,15 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -16345,6 +20457,24 @@ export interface operations {
             };
             /** @description `POOL_IN_USE`; `UPGRADE_PENDING`. `details` of `UPGRADE_PENDING`: a `UpgradePending`. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16378,22 +20508,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        version?: number;
-                        /** Format: int64 */
-                        fuelPerVcpuSecond?: number;
-                        /** Format: int64 */
-                        vcpuSecond?: number;
-                        /** Format: int64 */
-                        gibSecond?: number;
-                        /** Format: int64 */
-                        connectorGib?: number;
-                        /** Format: int64 */
-                        storageGibMonth?: number;
-                        /** Format: int64 */
-                        egressGib?: number;
-                    };
+                    "application/json": components["schemas"]["PriceTableView"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -16456,7 +20571,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `BAD_PRICES` */
+            /** @description `BAD_PRICES`; `BAD_REQUEST`: the request is malformed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -16485,6 +20600,24 @@ export interface operations {
             };
             /** @description `PRICE_VERSION`; `UPGRADE_PENDING`. `details` of `UPGRADE_PENDING`: a `UpgradePending`. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16599,6 +20732,24 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
             428: {
                 headers: {
@@ -16638,17 +20789,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        apps: number;
-                        /** Format: int64 */
-                        accounts: number;
-                        /** Format: int64 */
-                        index: number;
-                    };
+                    "application/json": components["schemas"]["SystemRecovered"];
                 };
             };
-            /** @description `BAD_RECOVERY_FILE`; `BAD_RECOVERY_KEY`; `TOO_MANY_FILES`; `UNATTESTED_RECOVERY_FILE` */
+            /** @description `BAD_RECOVERY_FILE`; `BAD_RECOVERY_KEY`; `BAD_REQUEST`: the request is malformed; `TOO_MANY_FILES`; `UNATTESTED_RECOVERY_FILE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -16684,6 +20828,24 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     ops_recovery_files: {
@@ -16703,15 +20865,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                        holder: unknown;
-                        files: {
-                            name: string;
-                            header: string;
-                            signature: string;
-                        }[];
-                    };
+                    "application/json": components["schemas"]["RecoveryFiles"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed */
@@ -16778,6 +20932,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApprovedReleases"];
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -16789,6 +20952,24 @@ export interface operations {
             };
             /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16834,6 +21015,15 @@ export interface operations {
                     "application/json": components["schemas"]["Deadlines"];
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -16845,6 +21035,24 @@ export interface operations {
             };
             /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16888,6 +21096,15 @@ export interface operations {
                     "application/json": components["schemas"]["Deadlines"];
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -16906,8 +21123,617 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_secrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorSecretList"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_secret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorSecretView"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_secret_set: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    value: string;
+                    packages: string[];
+                    signers: string[];
+                    hosts: string[];
+                    limits?: components["schemas"]["SecretLimits"];
+                    /** Format: int64 */
+                    version?: number;
+                    operatorProof?: components["schemas"]["OperatorProof"];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorSecretView"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `BAD_SECRET`; `REJECTED`: the system log refused the command when it applied; `message` says why */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`; `OPERATOR_SECRET_VERSION`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `QUOTA_EXCEEDED` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_secret_clear: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        /** @description May be absent. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["OperatorSecretChange"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorSecretCleared"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`; `OPERATOR_SECRET_VERSION`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_secret_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorSecretGrants"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_secret_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                grantee: string;
+            };
+            cookie?: never;
+        };
+        /** @description May be absent. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["OperatorSecretChange"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorSecretView"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `REJECTED`: the system log refused the command when it applied; `message` says why */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`; `OPERATOR_SECRET_VERSION`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `QUOTA_EXCEEDED` */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_secret_revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                grantee: string;
+            };
+            cookie?: never;
+        };
+        /** @description May be absent. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["OperatorSecretChange"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorSecretView"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `REJECTED`: the system log refused the command when it applied; `message` says why */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FEATURE_NOT_ACTIVE`; `OPERATOR_SECRET_VERSION`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ops_secret_usage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorSecretUsage"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16932,15 +21758,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        fresh: boolean;
-                        origins: {
-                            origin: string;
-                            host: string;
-                            label: string;
-                            addedAt: string;
-                        }[];
-                    };
+                    "application/json": components["schemas"]["ServedOrigins"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -16989,6 +21807,15 @@ export interface operations {
                     "application/json": components["schemas"]["SignUpSet"];
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -17000,6 +21827,24 @@ export interface operations {
             };
             /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17033,17 +21878,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        signUp: {
-                            policy: components["schemas"]["SignUp"];
-                            orgInvites: boolean;
-                            signUpInvites: boolean;
-                            inviteRequired: boolean;
-                        };
-                        /** @enum {string} */
-                        runBy: "owner" | "operator";
-                        invites: components["schemas"]["SignUpInvite"][];
-                    };
+                    "application/json": components["schemas"]["SignUpInviteList"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -17121,6 +21956,24 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `OPERATOR_SIGNATURE_REQUIRED`: the operator key must sign the decision; `details` names the statement. `details` of `OPERATOR_SIGNATURE_REQUIRED`: a `OperatorSignatureRequired`. */
             428: {
                 headers: {
@@ -17157,6 +22010,15 @@ export interface operations {
                     "application/json": components["schemas"]["InviteKey"];
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -17168,6 +22030,15 @@ export interface operations {
             };
             /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17211,6 +22082,15 @@ export interface operations {
                     "application/json": components["schemas"]["InviteKey"];
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -17222,6 +22102,15 @@ export interface operations {
             };
             /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17255,22 +22144,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        node: number;
-                        system: components["schemas"]["GroupStatus"];
-                        governance: components["schemas"]["Governance"];
-                        groups: {
-                            app: string;
-                            status: components["schemas"]["GroupStatus"];
-                        }[];
-                        nodes: components["schemas"]["NodeRecord"][];
-                        /** Format: int64 */
-                        apps: number;
-                        /** Format: int64 */
-                        accounts: number;
-                        rollback: components["schemas"]["RollbackStatus"] | null;
-                    };
+                    "application/json": components["schemas"]["OpsStatus"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -17302,12 +22176,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    name: string;
-                    recoveryKey?: string;
-                    /** Format: int64 */
-                    capabilities?: number;
-                };
+                "application/json": components["schemas"]["OrgBody"];
             };
         };
         responses: {
@@ -17317,9 +22186,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        orgId: string;
-                    };
+                    "application/json": components["schemas"]["OrgCreated"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed; `UNKNOWN_CAPABILITIES` */
@@ -17358,6 +22225,24 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
             421: {
                 headers: {
@@ -17380,7 +22265,11 @@ export interface operations {
     };
     org_get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                teamsAfter?: string;
+                membersAfter?: string;
+            };
             header?: never;
             path: {
                 org: string;
@@ -17396,6 +22285,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Org"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -17449,12 +22347,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        apps: string[];
-                    };
+                    "application/json": components["schemas"]["OrgDeleted"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -17472,7 +22368,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17483,6 +22379,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17512,11 +22426,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    account: string;
-                    allApps: boolean;
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["AllAppsBody"];
             };
         };
         responses: {
@@ -17529,7 +22439,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -17547,7 +22457,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17583,6 +22493,24 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
             421: {
                 headers: {
@@ -17611,22 +22539,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** @enum {string} */
-                        mode: "legacy" | "standalone" | "shared";
-                        appTeams: {
-                            package: string;
-                            teamId: string;
-                            name: string;
-                            join: components["schemas"]["TeamJoin"];
-                            /** Format: int64 */
-                            memberCount: number;
-                            /** Format: int64 */
-                            defaultCapabilities: number | null;
-                            member: boolean;
-                            manages: boolean;
-                        }[];
-                    };
+                    "application/json": components["schemas"]["AppTeamList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -17669,18 +22591,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    apps?: {
-                        package: string;
-                        name?: string;
-                        instances?: string[];
-                        join?: components["schemas"]["TeamJoin"];
-                        keep?: string[];
-                        childTeams?: boolean;
-                    }[];
-                    shared?: boolean;
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["ScopeAppsBody"];
             };
         };
         responses: {
@@ -17690,24 +22601,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** @enum {string} */
-                        mode: "legacy" | "standalone" | "shared";
-                        teams: {
-                            package: string;
-                            teamId: string;
-                            created: boolean;
-                            apps: string[];
-                            /** Format: int64 */
-                            added: number;
-                            join: components["schemas"]["TeamJoin"] | null;
-                            /** Format: int64 */
-                            dropped: number;
-                        }[];
-                    };
+                    "application/json": components["schemas"]["AppTeamsScoped"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `TOO_MANY_PACKAGES`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `TOO_MANY_PACKAGES`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -17725,7 +22622,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17745,6 +22642,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17783,14 +22698,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        scope: components["schemas"]["AppScope"];
-                        governance: components["schemas"]["Governance"];
-                        approvedReleases: string[] | null;
-                        clusterReleases: components["schemas"]["ClusterRelease"][];
-                        apps: components["schemas"]["ReportApp"][];
-                        next: string | null;
-                    };
+                    "application/json": components["schemas"]["AppsReport"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -17842,6 +22759,15 @@ export interface operations {
                     "application/json": components["schemas"]["BackupKeyAnswer"];
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -17891,10 +22817,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    publicKey: string;
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["BackupKeyBody"];
             };
         };
         responses: {
@@ -17907,7 +22830,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupKeyAnswer"];
                 };
             };
-            /** @description `BAD_BACKUP_KEY`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_BACKUP_KEY`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -17925,7 +22848,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17945,6 +22868,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17974,13 +22915,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    account?: string;
-                    team?: string;
-                    /** Format: int64 */
-                    capabilities: number;
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["CapabilitiesBody"];
             };
         };
         responses: {
@@ -17993,7 +22928,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18011,7 +22946,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18022,6 +22957,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18064,15 +23017,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        org: string;
-                        app?: string;
-                        egress: boolean;
-                        orgEgressOff: boolean;
-                    };
+                    "application/json": components["schemas"]["EgressSet"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18090,7 +23038,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CONSENT_PAGE_REQUIRED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `CONSENT_PAGE_REQUIRED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18110,6 +23058,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18145,22 +23111,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        invites: {
-                            inviteKey: string;
-                            role: components["schemas"]["OrgRole"];
-                            teams: string[];
-                            /** Format: int64 */
-                            usesLeft: number;
-                            /** Format: int64 */
-                            expiresAt: number;
-                            expired: boolean;
-                            createdBy: string | null;
-                            /** Format: int64 */
-                            createdAt: number | null;
-                            allApps: boolean;
-                        }[];
-                    };
+                    "application/json": components["schemas"]["InviteList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -18212,18 +23172,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    role: components["schemas"]["OrgRole"];
-                    teams?: string[];
-                    /** Format: int64 */
-                    ttlSecs?: number;
-                    /** Format: int64 */
-                    uses?: number;
-                    allApps?: boolean;
-                    /** Format: int64 */
-                    capabilities?: number;
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["InviteBody"];
             };
         };
         responses: {
@@ -18233,12 +23182,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        token: string;
-                    };
+                    "application/json": components["schemas"]["InviteMade"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CAPABILITIES`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CAPABILITIES`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18256,7 +23203,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `CANNOT_GRANT_UNHELD`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `CANNOT_GRANT_UNHELD`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18276,6 +23223,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18320,7 +23285,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18338,7 +23303,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18358,6 +23323,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18395,20 +23378,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        orgId: string;
-                        members: {
-                            account: string;
-                            name: string | null;
-                            role: components["schemas"]["OrgRole"];
-                            teams: string[];
-                            passkeys: number | "3+";
-                            recoveryCode: boolean;
-                            lastActiveDay: string | null;
-                            /** Format: int64 */
-                            sessions: number;
-                        }[];
-                    };
+                    "application/json": components["schemas"]["MemberSecurityList"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed */
@@ -18469,11 +23439,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    account: string;
-                    role: components["schemas"]["OrgRole"];
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["MemberBody"];
             };
         };
         responses: {
@@ -18486,7 +23452,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18504,7 +23470,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18515,6 +23481,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18559,7 +23543,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18577,7 +23561,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18588,6 +23572,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18618,10 +23620,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                    metadata: unknown;
-                };
+                "application/json": components["schemas"]["MetadataBody"];
             };
         };
         responses: {
@@ -18634,8 +23633,44 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18666,15 +23701,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    teams: {
-                        team: string;
-                        role?: components["schemas"]["TeamRole"];
-                        /** Format: int64 */
-                        capabilities?: number;
-                    }[];
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["TeamRowsBody"];
             };
         };
         responses: {
@@ -18687,7 +23714,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `BAD_TEAMS`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `BAD_TEAMS`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18705,7 +23732,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18725,6 +23752,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18755,10 +23800,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    teams: string[];
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["TeamIdsBody"];
             };
         };
         responses: {
@@ -18771,7 +23813,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `BAD_TEAMS`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `BAD_TEAMS`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18789,7 +23831,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18809,6 +23851,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18838,10 +23898,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                    metadata: unknown;
-                };
+                "application/json": components["schemas"]["MetadataBody"];
             };
         };
         responses: {
@@ -18854,8 +23911,44 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18885,10 +23978,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    name: string;
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["RenameOrgBody"];
             };
         };
         responses: {
@@ -18898,13 +23988,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        orgId: string;
-                        name: string;
-                    };
+                    "application/json": components["schemas"]["OrgRenamed"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18922,7 +24009,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18951,6 +24038,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18998,7 +24103,7 @@ export interface operations {
                     "application/json": components["schemas"]["OutboundApproved"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19016,7 +24121,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19027,6 +24132,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19057,11 +24180,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    version: string;
-                    migrate?: string;
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["PublisherUpgradeBody"];
             };
         };
         responses: {
@@ -19074,7 +24193,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpgradeRun"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19092,7 +24211,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19112,6 +24231,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19141,12 +24278,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    signerId: string;
-                    publicKey: string;
-                    signature: string;
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["PublisherBody"];
             };
         };
         responses: {
@@ -19156,13 +24288,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        generation: number;
-                    };
+                    "application/json": components["schemas"]["PublisherBound"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19180,7 +24309,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19200,6 +24329,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19229,10 +24376,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    publicKey?: string | null;
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["RecoveryKeyBody"];
             };
         };
         responses: {
@@ -19245,7 +24389,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `BAD_RECOVERY_KEY`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_RECOVERY_KEY`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19263,8 +24407,17 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `RECOVERY_KEY_REQUIRED` */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19274,6 +24427,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19317,7 +24488,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19335,7 +24506,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19355,6 +24526,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19395,13 +24584,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        org: string;
-                        previousOwners: string[];
-                    };
+                    "application/json": components["schemas"]["RecoveryFinished"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19419,7 +24605,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19455,6 +24641,24 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
             421: {
                 headers: {
@@ -19477,10 +24681,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    nonce: string;
-                    signature: string;
-                };
+                "application/json": components["schemas"]["RecoveryStartBody"];
             };
         };
         responses: {
@@ -19490,12 +24691,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        startedAt: number;
-                        /** Format: int64 */
-                        readyAt: number;
-                    };
+                    "application/json": components["schemas"]["RecoveryStarted"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -19518,6 +24723,24 @@ export interface operations {
             };
             /** @description `RECOVERY_PENDING` */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19564,7 +24787,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApprovedReleases"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19582,7 +24805,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19593,6 +24816,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19622,11 +24863,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    allowGuests?: boolean;
-                    allowPublicLinks?: boolean;
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["OrgSettingsBody"];
             };
         };
         responses: {
@@ -19636,11 +24873,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        org: string;
-                        allowGuests: boolean;
-                        allowPublicLinks: boolean;
-                    };
+                    "application/json": components["schemas"]["OrgSettingsSet"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
@@ -19661,7 +24894,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19697,6 +24930,24 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
             421: {
                 headers: {
@@ -19719,11 +24970,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    name: string;
-                    parent?: string;
-                    join: components["schemas"]["TeamJoin"];
-                };
+                "application/json": components["schemas"]["TeamBody"];
             };
         };
         responses: {
@@ -19733,9 +24980,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        teamId: string;
-                    };
+                    "application/json": components["schemas"]["TeamCreated"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -19749,6 +25003,33 @@ export interface operations {
             };
             /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19786,6 +25067,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TeamView"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -19829,13 +25119,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    name?: string;
-                    join?: components["schemas"]["TeamJoin"];
-                    parent?: string | null;
-                    /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                    metadata?: unknown;
-                };
+                "application/json": components["schemas"]["TeamUpdateBody"];
             };
         };
         responses: {
@@ -19848,69 +25132,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
-            421: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    team_delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                org: string;
-                team: string;
-            };
-            cookie?: never;
-        };
-        /** @description May be absent. */
-        requestBody?: {
-            content: {
-                "application/json": {
-                    keepApps?: boolean;
-                    confirm?: components["schemas"]["Confirm"];
-                };
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        teams: string[];
-                        apps: string[];
-                        keptApps?: string[];
-                    };
-                };
-            };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19946,6 +25168,97 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    team_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                team: string;
+            };
+            cookie?: never;
+        };
+        /** @description May be absent. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TeamDeleteBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamDeleted"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `FEATURE_NOT_ACTIVE`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
             409: {
                 headers: {
@@ -19957,6 +25270,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19987,14 +25318,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    account: string;
-                    lead?: boolean;
-                    role?: components["schemas"]["TeamRole"];
-                    /** Format: int64 */
-                    capabilities?: number;
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["TeamMemberBody"];
             };
         };
         responses: {
@@ -20007,7 +25331,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -20025,7 +25349,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20036,6 +25360,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -20081,7 +25423,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -20099,7 +25441,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20110,6 +25452,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -20147,12 +25507,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        org: string;
-                        policy: components["schemas"]["UpgradePolicy"];
-                        updates: unknown[];
-                        next: string | null;
-                    };
+                    "application/json": components["schemas"]["OrgUpdates"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -20204,15 +25568,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    package: string;
-                    version: string;
-                    team?: string;
-                    cascade?: boolean;
-                    migrate?: string;
-                    confirm?: components["schemas"]["Confirm"];
-                    operatorProof?: components["schemas"]["OperatorProof"];
-                };
+                "application/json": components["schemas"]["OrgUpgradeBody"];
             };
         };
         responses: {
@@ -20225,7 +25581,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpgradeRun"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -20243,7 +25599,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20254,6 +25610,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -20290,6 +25664,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PolicyView"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -20341,16 +25724,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    policy?: {
-                        /** @enum {string} */
-                        autoApply?: "never" | "noDestinations";
-                        /** Format: int64 */
-                        holdHours?: number;
-                        secondApprover?: boolean;
-                    } | null;
-                    confirm?: components["schemas"]["Confirm"];
-                };
+                "application/json": components["schemas"]["UpgradePolicyBody"];
             };
         };
         responses: {
@@ -20363,7 +25737,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyView"];
                 };
             };
-            /** @description `BAD_UPGRADE_POLICY`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `BAD_UPGRADE_POLICY`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -20381,7 +25755,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20410,6 +25784,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -20447,6 +25839,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpgradeRun"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -20507,7 +25908,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpgradeRun"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -20525,7 +25926,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `BAD_OPERATOR_SIGNATURE`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20545,6 +25946,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -20589,15 +26008,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** Format: int64 */
-                        apps: number;
-                        /** @description an unsigned 64-bit integer as a decimal string (D20) */
-                        developerFuelToday: string;
-                        /** @description an unsigned 64-bit integer as a decimal string (D20) */
-                        developerWritesToday: string;
-                        quotas: components["schemas"]["Quotas"];
-                    };
+                    "application/json": components["schemas"]["OrgUsage"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -20655,10 +26075,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        package: string;
-                        origins: components["schemas"]["PackageOrigin"][];
-                    };
+                    "application/json": components["schemas"]["OriginList"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -20710,7 +26136,7 @@ export interface operations {
                     "application/json": components["schemas"]["PackageOrigin"];
                 };
             };
-            /** @description `BAD_RP_ID`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `BAD_RP_ID`; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -20728,7 +26154,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20739,6 +26165,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -20790,14 +26234,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        package: string;
-                        origin: string;
-                        removed: boolean;
-                    };
+                    "application/json": components["schemas"]["OriginRemoved"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -20815,7 +26255,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20835,6 +26275,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -20868,9 +26326,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        packages: components["schemas"]["Package"][];
-                    };
+                    "application/json": components["schemas"]["PackageList"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -20895,7 +26351,9 @@ export interface operations {
     };
     package_upload: {
         parameters: {
-            query?: never;
+            query?: {
+                org?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -20913,17 +26371,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        package: string;
-                        version: string;
-                        signerId: string;
-                        services: {
-                            [key: string]: string;
-                        };
-                    };
+                    "application/json": components["schemas"]["PackageInstalled"];
                 };
             };
-            /** @description `BAD_BUNDLE`; `BAD_PACKAGE`; `COMPUTE_ABI_MISMATCH`; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `COMPUTE_ABI_MISMATCH`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
+            /** @description `BAD_BUNDLE`; `BAD_PACKAGE`; `BAD_REQUEST`: the request is malformed; `COMPUTE_ABI_MISMATCH`; `ORG_REQUIRED`; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `COMPUTE_ABI_MISMATCH`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -20950,7 +26401,16 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `TOO_LARGE` */
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -20970,6 +26430,15 @@ export interface operations {
             };
             /** @description `COMPILE_TIMEOUT`. `details` of `COMPILE_TIMEOUT`: a `ServiceRefused`. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_MANY_COMPILES` */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -21000,6 +26469,7 @@ export interface operations {
                 "application/json": {
                     package: string;
                     version: string;
+                    org?: string;
                 };
             };
         };
@@ -21010,17 +26480,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        package: string;
-                        version: string;
-                        signerId: string;
-                        services: {
-                            [key: string]: string;
-                        };
-                    };
+                    "application/json": components["schemas"]["PackageInstalled"];
                 };
             };
-            /** @description `BAD_BUNDLE`; `BAD_PACKAGE`; `COMPUTE_ABI_MISMATCH`; `NO_REGISTRY`; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `COMPUTE_ABI_MISMATCH`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
+            /** @description `BAD_BUNDLE`; `BAD_PACKAGE`; `BAD_REQUEST`: the request is malformed; `COMPUTE_ABI_MISMATCH`; `NO_REGISTRY`; `ORG_REQUIRED`; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `COMPUTE_ABI_MISMATCH`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -21038,7 +26501,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `DEPLOY_NOT_GRANTED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ACCOUNT_NOT_LINKED`; `DEPLOY_NOT_GRANTED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -21047,8 +26510,26 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `TOO_LARGE` */
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
             413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -21067,6 +26548,15 @@ export interface operations {
             };
             /** @description `COMPILE_TIMEOUT`. `details` of `COMPILE_TIMEOUT`: a `ServiceRefused`. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_MANY_COMPILES` */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -21103,6 +26593,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Package"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -21152,6 +26651,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Uninstalled"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -21204,6 +26712,15 @@ export interface operations {
                     "application/json": components["schemas"]["Uninstalled"];
                 };
             };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
             401: {
                 headers: {
@@ -21253,29 +26770,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        package: string;
-                        version: string;
-                        service: string | null;
-                        bundle: string;
-                        mpk: string;
-                        manifestHash: string;
-                        signer: string;
-                        name: string | null;
-                        author: string | null;
-                        outbound: string[];
-                        /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                        secrets: unknown;
-                        secretBindings: string[];
-                        /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                        uses: unknown;
-                        /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                        abi: unknown;
-                        destinations: string[] | null;
-                        members: {
-                            [key: string]: components["schemas"]["UnitMember"];
-                        } | null;
-                    };
+                    "application/json": components["schemas"]["CapabilityCard"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed; `NO_SUCH_SERVICE` */
@@ -21316,6 +26811,47 @@ export interface operations {
             };
         };
     };
+    package_frontend: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                package: string;
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FrontendDigests"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     package_pipelines: {
         parameters: {
             query?: never;
@@ -21334,17 +26870,75 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: {
-                            hash: string;
-                            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                            worstCaseFuel: unknown;
-                            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                            modules: unknown;
-                            /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                            pipeline: unknown;
-                        };
-                    };
+                    "application/json": components["schemas"]["ReleasePipelines"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `WRONG_NODE`: this node runs a release the account's owners have not approved, so it neither issues nor takes the account's sessions; send it to another node of the cluster (no `details`; nothing was spent) */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    package_recipes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                package: string;
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseRecipes"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -21399,21 +26993,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        ok: boolean;
-                        errors: {
-                            path: string;
-                            code: string;
-                            message: string;
-                        }[];
-                        /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                        pipeline?: unknown;
-                        worstCaseFuel?: string;
-                        worstCaseCost?: string;
-                    };
+                    "application/json": components["schemas"]["PipelineValidation"];
                 };
             };
-            /** @description `BAD_RELEASE` */
+            /** @description `BAD_RELEASE`; `BAD_REQUEST`: the request is malformed */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -21433,6 +27016,24 @@ export interface operations {
             };
             /** @description `NOT_FOUND`: no such object, or one the caller may not see */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -21468,13 +27069,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        signerId: string;
-                        cluster: string;
-                        /** Format: int64 */
-                        generation: number;
-                        bound: boolean;
-                    };
+                    "application/json": components["schemas"]["PublisherBinding"];
+                };
+            };
+            /** @description `BAD_REQUEST`: the request is malformed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -21531,10 +27135,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** @description Free-form JSON: its shape is not this API's (see the description around it for whose it is). */
-                        apps: unknown;
-                    };
+                    "application/json": components["schemas"]["HolderRecovered"];
                 };
             };
             /** @description `BAD_RECOVERY_FILE`; `BAD_RECOVERY_KEY`; `BAD_REQUEST`: the request is malformed; `NOT_A_REPLICA_NODE`; `TOO_MANY_FILES`; `UNATTESTED_RECOVERY_FILE` */
@@ -21555,8 +27156,26 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FEATURE_NOT_ACTIVE`; `NO_BACKUP_DIR`; `RECOVERY_SEGMENTS_MISSING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
+            /** @description `FEATURE_NOT_ACTIVE`; `NO_BACKUP_DIR`; `OUTSIDE_LINEAGE`; `RECOVERY_SEGMENTS_MISSING`. `details` of `FEATURE_NOT_ACTIVE`: a `FeatureNotActive`. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -21590,15 +27209,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        governance: components["schemas"]["Governance"];
-                        deadlines: {
-                            version: string;
-                            after: string;
-                            /** Format: int64 */
-                            afterSecs: number;
-                        }[];
-                    };
+                    "application/json": components["schemas"]["ClusterReleases"];
                 };
             };
         };
@@ -21618,14 +27229,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        policy: components["schemas"]["SignUp"];
-                        orgInvites: boolean;
-                        signUpInvites: boolean;
-                        inviteRequired: boolean;
-                        cluster: string;
-                        passkeyTag: string;
-                    };
+                    "application/json": components["schemas"]["SignUpPublic"];
                 };
             };
         };
@@ -21656,7 +27260,7 @@ export interface operations {
                     "application/json": components["schemas"]["SignUpSet"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -21674,7 +27278,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -21685,6 +27289,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -21718,17 +27340,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        signUp: {
-                            policy: components["schemas"]["SignUp"];
-                            orgInvites: boolean;
-                            signUpInvites: boolean;
-                            inviteRequired: boolean;
-                        };
-                        /** @enum {string} */
-                        runBy: "owner" | "operator";
-                        invites: components["schemas"]["SignUpInvite"][];
-                    };
+                    "application/json": components["schemas"]["SignUpInviteList"];
                 };
             };
             /** @description `UNAUTHENTICATED`: no, unknown, expired or revoked credential */
@@ -21785,17 +27397,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        token: string;
-                        inviteKey: string;
-                        /** Format: int64 */
-                        uses: number;
-                        expiresAt: string;
-                        /** Format: int64 */
-                        expiresAtSecs: number;
-                        createdBy: string;
-                        createdAt: string;
-                    };
+                    "application/json": components["schemas"]["SignUpInviteMade"];
                 };
             };
             /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
@@ -21816,7 +27418,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -21827,6 +27429,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -21870,7 +27490,7 @@ export interface operations {
                     "application/json": components["schemas"]["InviteKey"];
                 };
             };
-            /** @description `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
+            /** @description `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -21888,7 +27508,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -21899,6 +27519,24 @@ export interface operations {
             };
             /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `UNSUPPORTED_MEDIA_TYPE`: a JSON body was sent without `Content-Type: application/json` */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };

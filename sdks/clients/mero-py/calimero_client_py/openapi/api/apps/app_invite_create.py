@@ -8,7 +8,7 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.app_invite_create_body import AppInviteCreateBody
-from ...models.app_invite_create_response_200 import AppInviteCreateResponse200
+from ...models.app_invite_made import AppInviteMade
 from ...models.error import Error
 from typing import cast
 
@@ -37,9 +37,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[AppInviteCreateResponse200, Error]]:
+) -> Optional[Union[AppInviteMade, Error]]:
     if response.status_code == 200:
-        response_200 = AppInviteCreateResponse200.from_dict(response.json())
+        response_200 = AppInviteMade.from_dict(response.json())
 
         return response_200
 
@@ -73,6 +73,16 @@ def _parse_response(
 
         return response_412
 
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
+
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
 
@@ -91,7 +101,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[AppInviteCreateResponse200, Error]]:
+) -> Response[Union[AppInviteMade, Error]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -105,7 +115,7 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: AppInviteCreateBody,
-) -> Response[Union[AppInviteCreateResponse200, Error]]:
+) -> Response[Union[AppInviteMade, Error]]:
     """Invite someone to an instance
 
      A token whose redeemer is named on this instance only (an `account` grant: a guest, or a named
@@ -129,7 +139,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppInviteCreateResponse200, Error]]
+        Response[Union[AppInviteMade, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -149,7 +159,7 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: AppInviteCreateBody,
-) -> Optional[Union[AppInviteCreateResponse200, Error]]:
+) -> Optional[Union[AppInviteMade, Error]]:
     """Invite someone to an instance
 
      A token whose redeemer is named on this instance only (an `account` grant: a guest, or a named
@@ -173,7 +183,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppInviteCreateResponse200, Error]
+        Union[AppInviteMade, Error]
     """
 
     return sync_detailed(
@@ -188,7 +198,7 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: AppInviteCreateBody,
-) -> Response[Union[AppInviteCreateResponse200, Error]]:
+) -> Response[Union[AppInviteMade, Error]]:
     """Invite someone to an instance
 
      A token whose redeemer is named on this instance only (an `account` grant: a guest, or a named
@@ -212,7 +222,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppInviteCreateResponse200, Error]]
+        Response[Union[AppInviteMade, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -230,7 +240,7 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: AppInviteCreateBody,
-) -> Optional[Union[AppInviteCreateResponse200, Error]]:
+) -> Optional[Union[AppInviteMade, Error]]:
     """Invite someone to an instance
 
      A token whose redeemer is named on this instance only (an `account` grant: a guest, or a named
@@ -254,7 +264,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppInviteCreateResponse200, Error]
+        Union[AppInviteMade, Error]
     """
 
     return (

@@ -21,10 +21,11 @@ cargo test -p calimero-pipeline
 | --- | --- | --- |
 | `compile()` | fn | YAML or JSON source to a `Pipeline`; every structural error is returned, each with a path and a stable code |
 | `canonical_json()` | fn | RFC 8785 bytes of a `Pipeline`; the form the API stores and the engine executes |
-| `check()` | fn | Apply-time checks of modules, methods, limits and pools against an `Env` |
+| `check()` | fn | Apply-time checks of modules, methods, limits and pools against an `Env`, and each input's `maxItems` against `MAX_RUN_FILES` |
 | `estimate()` | fn | Runs, fuel and cost per step for known input file counts (`Estimate`, `StepEstimate`); a `forEach` over `inputs.x` uses `min(count, maxItems)`, else `maxItems`; cost is `None` without a `PriceTable` |
 | `worst_case_fuel()` | fn | Sum over steps of fuel cap times maximum runs; `estimate` with no counts |
 | `worst_case_cost()`, `run_cost()` | fn | Upper bound of a pipeline (`estimate` with no counts), or of one run, priced by a `PriceTable` (u128, rounded up) |
+| `worst_case_wall_ms()` | fn | Most wall time (ms) the pipeline can use: each step's wall cap times its maximum runs (u128), the wall figure of a run's `worstCase` |
 | `priced_cost()` | fn | What a run used (fuel, GiB-microseconds, CPU microseconds), priced and never above `run_cost` of its caps |
 | `PriceTable` | struct | The operator's prices; `validate()` refuses a zero fuel rate (`BAD_PRICES`) |
 | `SpecError` | struct | `path`, `code`, `message`; codes are stable identifiers |

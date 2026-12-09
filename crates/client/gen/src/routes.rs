@@ -417,7 +417,7 @@ fn method(
     if retry {
         let _ = write!(
             doc,
-            "\n\nRetried while the node answers `503` or cannot be reached (D70){}.",
+            "\n\nRetried while the node answers `503` or cannot be reached{}.",
             retry_key
                 .map(|k| format!(", with its `{k}` (one is made when none is given)"))
                 .unwrap_or_default()
@@ -555,6 +555,9 @@ fn method(
             "route::json(self.client.transport(), req, {passkey}, {operator_arg}, {retry}).await"
         ),
         ("text", _) => "route::text(self.client.transport(), req).await".to_owned(),
+        (_, _) if step_up => {
+            "route::bytes_confirmed(self.client.transport(), req, passkey).await".to_owned()
+        }
         _ => "route::bytes(self.client.transport(), req).await".to_owned(),
     };
     lines.push(call);

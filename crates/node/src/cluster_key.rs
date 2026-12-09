@@ -314,6 +314,8 @@ async fn waiting_attestation(
         kms: None,
         job_key: None,
         cluster_identity: None,
+        interval: None,
+        scratch: None,
     }))
 }
 
@@ -368,6 +370,9 @@ async fn receive(config: &Config, listener: TcpListener) -> eyre::Result<([u8; 3
             &calimero_sealed::SealedOptions {
                 required: config.sealed_required,
                 unsealed_paths: vec!["/attestation".into(), "/health".into()],
+                handshakes_per_second: None,
+                // No K_c yet: this listener is how the node receives it.
+                peer_proof: None,
             },
         )),
         quoter: Quoter::new(config.attestation),
@@ -480,13 +485,13 @@ pub fn recipient_addr(
     peers: &BTreeMap<u64, String>,
     id: u64,
 ) -> Option<String> {
-    if state.removed_nodes.contains(&id) {
+    if state.fleet.removed_nodes.contains(&id) {
         return None;
     }
-    match state.nodes.get(&id) {
+    match state.fleet.nodes.get(&id) {
         Some(n) if n.role == NodeRole::Job => None,
         Some(n) => Some(n.addr.clone()),
-        None if state.governance.is_none() && state.accounts.is_empty() => {
+        None if state.governance.is_none() && state.accounts.records.is_empty() => {
             member.or_else(|| peers.get(&id).cloned())
         }
         None => member,
@@ -552,8 +557,8 @@ mod tests {
         );
         assert_eq!(recipient_addr(&s, None, &peers, 7), None);
 
-        s.governance = Some(crate::system::Governance::default());
-        let _prev = s.nodes.insert(
+        *s.governance = Some(crate::system::Governance::default());
+        let _prev = s.fleet.nodes.insert(
             2,
             crate::types::NodeRecord {
                 id: 2,
@@ -573,9 +578,9 @@ mod tests {
             recipient_addr(&s, Some("http://member-nine/".into()), &peers, 9).as_deref(),
             Some("http://member-nine/")
         );
-        let _new = s.removed_nodes.insert(2);
+        let _new = s.fleet.removed_nodes.insert(2);
         assert_eq!(recipient_addr(&s, None, &peers, 2), None);
-        let _prev = s.nodes.insert(
+        let _prev = s.fleet.nodes.insert(
             3,
             crate::types::NodeRecord {
                 id: 3,

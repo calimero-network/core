@@ -17,7 +17,8 @@ The short list. Each item links to the page that explains it.
   ([SDK macros](/build/sdk-macros/#applogic)).
 - A `u64` inside your own plain serde struct reaches JSON as a number, which
   JavaScript may round. Use a `Record`, whose derive converts it; on a
-  `#[derive(AbiType)]` type, give the field its D20 helper or mark it
+  `#[derive(AbiType)]` type, give the field a `with` helper from
+  `calimero_sdk::json` or mark it
   `#[abi(plain)]` so the ABI says it is a number (unmarked, it does not compile;
   [SDK macros](/build/sdk-macros/#deriveabitype)).
 - Arguments are camelCase (`room_id` → `roomId`), and unknown keys are refused
@@ -66,12 +67,18 @@ The short list. Each item links to the page that explains it.
   and only if the run succeeds ([Cross-app calls](/build/guides/cross-context/)).
 - Only views may search; a call that searches traps
   ([Search](/build/guides/search/)).
+- Do not read a view again on a timer to keep a screen current: mark it
+  `#[app::view(subscribable)]` and let clients watch it. A watched view that
+  calls another app's view, or reads more than 4,096 keys or 64 ranges, is
+  refused (`422 READ_SET_UNBOUNDED`); one that searches re-runs on any write to
+  the table, and one that reads the clock on every entry
+  ([Keep a view live](/build/guides/live-views/)).
 - `env::fetch`, actions and cross-app calls answer an error on the host target;
   test them with `TestApp` ([Testing](/build/testing/)).
 - A **read-only** team member reaches an app's views only: a call to any other
   method is refused with `403` before it runs.
 - `files::open` works only inside an `#[app::compute]` run; a call or view gets
-  a file's size and hash from `BlobRef::info` ([Files and blobs](/build/guides/blobs/)).
+  a file's size and hash from `files::info` ([Files and blobs](/build/guides/blobs/)).
 
 ## Build and ship
 
@@ -80,6 +87,6 @@ The short list. Each item links to the page that explains it.
   answers `410 UNSUPPORTED_ENGINE`. Rebuild on `calimero-sdk` for
   `wasm32-wasip2` with `meroctl app build`.
 - Sign every release of a package with the same key: another key is another
-  application, not an upgrade ([Packaging & signing](/build/packaging-signing/)).
+  package, not an upgrade ([Packaging & signing](/build/packaging-signing/)).
 - Bump `#[app::state(version = N)]` with every state change; `meroctl app sign
   --previous` (and `meroctl app pack --previous`) refuses a removed or retyped state field without it.

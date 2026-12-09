@@ -1,6 +1,6 @@
 //! The consent page's organization kinds beyond creating, inviting and
 //! joining (`createOrg`, `createInvite`, `acceptInvite`, in the parent): what
-//! an app's frontend, refused every organization route since #4934, asks the
+//! an app's frontend, refused every organization route, asks the
 //! person to approve for a "server" (an organization) it manages.
 //!
 //! - Membership: `leaveOrg`, `removeMember`, `setMemberRole`,
@@ -30,7 +30,6 @@ use crate::api::{
 };
 use crate::error::ApiError;
 use crate::node::Node;
-use crate::system::cluster_version::Feature;
 use crate::system::{SystemState, TeamRow};
 use crate::types::{caps, now_secs, Org, OrgRole, TeamRole};
 
@@ -213,6 +212,25 @@ pub(super) enum OrgAction {
     },
 }
 
+impl OrgAction {
+    /// The organization the action is about.
+    pub(super) fn org(&self) -> &str {
+        match self {
+            Self::Leave { org }
+            | Self::RemoveMember { org, .. }
+            | Self::SetMemberRole { org, .. }
+            | Self::SetMemberTeams { org, .. }
+            | Self::RemoveMemberTeams { org, .. }
+            | Self::RevokeInvite { org, .. }
+            | Self::Rename { org, .. }
+            | Self::Delete { org, .. }
+            | Self::SetCapabilities { org, .. }
+            | Self::SetAllApps { org, .. }
+            | Self::SetEgress { org, .. } => org,
+        }
+    }
+}
+
 /// What deleting an organization takes with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Holds {
@@ -244,7 +262,7 @@ fn not_a_member() -> ApiError {
 
 /// `account`'s organization `org` and role there; `404` outside it.
 fn org_for(s: &SystemState, org: &str, account: &str) -> Result<(Org, OrgRole), ApiError> {
-    let o = s.orgs.get(org).ok_or_else(no_org)?;
+    let o = s.orgs.records.get(org).ok_or_else(no_org)?;
     let role = o.role(account).ok_or_else(no_org)?;
     Ok((o.clone(), role))
 }
@@ -267,6 +285,7 @@ fn person(s: &SystemState, o: &Org, viewer: &str, who: &str) -> String {
                 .map(str::to_owned)
                 .or_else(|| {
                     s.accounts
+                        .records
                         .get(who)
                         .map(|a| a.name.clone())
                         .filter(|n| !n.trim().is_empty())
@@ -289,9 +308,10 @@ fn teams_of(o: &Org, account: &str) -> Vec<String> {
 /// (any but a public one): what leaving or being removed takes.
 fn member_apps(s: &SystemState, org: &str, account: &str) -> Vec<String> {
     s.apps
+        .records
         .values()
         .filter(|a| a.org == org && !a.access.anyone())
-        .filter(|a| s.may_reach(a, Some(account)))
+        .filter(|a| s.may_reach(a, Some(account), s.orgs.records.get(&a.org)))
         .map(|a| a.name.clone())
         .collect()
 }
@@ -401,8 +421,8 @@ fn holds(s: &SystemState, org: &str, o: &Org) -> Holds {
     Holds {
         members: o.members.len(),
         teams: o.teams.len(),
-        invites: s.invites.values().filter(|i| i.org == org).count(),
-        apps: s.apps.values().filter(|a| a.org == org).count(),
+        invites: s.orgs.invites.values().filter(|i| i.org == org).count(),
+        apps: s.apps.records.values().filter(|a| a.org == org).count(),
     }
 }
 
@@ -427,15 +447,17 @@ pub(super) async fn request(
     account: &str,
     ask: OrgAsk,
 ) -> Result<(OrgAction, Value), ApiError> {
-    // The routes' own gates, before a page exists: a node that could not
-    // apply the entry refuses it anyway.
-    let features: &[Feature] = match &ask {
-        OrgAsk::Rename(_) => &[Feature::RenameOrg],
-        OrgAsk::SetAllApps(_) => &[Feature::AllApps],
-        OrgAsk::SetMemberTeams(_) | OrgAsk::RemoveMemberTeams(_) => &[Feature::TeamMembersBatch],
-        _ => &[],
-    };
-    node.require_features(features).await?;
+    // An organization's invites live on its tenant group:
+    // a revocation is judged where they are.
+    if let OrgAsk::RevokeInvite(sub) = ask {
+        let org = sub.org.clone();
+        return node.sys_org(&org, |s| revoke(s, account, sub));
+    }
+    // What a deletion takes (its invites, its apps) is counted where they are.
+    if let OrgAsk::Delete(sub) = ask {
+        let org = sub.org.clone();
+        return node.sys_org(&org, |s| delete(s, account, sub));
+    }
     node.sys(|s| match ask {
         OrgAsk::Leave(sub) => leave(s, account, sub),
         OrgAsk::RemoveMember(sub) => remove(s, account, sub),
@@ -467,6 +489,7 @@ fn leave(s: &SystemState, account: &str, sub: OrgSubject) -> Result<(OrgAction, 
     let apps = member_apps(s, &org, account);
     let owned = s
         .apps
+        .records
         .values()
         .filter(|a| a.org == org && a.owner == account)
         .count();
@@ -709,8 +732,10 @@ fn set_teams(
     }
     let (o, _role) = org_for(s, &org, actor)?;
     o.role(&account).ok_or_else(not_a_member)?;
-    crate::system::judge_team_rows(&o, &account, &teams, actor)
-        .map_err(|e| refusal(e, "BAD_TEAMS"))?;
+    crate::system::judge_team_rows(&o, &account, &teams, actor).map_err(|e| match e.kind() {
+        crate::system::RejectionKind::Rejected => refusal(e.message(), "BAD_TEAMS"),
+        _ => crate::node::rejected(e),
+    })?;
     let name = o.name.clone();
     let who = person(s, &o, actor, &account);
     let ids: Vec<String> = teams.iter().map(|r| r.team.clone()).collect();
@@ -754,7 +779,7 @@ fn set_teams(
 
 /// A refusal the log would answer, before it is asked: a batch's shape is
 /// `400 code`, anything else `403`.
-fn refusal(e: &'static str, code: &str) -> ApiError {
+fn refusal(e: &str, code: &str) -> ApiError {
     match e {
         "name at least one team" | "too many teams in one step" | "a team is named twice" => {
             ApiError::bad_request(code, e)
@@ -868,9 +893,10 @@ fn revoke(
     let (o, _role) = org_for(s, &org, actor)?;
     // `RevokeInvite`: whoever sees it (`SystemState::sees_invite`).
     let inv = s
+        .orgs
         .invites
         .get(&invite_key)
-        .filter(|i| i.org == org && s.sees_invite(i, actor))
+        .filter(|i| i.org == org && s.sees_invite_self(i, actor))
         .ok_or_else(|| ApiError::not_found(crate::system::INVITE_GONE))?
         .clone();
     let name = o.name.clone();
@@ -965,7 +991,7 @@ fn delete(s: &SystemState, actor: &str, sub: OrgSubject) -> Result<(OrgAction, V
         ));
     }
     let owner = crate::system::Deployer::Org(org.clone());
-    if s.deployments.values().any(|d| d.owner == owner) {
+    if s.deployments.records.values().any(|d| d.owner == owner) {
         return Err(ApiError::conflict(
             "the organization owns a deployment; delete it first",
         ));
@@ -974,6 +1000,7 @@ fn delete(s: &SystemState, actor: &str, sub: OrgSubject) -> Result<(OrgAction, V
     let h = holds(s, &org, &o);
     let apps: Vec<String> = s
         .apps
+        .records
         .values()
         .filter(|a| a.org == org)
         .map(|a| a.name.clone())
@@ -1221,7 +1248,7 @@ fn all_apps(
 fn egress_off_now(s: &SystemState, org: &Org, app: Option<&str>) -> bool {
     match app {
         None => org.egress_off,
-        Some(id) => s.apps.get(id).is_some_and(|a| a.egress_off),
+        Some(id) => s.apps.records.get(id).is_some_and(|a| a.egress_off),
     }
 }
 
@@ -1240,6 +1267,7 @@ fn egress(
         None => None,
         Some(id) => Some(
             s.apps
+                .records
                 .get(id)
                 .filter(|a| a.org == org)
                 .ok_or_else(|| ApiError::not_found("no such app"))?,
@@ -1264,15 +1292,22 @@ fn egress(
         |a| format!("the app {}", a.name),
     );
     // What on lets out: the hosts the organization approved (or the operator, where it
-    // holds outbound approvals), each reached again by the apps' own code.
+    // holds outbound approvals), and those the operator approved for the packages it
+    // manages, each reached again by the apps' own code.
     let approved: Vec<String> = {
-        let approvals = if s.governance().outbound == crate::system::Authority::Operator {
-            &s.operator_outbound
-        } else {
-            &o.outbound_approvals
-        };
+        let approvals: Vec<&crate::types::OutboundApproval> =
+            if s.governance().outbound == crate::system::Authority::Operator {
+                s.approvals.operator_outbound.values().collect()
+            } else {
+                let managed = s
+                    .approvals
+                    .managed_packages
+                    .values()
+                    .filter_map(|signer| s.approvals.operator_outbound.get(signer));
+                o.outbound_approvals.values().chain(managed).collect()
+            };
         let mut hosts: Vec<String> = approvals
-            .values()
+            .into_iter()
             .flat_map(|a| a.prefixes.iter().map(|p| super::host_of(p)))
             .collect();
         hosts.sort();
@@ -1318,6 +1353,9 @@ fn egress(
                 ),
                 "Approvals stay recorded; nothing is approved while the organization's egress is off."
                     .to_owned(),
+                "An app's page can still connect to the origins its release declares \
+                 (`frontend.connect`), as each app's card lists them."
+                    .to_owned(),
             ],
             Vec::new(),
             format!("Once you approve, {what} cannot send data outside the cluster."),
@@ -1361,6 +1399,20 @@ fn egress(
 /// role, a name, what a deletion takes, capabilities, the all-apps flag. The
 /// routes judge authority again when they run.
 pub(super) fn still_current(node: &Node, action: &OrgAction) -> Result<(), ApiError> {
+    // A deletion's count is the organization's own shard's, as the page took it.
+    if let OrgAction::Delete { org, holds: h } = action {
+        return node.sys_org(org, |s| {
+            if s.orgs
+                .records
+                .get(org)
+                .is_some_and(|o| holds(s, org, o) == *h)
+            {
+                Ok(())
+            } else {
+                Err(stale("what the organization holds"))
+            }
+        });
+    }
     node.sys(|s| match action {
         OrgAction::Leave { .. }
         | OrgAction::RemoveMember { .. }
@@ -1370,7 +1422,7 @@ pub(super) fn still_current(node: &Node, action: &OrgAction) -> Result<(), ApiEr
         OrgAction::SetMemberRole {
             org, account, from, ..
         } => {
-            let now = s.orgs.get(org).and_then(|o| o.role(account));
+            let now = s.orgs.records.get(org).and_then(|o| o.role(account));
             if now == Some(*from) {
                 Ok(())
             } else {
@@ -1378,14 +1430,18 @@ pub(super) fn still_current(node: &Node, action: &OrgAction) -> Result<(), ApiEr
             }
         }
         OrgAction::Rename { org, from, .. } => {
-            if s.orgs.get(org).is_some_and(|o| &o.name == from) {
+            if s.orgs.records.get(org).is_some_and(|o| &o.name == from) {
                 Ok(())
             } else {
                 Err(stale("the organization's name"))
             }
         }
         OrgAction::Delete { org, holds: h } => {
-            if s.orgs.get(org).is_some_and(|o| holds(s, org, o) == *h) {
+            if s.orgs
+                .records
+                .get(org)
+                .is_some_and(|o| holds(s, org, o) == *h)
+            {
                 Ok(())
             } else {
                 Err(stale("what the organization holds"))
@@ -1400,6 +1456,7 @@ pub(super) fn still_current(node: &Node, action: &OrgAction) -> Result<(), ApiEr
         } => {
             let now = s
                 .orgs
+                .records
                 .get(org)
                 .and_then(|o| current_caps(o, account.as_deref(), team.as_deref()).ok());
             if now == Some(*from) {
@@ -1411,7 +1468,11 @@ pub(super) fn still_current(node: &Node, action: &OrgAction) -> Result<(), ApiEr
         OrgAction::SetAllApps {
             org, account, from, ..
         } => {
-            let now = s.orgs.get(org).map(|o| o.all_apps.contains(account));
+            let now = s
+                .orgs
+                .records
+                .get(org)
+                .map(|o| o.all_apps.contains(account));
             if now == Some(*from) {
                 Ok(())
             } else {
@@ -1423,6 +1484,7 @@ pub(super) fn still_current(node: &Node, action: &OrgAction) -> Result<(), ApiEr
         } => {
             let now = s
                 .orgs
+                .records
                 .get(org)
                 .map(|o| egress_off_now(s, o, app.as_deref()));
             if now == Some(*from_off) {

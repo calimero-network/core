@@ -82,19 +82,42 @@ Delete commented-out code; add future code in the change that first uses it.
 A PR touching a path in `TRUST_BOUNDARY_PATHS` ([`scripts/check-trust-boundary.py`](scripts/check-trust-boundary.py)) must answer the PR template's Trust boundary block; CI fails without it.
 Fixing a finding: the **calimero-security-fix** skill ([`.cursor/skills/calimero-security-fix/SKILL.md`](.cursor/skills/calimero-security-fix/SKILL.md)).
 
-- **Untrusted:** every peer, HTTP caller, registry download and app guest, and every field a signature or an attestation does not cover - [`clients_refuse_unattested_nodes_and_plain_requests`](crates/node/tests/it/component_cluster.rs).
+- **Untrusted:** every peer, HTTP caller, registry download and app guest, and every field a signature or an attestation does not cover - [`clients_refuse_unattested_nodes_and_plain_requests`](crates/node/tests/it/component_cluster/access.rs).
 - **Identity** comes from a verified credential or signature; a field in the request is a claim, not an identity - `principal` in [`crates/node/src/api.rs`](crates/node/src/api.rs), which derives the caller from the session token or API key alone.
-- **Verify before acting:** the check that authorizes a store write, install or network call runs before it - [`an_uploaded_package_is_verified_and_reaches_the_other_nodes`](crates/node/tests/it/cluster.rs).
+- **Verify before acting:** the check that authorizes a store write, install or network call runs before it - [`an_uploaded_package_is_verified_and_reaches_the_other_nodes`](crates/node/tests/it/cluster/packages.rs).
 - **Limits:** every input from outside has a named constant bounding its size, count, time or concurrency, checked before the costly work - [`MAX_PENDING_CHALLENGES`](crates/node/src/api.rs), [`MAX_STATE_BYTES`](crates/node/src/presence.rs) and [`oversized_state_is_refused`](crates/node/src/presence.rs).
-- **Ending membership:** every gated operation considers removed, departed, revoked, read-only and inherited actors, and actors from other organizations, and judges them on fresh system state - [`teams_work_like_v1_subgroups`](crates/node/tests/it/component_cluster.rs), `gate` in [`crates/node/src/api.rs`](crates/node/src/api.rs).
+- **Ending membership:** every gated operation considers removed, departed, revoked, read-only and inherited actors, and actors from other organizations, and judges them on fresh system state - [`teams_work_like_v1_subgroups`](crates/node/tests/it/component_cluster/orgs.rs), `gate` in [`crates/node/src/api.rs`](crates/node/src/api.rs).
 - **Closed input:** refuse unknown fields, variants and versions - the sealed envelope's `RequestHead` in [`crates/sealed/src/server.rs`](crates/sealed/src/server.rs), and `merod`'s `NodeArgs` ([`crates/merod/src/node_config.rs`](crates/merod/src/node_config.rs)).
 - **One gate:** enforce a rule in the shared function every caller goes through - `attest::verify` in [`crates/client/src/attest.rs`](crates/client/src/attest.rs), which clients and peers both call.
-- **Log entries:** a new command or field ships with a feature gate. A new system or app log command, or a new field that changes what an existing one does, is a [`Feature`](crates/node/src/system/cluster_version.rs) with the release it ships in (`FEATURES`, `Feature::since`), named in `SystemCmd::features` (exhaustive: a new command does not compile until it says), and is never proposed below the cluster version: `Node::sys_write` refuses it `409 FEATURE_NOT_ACTIVE`, and a route that asks for a passkey checks `Node::require_features` first. A node on an older release skips what it cannot decode, so an ungated entry splits the replicas' state - [`a_feature_is_never_proposed_while_an_older_node_holds_the_log`](crates/node/src/system/cluster_version.rs).
+- **Log entries:** a new command or field ships with a feature gate. A new system or app log command, or a new field that changes what an existing one does, is a [`Feature`](crates/control-plane/src/system/cluster_version.rs) with the release it ships in (`FEATURES`, `Feature::since`), named in `SystemCmd::features` (exhaustive: a new command does not compile until it says), and is never proposed below the cluster version: `Node::sys_write` refuses it `409 FEATURE_NOT_ACTIVE`, and a route that asks for a passkey checks `Node::require_features` first. A node on an older release skips what it cannot decode, so an ungated entry splits the replicas' state - [`a_feature_is_never_proposed_while_an_older_node_holds_the_log`](crates/control-plane/src/system/cluster_version.rs).
   A field that only records which rule an entry was judged by (serde default `false`, set by the API) decodes on older releases and is not a feature, but says so beside it.
 - **Signed and wire format changes** bump the version in the same PR, check open PRs have not claimed that number, and change the matching client in `sdks/clients/` in the same PR: the sealed wire format ([`crates/sealed`](crates/sealed/src/lib.rs), byte-compatible with mero-js `src/sealed/`) and the attestation check ([`crates/client/src/attest.rs`](crates/client/src/attest.rs), mirrored in mero-js `src/runtime/attestation.ts`) change in both or neither.
 - **Workflows:** give every workflow explicit least-privilege `permissions`; a privileged workflow (`pull_request_target`, `workflow_run`) never checks out PR code or trusts an artifact a fork can upload - the "Check payload targets the triggering PR" step in [`comment.yml`](.github/workflows/comment.yml).
   Pass `github.*` and `steps.*` values to a `run:` script through `env:`, never `${{ }}`; `Workflow lint` runs `actionlint` and `zizmor` (`zizmor .github/workflows`) and its exceptions are in `.github/zizmor.yml`. `scripts/check-workflow-triggers.py` fails a privileged workflow whose job checks out the PR head without a same-repository `if`, or saves a cache.
 - **Secrets** (tokens, keys, credentials) stay in the node's local config under `~/.calimero/<node>/`, outside the repository.
+
+## Documentation in code
+
+Rustdoc, comments and `AGENTS.md` files say what the code does and how; the [docs site](https://calimero-network.github.io/core/protocol/overview/) says why.
+A reader must be able to follow every reference to its source in one click.
+
+- **Crate docs:** every `lib.rs` and `main.rs` opens with `//!`: what the crate is, a `Spec:` link to the docs chapter(s) it implements, and its `AGENTS.md`.
+- **Module docs:** a module that implements a protocol chapter links that chapter in its `//!`.
+- **Item docs:** a normative item links the exact heading that states its rule: a format version (`STORE_FORMAT`, `ENTRY_FORMAT`, `SNAPSHOT_FORMAT`), a wire or stored type, a `Feature`, an error code, an invariant. Other items get rustdoc without a link.
+- **Link the site in full:** write the literal URL with its heading, so it opens from the editor, rust-analyzer's hover and rustdoc, and grep finds it. Never a macro or a URL constant, never an `.mdx` path, never a path the site only redirects (`redirects` in `docs/astro.config.mjs`).
+
+  ```rust
+  //! Spec: [Replication](https://calimero-network.github.io/core/protocol/replication/)
+  /// Raised per [Changing a stored format](https://calimero-network.github.io/core/operate/compatibility/#changing-a-stored-format).
+  // Spec: https://calimero-network.github.io/core/protocol/upgrades/#the-cluster-version
+  ```
+
+- **Link, do not copy:** a comment does not repeat a page's prose. When a comment needs more than a sentence of why, the page is missing it: add it there and link it.
+- **No bare ids:** `(D20)`, `R8`, `C10`, `review finding F6`, `Ruling 39` and `Bugbot on #5210` lead nowhere. State the rule in words and link the docs section that states it, with its reason; drop a review finding's id, since the regression test's name says what it guards and git blame leads to the PR.
+- **No issue numbers:** a bare `#4723` is not a link. Drop it where it records history; write the full issue URL for open work (`https://github.com/calimero-network/core/issues/4736`).
+- **Present tense:** a comment states what holds now. "It used to", "previously" and "was renamed" belong in the PR description. A regression test's doc says what must hold, not the bug it caught.
+- **Paths that exist:** write a repository path from the root (`crates/node/tests/it/consent_page.rs`). Moving or deleting a file, grep for its path and fix every comment that names it; renaming a heading in `docs/`, grep for its anchor.
+- **Enforced** by [`scripts/check-code-refs.py`](scripts/check-code-refs.py) (the `Code references` workflow): site links and paths must resolve (`scripts/check-code-refs.allow` lists the few that are right as written), and no comment carries a bare id, a bare issue number, or a pointer to a document nobody can open ("spec section 7", "in this milestone", "X's review").
 
 ## Commands in docs and CI
 

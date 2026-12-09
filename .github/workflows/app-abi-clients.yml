@@ -1,7 +1,7 @@
 name: App ABI clients
 
-# The typed clients `meroctl app codegen` writes, run against the published clients they
-# call: the golden TypeScript (crates/app-abi/tests/golden/*.ts) type-checked with mero-js and
+# The typed clients `meroctl app codegen` writes, run against the clients they call, built
+# from this tree (sdks/clients/mero-js, sdks/clients/mero-py): the golden TypeScript (crates/app-abi/tests/golden/*.ts) type-checked with mero-js and
 # run against a test double, the golden Python imported with calimero-client-py, each call
 # bound to the real client's signature, and checked by mypy. The golden test pins the text;
 # this pins that it still calls an API that exists.
@@ -54,11 +54,23 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: sdks/package.json
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
           # A push to master would save a cache every pull request then restores.
           package-manager-cache: false
+
+      # package.json installs mero-js by `file:` path, so it must be built first.
+      - name: Build this tree's mero-js
+        working-directory: sdks
+        run: |
+          pnpm install --frozen-lockfile --filter @calimero-network/mero-js...
+          pnpm --filter @calimero-network/mero-js build
 
       - name: Type-check and run the golden clients
         run: |

@@ -22,62 +22,46 @@
 #   pr    = 4999                                              # the PR that removes it
 #   why   = "..."                                             # what breaks, and for whom
 
-# A compute run keeps no log (an app's log lines may hold user data); the route answers
-# `{ logs: [] }` until it is removed.
-[[deprecated]]
+# 1.0.0 is a hard cutover from the release candidates: every route and field they deprecated is
+# removed, and the WIT starts again at 1.0.0. The entries for what the candidates removed are
+# history (the PR descriptions and the release notes keep it) and are not repeated here.
+
+[[cutover]]
 route = "GET /apps/{app}/runs/{run}/logs"
-since = "1.0.0-rc.36"
-date = 2026-11-23
-remove_after = "1.0.0-rc.39"
-replacement = "nothing"
+pr = 5896
+why = "a compute run keeps no log, so the route only ever answered { logs: [] }; deprecated since 1.0.0-rc.36, past its remove_after (rc.39)"
 
-# A job node keeps no run log: a leader of 1.0.0-rc.35 or before asks for one only when a report
-# names it, which none does now; both answer `404 NO_LOG` until they are removed.
-[[deprecated]]
+[[cutover]]
 route = "GET /job/runs/{app}/{run}/{attempt}/log/{k}"
-since = "1.0.0-rc.36"
-date = 2026-11-23
-remove_after = "1.0.0-rc.39"
-replacement = "nothing"
+pr = 5896
+why = "a job node keeps no run log; deprecated since 1.0.0-rc.36, past its remove_after (rc.39)"
 
-[[deprecated]]
+[[cutover]]
 route = "GET /job/runs/{app}/{run}/{attempt}/log/key"
-since = "1.0.0-rc.36"
-date = 2026-11-23
-remove_after = "1.0.0-rc.39"
-replacement = "nothing"
+pr = 5896
+why = "a job node keeps no run log; deprecated since 1.0.0-rc.36, past its remove_after (rc.39)"
 
 [[cutover]]
-route = "POST /auth/releases"
-pr = 5015
-why = "every app is in an organization, so an account holds no release approvals of its own: clients approve on its personal organization (POST /orgs/{org}/releases)"
+wit = "1.0.0"
+pr = 5896
+why = "the calimero:app WIT starts again at 1.0.0 with core 1.0.0: a component built on any 0.y.z world is refused at install and rebuilt with the 1.0 SDK"
 
 [[cutover]]
-route = "POST /auth/outbound"
-pr = 5015
-why = "every app is in an organization, so an account holds no outbound approvals of its own: clients approve on its personal organization (POST /orgs/{org}/outbound)"
+route = "GET /auth/backup-key"
+pr = 5896
+why = "every app is in an organization, so no app's backups were ever sealed to an account's own key: the key an account set here was stored and never used (#5103); an organization's key is POST /orgs/{org}/backup-key"
 
 [[cutover]]
-field = "outboundApprovals"
-pr = 5015
-why = "/auth/me no longer answers the account's own outbound approvals: they are its personal organization's (GET /orgs/{org})"
+route = "POST /auth/backup-key"
+pr = 5896
+why = "as GET /auth/backup-key: the account's own key was stored and never used"
 
 [[cutover]]
-route = "POST /sealed/v2/handshake"
-pr = 5102
-why = "deprecated since 1.0.0-rc.25 for POST /sealed/handshake: clients and peers of 1.0.0-rc.24 or earlier, and SDKs that open sessions only there, no longer reach a node"
+field = "initArgs"
+pr = 5896
+why = "GET /apps/{app} answers initArgs only to those who manage the app's grants (#5492): a member who does not is answered without it, and without the grants naming other people"
 
 [[cutover]]
-route = "POST /sealed/v2"
-pr = 5102
-why = "deprecated since 1.0.0-rc.25 for POST /sealed: every SDK released before this one (mero-js up to 35.7.0, MeroKit and mero-kotlin up to 6.1.0) posts its sealed requests here and must upgrade to one that posts to /sealed"
-
-[[cutover]]
-field = "access"
-pr = 5194
-why = "an instance's access is its list of grants: POST /apps and POST /apps/{app}/access take only grants, and GET /apps/{app} and the move answer it as grants; clients that send or read the single access mode must move to grants, and clusters are recreated (no earlier access record is read)"
-
-[[cutover]]
-field = "hosts"
-pr = 5352
-why = "a release's secrets are credential bindings: each names one host and one header or body field the node attaches it to, and apps no longer write {{secret:NAME}} (refused); GET /apps/{app}/secrets answers host, header, format, bodyField and binding instead of hosts, release manifests and InstallPackage records with secrets in the earlier shape are not read, and clusters holding one are recreated"
+field = "logs"
+pr = 5896
+why = "the field of GET /apps/{app}/runs/{run}/logs, removed with that route: a compute run keeps no log"

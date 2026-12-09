@@ -1,0 +1,414 @@
+//! Quiet groups ([`calimero_log::quiet`]): an idle group stops heartbeating once its
+//! followers are caught up, keeps its leader and term while silent, wakes on a write, and its
+//! followers elect a new leader when the old one's node goes silent.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "a test's panic is its report; clippy.toml exempts #[test] fns, not their helpers"
+)]
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use calimero_log::{
+    BoxFuture, Config, Engine, Group, GroupId, Machine, NodeId, RpcRequest, RpcResponse, StateTx,
+    Transport,
+};
+
+/// Counts the entries it applied.
+#[derive(Default)]
+struct Counter(u64);
+
+impl Machine for Counter {
+    const IN_MEMORY: bool = true;
+
+    fn apply(&mut self, _index: u64, _command: &[u8], _state: &mut StateTx<'_>) -> Vec<u8> {
+        self.0 += 1;
+        Vec::new()
+    }
+
+    fn snapshot(&self) -> eyre::Result<Vec<u8>> {
+        Ok(self.0.to_le_bytes().to_vec())
+    }
+
+    fn restore(&mut self, data: &[u8]) -> eyre::Result<()> {
+        self.0 = data.try_into().map(u64::from_le_bytes).unwrap_or_default();
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Net {
+    engines: RwLock<HashMap<NodeId, Arc<Engine>>>,
+    /// Nodes cut off: nothing reaches them, nothing they send arrives.
+    down: Mutex<BTreeSet<NodeId>>,
+    /// Heartbeats (empty appends) delivered, alone or in a batch.
+    heartbeats: AtomicU64,
+    /// Alive notices delivered.
+    alive: AtomicU64,
+}
+
+/// One node's end of the in-memory network.
+struct Wire {
+    net: Arc<Net>,
+    from: NodeId,
+}
+
+impl Wire {
+    fn engine(&self, target: NodeId) -> Result<Arc<Engine>, String> {
+        let down = self.net.down.lock().unwrap();
+        if down.contains(&target) || down.contains(&self.from) {
+            return Err("unreachable".to_owned());
+        }
+        drop(down);
+        self.net
+            .engines
+            .read()
+            .unwrap()
+            .get(&target)
+            .cloned()
+            .ok_or_else(|| "no such node".to_owned())
+    }
+
+    fn count(&self, request: &RpcRequest) {
+        match request {
+            RpcRequest::Append(r) if r.entries.is_empty() => {
+                let _n = self.net.heartbeats.fetch_add(1, Ordering::Relaxed);
+            }
+            RpcRequest::Alive(_) => {
+                let _n = self.net.alive.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Transport for Wire {
+    fn send(
+        &self,
+        target: NodeId,
+        _addr: String,
+        group: GroupId,
+        request: RpcRequest,
+    ) -> BoxFuture<Result<RpcResponse, String>> {
+        let engine = self.engine(target);
+        if engine.is_ok() {
+            self.count(&request);
+        }
+        Box::pin(async move { Ok(engine?.handle_rpc(group, request).await) })
+    }
+
+    fn send_batch(
+        &self,
+        target: NodeId,
+        _addr: String,
+        items: Vec<(GroupId, RpcRequest)>,
+    ) -> BoxFuture<Result<Vec<Result<RpcResponse, String>>, String>> {
+        let engine = self.engine(target);
+        if engine.is_ok() {
+            for (_, r) in &items {
+                self.count(r);
+            }
+        }
+        Box::pin(async move {
+            let answers = engine?.handle_rpc_batch(items).await;
+            Ok(answers.into_iter().map(Ok).collect())
+        })
+    }
+}
+
+const GROUPS: u64 = 12;
+const HEARTBEAT_MS: u64 = 50;
+const ELECTION_MAX_MS: u64 = 600;
+
+struct Cluster {
+    net: Arc<Net>,
+    config: Config,
+    dirs: BTreeMap<NodeId, tempfile::TempDir>,
+    engines: BTreeMap<NodeId, Arc<Engine>>,
+    replicas: HashMap<(NodeId, GroupId), Arc<Group<Counter>>>,
+}
+
+/// Three nodes hosting `GROUPS` groups, a third led by each node, quieting on.
+async fn cluster() -> Cluster {
+    let config = Config {
+        heartbeat_ms: HEARTBEAT_MS,
+        election_min_ms: 300,
+        election_max_ms: ELECTION_MAX_MS,
+        snapshot_every: 1_000,
+        snapshot_scale_bytes: None,
+        memory: Default::default(),
+    };
+    let net = Arc::new(Net::default());
+    let (mut dirs, mut engines, mut replicas) = (BTreeMap::new(), BTreeMap::new(), HashMap::new());
+    for id in 1..=3 {
+        let dir = tempfile::tempdir().unwrap();
+        let wire = Wire {
+            net: Arc::clone(&net),
+            from: id,
+        };
+        let engine =
+            Engine::open(id, dir.path(), &[7; 32], Arc::new(wire), config.clone()).unwrap();
+        engine.set_quiet(true);
+        let _prev = net.engines.write().unwrap().insert(id, Arc::clone(&engine));
+        for g in 1..=GROUPS {
+            let group = engine.start_group(g, Counter::default()).await.unwrap();
+            let _prev = replicas.insert((id, g), group);
+        }
+        let _prev = engines.insert(id, engine);
+        let _prev = dirs.insert(id, dir);
+    }
+    let voters: BTreeMap<NodeId, String> = (1..=3).map(|i| (i, format!("node-{i}"))).collect();
+    for g in 1..=GROUPS {
+        let first = 1 + g % 3;
+        replicas[&(first, g)]
+            .initialize(voters.clone())
+            .await
+            .unwrap();
+    }
+    let c = Cluster {
+        net,
+        config,
+        dirs,
+        engines,
+        replicas,
+    };
+    c.until("every group elects a leader", |c| {
+        c.leaders(&[1, 2, 3]).len() == GROUPS as usize
+    })
+    .await;
+    c
+}
+
+impl Cluster {
+    /// Each group's leader and term among `nodes`, where one of them leads it and every one
+    /// of them is in its term.
+    fn leaders(&self, nodes: &[NodeId]) -> BTreeMap<GroupId, (NodeId, u64)> {
+        (1..=GROUPS)
+            .filter_map(|g| {
+                let s: Vec<_> = nodes
+                    .iter()
+                    .map(|n| self.replicas[&(*n, g)].status())
+                    .collect();
+                let leader = s.iter().find(|s| s.is_leader)?;
+                let id = leader.leader?;
+                s.iter()
+                    .all(|r| r.term == leader.term && r.leader == Some(id))
+                    .then_some((g, (id, leader.term)))
+            })
+            .collect()
+    }
+
+    /// Whether every group is quiet on every node.
+    fn all_quiet(&self) -> bool {
+        (1..=GROUPS).all(|g| self.engines.values().all(|e| e.is_quiet(g)))
+    }
+
+    async fn until(&self, what: &str, f: impl Fn(&Self) -> bool) {
+        for _ in 0..400 {
+            if f(self) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("{what}: not within 10 s");
+    }
+
+    /// Stop node `id` and start it again on its data, quieting on.
+    async fn restart(&mut self, id: NodeId) {
+        let old = self.engines.remove(&id).unwrap();
+        drop(self.net.engines.write().unwrap().remove(&id));
+        for g in 1..=GROUPS {
+            drop(self.replicas.remove(&(id, g)));
+        }
+        old.shutdown().await;
+        drop(old);
+        // Tasks of the stopped engine may hold the store a moment longer; reopen it once its
+        // RocksDB lock is free.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match calimero_log::store::Db::open(self.dirs[&id].path(), &[7; 32]) {
+                Ok(db) => {
+                    drop(db);
+                    break;
+                }
+                Err(_) if std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(e) => panic!("node {id}'s store is still held: {e}"),
+            }
+        }
+        let wire = Wire {
+            net: Arc::clone(&self.net),
+            from: id,
+        };
+        let engine = Engine::open(
+            id,
+            self.dirs[&id].path(),
+            &[7; 32],
+            Arc::new(wire),
+            self.config.clone(),
+        )
+        .unwrap();
+        engine.set_quiet(true);
+        let _prev = self
+            .net
+            .engines
+            .write()
+            .unwrap()
+            .insert(id, Arc::clone(&engine));
+        for g in 1..=GROUPS {
+            let group = engine.start_group(g, Counter::default()).await.unwrap();
+            let _prev = self.replicas.insert((id, g), group);
+        }
+        let _prev = self.engines.insert(id, engine);
+    }
+
+    fn heartbeats(&self) -> u64 {
+        self.net.heartbeats.load(Ordering::Relaxed)
+    }
+
+    async fn shutdown(self) {
+        for e in self.engines.values() {
+            e.shutdown().await;
+        }
+    }
+}
+
+/// Idle groups go quiet, then send no heartbeat while every leader and term holds over
+/// several election timeouts (each node sends one alive notice a tick instead). A write to
+/// one wakes it: it commits on every replica, with the same leader and term, and the group
+/// goes quiet again once idle.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn idle_groups_go_quiet_keep_their_leaders_and_wake_on_a_write() {
+    let c = cluster().await;
+    let before = c.leaders(&[1, 2, 3]);
+    c.until("every group goes quiet", Cluster::all_quiet).await;
+    // A tick that was already sending when the last group went quiet ends first.
+    tokio::time::sleep(Duration::from_millis(2 * HEARTBEAT_MS)).await;
+
+    let (h0, a0) = (c.heartbeats(), c.net.alive.load(Ordering::Relaxed));
+    tokio::time::sleep(Duration::from_millis(3 * ELECTION_MAX_MS)).await;
+    let (h1, a1) = (c.heartbeats(), c.net.alive.load(Ordering::Relaxed));
+    assert_eq!(h1 - h0, 0, "a quiet group sent heartbeats");
+    assert!(a1 > a0, "no alive notice was sent");
+    assert_eq!(
+        c.leaders(&[1, 2, 3]),
+        before,
+        "a quiet group changed leader or term"
+    );
+
+    let g = 1;
+    let (leader, term) = before[&g];
+    let _written = c.replicas[&(leader, g)].write(b"x".to_vec()).await.unwrap();
+    c.until("the write applies on every replica", |c| {
+        (1..=3).all(|n| c.replicas[&(n, g)].read_local(|m, _| m.0) >= 1)
+    })
+    .await;
+    // Its followers woke on the append; its leader on its next tick, seeing its log grew.
+    c.until("the written group wakes on every node", |c| {
+        c.engines.values().all(|e| !e.is_quiet(g))
+    })
+    .await;
+    assert_eq!(c.leaders(&[1, 2, 3])[&g], (leader, term));
+    c.until("the group goes quiet again", Cluster::all_quiet)
+        .await;
+    assert_eq!(c.leaders(&[1, 2, 3]), before);
+    c.shutdown().await;
+}
+
+/// The node that leads quiet groups goes silent: the other two hear no alive notice for an
+/// election timeout, wake the groups it quieted, and elect new leaders among themselves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_silent_leaders_quiet_groups_elect_new_leaders() {
+    let c = cluster().await;
+    let before = c.leaders(&[1, 2, 3]);
+    c.until("every group goes quiet", Cluster::all_quiet).await;
+    let led_by_1: Vec<GroupId> = before
+        .iter()
+        .filter(|(_, (l, _))| *l == 1)
+        .map(|(g, _)| *g)
+        .collect();
+    assert!(!led_by_1.is_empty());
+
+    let _cut = c.net.down.lock().unwrap().insert(1);
+    c.until(
+        "the groups node 1 led elect leaders among nodes 2 and 3",
+        |c| {
+            let now = c.leaders(&[2, 3]);
+            led_by_1
+                .iter()
+                .all(|g| now.get(g).is_some_and(|(l, t)| *l != 1 && *t > before[g].1))
+        },
+    )
+    .await;
+    // The others kept theirs.
+    let now = c.leaders(&[2, 3]);
+    for (g, (l, t)) in &before {
+        if *l != 1 {
+            assert_eq!(now[g], (*l, *t), "group {g} changed leader");
+        }
+    }
+    let g = led_by_1[0];
+    let (leader, _) = now[&g];
+    let _written = c.replicas[&(leader, g)].write(b"y".to_vec()).await.unwrap();
+    c.shutdown().await;
+}
+
+/// A follower restarts while every group is quiet: its cores start with elections on and no
+/// heartbeat to reset them. The leaders see from its alive answer that it started again and
+/// wake the groups they share with it, so their heartbeats reach it before its election timer
+/// fires: no group changes leader or term, and they all go quiet again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_follower_does_not_start_elections_in_quiet_groups() {
+    let mut c = cluster().await;
+    c.until("every group goes quiet", Cluster::all_quiet).await;
+    let before = c.leaders(&[1, 2, 3]);
+    let followed_by_3: Vec<GroupId> = before
+        .iter()
+        .filter(|(_, (l, _))| *l != 3)
+        .map(|(g, _)| *g)
+        .collect();
+    c.restart(3).await;
+    tokio::time::sleep(Duration::from_millis(3 * ELECTION_MAX_MS)).await;
+    let now = c.leaders(&[1, 2, 3]);
+    for g in &followed_by_3 {
+        assert_eq!(
+            now.get(g),
+            before.get(g),
+            "group {g} changed leader or term"
+        );
+    }
+    c.until("every group goes quiet again", Cluster::all_quiet)
+        .await;
+    c.shutdown().await;
+}
+
+/// The engine leading quiet groups shuts down while its process lives on (its ticker task
+/// outlives it): it must stop speaking for groups it no longer runs, so their followers stop
+/// hearing its alive notices and elect new leaders among themselves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shut_down_leaders_quiet_groups_elect_new_leaders() {
+    let c = cluster().await;
+    let before = c.leaders(&[1, 2, 3]);
+    c.until("every group goes quiet", Cluster::all_quiet).await;
+    let led_by_1: Vec<GroupId> = before
+        .iter()
+        .filter(|(_, (l, _))| *l == 1)
+        .map(|(g, _)| *g)
+        .collect();
+    c.engines[&1].shutdown().await;
+    c.until(
+        "the groups node 1 led elect leaders among nodes 2 and 3",
+        |c| {
+            let now = c.leaders(&[2, 3]);
+            led_by_1
+                .iter()
+                .all(|g| now.get(g).is_some_and(|(l, t)| *l != 1 && *t > before[g].1))
+        },
+    )
+    .await;
+    c.shutdown().await;
+}

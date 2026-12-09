@@ -166,6 +166,8 @@ async fn a_slow_disk_under_one_group_does_not_stall_the_others() {
         election_min_ms: 300,
         election_max_ms: 600,
         snapshot_every: 1000,
+        snapshot_scale_bytes: None,
+        memory: Default::default(),
     };
     let mut dirs = Vec::new();
     let mut slow = Groups::new();
@@ -384,6 +386,15 @@ async fn a_state_read_waiting_for_an_apply_behind_the_disk_leaves_the_worker_fre
     let at = Instant::now();
     while group.status().last_log.unwrap_or(0) <= appended {
         assert!(at.elapsed() < HOLD, "the write never appended");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    // Its apply waits at the hold, so the commit and its saved index are behind it:
+    // the append returns before its own fsync (openraft 0.10), and an entry that had
+    // only appended could still commit, and save its commit index, behind the held
+    // write below, before the apply took the state's lock.
+    let at = Instant::now();
+    while !testing::apply_waiting(dir.path(), GROUP) {
+        assert!(at.elapsed() < HOLD, "the apply never reached the hold");
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
 
@@ -642,4 +653,158 @@ async fn a_group_being_removed_does_not_start_again_until_its_data_is_gone() {
 
     let again = engine.start_group(GROUP, OnDisk::default()).await.unwrap();
     assert_eq!(again.read_local(|m, applied| (m.0, applied)), (0, 0));
+}
+
+/// An append returns once its entries are written and readable, before they are synced:
+/// a leader replicates them while its own fsync runs. The node counts them as its own (a
+/// follower's answer, the leader's share of the commit) only once they are synced. With
+/// both followers' syncs held, the entry reaches every log and still does not commit (the
+/// leader's own sync is one of three); once their disks answer, it does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_append_is_acknowledged_only_once_synced() {
+    let net = Arc::new(Net::default());
+    let config = Config {
+        heartbeat_ms: 50,
+        election_min_ms: 2_000,
+        election_max_ms: 4_000,
+        snapshot_every: 1000,
+        snapshot_scale_bytes: None,
+        memory: Default::default(),
+    };
+    let mut dirs = Vec::new();
+    let mut groups = Groups::new();
+    for id in 1..=3 {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(
+            id,
+            dir.path(),
+            &KEY,
+            Arc::new(Wire(Arc::clone(&net))),
+            config.clone(),
+        )
+        .unwrap();
+        let _g = groups.insert(id, engine.start_group(SLOW, Kv::default()).await.unwrap());
+        let _prev = net.engines.write().unwrap().insert(id, engine);
+        dirs.push(dir);
+    }
+    let voters: BTreeMap<NodeId, String> = (1..=3).map(|i| (i, format!("node-{i}"))).collect();
+    groups[&1].initialize(voters).await.unwrap();
+    let warm = put(&groups, "warm").await;
+    let lead = leader(&groups).await;
+    for g in groups.values() {
+        assert!(g.wait_applied(warm, HOLD).await);
+    }
+
+    let followers: Vec<_> = (1..=3_u64)
+        .filter(|id| *id != lead)
+        .map(|id| dirs[usize::try_from(id).unwrap() - 1].path().to_owned())
+        .collect();
+    for dir in &followers {
+        testing::slow_synced_writes(dir, SLOW, HOLD);
+    }
+    let write = {
+        let groups = groups.clone();
+        tokio::spawn(async move {
+            groups[&lead]
+                .propose(|_m, _applied| Proposal::Append(b"held=v".to_vec()))
+                .await
+                .map(|p| p.index)
+        })
+    };
+    let index = warm + 1;
+    let at = Instant::now();
+    while groups
+        .values()
+        .any(|g| g.status().last_log.unwrap_or(0) < index)
+    {
+        assert!(at.elapsed() < HOLD, "the entry never reached every log");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // Every node holds it, only the leader has synced it: no majority counts it yet.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let committed = groups[&lead]
+        .metrics()
+        .cluster_committed
+        .map_or(0, |l| l.index);
+    assert!(
+        committed < index,
+        "committed through {committed} with entry {index} synced on the leader alone"
+    );
+    assert!(
+        !write.is_finished(),
+        "the write answered before a majority had it on disk"
+    );
+
+    for dir in &followers {
+        testing::heal_synced_writes(dir, SLOW);
+    }
+    let written = tokio::time::timeout(HOLD, write).await.unwrap().unwrap();
+    assert_eq!(written.unwrap(), index);
+}
+
+/// A strong read on a leader whose applies stall answers `Unavailable` within the longest
+/// election timeout, never waits for the stalled apply: openraft 0.10's `ensure_linearizable`
+/// waits for this node to apply the read index with no time limit, so a node's access check
+/// (a session group's fresh read) held a request forever while that group's apply was
+/// stuck (the node's
+/// `refresh::sign_out_everywhere_is_not_answered_while_a_session_group_has_not_taken_it`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_strong_read_on_a_leader_whose_applies_stall_answers_unavailable_in_time() {
+    const GROUP: GroupId = 4;
+    let net = Arc::new(Net::default());
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(
+        1,
+        dir.path(),
+        &KEY,
+        Arc::new(Wire(Arc::clone(&net))),
+        Config::default(),
+    )
+    .unwrap();
+    let group = engine.start_group(GROUP, OnDisk::default()).await.unwrap();
+    let _prev = net.engines.write().unwrap().insert(1, Arc::clone(&engine));
+    group
+        .initialize(BTreeMap::from([(1, "node-1".to_owned())]))
+        .await
+        .unwrap();
+    let propose = |g: Arc<Group<OnDisk>>, key: &'static str| async move {
+        for _ in 0..200 {
+            match g
+                .propose(|_m, _applied| Proposal::Append(key.as_bytes().to_vec()))
+                .await
+            {
+                Ok(p) => return p.index,
+                Err(WriteError::NotLeader { .. } | WriteError::Unavailable(_)) => {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+        panic!("write never succeeded");
+    };
+    let warm = propose(Arc::clone(&group), "warm").await;
+    assert!(group.wait_applied(warm, HOLD).await);
+
+    // An entry commits; its apply waits at the hold.
+    testing::hold_apply(dir.path(), GROUP);
+    let write = tokio::spawn(propose(Arc::clone(&group), "stalled"));
+    let at = Instant::now();
+    while !testing::apply_waiting(dir.path(), GROUP) {
+        assert!(at.elapsed() < HOLD, "the apply never reached the hold");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+
+    let bound = Duration::from_millis(Config::default().election_max_ms) + Duration::from_secs(1);
+    let at = Instant::now();
+    let read = tokio::time::timeout(bound * 3, group.read_strong(|_m, applied| applied)).await;
+    let took = at.elapsed();
+    testing::release_apply(dir.path(), GROUP);
+    let _index = write.await.unwrap();
+
+    let read = read.unwrap_or_else(|_| panic!("the strong read still waited after {took:?}"));
+    assert!(
+        matches!(read, Err(WriteError::Unavailable(_))),
+        "a read the stalled apply has not reached answered {read:?}"
+    );
+    assert!(took < bound, "answered after {took:?}, past {bound:?}");
 }

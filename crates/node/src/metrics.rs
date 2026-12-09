@@ -107,6 +107,64 @@ const fn run_kind(kind: InvocationKind) -> &'static str {
     }
 }
 
+/// Bounds for [`run_phase`]: a run's parts take microseconds.
+const PHASE_BUCKETS: [f64; 15] = [
+    0.000_005, 0.000_01, 0.000_02, 0.000_04, 0.000_08, 0.000_16, 0.000_32, 0.000_64, 0.001_28,
+    0.002_56, 0.005_12, 0.010_24, 0.020_48, 0.040_96, 0.081_92,
+];
+
+/// A part of one WASM run's time ([`run_phase`]): the node's two before a view's run, then the
+/// engine's four (`calimero_app_engine_wasmtime::RunPhase`).
+#[derive(Clone, Copy, Debug)]
+pub enum RunPhase {
+    /// A view's preparation before its run: the state view, its search index and the invocation.
+    Prepare,
+    /// A view's hand-off off the async workers (`node::off_workers`), until its run begins.
+    Dispatch,
+    /// The engine's store, host state, memory limiter, epoch deadline and fuel.
+    Store,
+    /// The component's instance, from its pre-linked form.
+    Instantiate,
+    /// The guest's export: its own work and its host calls.
+    Call,
+    /// The host core's finish (the diff, the events, the answer) and the store's drop.
+    Finish,
+}
+
+impl RunPhase {
+    const ALL: [Self; 6] = [
+        Self::Prepare,
+        Self::Dispatch,
+        Self::Store,
+        Self::Instantiate,
+        Self::Call,
+        Self::Finish,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Prepare => "prepare",
+            Self::Dispatch => "dispatch",
+            Self::Store => "store",
+            Self::Instantiate => "instantiate",
+            Self::Call => "call",
+            Self::Finish => "finish",
+        }
+    }
+}
+
+impl From<calimero_app_engine_wasmtime::RunPhase> for RunPhase {
+    fn from(p: calimero_app_engine_wasmtime::RunPhase) -> Self {
+        use calimero_app_engine_wasmtime::RunPhase as Engine;
+        match p {
+            Engine::Store => Self::Store,
+            Engine::Instantiate => Self::Instantiate,
+            Engine::Call => Self::Call,
+            Engine::Finish => Self::Finish,
+        }
+    }
+}
+
 /// The two parts of a logged call's time on the app's leader ([`call_phase`]).
 #[derive(Clone, Copy, Debug)]
 pub enum CallPhase {
@@ -140,6 +198,8 @@ struct Registry {
     wasm_runs: BTreeMap<&'static str, Histogram<{ RUN_BUCKETS.len() }>>,
     /// A logged call's time by [`CallPhase`].
     call_phases: [Histogram<{ RUN_BUCKETS.len() }>; CallPhase::ALL.len()],
+    /// A WASM run's time by [`RunPhase`].
+    run_phases: [Histogram<{ PHASE_BUCKETS.len() }>; RunPhase::ALL.len()],
     /// group → requests being handled now.
     in_flight: BTreeMap<&'static str, i64>,
     /// group → request body bytes, as each body's length says (capped).
@@ -150,8 +210,22 @@ struct Registry {
     raft_misaddressed: BTreeMap<&'static str, u64>,
     /// Log entries this node could not decode (its group stopped on each), by [`LogKind`].
     undecodable: [u64; LogKind::ALL.len()],
-    /// The system state's serialized size when it was last checkpointed or restored.
+    /// The root system group's latest snapshot size here.
     system_state_bytes: u64,
+    /// Each tenant and session group's latest snapshot size here, by family (`tenant`, `session`) and group: rendered summed per family.
+    family_state_bytes: BTreeMap<(&'static str, String), u64>,
+    /// Client requests answered `503` at once because the node served as many
+    /// as it takes (`api::admit`).
+    requests_shed: u64,
+    /// Route template → requests this node relayed whole to a node holding the organization
+    /// they name (`api/relay.rs`), because it holds no copy.
+    relayed: BTreeMap<String, u64>,
+    /// Fresh reads of an organization this node holds no copy of, refused rather than judged
+    /// on root's mirror (`Node::org_fresh`): a route that should relay and does not.
+    fresh_without_copy: u64,
+    job_scratch_refused: u64,
+    /// Live views' runs and answers, by [`LiveView`].
+    live_views: [u64; LiveView::ALL.len()],
     /// `(group, peer)` → the index at which this leader last found that
     /// replica's state digest different from its own ([`digest_compared`]).
     diverged: BTreeMap<(u64, u64), u64>,
@@ -259,10 +333,95 @@ pub fn undecodable_entry(log: LogKind) -> u64 {
     *n
 }
 
-/// Note the system state's serialized size: what its checkpoint row and its
-/// snapshot hold, as last checkpointed or restored here.
-pub fn system_state_bytes(bytes: usize) {
-    registry().system_state_bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+/// Count one client request answered `503` at once because the node already
+/// served as many as `Config::max_inflight_requests` allows (`api::admit`).
+pub fn request_shed() {
+    registry().requests_shed += 1;
+}
+
+/// Count one request relayed whole to a node holding the organization it names, by its route
+/// template ([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
+pub fn relayed(route: &str) {
+    *registry().relayed.entry(route.to_owned()).or_default() += 1;
+}
+
+/// The requests of `route` this node relayed so far (every node of a test process together).
+pub fn relayed_of(route: &str) -> u64 {
+    registry().relayed.get(route).copied().unwrap_or_default()
+}
+
+/// Count one fresh read of an organization this node holds no copy of (`Node::org_fresh`).
+pub fn fresh_without_copy() {
+    registry().fresh_without_copy += 1;
+}
+
+/// Count one job node this node sent no work to because its attestation does not keep its runs'
+/// files from the host (no mero-kms disk record, and not in memory).
+pub fn job_scratch_refused() {
+    registry().job_scratch_refused += 1;
+}
+
+/// What happened to a watched view due a run ([`crate::watch::Runs`]).
+#[derive(Clone, Copy, Debug)]
+pub enum LiveView {
+    /// The view ran.
+    Rerun,
+    /// Another watch's run of the same view, arguments and caller answered it.
+    Shared,
+    /// Its answer was the one the client holds: no frame.
+    Unchanged,
+    /// The node's per-second budget put the run off to a longer interval.
+    Deferred,
+}
+
+impl LiveView {
+    const ALL: [Self; 4] = [Self::Rerun, Self::Shared, Self::Unchanged, Self::Deferred];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Rerun => "rerun",
+            Self::Shared => "shared",
+            Self::Unchanged => "unchanged",
+            Self::Deferred => "deferred",
+        }
+    }
+}
+
+/// Count one [`LiveView`] outcome.
+pub fn live_view(what: LiveView) {
+    registry().live_views[what as usize] += 1;
+}
+
+/// Note a system-family group's state size: the bytes of its latest snapshot here, which
+/// carries every row of its state (`Node::note_system_state_sizes`, as `/metrics` is read). `family` is `root`, `tenant` or
+/// `session`, and `group` names the tenant's organization or the session shard (empty for
+/// root). Root's goes to `calimero_system_state_bytes`, as before the control plane was
+/// sharded; every family's to `calimero_system_family_state_bytes`, summed per family, so
+/// the series stay a handful however many organizations there are.
+pub fn system_state_bytes(family: &'static str, group: String, bytes: usize) {
+    let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+    let mut r = registry();
+    if family == "root" {
+        r.system_state_bytes = bytes;
+    }
+    let _prev = r.family_state_bytes.insert((family, group), bytes);
+}
+
+/// The state size [`system_state_bytes`] last recorded for one group of `family` (`group`:
+/// the organization for a tenant group, the shard for a session group, empty for root).
+pub fn family_state_bytes_of(family: &'static str, group: &str) -> Option<u64> {
+    registry()
+        .family_state_bytes
+        .get(&(family, group.to_owned()))
+        .copied()
+}
+
+/// Forget a tenant group's state size: this node stopped hosting it (its organization was
+/// deleted).
+pub fn forget_family_state(family: &'static str, group: &str) {
+    let _gone = registry()
+        .family_state_bytes
+        .remove(&(family, group.to_owned()));
 }
 
 /// Note how a group's state digest compared with a replica's
@@ -301,6 +460,11 @@ pub fn call_phase(phase: CallPhase, took: Duration) {
     registry().call_phases[phase as usize].observe(&RUN_BUCKETS, took.as_secs_f64());
 }
 
+/// Note how long one part of a WASM run took ([`RunPhase`]).
+pub fn run_phase(phase: RunPhase, took: Duration) {
+    registry().run_phases[phase as usize].observe(&PHASE_BUCKETS, took.as_secs_f64());
+}
+
 /// Read the process's start time; called once when the node starts serving.
 pub fn mark_started() {
     let _ = *STARTED;
@@ -329,7 +493,6 @@ pub fn group(route: &str) -> &'static str {
         }
         _ if route.starts_with("/auth") => "account",
         _ if in_app("/events") || in_app("/presence") => "streams",
-        _ if in_app("/blobs") => "blobs",
         _ if route.starts_with("/apps") => "apps",
         _ if route.starts_with("/orgs") || route.starts_with("/invites") => "orgs",
         _ if route.starts_with("/bundles")
@@ -502,6 +665,31 @@ pub fn render(out: &mut String) {
     }
     let _w = writeln!(
         out,
+        "# HELP calimero_http_requests_shed_total Client requests answered 503 at once because the node already served as many as --max-inflight-requests allows; clients retry them. Steady growth means the node is past what it can serve.\n# TYPE calimero_http_requests_shed_total counter\ncalimero_http_requests_shed_total {}",
+        r.requests_shed
+    );
+    let _w = writeln!(
+        out,
+        "# HELP calimero_relayed_requests_total Requests this node relayed whole to a node holding the organization they name, because it holds no copy, by route template. A client follows the holder it is named after the first, so each organization or app costs about one; steady growth on one route is a client that does not follow holders.\n# TYPE calimero_relayed_requests_total counter"
+    );
+    for (path, n) in &r.relayed {
+        let _w = writeln!(
+            out,
+            "calimero_relayed_requests_total{{path=\"{path}\"}} {n}"
+        );
+    }
+    let _w = writeln!(
+        out,
+        "# HELP calimero_org_fresh_reads_without_copy_total Fresh reads of an organization this node holds no copy of, refused rather than judged on root's mirror: a route that should relay to a holder and does not. Anything but zero is a bug.\n# TYPE calimero_org_fresh_reads_without_copy_total counter\ncalimero_org_fresh_reads_without_copy_total {}",
+        r.fresh_without_copy
+    );
+    let _w = writeln!(
+        out,
+        "# HELP calimero_job_nodes_refused_unprotected_scratch_total Job node attestations this node refused because the job node keeps its runs' files in the clear on a disk no mero-kms key encrypts (neither --kms-disk-evidence, memory, nor sealed scratch): no work goes to it. Anything but zero is a job node that does not keep its runs' files from the host.\n# TYPE calimero_job_nodes_refused_unprotected_scratch_total counter\ncalimero_job_nodes_refused_unprotected_scratch_total {}",
+        r.job_scratch_refused
+    );
+    let _w = writeln!(
+        out,
         "# HELP calimero_log_undecodable_entries_total Log entries this node could not decode, by log (system, app): the group stopped on each rather than skip it. Feature gates keep it at zero; anything else is a node on an older release than the log.\n# TYPE calimero_log_undecodable_entries_total counter"
     );
     for log in LogKind::ALL {
@@ -514,9 +702,37 @@ pub fn render(out: &mut String) {
     }
     let _w = writeln!(
         out,
-        "# HELP calimero_system_state_bytes The system state's serialized size (one checkpoint row, carried by every system snapshot and backup), as last checkpointed or restored here; 0 before either.\n# TYPE calimero_system_state_bytes gauge\ncalimero_system_state_bytes {}",
+        "# HELP calimero_live_view_runs_total What happened to watched views due a run: rerun (the view ran), shared (another watch's run of the same view, arguments and caller answered it), unchanged (no frame: the client holds that answer), deferred (the node's per-second budget put it off).\n# TYPE calimero_live_view_runs_total counter"
+    );
+    for what in LiveView::ALL {
+        let _w = writeln!(
+            out,
+            "calimero_live_view_runs_total{{outcome=\"{}\"}} {}",
+            what.label(),
+            r.live_views[what as usize]
+        );
+    }
+    let _w = writeln!(
+        out,
+        "# HELP calimero_system_state_bytes The root system group's state size: the bytes of its latest snapshot here, which carries every row of its state; 0 before its first.\n# TYPE calimero_system_state_bytes gauge\ncalimero_system_state_bytes {}",
         r.system_state_bytes
     );
+    let mut by_family: BTreeMap<&'static str, (u64, u64)> = BTreeMap::new();
+    for ((family, _), bytes) in &r.family_state_bytes {
+        let e = by_family.entry(family).or_default();
+        e.0 = e.0.saturating_add(*bytes);
+        e.1 += 1;
+    }
+    let _w = writeln!(
+        out,
+        "# HELP calimero_system_family_state_bytes The state this node holds of each system-family group (root, every tenant group, every session group), as the bytes of each one's latest snapshot here, summed by family: how the control plane's size here grows with organizations and sessions.\n# TYPE calimero_system_family_state_bytes gauge"
+    );
+    for (family, (bytes, _)) in &by_family {
+        let _w = writeln!(
+            out,
+            "calimero_system_family_state_bytes{{family=\"{family}\"}} {bytes}"
+        );
+    }
     let _w = writeln!(
         out,
         "# HELP calimero_group_diverged The index at which this node, leading the group, last found the replica's state different from its own at the same index; present only while the latest comparison differs. Anything here is a bug or a disk fault: see the runbook.\n# TYPE calimero_group_diverged gauge"
@@ -596,6 +812,18 @@ pub fn render(out: &mut String) {
     }
     let _w = writeln!(
         out,
+        "# HELP calimero_wasm_run_phase_seconds A WASM run's time by part: prepare and dispatch (a view's, before its run), store, instantiate, call (the guest's own work and its host calls) and finish.\n# TYPE calimero_wasm_run_phase_seconds histogram"
+    );
+    for (phase, h) in RunPhase::ALL.iter().zip(&r.run_phases) {
+        h.render(
+            out,
+            "calimero_wasm_run_phase_seconds",
+            &format!("phase=\"{}\"", phase.label()),
+            &PHASE_BUCKETS,
+        );
+    }
+    let _w = writeln!(
+        out,
         "# HELP calimero_http_requests_in_flight Requests being handled now, by route group.\n# TYPE calimero_http_requests_in_flight gauge"
     );
     for (group, n) in &r.in_flight {
@@ -653,7 +881,7 @@ pub fn raft_sample<M: calimero_log::Machine>(
     g: &calimero_log::Group<M>,
 ) -> RaftSample {
     let status = g.status();
-    let m = g.raft().metrics().borrow().clone();
+    let m = g.metrics();
     let last = m.last_log_index.unwrap_or(0);
     let applied = m.last_applied.map_or(0, |l| l.index);
     let follower_lag = m
@@ -669,7 +897,8 @@ pub fn raft_sample<M: calimero_log::Machine>(
         leader: status.is_leader,
         apply_lag: last.saturating_sub(applied),
         quorum_ack_ms: if status.is_leader {
-            m.millis_since_quorum_ack
+            g.quorum_ack_age()
+                .map(|age| u64::try_from(age.as_millis()).unwrap_or(u64::MAX))
         } else {
             None
         },
@@ -887,6 +1116,39 @@ fn parse_cpu_seconds(stat: &str) -> Option<f64> {
     Some(utime.saturating_add(stime) as f64 / USER_HZ)
 }
 
+/// The node's database memory (`calimero_log::Engine::memory`): one block cache and one
+/// memtable budget shared by every group, set by `--block-cache-mib` and
+/// `--write-buffer-mib`.
+pub fn render_db_memory(out: &mut String, m: &calimero_log::store::DbMemory) {
+    for (name, help, value) in [
+        (
+            "calimero_db_block_cache_bytes",
+            "The node database's block cache in use, every group's together; at most --block-cache-mib.",
+            m.block_cache_bytes,
+        ),
+        (
+            "calimero_db_block_cache_pinned_bytes",
+            "Of the block cache, the blocks pinned: level 0's index and filter blocks, and those open iterators hold.",
+            m.block_cache_pinned_bytes,
+        ),
+        (
+            "calimero_db_memtable_bytes",
+            "The node database's memtables, every group's together; flushed past --write-buffer-mib.",
+            m.memtable_bytes,
+        ),
+        (
+            "calimero_db_table_readers_bytes",
+            "The node database's table readers' memory outside the block cache.",
+            m.table_readers_bytes,
+        ),
+    ] {
+        let _w = writeln!(
+            out,
+            "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {value}"
+        );
+    }
+}
+
 /// v1's `process_*` gauges, read from `/proc/self` at each scrape (Linux
 /// only; elsewhere only `process_start_time_seconds`, from [`render`]).
 pub fn render_process(out: &mut String) {
@@ -991,6 +1253,34 @@ mod tests {
         assert_eq!(count(), Some(2));
     }
 
+    /// Root's state size is root's: a tenant or session group's size, which every node notes
+    /// for each one it hosts, leaves `calimero_system_state_bytes` alone and adds to its
+    /// family's sum instead. Before, each group's checkpoint overwrote the one gauge, so it
+    /// showed whichever group checkpointed last.
+    #[test]
+    fn a_tenants_size_leaves_roots_and_sums_into_its_family() {
+        let value = |series: &str| {
+            let mut out = String::new();
+            render(&mut out);
+            out.lines()
+                .find_map(|l| l.strip_prefix(&format!("{series} "))?.parse::<u64>().ok())
+        };
+        system_state_bytes("root", String::new(), 9_000);
+        system_state_bytes("tenant", "metrics-test-a".into(), 300);
+        system_state_bytes("tenant", "metrics-test-b".into(), 200);
+        system_state_bytes("tenant", "metrics-test-a".into(), 400);
+        assert_eq!(value("calimero_system_state_bytes"), Some(9_000));
+        let tenants = value("calimero_system_family_state_bytes{family=\"tenant\"}").unwrap();
+        assert!(
+            tenants >= 600,
+            "the two tenants' last sizes, summed: {tenants}"
+        );
+        forget_family_state("tenant", "metrics-test-a");
+        forget_family_state("tenant", "metrics-test-b");
+        let after = value("calimero_system_family_state_bytes{family=\"tenant\"}").unwrap_or(0);
+        assert_eq!(tenants - after, 600, "a dropped group no longer counts");
+    }
+
     #[test]
     fn a_body_counts_at_most_the_sealed_cap() {
         let cap = calimero_sealed::server::MAX_SEALED_BYTES as u64;
@@ -1004,7 +1294,7 @@ mod tests {
         assert_eq!(group("/apps/{app}/intents"), "calls");
         assert_eq!(group("/apps/{app}/views"), "views");
         assert_eq!(group("/apps/{app}/presence/stream"), "streams");
-        assert_eq!(group("/apps/{app}/blobs/{id}/info"), "blobs");
+        assert_eq!(group("/apps/{app}/export/{reference}"), "apps");
         assert_eq!(group("/auth/passkey/login/finish"), "sign_in");
         assert_eq!(group("/auth/passkeys/add/begin"), "account");
         assert_eq!(group("/auth/passkeys/{cred}"), "account");

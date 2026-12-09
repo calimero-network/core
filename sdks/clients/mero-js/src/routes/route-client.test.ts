@@ -73,16 +73,15 @@ describe('the generated client over the sealed transport', () => {
 
   it('sends a raw body as it is, with its content type', async () => {
     const api = createRouteClient(transport());
-    node.answer = () => ({ status: 200, json: { blobId: 'b', id: 'ab', size: 3, index: 1 } });
+    node.answer = () => ({ status: 200, json: { hash: 'h' } });
     const data = await unwrap(
-      api.POST('/apps/{app}/blobs', {
-        params: { path: { app: 'a-1' } },
+      api.POST('/bundles', {
         body: new Uint8Array([104, 105, 33]) as unknown as string,
         bodySerializer: (body: unknown) => body,
         headers: { 'Content-Type': 'text/plain' },
       }),
     );
-    expect(data.size).toBe(3);
+    expect(data.hash).toBe('h');
     expect(header(0, 'content-type')).toBe('text/plain');
     expect(node.requests[0].body).toEqual({ raw: 'hi!' });
   });
@@ -90,8 +89,8 @@ describe('the generated client over the sealed transport', () => {
   it('reads a download as bytes', async () => {
     const api = createRouteClient(transport());
     node.answer = () => ({ status: 200, bytes: new Uint8Array([1, 2, 3]), contentType: 'image/png' });
-    const { data, response } = await api.GET('/apps/{app}/blobs/{id}', {
-      params: { path: { app: 'a-1', id: 'ab' } },
+    const { data, response } = await api.POST('/apps/{app}/export/{reference}', {
+      params: { path: { app: 'a-1', reference: 'r-1' } },
       parseAs: 'arrayBuffer',
     });
     expect(new Uint8Array(data as ArrayBuffer)).toEqual(new Uint8Array([1, 2, 3]));
@@ -225,6 +224,28 @@ describe('the 428 operator-signature middleware', () => {
     expect(node.requests[1].body).toEqual({ after: '2030-01-01T00:00:00Z', operatorProof: { nonce: 'n-1', signature: 'ab'.repeat(64) } });
   });
 
+  it('sends the integer version the statement names, and leaves a string one to the body', async () => {
+    const statement = (version: unknown) => ({
+      subject: 'cluster',
+      method: '__set_operator_secret',
+      args: JSON.stringify({ name: 'K', version }),
+      nonce: 'n-2',
+      cluster: 'c',
+      message: 'AAEC',
+    });
+    let version: unknown = 7;
+    node.answer = (_, body) =>
+      body.operatorProof
+        ? { status: 200, json: {} }
+        : { status: 428, json: { status: 428, error: 'OPERATOR_SIGNATURE_REQUIRED', message: 'sign', details: statement(version) } };
+    const api = createRouteClient(transport(), { operatorProof: async (s) => ({ nonce: s.nonce, signature: '00' }) });
+    await api.PUT('/ops/secrets/{name}', { params: { path: { name: 'K' } }, body: { value: 'v' } as never });
+    expect(node.requests[1].body).toMatchObject({ value: 'v', version: 7 });
+    version = '2.3.0';
+    await api.PUT('/ops/secrets/{name}', { params: { path: { name: 'K' } }, body: { value: 'v' } as never });
+    expect(node.requests[3].body).not.toHaveProperty('version');
+  });
+
   it('answers per request as well', async () => {
     node.answer = (_, body) =>
       body.operatorProof
@@ -240,7 +261,7 @@ describe('the 428 operator-signature middleware', () => {
   });
 });
 
-describe('D70 retries through the generated client', () => {
+describe('503 retries through the generated client', () => {
   const unavailable = { status: 503, json: { status: 503, error: 'UNAVAILABLE', message: 'electing' } };
 
   it('retries a view on 503 until it is answered', async () => {

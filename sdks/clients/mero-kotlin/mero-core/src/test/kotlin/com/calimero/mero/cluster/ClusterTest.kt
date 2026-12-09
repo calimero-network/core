@@ -79,8 +79,14 @@ class ClusterTest {
             val r = alice.apps.intents(app = app, method = "set", args = kv("a", "1"), idempotencyKey = "k1")
             assertTrue(r.index > 0)
             assertEquals(1, r.events.size)
-            val replay = alice.apps.intents(app = app, method = "set", args = kv("a", "other"), idempotencyKey = "k1")
+            val replay = alice.apps.intents(app = app, method = "set", args = kv("a", "1"), idempotencyKey = "k1")
             assertEquals(r.index, replay.index)
+            // The key spent on other arguments is refused.
+            val reused =
+                refused<CalimeroError> {
+                    alice.apps.intents(app = app, method = "set", args = kv("a", "other"), idempotencyKey = "k1")
+                }
+            assertEquals("IDEMPOTENCY_KEY_REUSED", reused.code)
 
             assertEquals(JsonPrimitive("1"), again.apps.views(app = app, method = "get", args = kv("a")).result)
             assertEquals(JsonPrimitive("1"), again.view(app, "get", kv("a"), stale = true, minIndex = r.index).result)
@@ -140,20 +146,6 @@ class ClusterTest {
             alice.orgs.removeMember(org = org, account = bobId, passkey = alicePk)
             delay(300)
             assertEquals("NOT_FOUND", refused<CalimeroError> { bob.apps.intents(app = app, method = "set", args = kv("x", "y")) }.code)
-        }
-
-    @Test
-    fun storesAnAppsBlobsAndServesThemOnlyToThatApp() =
-        runBlocking<Unit> {
-            val (alice) = person(0, "alice-blobs")
-            val app = deployKv(alice, "files")
-            val other = deployKv(alice, "other")
-            val data = "%PDF-1.7 ".repeat(500).toByteArray()
-            val up = alice.apps.blobUpload(app = app, body = data)
-            assertEquals(data.size.toLong(), up.propertySize)
-            assertTrue(data.contentEquals(alice.blobContent(app, up.blobId).data))
-            assertTrue(data.contentEquals(alice.blobContent(app, up.id).data))
-            refused<NotFound> { alice.blobContent(other, up.blobId) }
         }
 
     @Test
@@ -307,7 +299,7 @@ class ClusterTest {
         }
 
     @Test
-    fun coversPresenceTransferAndBlobs() =
+    fun coversPresenceAndTransfer() =
         runBlocking<Unit> {
             val (alice, pk) = person(0, "alice-rest")
             val (bob) = person(1, "bob-rest")
@@ -317,16 +309,6 @@ class ClusterTest {
             alice.orgs.setMember(org = org, account = bobId, role = OrgRole.MEMBER, passkey = pk)
             val app = deployKv(alice, "rest-kv", org = org)
             alice.apps.intents(app = app, method = "set", args = kv("a", "1"))
-
-            val up = alice.apps.blobUpload(app = app, body = "hello blob".toByteArray())
-            assertTrue(
-                alice.apps
-                    .blobList(app = app)
-                    .blobs
-                    .any { it.id == up.id },
-            )
-            alice.apps.blobDelete(app = app, id = up.blobId)
-            assertEquals(404, refused<CalimeroError> { alice.apps.blobInfo(app = app, id = up.blobId) }.status)
 
             alice.apps.presencePublish(app = app, seq = 1, state = Explicit("010203"))
             assertTrue(

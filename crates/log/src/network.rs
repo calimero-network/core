@@ -5,30 +5,62 @@
     reason = "openraft's trait signatures fix these error types"
 )]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use openraft::error::{InstallSnapshotError, NetworkError, RPCError, RaftError, Unreachable};
-use openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
-use openraft::raft::{
-    AppendEntriesRequest, AppendEntriesResponse, InstallSnapshotRequest, InstallSnapshotResponse,
-    VoteRequest, VoteResponse,
+use openraft::error::{
+    NetworkError, RPCError, ReplicationClosed, StreamingError, Timeout, Unreachable,
 };
-use openraft::{AnyError, BasicNode};
+use openraft::network::{RPCOption, RPCTypes, RaftNetworkFactory};
+use openraft::raft::{
+    AppendEntriesRequest, AppendResult, SnapshotResponse, StreamAppendError, TransferLeaderRequest,
+    TransferLeaderResponse, VoteRequest, VoteResponse,
+};
+use openraft::{AnyError, BasicNode, OptionalSend, RaftNetworkV2};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-use crate::types::{GroupId, NodeId, TypeConfig};
+use crate::machine::{Snapshot, SnapshotFile};
+use crate::types::{Bytes, GroupId, LogId, NodeId, SnapshotMeta, TypeConfig, Vote};
 
 /// A Raft RPC addressed to one group on one node.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum RpcRequest {
     Append(AppendEntriesRequest<TypeConfig>),
-    Vote(VoteRequest<NodeId>),
-    Snapshot(InstallSnapshotRequest<TypeConfig>),
+    Vote(VoteRequest<TypeConfig>),
+    Snapshot(SnapshotChunk),
+    /// A leader's notice that the group is idle ([`crate::quiet`]); sent only while the
+    /// engine's quieting is on (`Engine::set_quiet`).
+    Quiet(crate::quiet::QuietNotice),
+    /// A leader's notice that a quiet group is quiet no longer.
+    Wake(crate::quiet::WakeNotice),
+    /// A node's notice that it lives, about no group ([`crate::quiet::ALIVE_GROUP`]).
+    Alive(crate::quiet::AliveNotice),
+    /// A leader that is leaving the group hands leadership on: the named voter starts an
+    /// election at once, and every other voter lets go of the leader's lease so it can vote.
+    /// Sent only while the engine's transfer is on (`Engine::set_transfer_leader`).
+    TransferLeader(TransferLeaderRequest<TypeConfig>),
+}
+
+/// One piece of a snapshot file the leader sends a follower whose log it no longer holds:
+/// the file goes in [`crate::SNAPSHOT_CHUNK_BYTES`] pieces, in order, and the follower
+/// installs it whole once the last (`done`) arrives.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SnapshotChunk {
+    /// The leader's vote.
+    pub vote: Vote,
+    pub meta: SnapshotMeta,
+    /// The id the file's frames are sealed under.
+    pub id: String,
+    /// Where `data` starts in the file.
+    pub offset: u64,
+    pub data: Bytes,
+    /// The file's last piece.
+    pub done: bool,
 }
 
 impl RpcRequest {
@@ -42,17 +74,39 @@ impl RpcRequest {
             Self::Append(r) => &r.vote,
             Self::Vote(r) => &r.vote,
             Self::Snapshot(r) => &r.vote,
+            Self::Quiet(n) => return Some(n.leader),
+            Self::Wake(n) => return Some(n.leader),
+            Self::Alive(n) => return Some(n.from),
+            Self::TransferLeader(r) => r.from_leader(),
         };
-        vote.leader_id().voted_for()
+        Some(vote.leader_id.node_id)
+    }
+
+    /// One of the quiet-group notices ([`crate::quiet`]), which an engine answers itself
+    /// rather than handing to the group's Raft core.
+    #[must_use]
+    pub const fn is_quiet_notice(&self) -> bool {
+        matches!(self, Self::Quiet(_) | Self::Wake(_) | Self::Alive(_))
     }
 }
 
 /// The answer to an [`RpcRequest`].
 #[derive(Debug, Serialize, Deserialize)]
 pub enum RpcResponse {
-    Append(AppendEntriesResponse<NodeId>),
-    Vote(VoteResponse<NodeId>),
-    Snapshot(InstallSnapshotResponse<NodeId>),
+    /// The last log id the follower took, or why it refused the append.
+    Append(Result<Option<LogId>, StreamAppendError<TypeConfig>>),
+    Vote(VoteResponse<TypeConfig>),
+    /// The follower's vote after a snapshot piece (the leader's own once installed); a higher
+    /// one stops the sending.
+    Snapshot(SnapshotResponse<TypeConfig>),
+    /// The answer to a quiet or wake notice: whether the follower took it.
+    Quiet(bool),
+    /// The answer to an alive notice: when the answering node started.
+    Alive {
+        started: u64,
+    },
+    /// Whether the target took a transfer of leadership; `Ok` says only that it queued it.
+    TransferLeader(TransferLeaderResponse<TypeConfig>),
     /// The target refused or failed; the text is for logs only.
     Error(String),
 }
@@ -109,31 +163,128 @@ pub(crate) async fn join_all<T: Send + 'static>(
 pub const MAX_HEARTBEATS_PER_BATCH: usize = 1024;
 
 /// How long the first heartbeat for a peer waits for the others of the same
-/// tick before their batch goes out. openraft gives a heartbeat one
-/// `heartbeat_ms` (200 ms by default) to be answered, so this stays a small
-/// part of it.
+/// tick before their batch goes out; only a group's tick heartbeat waits, never a
+/// read-index confirm ([`HeartbeatPacing`]). openraft gives
+/// a heartbeat one `heartbeat_ms` (200 ms by default) to be answered, so this
+/// stays a small part of it.
 pub const HEARTBEAT_BATCH_WINDOW: Duration = Duration::from_millis(5);
 
 type Waiter = oneshot::Sender<Result<RpcResponse, String>>;
 type Queued = (GroupId, AppendEntriesRequest<TypeConfig>, Waiter);
 
-/// One node's outbound heartbeats, gathered per peer: every group's empty
-/// append to a peer within [`HEARTBEAT_BATCH_WINDOW`] travels in one
-/// [`Transport::send_batch`]. Everything else goes on its own.
-pub struct Batcher {
-    pub(crate) transport: Arc<dyn Transport>,
-    queues: Mutex<HashMap<NodeId, Vec<Queued>>>,
+/// The ticker's bursts: the engine's ticker opens one as it fires ([`Self::begin_burst`]),
+/// lasting until its next firing. Within it, a group's first empty
+/// append to a peer is the heartbeat the tick triggered, and waits up to
+/// [`HEARTBEAT_BATCH_WINDOW`] to travel with the others to that peer; any later one from the
+/// same group in the same burst, and any outside a burst, is a read-index confirm on a hot
+/// group's write path ([the write path](https://calimero-network.github.io/core/protocol/write-path/))
+/// and goes at once, never held for a batch (`Batcher::heartbeat`).
+///
+/// The burst runs the whole interval, not a grace after the tick: a trigger only queues a
+/// group's heartbeat, and its core sends it on its own task, so with thousands of groups
+/// they reach the batcher tens of milliseconds after the tick. A grace of 10 ms from the
+/// tick ended mid-burst and every heartbeat after it went alone (5,000 idle groups: 3,577
+/// messages a tick to one peer, now 15). Regressions:
+/// `a_groups_first_heartbeat_in_a_burst_waits_and_its_next_goes_at_once` and the
+/// `heartbeats` bench.
+pub struct HeartbeatPacing {
+    epoch: Instant,
+    burst_until_ms: AtomicU64,
+    burst: AtomicU64,
 }
 
-impl Batcher {
-    pub(crate) fn new(transport: Arc<dyn Transport>) -> Self {
+impl HeartbeatPacing {
+    #[must_use]
+    pub fn new() -> Self {
         Self {
-            transport,
-            queues: Mutex::new(HashMap::new()),
+            epoch: Instant::now(),
+            burst_until_ms: AtomicU64::new(0),
+            burst: AtomicU64::new(0),
         }
     }
 
-    /// Queue one group's heartbeat for `target` and wait for its answer.
+    fn now_ms(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
+    }
+
+    /// Called by the ticker as it fires: a burst of `length` (the heartbeat interval) begins.
+    pub fn begin_burst(&self, length: Duration) {
+        self.begin_burst_at(self.now_ms(), length);
+    }
+
+    fn begin_burst_at(&self, now_ms: u64, length: Duration) {
+        let length = u64::try_from(length.as_millis()).unwrap_or(u64::MAX);
+        let _prev = self.burst.fetch_add(1, Ordering::Relaxed);
+        self.burst_until_ms
+            .store(now_ms.saturating_add(length), Ordering::Relaxed);
+    }
+
+    /// The burst running now, if one is.
+    #[must_use]
+    pub fn burst(&self) -> Option<u64> {
+        self.burst_at(self.now_ms())
+    }
+
+    fn burst_at(&self, now_ms: u64) -> Option<u64> {
+        (now_ms < self.burst_until_ms.load(Ordering::Relaxed))
+            .then(|| self.burst.load(Ordering::Relaxed))
+    }
+}
+
+impl Default for HeartbeatPacing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The heartbeats waiting for their batch, per peer, and which groups already sent one to
+/// which peer in the burst running ([`HeartbeatPacing`]).
+#[derive(Default)]
+struct Queues {
+    by_peer: HashMap<NodeId, Vec<Queued>>,
+    burst: u64,
+    sent: HashSet<(NodeId, GroupId)>,
+}
+
+impl Queues {
+    /// Whether `group`'s empty append to `target` is the tick's heartbeat and waits for its
+    /// batch: the first from that group to that peer in a burst. The set holds one burst.
+    fn holds(&mut self, burst: Option<u64>, target: NodeId, group: GroupId) -> bool {
+        let Some(burst) = burst else {
+            return false;
+        };
+        if self.burst != burst {
+            self.burst = burst;
+            self.sent.clear();
+        }
+        self.sent.insert((target, group))
+    }
+}
+
+/// One node's outbound heartbeats, gathered per peer: every group's empty
+/// append to a peer within a tick's [`HEARTBEAT_BATCH_WINDOW`] travels in one
+/// [`Transport::send_batch`]. Everything else goes on its own.
+pub struct Batcher {
+    pub(crate) transport: Arc<dyn Transport>,
+    pacing: Arc<HeartbeatPacing>,
+    queues: Mutex<Queues>,
+    /// Whether a leader leaving a group sends [`RpcRequest::TransferLeader`]: only once every
+    /// node decodes it (`Engine::set_transfer_leader`).
+    pub(crate) transfer: AtomicBool,
+}
+
+impl Batcher {
+    pub(crate) fn new(transport: Arc<dyn Transport>, pacing: Arc<HeartbeatPacing>) -> Self {
+        Self {
+            transport,
+            pacing,
+            queues: Mutex::new(Queues::default()),
+            transfer: AtomicBool::new(false),
+        }
+    }
+
+    /// Send one group's empty append to `target` and wait for its answer: the tick's
+    /// heartbeat joins the peer's batch, any other goes at once ([`Queues::holds`]).
     async fn heartbeat(
         self: &Arc<Self>,
         target: NodeId,
@@ -142,36 +293,43 @@ impl Batcher {
         rpc: AppendEntriesRequest<TypeConfig>,
     ) -> Result<RpcResponse, String> {
         let (tx, rx) = oneshot::channel();
-        let (first, full) = {
+        let burst = self.pacing.burst();
+        let queued = {
             let mut queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
-            let queue = queues.entry(target).or_default();
-            queue.push((group, rpc, tx));
-            let first = queue.len() == 1;
-            let full = (queue.len() >= MAX_HEARTBEATS_PER_BATCH).then(|| std::mem::take(queue));
-            (first, full)
+            if queues.holds(burst, target, group) {
+                let queue = queues.by_peer.entry(target).or_default();
+                queue.push((group, rpc, tx));
+                let first = queue.len() == 1;
+                let full = (queue.len() >= MAX_HEARTBEATS_PER_BATCH).then(|| std::mem::take(queue));
+                Ok((first, full))
+            } else {
+                Err((group, rpc, tx))
+            }
         };
-        if let Some(items) = full {
-            drop(tokio::spawn(Arc::clone(self).send(
-                target,
-                addr.clone(),
-                items,
-            )));
-        } else if first {
-            let this = Arc::clone(self);
-            let addr = addr.clone();
-            drop(tokio::spawn(async move {
-                tokio::time::sleep(HEARTBEAT_BATCH_WINDOW).await;
-                let items = this
-                    .queues
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get_mut(&target)
-                    .map(std::mem::take)
-                    .unwrap_or_default();
-                if !items.is_empty() {
-                    this.send(target, addr, items).await;
-                }
-            }));
+        match queued {
+            // A read-index confirm: alone, now.
+            Err(item) => Arc::clone(self).send(target, addr, vec![item]).await,
+            Ok((_, Some(items))) => {
+                drop(tokio::spawn(Arc::clone(self).send(target, addr, items)));
+            }
+            Ok((true, None)) => {
+                let this = Arc::clone(self);
+                drop(tokio::spawn(async move {
+                    tokio::time::sleep(HEARTBEAT_BATCH_WINDOW).await;
+                    let items = this
+                        .queues
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .by_peer
+                        .get_mut(&target)
+                        .map(std::mem::take)
+                        .unwrap_or_default();
+                    if !items.is_empty() {
+                        this.send(target, addr, items).await;
+                    }
+                }));
+            }
+            Ok((false, None)) => {}
         }
         rx.await
             .unwrap_or_else(|_| Err("the heartbeat batch was dropped".to_owned()))
@@ -213,11 +371,17 @@ impl Batcher {
 
 /// openraft network factory for one group.
 pub struct Network {
+    pub(crate) node: NodeId,
     pub(crate) group: GroupId,
     pub(crate) batcher: Arc<Batcher>,
 }
 
+/// One group's RPCs to one peer. Each RPC is given the time openraft names for it
+/// (`RPCOption::hard_ttl`: one heartbeat interval for an append, `install_snapshot_timeout`
+/// for each piece of a snapshot), as openraft 0.9 gave them itself; a vote is timed by
+/// openraft's core.
 pub struct Connection {
+    node: NodeId,
     group: GroupId,
     target: NodeId,
     addr: String,
@@ -229,6 +393,7 @@ impl RaftNetworkFactory<TypeConfig> for Network {
 
     async fn new_client(&mut self, target: NodeId, node: &BasicNode) -> Self::Network {
         Connection {
+            node: self.node,
             group: self.group,
             target,
             addr: node.addr.clone(),
@@ -238,10 +403,7 @@ impl RaftNetworkFactory<TypeConfig> for Network {
 }
 
 impl Connection {
-    async fn call<E: std::error::Error>(
-        &self,
-        request: RpcRequest,
-    ) -> Result<RpcResponse, RPCError<NodeId, BasicNode, E>> {
+    async fn call(&self, request: RpcRequest) -> Result<RpcResponse, RPCError<TypeConfig>> {
         answered(
             self.batcher
                 .transport
@@ -249,69 +411,229 @@ impl Connection {
                 .await,
         )
     }
-}
 
-fn answered<E: std::error::Error>(
-    answer: Result<RpcResponse, String>,
-) -> Result<RpcResponse, RPCError<NodeId, BasicNode, E>> {
-    match answer {
-        Ok(RpcResponse::Error(e)) => Err(RPCError::Network(NetworkError::new(&AnyError::error(e)))),
-        Ok(r) => Ok(r),
-        Err(e) => Err(RPCError::Unreachable(Unreachable::new(&AnyError::error(e)))),
+    /// `rpc`, or a timeout once `ttl` has passed.
+    async fn within<T>(
+        &self,
+        action: RPCTypes,
+        ttl: Duration,
+        rpc: impl Future<Output = Result<T, RPCError<TypeConfig>>>,
+    ) -> Result<T, RPCError<TypeConfig>> {
+        tokio::time::timeout(ttl, rpc).await.unwrap_or_else(|_| {
+            Err(RPCError::Timeout(Timeout {
+                action,
+                id: self.node,
+                target: self.target,
+                timeout: ttl,
+            }))
+        })
+    }
+
+    /// Send the snapshot file in [`crate::SNAPSHOT_CHUNK_BYTES`] pieces, each answered before
+    /// the next goes; the follower installs it on the last.
+    async fn send_snapshot(
+        &self,
+        vote: Vote,
+        snapshot: Snapshot,
+        ttl: Duration,
+    ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
+        let Snapshot {
+            meta,
+            snapshot: SnapshotFile { id, path },
+        } = snapshot;
+        let mut offset = 0_u64;
+        loop {
+            // A read of the disk: on the blocking pool.
+            let at = path.clone();
+            let (data, len) = tokio::task::spawn_blocking(move || read_piece(&at, offset))
+                .await
+                .map_err(|e| unreachable(&e))?
+                .map_err(|e| NetworkError::new(&AnyError::error(e)))?;
+            let done = offset + data.len() as u64 >= len;
+            let piece = data.len() as u64;
+            let piece_rpc = self.call(RpcRequest::Snapshot(SnapshotChunk {
+                vote,
+                meta: meta.clone(),
+                id: id.clone(),
+                offset,
+                data: Bytes(data),
+                done,
+            }));
+            let answer = self
+                .within(RPCTypes::InstallSnapshot, ttl, piece_rpc)
+                .await
+                .map_err(streaming)?;
+            let RpcResponse::Snapshot(r) = answer else {
+                return Err(StreamingError::Network(NetworkError::new(
+                    &AnyError::error("unexpected RPC response"),
+                )));
+            };
+            // A follower with a greater vote refuses the rest: openraft learns of it.
+            if done || r.vote != vote {
+                return Ok(r);
+            }
+            offset += piece;
+        }
     }
 }
 
-fn unexpected<E: std::error::Error>() -> RPCError<NodeId, BasicNode, E> {
+/// The piece of the file at `path` that starts at `offset`, and the file's length.
+fn read_piece(path: &std::path::Path, offset: u64) -> std::io::Result<(Vec<u8>, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let _at = file.seek(SeekFrom::Start(offset))?;
+    let mut data = Vec::new();
+    let _read = file
+        .take(crate::SNAPSHOT_CHUNK_BYTES)
+        .read_to_end(&mut data)?;
+    Ok((data, len))
+}
+
+fn unreachable(e: &impl std::fmt::Display) -> Unreachable<TypeConfig> {
+    Unreachable::new(&AnyError::error(e.to_string()))
+}
+
+fn streaming(e: RPCError<TypeConfig>) -> StreamingError<TypeConfig> {
+    match e {
+        RPCError::Timeout(e) => StreamingError::Timeout(e),
+        RPCError::Unreachable(e) => StreamingError::Unreachable(e),
+        RPCError::Network(e) => StreamingError::Network(e),
+        RPCError::RemoteError(e) => StreamingError::Network(NetworkError::new(&e)),
+    }
+}
+
+fn answered(answer: Result<RpcResponse, String>) -> Result<RpcResponse, RPCError<TypeConfig>> {
+    match answer {
+        Ok(RpcResponse::Error(e)) => Err(RPCError::Network(NetworkError::new(&AnyError::error(e)))),
+        Ok(r) => Ok(r),
+        Err(e) => Err(RPCError::Unreachable(unreachable(&e))),
+    }
+}
+
+fn unexpected() -> RPCError<TypeConfig> {
     RPCError::Network(NetworkError::new(&AnyError::error(
         "unexpected RPC response",
     )))
 }
 
-impl RaftNetwork<TypeConfig> for Connection {
+impl RaftNetworkV2<TypeConfig> for Connection {
+    type SnapshotData = SnapshotFile;
+
     async fn append_entries(
         &mut self,
         rpc: AppendEntriesRequest<TypeConfig>,
-        _option: RPCOption,
-    ) -> Result<AppendEntriesResponse<NodeId>, RPCError<NodeId, BasicNode, RaftError<NodeId>>> {
+        option: RPCOption,
+    ) -> Result<AppendResult<TypeConfig>, RPCError<TypeConfig>> {
         // A heartbeat (nothing to append) joins the peer's batch; entries
         // always go on their own.
-        let answer = if rpc.entries.is_empty() {
-            answered(
-                self.batcher
-                    .heartbeat(self.target, self.addr.clone(), self.group, rpc)
-                    .await,
-            )?
-        } else {
-            self.call(RpcRequest::Append(rpc)).await?
+        let send = async {
+            if rpc.entries.is_empty() {
+                answered(
+                    self.batcher
+                        .heartbeat(self.target, self.addr.clone(), self.group, rpc)
+                        .await,
+                )
+            } else {
+                self.call(RpcRequest::Append(rpc)).await
+            }
         };
+        let answer = self
+            .within(RPCTypes::AppendEntries, option.hard_ttl(), send)
+            .await?;
         match answer {
-            RpcResponse::Append(r) => Ok(r),
-            _ => Err(unexpected()),
-        }
-    }
-
-    async fn install_snapshot(
-        &mut self,
-        rpc: InstallSnapshotRequest<TypeConfig>,
-        _option: RPCOption,
-    ) -> Result<
-        InstallSnapshotResponse<NodeId>,
-        RPCError<NodeId, BasicNode, RaftError<NodeId, InstallSnapshotError>>,
-    > {
-        match self.call(RpcRequest::Snapshot(rpc)).await? {
-            RpcResponse::Snapshot(r) => Ok(r),
+            RpcResponse::Append(r) => Ok(r.map_err(Into::into)),
             _ => Err(unexpected()),
         }
     }
 
     async fn vote(
         &mut self,
-        rpc: VoteRequest<NodeId>,
+        rpc: VoteRequest<TypeConfig>,
         _option: RPCOption,
-    ) -> Result<VoteResponse<NodeId>, RPCError<NodeId, BasicNode, RaftError<NodeId>>> {
+    ) -> Result<VoteResponse<TypeConfig>, RPCError<TypeConfig>> {
         match self.call(RpcRequest::Vote(rpc)).await? {
             RpcResponse::Vote(r) => Ok(r),
             _ => Err(unexpected()),
         }
+    }
+
+    async fn full_snapshot(
+        &mut self,
+        vote: Vote,
+        snapshot: Snapshot,
+        cancel: impl Future<Output = ReplicationClosed> + OptionalSend + 'static,
+        option: RPCOption,
+    ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
+        tokio::select! {
+            closed = cancel => Err(StreamingError::Closed(closed)),
+            sent = self.send_snapshot(vote, snapshot, option.hard_ttl()) => sent,
+        }
+    }
+
+    /// A removed leader's hand-off (openraft's `removed_leader_step_down`): without it the
+    /// group waits out an election timeout for a new leader. Before every node decodes the
+    /// message, the peer is reported unreachable, which openraft takes as "no hand-off".
+    async fn transfer_leader(
+        &mut self,
+        req: TransferLeaderRequest<TypeConfig>,
+        option: RPCOption,
+    ) -> Result<TransferLeaderResponse<TypeConfig>, RPCError<TypeConfig>> {
+        if !self.batcher.transfer.load(Ordering::Relaxed) {
+            return Err(RPCError::Unreachable(Unreachable::new(&AnyError::error(
+                "leader transfer is off until every node carries it",
+            ))));
+        }
+        let send = self.call(RpcRequest::TransferLeader(req));
+        match self
+            .within(RPCTypes::TransferLeader, option.hard_ttl(), send)
+            .await?
+        {
+            RpcResponse::TransferLeader(r) => Ok(r),
+            _ => Err(unexpected()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{HeartbeatPacing, Queues};
+
+    #[test]
+    fn a_confirm_between_bursts_does_not_wait() {
+        let pacing = HeartbeatPacing::new();
+        let mut q = Queues::default();
+        // No tick has fired: a lone heartbeat (a read-index confirm) sends at
+        // once, so a write no longer pays the batch window.
+        assert_eq!(pacing.burst_at(0), None);
+        assert!(!q.holds(pacing.burst_at(1_000), 2, 7));
+        // A burst ended: at once again.
+        pacing.begin_burst_at(1_000, Duration::from_millis(100));
+        assert!(!q.holds(pacing.burst_at(1_100), 2, 7));
+    }
+
+    /// The tick's heartbeats wait for their batch for the whole burst, long after the
+    /// 10 ms the batcher once allowed (thousands of groups' heartbeats take tens of ms to
+    /// arrive); a second empty append from a group already heard in the burst is a
+    /// confirm and goes at once; the next burst holds every group's first again.
+    #[test]
+    fn a_groups_first_heartbeat_in_a_burst_waits_and_its_next_goes_at_once() {
+        let pacing = HeartbeatPacing::new();
+        let mut q = Queues::default();
+        pacing.begin_burst_at(1_000, Duration::from_millis(100));
+        assert!(q.holds(pacing.burst_at(1_000), 2, 7));
+        assert!(
+            q.holds(pacing.burst_at(1_060), 2, 8),
+            "60 ms in, still the burst"
+        );
+        assert!(q.holds(pacing.burst_at(1_060), 3, 7), "another peer");
+        assert!(!q.holds(pacing.burst_at(1_061), 2, 7), "a confirm: at once");
+        pacing.begin_burst_at(1_200, Duration::from_millis(100));
+        assert!(
+            q.holds(pacing.burst_at(1_200), 2, 7),
+            "the next tick's heartbeat"
+        );
     }
 }

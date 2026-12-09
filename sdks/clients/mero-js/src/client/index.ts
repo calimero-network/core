@@ -2,14 +2,13 @@
 // exposes the generated method groups (`client.orgs.get({ org })`, built in
 // routes/ from generated/) on one runtime transport, and adds what no single
 // route is: the passkey ceremonies (`signUp`, `signIn`, `addPasskey`, account
-// recovery), downloads as bytes, the event streams, and the consent-page and
+// recovery), the event streams, and the consent-page and
 // approval flows (`approvals.ts`), with organization recovery keys
 // (`recovery-key.ts`) and capability bits (`capabilities.ts`). It re-exports
 // the runtime's errors, passkeys and directory, which callers of the client
 // use. src/routes/index.ts describes the layering.
 
-export { CalimeroClient, FILE_PART_BYTES, deployerKey, frontendManifest, pageDeployment, presenceState } from './calimero-client.js';
-export { ExportError } from './files.js';
+export { CalimeroClient, deployerKey, frontendManifest, pageDeployment, presenceState } from './calimero-client.js';
 export { Updates, installConsent, updateBanner, updatePolicyConsent, updateSheetConsent, updatesPageConsent } from './updates.js';
 export type {
   AvailableUpdate,
@@ -24,9 +23,14 @@ export type {
   UpdatesHost,
 } from './updates.js';
 export { newVisitorSeed, publicLinkKey, Visitor } from './visitor.js';
-export { jobKeyBinding, receiptMessage, reportMessage, verifyAppCluster, verifyJobReports, verifyPipelineReceipt, verifyReceiptKey } from './receipts.js';
+export { ViewWatches } from './watches.js';
+export type { BodyData, CallBodyOptions, MethodResult } from './call-body.js';
+export { StreamError } from '../sealed/stream.js';
+export type { StreamErrorCode } from '../sealed/stream.js';
+export type { StreamedView, ViewStreamOptions } from './view-stream.js';
+export type { WatchConnectionState, WatchEndReason, WatchHandle, WatchHost, WatchViewOptions } from './watches.js';
+export { jobKeyBinding, jobScratchBinding, receiptMessage, reportMessage, verifyAppCluster, verifyJobReports, verifyPipelineReceipt, verifyReceiptKey } from './receipts.js';
 export type { AttestedCluster, CachedRun, FileRef, JobAttestationDoc, JobEvidence, JobOutput, PipelineReceipt, ReportFields, StepReceipt, StepRunProof, ReceiptAnswer, ReceiptKeyDoc } from './receipts.js';
-export type { ExportErrorCode, ExportedFile, FileSink } from './files.js';
 export { CLOUD_ENVIRONMENTS, DEFAULT_DIRECTORY, DirectoryError, cloudEnvironment } from '../runtime/directory.js';
 export type { CloudEnvironment, CloudEnvironmentInfo, DirectoryFailure } from '../runtime/directory.js';
 export {
@@ -63,9 +67,6 @@ export type {
   AppInfo,
   AppTeam,
   AppTeams,
-  BlobInfo,
-  FileData,
-  FileInfo,
   DeadLetter,
   Deployer,
   FrontendManifest,
@@ -129,12 +130,14 @@ export {
   consentReturn,
   createInviteConsent,
   createOrgConsent,
+  createPublicLinkConsent,
   deleteOrgConsent,
   leaveOrgConsent,
   removeMemberConsent,
   removeMemberTeamsConsent,
   renameOrgConsent,
   revokeInviteConsent,
+  revokePublicLinkConsent,
   setAllAppsConsent,
   setCapabilitiesConsent,
   setMemberRoleConsent,
@@ -167,6 +170,7 @@ export type {
   InviteConsentSubject,
   InviteRole,
   MemberTeamConsent,
+  PublicLinkConsentSubject,
   OrgRole,
   TeamRole,
   OpenConsentOptions,

@@ -1,6 +1,6 @@
 [package]
 name = "meroctl"
-description = "Command line for Calimero nodes (merod): apps, contexts, namespaces, blobs, accounts, operations"
+description = "Command line for Calimero nodes (merod): apps, packages, instances, organizations, teams, blobs, accounts, operations"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
@@ -58,6 +58,7 @@ calimero-build-utils.workspace = true
 ed25519-dalek.workspace = true
 rand_chacha.workspace = true
 reqwest = { workspace = true, features = ["json", "stream"] }
+shlex.workspace = true
 calimero-node.workspace = true
 
 [lints]

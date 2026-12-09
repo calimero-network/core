@@ -1,6 +1,7 @@
 """The representative data set: accounts and keys, an organization with teams and
-app teams, a signed package's app instance with history, plain blobs, sealed
-files (several segments) and a finished compute run.
+app teams, a signed package's app instance with history, files the kv app keeps
+from call bodies (one named in its state), a compute app's files, a finished
+compute run and its output of several segments.
 
 Every value here is written through the public API on the old release and read
 back on the new one; `extend` adds the same kinds on the new release.
@@ -11,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from upgrade_path import Case, NoUploadSessions, case
+from upgrade_path import Case, case
 
 MIB = 1 << 20
 
@@ -36,6 +37,7 @@ class Accounts(Case):
     """Accounts with passkeys, meroctl sessions and API keys."""
 
     name = "accounts-and-keys"
+    group = "representative"  # builds on the cases before it
 
     def seed(self, w):
         self.ids = {}
@@ -78,6 +80,7 @@ class Organization(Case):
     """An organization with members, a team with a member, an open invite and app teams."""
 
     name = "organization"
+    group = "representative"
 
     def seed(self, w):
         alice, bob = w.account("alice"), w.account("bob")
@@ -123,6 +126,7 @@ class KvPackage(Case):
     an app team, a read-only key; upgraded on the new release to a build of this tree."""
 
     name = "kv-package"
+    group = "representative"
 
     def seed(self, w):
         alice, bob = w.account("alice"), w.account("bob")
@@ -174,7 +178,8 @@ class KvPackage(Case):
     def extend(self, w):
         alice = w.account("alice")
         _, nxt = w.registry.publish(w.fixtures["kv_next"])
-        alice.raw("post", "packages/install", {"package": self.package, "version": nxt})
+        # An install names its organization once an account may be in several: the app's.
+        alice.raw("post", "packages/install", {"package": self.package, "version": nxt, "org": w.shared["org"]})
         alice.cli("instance", "update", self.app, "--version", nxt, "--dev-passkey", str(alice.passkey))
         self.release = nxt
         got = alice.view(self.app, "entries")["result"]
@@ -189,32 +194,33 @@ class KvPackage(Case):
 
 @case
 class Blobs(Case):
-    """Plain blobs of the kv app, one referenced from its state."""
+    """Files of the kv app, each the byte body of a call that keeps it (`putBody`), one also
+    named in its state (`attach`); read back as exports through every node."""
 
     name = "blobs"
+    group = "representative"
 
     def seed(self, w):
         alice = w.account("alice")
         self.app = w.shared["kv_app"]
-        self.blobs = {}
+        self.files = {}
         for tag, size in (("small", 1000), ("large", 3 * MIB + 17)):
             self._upload(alice, tag, size)
-        alice.call(self.app, "attach", {"name": "large", "blob": self.blobs["large"][0]})
+        alice.call(self.app, "attach", {"name": "large", "blob": self.files["large"]["id"]})
 
     def _upload(self, who, tag, size):
-        data = payload(f"blob-{tag}", size)
-        up = who.raw_bytes("POST", f"apps/{self.app}/blobs", data)
-        self.blobs[tag] = (up["id"], hashlib.sha256(data).hexdigest(), size)
+        self.files[tag] = who.put_file(self.app, payload(f"blob-{tag}", size))
 
     def verify(self, w):
         alice, bob = w.account("alice"), w.account("bob")
-        for tag, (blob, sha, size) in self.blobs.items():
+        for tag, f in self.files.items():
             for node in w.members():  # whichever node is asked serves it
-                data = alice.download(f"apps/{self.app}/blobs/{blob}", node=node)
-                w.check(len(data) == size and hashlib.sha256(data).hexdigest() == sha,
-                        f"blob {tag} through node {node}: {len(data)} bytes, sha256 {hashlib.sha256(data).hexdigest()}")
+                got = alice.file_info(self.app, f["id"], node=node)
+                w.check(got == {"size": f["size"], "sha256": f["sha256"]},
+                        f"file {tag} through node {node}: {got}, want {f}")
         attached = bob.view(self.app, "file", {"name": "large"})["result"]
-        w.check(attached and self.blobs["large"][0] in json.dumps(attached), f"attached blob {attached}")
+        w.check(attached and attached.get("id") == self.files["large"]["id"]
+                and int(attached.get("size", -1)) == self.files["large"]["size"], f"attached file {attached}")
 
     def extend(self, w):
         self._upload(w.account("bob"), "new", 2 * MIB + 5)
@@ -222,10 +228,12 @@ class Blobs(Case):
 
 @case
 class FilesAndCompute(Case):
-    """Sealed files (one of three segments) of a compute app from a signed package, and a
-    compute run finished on the old release; on the new one a run reads the old files."""
+    """Files of a compute app from a signed package, each a call's byte body, and a compute run
+    finished on the old release whose output (the inputs end to end, three 16 MiB segments) the
+    app keeps; on the new release a run reads the old files and the old output."""
 
     name = "files-and-compute"
+    group = "representative"
 
     def seed(self, w):
         alice = w.account("alice")
@@ -235,21 +243,15 @@ class FilesAndCompute(Case):
         self.app = alice.raw("post", "apps", {"name": "compute", "package": package, "version": version,
                                               "org": org})["appId"]
         self.files = {}
-        try:
-            self._upload(w, alice, "segments", 40 * MIB + 123)  # three 16 MiB segments
-        except NoUploadSessions:
-            # Only for an experiment from a release older than any `.github/upgrade-from`
-            # (1.0.0-rc.14): its largest file is one request.
-            w.note("the old release has no upload sessions: its largest file, 16 MiB, instead")
-            self._upload(w, alice, "segments", 16 * MIB)
-        self._upload(w, alice, "single", 1 * MIB)
+        # A body is one part at most; the run's output, all three end to end, has three segments.
+        self._upload(w, alice, "first", 15 * MIB + 123)
+        self._upload(w, alice, "second", 15 * MIB)
+        self._upload(w, alice, "single", 10 * MIB)
         self.runs = {}
-        self._digest(w, "old", ["segments", "single"])
+        self._digest(w, "old", ["first", "second", "single"])
 
     def _upload(self, w, who, tag, size):
-        data = payload(f"file-{tag}", size)
-        up = who.upload_file(self.app, data)
-        self.files[tag] = {"id": up["id"], "size": size, "sha256": up["sha256"]}
+        self.files[tag] = who.put_file(self.app, payload(f"file-{tag}", size))
 
     def _digest(self, w, label, inputs):
         alice = w.account("alice")
@@ -264,29 +266,24 @@ class FilesAndCompute(Case):
         w.check(len(out) == 1, f"run {label} record outputs {record}")
         info = alice.file_info(self.app, out[0])
         total = sum(self.files[t]["size"] for t in inputs)
-        w.check(info.get("size") == total, f"run {label}'s output {info}, want {total} bytes")
-        self.runs[label] = {"run": run, "outcome": outcome, "output": out[0], "size": total}
+        w.check(info["size"] == total, f"run {label}'s output {info}, want {total} bytes")
+        self.runs[label] = {"run": run, "outcome": outcome, "output": out[0], "size": total, "sha256": info["sha256"]}
 
     def verify(self, w):
         alice = w.account("alice")
         for tag, f in self.files.items():
             got = alice.file_info(self.app, f["id"])
-            w.check(got.get("size") == f["size"] and got.get("sha256", f["sha256"]) == f["sha256"],
-                    f"file {tag}: {got}, want {f}")
-        if w.phase != "mixed":
-            listed = {f["id"] for f in alice.http("GET", f"apps/{self.app}/files")["files"]}
-            missing = {t for t, f in self.files.items() if f["id"] not in listed}
-            w.check(not missing, f"files not listed: {sorted(missing)}")
+            w.check(got == {"size": f["size"], "sha256": f["sha256"]}, f"file {tag}: {got}, want {f}")
         for label, r in self.runs.items():
             outcome = json.loads(alice.view(self.app, "outcome", {"run": r["run"]})["result"] or "null")
             w.check(outcome == r["outcome"], f"run {label}'s recorded outcome {outcome}, want {r['outcome']}")
             record = alice.http("GET", f"apps/{self.app}/runs/{r['run']}")
             w.check(record.get("state") == "done", f"run {label} record {json.dumps(record)[:300]}")
             info = alice.file_info(self.app, r["output"])
-            w.check(info.get("size") == r["size"], f"run {label}'s output {info}")
+            w.check(info == {"size": r["size"], "sha256": r["sha256"]}, f"run {label}'s output {info}, want {r}")
 
     def extend(self, w):
-        # The old release's sealed files, read on the new release by a new job node.
-        self._digest(w, "new-over-old", ["segments", "single"])
-        self._upload(w, w.account("alice"), "new", 20 * MIB + 9)
-        self._digest(w, "new", ["new", "segments"])
+        # The old release's files, read on the new release by a new job node.
+        self._digest(w, "new-over-old", ["first", "second", "single"])
+        self._upload(w, w.account("alice"), "new", 12 * MIB + 9)
+        self._digest(w, "new", ["new", "first"])

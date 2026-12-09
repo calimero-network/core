@@ -1,6 +1,6 @@
 # @calimero-network/mero-react
 
-**Your app's whole backend, like Firebase. Except nobody can read your data, not even us.** [Calimero](https://calimero-network.github.io/core/) gives an app auth (passkeys, sessions, scoped API keys), a database (replicated app state), functions (Rust app methods), realtime events and presence, sealed blob storage, hosting for its frontend and typed clients, all running inside attested Intel TDX hardware. Clients verify a node's attestation against Sigstore-signed releases before they send it anything, then talk to it over a sealed Noise channel.
+**Your app's whole backend, like Firebase. Except nobody can read your data, not even us.** [Calimero](https://calimero-network.github.io/core/) gives an app auth (passkeys, sessions, scoped API keys), a database (replicated app state), functions (Rust app methods), realtime events and presence, hosting for its frontend and typed clients, all running inside attested Intel TDX hardware. Clients verify a node's attestation against Sigstore-signed releases before they send it anything, then talk to it over a sealed Noise channel.
 
 **mero-react** is the React layer over [mero-js](https://github.com/calimero-network/mero-js): a `<MeroProvider>` that holds one mero-js `CalimeroClient` (and its generated method groups `client.apps`, `client.orgs`, `client.auth`, ...), plus hooks and components on top of it:
 
@@ -9,7 +9,7 @@
 - calls, views and live events on an app instance;
 - organizations, teams and invites;
 - the node's consent page for approvals;
-- blobs and presence;
+- presence;
 - passkeys and API keys for the signed-in account;
 - typed errors your UI can switch on.
 
@@ -65,6 +65,8 @@ function App() {
 }
 ```
 
+When the app marks the view `#[app::view(subscribable)]`, `useView('list_items', {}, { live: true })` keeps `items` current on its own: the node pushes the new answer when an item is added, and the `useSubscription` and `refetch` above are not needed.
+
 A frontend hosted elsewhere reaches a Calimero Cloud cluster by name, failing over between its nodes:
 
 ```tsx
@@ -97,6 +99,7 @@ For local development against `merod local` (three `--dev` nodes with mock attes
 | `zone`, `directory` | `string` | With `cluster`: the zone whose nodes are tried first, and another node directory than mero-js `DEFAULT_DIRECTORY`. |
 | `appId` | `string` | The app instance that hooks default to. |
 | `sessionStore` | `SessionStore` | Where the session is kept. The default is `localStorageSessionStore`; `memorySessionStore()` keeps it for the tab's lifetime only. |
+| `holder` | `SessionHolder \| null` | The device key sessions are bound to. The default is mero-js `browserSessionHolder()`: a non-extractable WebCrypto key kept in IndexedDB, whose proof every refresh carries. `null` binds nothing. |
 | `passkey` | `PasskeyProvider` | The WebAuthn prompt. The default is mero-js `browserPasskey()`. |
 | `fetch`, `retry` | | Passed through to `CalimeroClient`. |
 | `client` | `CalimeroClient` | Use this client instead of building one, for tests or custom setups. |
@@ -124,7 +127,7 @@ const {
 } = useMero();
 ```
 
-**Sessions.** A 1.0 session is a session token (`v2.…`) that lasts 15 minutes, plus a refresh token (`rt_…`) that lasts 30 days and can be used once.
+**Sessions.** A 1.0 session is a session token (`v2.…`) that lasts 15 minutes, plus a refresh token (`rt_…`) that can be used once. The provider binds the session to this browser's holder key (`holder`): the refresh token is then used only with that key's signature, so a copy taken off the device (from `localStorage`, say) refreshes nothing, and it lasts 7 days. Without a holder key (`holder: null`, or a cluster older than 1.0.0-rc.39) it lasts 30 days and is a bearer credential.
 
 - The client refreshes by itself on a `401`. One refresh is shared by every request waiting on it, because reusing a refresh token revokes the session. When the node that issued the session is gone, the refresh goes to another node of the cluster (mero-js#318).
 - The provider saves every new session to `sessionStore`, so a reload resumes the session.
@@ -145,7 +148,8 @@ Every read hook returns `{ data, loading, error, failure, refetch }`. Every acti
 | --- | --- |
 | `useApp(appId?)` | `{ appId, app, call, view, loading, error, failure, refetch }`. `call` and `view` are bound to the app and throw. |
 | `useExecute(appId?, opts?)` | `{ execute, call, loading, error, failure }`. `execute(method, args?, { idempotencyKey?, confirm? })` resolves the method's result; `call` resolves the whole `CallResult` (`index`, `events`). `confirm: true` answers `412 CONFIRM_REQUIRED` with the passkey (`callConfirmed`). |
-| `useView<T>(method, args?, { appId?, stale?, minIndex?, enabled? })` | `{ data: T, index, … }`. It reads again when the method or the arguments change. |
+| `useView<T>(method, args?, { appId?, stale?, minIndex?, enabled?, live?, intervalMs? })` | `{ data: T, index, ended, … }`. It reads again when the method or the arguments change. With `live`, a view the app marks `#[app::view(subscribable)]` is watched and `data` updates on its own when what the view read changes; `intervalMs` can only slow it below the app's rate (up to 10 s), and `ended` names why the node ended the watch (`access-lost`, `view-refused`, `read-set-unbounded`). |
+| `useConnectionState(appId?)` | The app's watch stream: `idle` (no live view), `connecting`, `open` or `reconnecting`, for a "reconnecting" hint beside live views. |
 | `useSubscription(appIds?, callback, opts?)` | Calls `callback` with each `AppEvent` (`{ appId, id, index, seq, kind, data }`). |
 | `useAppAbi(appId?)` | The app's ABI. |
 
@@ -227,14 +231,10 @@ await consent.wait(started.requestId);
 
 `<UpdateBanner app? labels? className? onReviewed? />` renders nothing without an update; with one it shows the class and the node's line, and "Review" for an owner or admin of the instance's organization, or "An owner or admin approves updates" for anyone else. The app never approves: the node's page does, with the person's passkey. Guide: core's [Show updates in your app](https://calimero-network.github.io/core/build/guides/updates/).
 
-### Blobs, presence, account
+### Presence, account
 
 | Hook | Notes |
 | --- | --- |
-| `useUploadBlob({ appId? }).upload(bytes \| Blob \| File)` | Resolves `{ blobId, id, size }`. Blobs now belong to an app instance. |
-| `useBlobInfo(blobId, { appId? })`, `useBlobs(appId?)` | |
-| `useBlobUrl(blobId, { appId?, mimeType? })` | `{ url }` is an object URL. The bytes come over the sealed channel, and the URL is revoked on unmount. |
-| `useDeleteBlob({ appId? }).deleteBlob(blobId)` | |
 | `useEphemeral<T>(appId, { codec?, initial?, throttleMs?, includeSelf? })` | Presence. Returns `{ peers: Map<account, T>, entries, setPresence, leave, error }`. It sends a heartbeat every 5 s and retracts on unmount. |
 | `useAccount()` | `GET /auth/me`. Was `useNodeIdentity`. |
 | `usePasskeys()` | `{ add, remove, label }` for the account's passkeys. Adding and removing are approved with a passkey the account already has; `add({ passkey?, approver? })` takes other providers for the new passkey and the approving one. |
@@ -421,7 +421,6 @@ core 1.0 is a different node, and mero-js 28 is a different client, so 11.0 is a
 | `useInviteRedemption`, `useJoinInvitation` | `useInviteRedemption` (no relay or sync step) |
 | `useUpgradeGroup`, `useInstallFromRegistry` | `useUpgradeApp`, or `useConsent` + `upgradeConsent` from an app frontend |
 | `useGroupUpgradeStatus`, `useRetryGroupUpgrade` | mero-js `client.orgs.upgradeStatus({ org, run })` / `client.orgs.upgradeRetry({ org, run }, { confirm })` (org upgrade runs) |
-| `useUploadBlob`, `useBlobInfo`, `useBlobUrl` | Same names, now per app (`{ appId }`) |
 | `useEphemeral(contextId, opts)` | `useEphemeral(appId, opts)`: peers keyed by account |
 | `useNodeIdentity` | `useAccount` |
 | `classifyError(err)` / `ClassifiedError` | `describeError(err)` / `Failure` |

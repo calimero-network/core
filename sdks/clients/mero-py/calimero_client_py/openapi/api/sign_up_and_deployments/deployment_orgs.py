@@ -7,7 +7,7 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
-from ...models.deployment_orgs_response_200 import DeploymentOrgsResponse200
+from ...models.deployment_orgs import DeploymentOrgs
 from ...models.error import Error
 from typing import cast
 
@@ -28,11 +28,16 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[DeploymentOrgsResponse200, Error]]:
+) -> Optional[Union[DeploymentOrgs, Error]]:
     if response.status_code == 200:
-        response_200 = DeploymentOrgsResponse200.from_dict(response.json())
+        response_200 = DeploymentOrgs.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
 
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
@@ -52,7 +57,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[DeploymentOrgsResponse200, Error]]:
+) -> Response[Union[DeploymentOrgs, Error]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -65,14 +70,13 @@ def sync_detailed(
     id: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[DeploymentOrgsResponse200, Error]]:
+) -> Response[Union[DeploymentOrgs, Error]]:
     """The organizations a deployment serves
 
      For its managers: each organization with instances from it, its name (`null` when unknown), member
     counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run,
-    and when its first was created (RFC 3339); instances outside an organization, or (below cluster
-    version 1.0.0-rc.32) in a personal organization, are only counted (`outsideOrgs`). Never who the
-    members are.
+    and when its first was created (RFC 3339); instances outside an organization are only counted
+    (`outsideOrgs`). Never who the members are.
 
     **Who:** signed in (a session or an API key).
 
@@ -84,7 +88,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[DeploymentOrgsResponse200, Error]]
+        Response[Union[DeploymentOrgs, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -102,14 +106,13 @@ def sync(
     id: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[DeploymentOrgsResponse200, Error]]:
+) -> Optional[Union[DeploymentOrgs, Error]]:
     """The organizations a deployment serves
 
      For its managers: each organization with instances from it, its name (`null` when unknown), member
     counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run,
-    and when its first was created (RFC 3339); instances outside an organization, or (below cluster
-    version 1.0.0-rc.32) in a personal organization, are only counted (`outsideOrgs`). Never who the
-    members are.
+    and when its first was created (RFC 3339); instances outside an organization are only counted
+    (`outsideOrgs`). Never who the members are.
 
     **Who:** signed in (a session or an API key).
 
@@ -121,7 +124,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[DeploymentOrgsResponse200, Error]
+        Union[DeploymentOrgs, Error]
     """
 
     return sync_detailed(
@@ -134,14 +137,13 @@ async def asyncio_detailed(
     id: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[DeploymentOrgsResponse200, Error]]:
+) -> Response[Union[DeploymentOrgs, Error]]:
     """The organizations a deployment serves
 
      For its managers: each organization with instances from it, its name (`null` when unknown), member
     counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run,
-    and when its first was created (RFC 3339); instances outside an organization, or (below cluster
-    version 1.0.0-rc.32) in a personal organization, are only counted (`outsideOrgs`). Never who the
-    members are.
+    and when its first was created (RFC 3339); instances outside an organization are only counted
+    (`outsideOrgs`). Never who the members are.
 
     **Who:** signed in (a session or an API key).
 
@@ -153,7 +155,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[DeploymentOrgsResponse200, Error]]
+        Response[Union[DeploymentOrgs, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -169,14 +171,13 @@ async def asyncio(
     id: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[DeploymentOrgsResponse200, Error]]:
+) -> Optional[Union[DeploymentOrgs, Error]]:
     """The organizations a deployment serves
 
      For its managers: each organization with instances from it, its name (`null` when unknown), member
     counts (`activeMembers30d`: active in the last 30 days), its instances and the releases they run,
-    and when its first was created (RFC 3339); instances outside an organization, or (below cluster
-    version 1.0.0-rc.32) in a personal organization, are only counted (`outsideOrgs`). Never who the
-    members are.
+    and when its first was created (RFC 3339); instances outside an organization are only counted
+    (`outsideOrgs`). Never who the members are.
 
     **Who:** signed in (a session or an API key).
 
@@ -188,7 +189,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[DeploymentOrgsResponse200, Error]
+        Union[DeploymentOrgs, Error]
     """
 
     return (

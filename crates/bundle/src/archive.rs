@@ -3,22 +3,29 @@
 //!
 //! Pure functions over the archive bytes; no node state. The caller names the
 //! runtime version a manifest's `minRuntimeVersion` is checked against.
+//!
+//! Every walk decompresses through a byte cap ([`MAX_ARCHIVE_BYTES`]), finds an entry by
+//! its whole path (never a basename or the first hit), and a second entry at a path already
+//! read refuses the archive: an unpacker must never end up holding bytes the signature did
+//! not cover.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Read};
 use std::path::{Component, Path};
 use std::sync::Arc;
 
-use crate::{
-    verify_frontend_file, verify_manifest_signature, BundleArtifact, BundleManifest, FrontendError,
-    ManifestVerification, MAX_MANIFEST_BYTES, MAX_PIPELINES_PER_PACKAGE, MAX_PIPELINE_BYTES,
-};
 use eyre::bail;
 use flate2::read::GzDecoder;
 use semver::Version;
 use sha2::{Digest, Sha256};
 use tar::{Archive, Entry};
 use tracing::{debug, warn};
+
+use crate::{
+    verify_frontend_file, verify_manifest_signature, BundleArtifact, BundleManifest, FrontendError,
+    ManifestVerification, MAX_MANIFEST_BYTES, MAX_PIPELINES_PER_PACKAGE, MAX_PIPELINE_BYTES,
+    MAX_RECIPES_PER_PACKAGE, MAX_RECIPE_BYTES, RECIPES_DIR, RECIPE_EXTENSION,
+};
 
 /// How far the manifest scan may decompress. It runs before any signature is
 /// checked, and the manifest must appear within it or the archive is refused.
@@ -152,70 +159,107 @@ pub fn validate_artifact_path(value: &str, field_name: &str) -> eyre::Result<()>
     Ok(())
 }
 
-/// Extract and parse bundle manifest from bundle archive data.
-/// Returns both the raw JSON value (for signature verification) and the typed manifest.
+/// Reads `manifest.json` out of a bundle archive, bounded, and checks what can be checked
+/// before the signature: its size, its shape, its paths and limits, and that `runtime_version`
+/// is at least its `minRuntimeVersion`. Returns the raw JSON (what the signature covers) and
+/// the typed manifest. The signature itself is [`VerifiedBundle::open`]'s.
 pub fn extract_bundle_manifest(
     bundle_data: &[u8],
     runtime_version: &Version,
 ) -> eyre::Result<(serde_json::Value, BundleManifest)> {
     let mut archive = bounded_archive(bundle_data, MAX_MANIFEST_SCAN_BYTES);
-
     for entry in archive.entries()? {
         let entry = entry?;
+        if !is_manifest_entry(&entry) {
+            continue;
+        }
+        let mut manifest_bytes = Vec::new();
+        let _ = entry
+            .take(MAX_MANIFEST_BYTES + 1)
+            .read_to_end(&mut manifest_bytes)?;
+        if manifest_bytes.len() as u64 > MAX_MANIFEST_BYTES {
+            bail!("bundle manifest.json exceeds the {MAX_MANIFEST_BYTES} byte cap");
+        }
+        let manifest_json: serde_json::Value = serde_json::from_slice(&manifest_bytes)
+            .map_err(|e| eyre::eyre!("failed to parse manifest.json as JSON: {e}"))?;
+        let manifest: BundleManifest = serde_json::from_value(manifest_json.clone())
+            .map_err(|e| eyre::eyre!("failed to parse manifest.json: {e}"))?;
+        validate_manifest(&manifest, runtime_version)?;
+        return Ok((manifest_json, manifest));
+    }
+    bail!("manifest.json not found in bundle")
+}
 
-        if is_manifest_entry(&entry) {
-            let mut manifest_bytes = Vec::new();
-            let _ = entry
-                .take(MAX_MANIFEST_BYTES + 1)
-                .read_to_end(&mut manifest_bytes)?;
-            if manifest_bytes.len() as u64 > MAX_MANIFEST_BYTES {
-                bail!("bundle manifest.json exceeds the {MAX_MANIFEST_BYTES} byte cap");
-            }
+/// The manifest rules that need no signature: a package and version safe as path
+/// components, safe artifact paths, the pipeline and recipe limits, and a runtime new enough.
+fn validate_manifest(manifest: &BundleManifest, runtime_version: &Version) -> eyre::Result<()> {
+    if manifest.package.is_empty() {
+        bail!("bundle manifest 'package' field is empty");
+    }
+    if manifest.app_version.is_empty() {
+        bail!("bundle manifest 'appVersion' field is empty");
+    }
+    validate_path_component(&manifest.package, "package")?;
+    validate_path_component(&manifest.app_version, "appVersion")?;
+    for (field, artifact) in manifest.artifacts() {
+        validate_artifact_path(&artifact.path, &format!("{field}.path"))?;
+    }
+    validate_pipelines(manifest)?;
+    validate_recipes(manifest)?;
 
-            let manifest_json: serde_json::Value = serde_json::from_slice(&manifest_bytes)
-                .map_err(|e| eyre::eyre!("failed to parse manifest.json as JSON: {}", e))?;
+    let min_runtime_version = Version::parse(&manifest.min_runtime_version).map_err(|e| {
+        eyre::eyre!(
+            "invalid minRuntimeVersion '{}': {e}",
+            manifest.min_runtime_version
+        )
+    })?;
+    if &min_runtime_version > runtime_version {
+        bail!(
+            "bundle requires runtime version {min_runtime_version} but current runtime is {runtime_version}"
+        );
+    }
+    Ok(())
+}
 
-            let manifest: BundleManifest = serde_json::from_value(manifest_json.clone())
-                .map_err(|e| eyre::eyre!("failed to parse manifest.json: {}", e))?;
-
-            if manifest.package.is_empty() {
-                bail!("bundle manifest 'package' field is empty");
-            }
-            if manifest.app_version.is_empty() {
-                bail!("bundle manifest 'appVersion' field is empty");
-            }
-
-            validate_path_component(&manifest.package, "package")?;
-            validate_path_component(&manifest.app_version, "appVersion")?;
-
-            for (field, artifact) in manifest.artifacts() {
-                validate_artifact_path(&artifact.path, &format!("{field}.path"))?;
-            }
-            validate_pipelines(&manifest)?;
-
-            let current_runtime_version = runtime_version;
-            let min_runtime_version =
-                Version::parse(&manifest.min_runtime_version).map_err(|e| {
-                    eyre::eyre!(
-                        "invalid minRuntimeVersion '{}': {}",
-                        manifest.min_runtime_version,
-                        e
-                    )
-                })?;
-
-            if &min_runtime_version > current_runtime_version {
-                bail!(
-                    "bundle requires runtime version {} but current runtime is {}",
-                    min_runtime_version,
-                    current_runtime_version
-                );
-            }
-
-            return Ok((manifest_json, manifest));
+/// The manifest's recipe bounds: how many, how large each, and a path of `recipes/<name>.yaml`
+/// with one name per file.
+fn validate_recipes(manifest: &BundleManifest) -> eyre::Result<()> {
+    let files = &manifest.recipes;
+    if files.len() > MAX_RECIPES_PER_PACKAGE {
+        bail!(
+            "bundle declares {} recipes, at most {MAX_RECIPES_PER_PACKAGE} are allowed",
+            files.len()
+        );
+    }
+    let mut seen = BTreeSet::new();
+    for f in files {
+        let name = f
+            .path
+            .strip_prefix(RECIPES_DIR)
+            .and_then(|n| n.strip_suffix(RECIPE_EXTENSION));
+        let named = name.is_some_and(|n| {
+            !n.is_empty()
+                && !n.starts_with('.')
+                && n.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        });
+        if !named {
+            bail!(
+                "recipe '{}' is not {RECIPES_DIR}<name>{RECIPE_EXTENSION}, with a name of letters, digits, '-', '_' and '.'",
+                f.path
+            );
+        }
+        if !seen.insert(&f.path) {
+            bail!("recipe '{}' is declared twice", f.path);
+        }
+        if f.size > MAX_RECIPE_BYTES {
+            bail!(
+                "recipe '{}' exceeds the {MAX_RECIPE_BYTES} byte cap",
+                f.path
+            );
         }
     }
-
-    bail!("manifest.json not found in bundle")
+    Ok(())
 }
 
 /// The manifest's pipeline bounds: how many, and how large each file may be.
@@ -366,6 +410,8 @@ pub struct VerifiedWasm {
 pub struct VerifiedContents {
     pub wasm: Vec<VerifiedWasm>,
     pub frontend: BTreeMap<String, Arc<[u8]>>,
+    /// The recipe files by archive path, never interpreted.
+    pub recipes: Vec<(String, Arc<[u8]>)>,
 }
 
 /// A bundle whose manifest signature has been verified. The only way to obtain
@@ -426,70 +472,57 @@ impl VerifiedBundle {
         Ok(bytes)
     }
 
-    /// Every declared wasm and compute artifact and frontend file, checked against the signed manifest in one walk.
-    /// Frontend rules run first; frontend reads are bounded by their declared size, wasm's are not.
+    /// Every declared wasm, compute, pipeline, frontend and recipe file, checked against the
+    /// signed manifest in one walk. Frontend rules run first. Reads are bounded by the declared
+    /// size, except a wasm or compute component's, which is read whole.
     pub fn contents(&self) -> eyre::Result<VerifiedContents> {
         let frontend = self.manifest.frontend.as_ref();
         if let Some(frontend) = frontend {
             frontend.validate()?;
         }
         let artifacts = self.manifest.wasm_artifacts();
+        let recipe_files = &self.manifest.recipes;
         let frontend_files = frontend.map_or(&[][..], |f| &f.files[..]);
+
         let mut wanted = BTreeMap::new();
         for artifact in &artifacts {
-            if let Some(wasm) = artifact.wasm {
-                let _ = wanted.insert(wasm.path.as_str(), u64::MAX);
-            }
-            if let Some(compute) = artifact.compute {
-                let _ = wanted.insert(compute.path.as_str(), u64::MAX);
+            for component in artifact.wasm.iter().chain(&artifact.compute) {
+                let _ = wanted.insert(component.path.as_str(), u64::MAX);
             }
             for file in artifact.pipelines {
-                let bound = wanted.entry(file.path.as_str()).or_insert(0);
-                *bound = (*bound).max(file.size);
+                want_bounded(&mut wanted, file);
             }
         }
-        for file in frontend_files {
-            let bound = wanted.entry(file.path.as_str()).or_insert(0);
-            *bound = (*bound).max(file.size);
+        for file in frontend_files.iter().chain(recipe_files) {
+            want_bounded(&mut wanted, file);
         }
         let found = extract_bundle_files(&self.data, &wanted)?;
 
-        let mut wasm = Vec::new();
-        for artifact in &artifacts {
-            // Per artifact, never per read: two services may declare different
-            // digests for one path, and sharing the bytes must not share the check.
-            let bytes = artifact
-                .wasm
-                .map(|w| {
-                    let bytes = take_artifact(&found, &w.path)?;
-                    verify_artifact_digest(w, &bytes)?;
-                    Ok::<_, eyre::Report>(bytes)
-                })
-                .transpose()?;
-            let compute = artifact
-                .compute
-                .map(|c| {
-                    let bytes = take_artifact(&found, &c.path)?;
-                    verify_artifact_digest(c, &bytes)?;
-                    Ok::<_, eyre::Report>(bytes)
-                })
-                .transpose()?;
-            let pipelines = artifact
-                .pipelines
+        // Checked per declaration, never per read: two services may declare different
+        // digests for one path, and sharing the bytes must not share the check.
+        let verified = |artifact: &BundleArtifact| -> eyre::Result<Arc<[u8]>> {
+            let bytes = take_artifact(&found, &artifact.path)?;
+            verify_artifact_digest(artifact, &bytes)?;
+            Ok(bytes)
+        };
+        let by_path = |files: &[BundleArtifact]| -> eyre::Result<Vec<(String, Arc<[u8]>)>> {
+            files
                 .iter()
-                .map(|f| {
-                    let bytes = take_artifact(&found, &f.path)?;
-                    verify_artifact_digest(f, &bytes)?;
-                    Ok::<_, eyre::Report>((f.path.clone(), bytes))
+                .map(|f| Ok((f.path.clone(), verified(f)?)))
+                .collect()
+        };
+
+        let wasm = artifacts
+            .iter()
+            .map(|artifact| {
+                Ok(VerifiedWasm {
+                    name: artifact.name.map(str::to_owned),
+                    bytes: artifact.wasm.map(verified).transpose()?,
+                    compute: artifact.compute.map(verified).transpose()?,
+                    pipelines: by_path(artifact.pipelines)?,
                 })
-                .collect::<Result<_, _>>()?;
-            wasm.push(VerifiedWasm {
-                name: artifact.name.map(str::to_owned),
-                bytes,
-                compute,
-                pipelines,
-            });
-        }
+            })
+            .collect::<eyre::Result<_>>()?;
 
         let mut frontend = BTreeMap::new();
         for file in frontend_files {
@@ -498,9 +531,14 @@ impl VerifiedBundle {
                 .cloned()
                 .ok_or_else(|| FrontendError::MissingFile(file.path.clone()))?;
             verify_frontend_file(file, &bytes)?;
-            frontend.insert(file.path.clone(), bytes);
+            let _previous = frontend.insert(file.path.clone(), bytes);
         }
-        Ok(VerifiedContents { wasm, frontend })
+
+        Ok(VerifiedContents {
+            wasm,
+            frontend,
+            recipes: by_path(recipe_files)?,
+        })
     }
 
     fn wasm_artifact(&self, service: Option<&str>) -> eyre::Result<&BundleArtifact> {
@@ -519,6 +557,13 @@ impl VerifiedBundle {
                 .ok_or_else(|| eyre::eyre!("bundle manifest declares no top-level wasm")),
         }
     }
+}
+
+/// Asks a walk for `file`, read up to its declared size (the largest, where several
+/// declarations name one path).
+fn want_bounded<'a>(wanted: &mut BTreeMap<&'a str, u64>, file: &'a BundleArtifact) {
+    let bound = wanted.entry(file.path.as_str()).or_insert(0);
+    *bound = (*bound).max(file.size);
 }
 
 /// Compare an artifact's bytes against the digest the publisher signed. Hex case
@@ -552,8 +597,4 @@ pub mod fuzz_api {
 }
 
 #[cfg(test)]
-mod compute_tests;
-#[cfg(test)]
-mod pipeline_tests;
-#[cfg(test)]
-mod sparse_entry_tests;
+mod tests;

@@ -148,7 +148,7 @@ it leaves can neither keep it nor stop it. The pinned key never changes, so a
 package's publisher is always whoever its key last signed for.
 
 **Unbinding.** Deleting the organization unbinds its keys (`DeleteOrg`); each
-keeps its generation (`SystemState::unbound_publishers`), so an organization
+keeps its generation (`Packages::unbound_publishers`), so an organization
 created later under the same id publishes nothing until the key signs for it
 anew. There is no other way to unbind: a key moves to another organization or
 stays where it is.
@@ -166,7 +166,7 @@ package that ships it is refused at install (`409`, `SHIPS_IN_OTHER_PACKAGE`).
 
 | Decision | Bound key: the publisher's | Unbound key, or a raw bundle (the fallback) |
 | --- | --- | --- |
-| Which mero-tee releases hold the instance ([Release approvals](#release-approvals)) | The publisher's `approvedReleases`, set by its `APPROVE_RELEASES` holders | The instance's own organization's set (an account's own apps: its personal organization's) |
+| Which mero-tee releases hold the instance ([Release approvals](#release-approvals)) | The publisher's `approvedReleases`, set by its `APPROVE_RELEASES` holders | The instance's own organization's set |
 | Upgrades ([App upgrades](#app-upgrades)), whatever the package declares | Unchanged: the owner and admins of the instance's own organization; the publisher's [run](/protocol/upgrades/#upgrade-runs) moves only the instances of organizations its starter is an owner or admin of | The same |
 | The package's registered origins ([Registered origins](/protocol/identities/#registered-origins)) | The publisher's organization-wide `MANAGE_APPLICATION` holders | The package's first installer |
 | Outbound approvals ([below](#outbound-approvals)) | Unchanged: always the instance's own organization, per publisher key | The same |
@@ -222,8 +222,7 @@ which releases may receive it:
   no account's set: an account's own apps are judged by the organization
   they are in ([Where an instance goes](/protocol/organizations/#where-an-instance-goes)).
   The release of the node an organization was created through (one made with
-  an instance included; for a personal organization from before 1.0.0-rc.32,
-  the node its account signed up through) is approved from the start.
+  an instance included) is approved from the start.
 - **Changing it.** `POST /orgs/{org}/releases` `{ version, approved }` by a
   member holding `APPROVE_RELEASES` there (the owner and admins hold it; a
   member when granted organization-wide, [Capabilities](/protocol/organizations/#capabilities);
@@ -260,7 +259,7 @@ cannot log an approval of its own release.
 So a node on an unapproved image can join the cluster and replicate the system
 group, but receives no app's data until that app's approver approves its
 release. It still holds the system state (accounts, memberships, approvals) in
-full; gating that is the next phase (`docs/specs/gate-system-group.md`).
+full ([what the system group holds](/protocol/system-group/)).
 
 ## Release deadlines
 
@@ -328,15 +327,7 @@ organization's run (`POST /orgs/{org}/upgrade`) and an upgrade key
 a publisher's run (`POST /orgs/{org}/packages/{package}/upgrade { version,
 migrate? }`, by an owner or admin of the publisher) moves only the instances of
 the organizations its starter is an owner or admin of. Anyone else is refused
-`403` before any passkey, and `apply` refuses the entry
-(`Feature::OwnerApprovedUpgrades`, 1.0.0-rc.33; `UpgradeApp`,
-`StartUpgradeRun` and `CreateApiKey { owner_approves }`).
-
-Until every node runs 1.0.0-rc.33, the rule before holds, and entries logged
-before it replay as they applied: for `owner` (the default) the app's owner, or
-whoever holds `MANAGE_APPLICATION` on its team or across its organization; for
-`publisher` the publisher organization's `MANAGE_APPLICATION` holders, for
-every instance, and nobody (`409`) until its key is bound.
+`403` before any passkey, and `apply` refuses the entry (`UpgradeApp`, `StartUpgradeRun` and `CreateApiKey`).
 
 Each acts with their own passkey step-up over the exact upgrade (`consent` on
 `UpgradeApp`). The declaration may only loosen toward owners: a release
@@ -375,25 +366,75 @@ passkey step-up, or by the operator (`POST /ops/outbound`). The approval records
 the prefixes approved and every prefix the approver was shown, so a prefix a
 later release adds reads as *awaiting approval* rather than approved. The
 operator additionally bounds which hosts any app may reach and holds the
-secrets requests may carry ([Application execution](/protocol/execution/#outbound-https)).
+secrets requests may carry ([App execution](/protocol/execution/#outbound-https)).
+
+### Packages the operator manages
+
+A capability the operator pays for or answers for, such as a service reached
+with its own credentials, should be switched on by the operator alone, and
+only where the operator set it up. Whatever `--outbound-approvals` says, the
+operator can manage a package: `POST /ops/managed-packages { package, signer,
+managed }` over the Ops API, signed with the operator key over `cluster /
+__manage_package / { package, signer, managed }`, which every node checks
+again where it applies. The package must be installed and `signer` must be its
+pinned signer; at most 64 packages are managed at once, and `managed: false`
+stops managing one. `GET /ops/managed-packages` lists them.
+
+While the operator manages a package, and its pinned signer is still the one
+it named:
+
+- only the operator approves its outbound prefixes, at the cluster's scope
+  (`POST /ops/outbound`), and that one approval covers every instance of the
+  package in every organization;
+- the outbound gate reads that approval alone for the package's instances,
+  never their organization's, so an approval an organization made before the
+  package was managed no longer lets anything out;
+- an organization's approval of the package is refused `403
+  OPERATOR_MANAGED` on every path: `POST /orgs/{org}/outbound`, an `outbound`
+  request on the consent page, and a sign-in's `approveOutbound` follow-up.
+  The log refuses it again where it applies.
+
+The egress switch is untouched: an organization or an instance whose egress
+is off sends nothing, whatever the operator approved, since its owners and
+admins can always turn data flows off, never on. The operator's approval is
+kept by publisher key, as an organization's is; under `owner` governance it
+covers only the packages the operator manages, and stopping managing a
+package hands its instances back to their organizations' approvals.
+Paired with an operator secret granted to a deployment ([The cluster
+operator's secrets](/protocol/secrets/#the-cluster-operators-secrets)), this
+lets the operator enable a paid capability for exactly the instances an app's
+official deployment creates, and nowhere else.
 
 ## Deployers
 
 Who may **install** apps (signed packages from the registry or an upload, and
 raw bundles in development) is a rule of its own, chosen at deployment and
-attested with the rest (`Governance::deployments`, `--deployments`):
+attested with the rest (`Governance::deployments`, `--deployments`). It is
+kept apart from [sign-up](#sign-up) because people must sign up to use a
+deployer's apps: a cluster open to anyone who reaches it can still keep the
+code it runs to the deployers it granted.
 
 - **`open`** (the default): any account installs.
 - **`granted`**: an account installs only with a live **deployer grant**:
   its own (`account:<id>`), or, holding `MANAGE_APPLICATION` organization-wide,
   one its organization holds (`org:<id>`). A grant may end (`until`), judged
-  at the install's own time, never a node's clock. Everyone else still signs
-  up and creates instances of the releases they see (the operator's catalog,
-  their organization's); creating one from a release the cluster lacks
-  installs it from the registry first, and that install needs a grant. The
-  API refuses before it fetches or stores anything (`403
-  DEPLOY_NOT_GRANTED`), and `apply` refuses `InstallPackage` and `PutBundle`
-  again. The operator's own installs need none.
+  at the install's own time, never a node's clock. The API refuses before it
+  fetches or stores anything (`403 DEPLOY_NOT_GRANTED`), and `apply` refuses
+  `InstallPackage` and `PutBundle` again. The operator's own installs need
+  none.
+
+  Everyone else still signs up and creates instances from a
+  [deployment's](#deployments) offers, or of a release the operator
+  installed (its catalog). Any other instance outside every offer is a live
+  deployer's: a customer who sees a release some other way, or a deployer
+  whose grant was revoked, is refused (`POST /apps`, `403
+  DEPLOY_NOT_GRANTED`), and so is an upgrade moving such an instance into
+  another package (`SystemState::creates_outside_offers`,
+  `upgrades_outside_offers`). `CreateApp` and `UpgradeApp` refuse the same
+  where they apply once the cluster version brings `offersOnly`
+  (1.0.0-rc.36); an earlier entry replays as it applied. So on a granted
+  cluster every instance is either the operator's catalog or attributable to
+  a deployer.
 
 Who grants deployers (`Governance::deployers`, `--deployers`):
 
@@ -409,9 +450,23 @@ Who grants deployers (`Governance::deployers`, `--deployers`):
   `DELETE /deployers/{key}`, `412` first), and the operator's signature is
   refused.
 
-Revoking a grant stops new installs only: what the deployer installed, and
-the apps running it, stay. `GET /deployers` lists the rule, the owner and every
-grant, for the operator and for whoever acts for the owner.
+Revoking a grant stops new installs, deployments and offers only: what the
+deployer installed, and the apps running it, stay, and its deployments keep
+their offers, from which customers still create instances (that needs no
+grant). `GET /deployers` lists the rule, the owner and every grant, for the
+operator and for whoever acts for the owner.
+
+**Why `owner`.** It lets the operator keep running a dedicated cluster's
+machines without deciding who deploys on it. Every receipt key attests
+`deployers: owner`, so the customer can check from hardware quotes, without
+trusting the operator, that once it is named the operator's signature
+grants nothing. The attested governance does not name the owner: the owner
+reads that, and every grant, from `GET /deployers`, and may revoke any grant
+there, including one the operator made before naming it.
+
+A grant never lets its signer act inside a deployment: creating one,
+offering, withdrawing and deleting each carry a manager's own passkey
+consent ([Deployments](#deployments)), which the operator's key cannot make.
 
 Where deployments are `granted`, creating a [deployment](#deployments) and
 offering an app in one need the same grant, held by the account acting.
@@ -436,7 +491,7 @@ offering an app in one need the same grant, held by the account acting.
     { from: 3, to: 1, label: 'POST /deployers { deployer, until? } + passkey' },
     { from: 1, to: 2, label: 'GrantDeployer: the owner\'s consent' },
     { type: 'divider', label: 'an install' },
-    { from: 4, to: 1, label: 'POST /packages/install { package, version }' },
+    { from: 4, to: 1, label: 'POST /packages/install { package, version, org? }' },
     { from: 1, to: 1, label: 'a live grant (account:<id>, or org:<id> held org-wide)? else 403 DEPLOY_NOT_GRANTED, nothing fetched' },
     { from: 1, to: 2, label: 'InstallPackage: the grant judged again at installedAt' },
   ]}
@@ -475,7 +530,7 @@ spent once (`used_proofs`). Its expiry is judged at the signed `now`.
 An unknown, expired or used-up invite is refused on every policy, before
 anything changes.
 
-Cluster sign-up invites (`SystemState::sign_up_invites`, by the token's public
+Cluster sign-up invites (`SignUps::invites`, by the token's public
 key; `CreateSignUpInvite`, `RevokeSignUpInvite`) and the policy itself
 (`SetSignUp`) are run by one party: the operator, with its key, until the
 operator names the cluster's owner where `deployers: owner`; then whoever acts
@@ -491,7 +546,7 @@ The governance JSON names `signUp` only when it is not `open`, after
 ## Deployments
 
 A **deployment** is an owner's list of the apps it offers on the cluster
-(`SystemState::deployments`): an id, a name customers see, an owner (an
+(`DeploymentTables::records`): an id, a name customers see, an owner (an
 account, or an organization) and, per app name, the one installed release it
 offers (`package@version`). Customers create instances from its offers; the
 releases themselves are stored once and may be offered by several
@@ -511,11 +566,15 @@ whoever holds `MANAGE_APPLICATION` there organization-wide (the owner and
 admins included). Each change carries the actor's own passkey consent,
 verified where it applies on every node, and is judged against the state it
 applies to, so a member whose capability was withdrawn, or who left, can no
-longer change it:
+longer change it. The deployment lists no managers (it records only who
+created it and who added each offer): they are read from the owning
+organization, so one change there covers every deployment it owns, and a
+teammate's passkey stays on their own account. The operator's key signs none
+of these changes:
 
 | Change | Route | Consent statement | Rule at apply |
 | --- | --- | --- | --- |
-| Create | `POST /deployments { name, owner }` | `cluster / __create_deployment / { name, owner }` | The actor acts for `owner`; a live grant where deployments are `granted`; at most 16 per owner. Its id is derived from the consent's nonce, so no node picks another |
+| Create | `POST /deployments { name, owner }` | `cluster / __create_deployment / { name, owner }` | The actor acts for `owner`; a live grant where deployments are `granted`; an organization `owner` holds a recovery key (below); at most 16 per owner. Its id is derived from the consent's nonce, so no node picks another |
 | Offer | `POST /deployments/{id}/apps { app, package, version }` | `deployment:{id} / __offer_app / { app, package, version }` | A manager who sees the release, installed already; a live grant where `granted`; adds the entry or moves it to another release of its package; at most 64 apps |
 | Withdraw | `DELETE /deployments/{id}/apps/{app}` | `deployment:{id} / __withdraw_app / { app }` | A manager; refused while an instance created from this deployment runs that app's package. The release stays installed |
 | Delete | `DELETE /deployments/{id}` | `deployment:{id} / __delete_deployment / {}` | A manager; only once it offers nothing and no instance came from it. Its secret values go with it |
@@ -525,10 +584,54 @@ longer change it:
 Each answers `412 CONFIRM_REQUIRED` first. An organization that owns a
 deployment is not deleted until the deployment is.
 
+**Recovery key**: if every manager lost every passkey, nobody could change the
+deployment again and its customers would stay on its last offer for good. So an
+organization owns a deployment only while it can be
+[recovered](/protocol/organizations/#recovery): creating one for an
+organization without a recovery key is `409 RECOVERY_KEY_REQUIRED`, and so is
+removing the key (`POST /orgs/{org}/recovery { publicKey: null }`) while it
+owns one; rotating it stays allowed, and no member change is ever blocked. The
+owner keeps the seed offline. Both refusals come before the passkey, and apply
+judges them again (`deploymentNeedsRecovery`, 1.0.0-rc.38); an entry logged
+below that version replays as it applied, and an organization that already owns
+a deployment without a key is refused nothing until it creates another or would
+remove a key it later sets. An account's deployment needs no key.
+
+**Transfer**: a deployment changes hands in two steps, from any owner to any
+other. Its owner account, or an owner or admin of its organization, offers it
+(`MANAGE_APPLICATION` manages a deployment but does not hand it over;
+`POST /deployments/{id}/transfer { to }`,
+`deployment:{id} / __offer_deployment / { to }`) to an account or organization
+that exists and does not own it already; one offer waits at a time
+(`409 TRANSFER_PENDING`), and a lapsed one may be replaced. A manager of `to` accepts it within 7 days
+(`POST /deployments/{id}/transfer/accept { to }`, `deployment:{id} /
+__accept_deployment / { to, offeredAt }`, bound to that one offer), and only while
+whoever offered it may still hand it over (`409 TRANSFER_STALE`: removed, their role
+lowered, or the organization recovered by another owner). The receiver needs a
+live deployer grant of its own where deployments are `granted`, a recovery key if it
+is an organization, room for one more deployment, and the use of every release the
+deployment offers (`409 OFFERS_NOT_USABLE` otherwise: a private release serves an offer
+only while its owner may use it, so its customers would get no updates). A manager of either side
+cancels a waiting offer (`DELETE /deployments/{id}/transfer`), and deleting the
+deployment drops it; `GET /deployments` lists offers waiting for the caller under
+`offered`. The id, name, offers and customers' instances stay, and only the owner
+changes (a transfer never renames it); the deployment records its last hand-over
+(`Deployment::transferred`: from whom, and when); the previous owner's secret values are dropped (the new
+owner sets its own: an offer it makes could otherwise send them to a host of its
+choosing). Customers are not asked: from the hand-over, their update sheets say who
+now runs the deployment and whom it came from, until a person approves an update
+of the instance themselves (`AppRecord::owner_seen_at`; an upgrade key's, a run's or
+the operator's does not count), and until then no update applies to it on its own
+(`SystemState::handed_over_unseen`). `deploymentTransfer`, 1.0.0-rc.38.
+
 **Instances**: `POST /apps { deployment, package, version?, service?, … }`
 creates an instance from the release the deployment offers for that package
 (`version`, if given, must be it), whether or not the creator sees the
-release otherwise, and without a deployer grant: nothing is installed. The
+release otherwise, and without a deployer grant: nothing is installed. An offer
+serves (here, and for an upgrade to it) only while someone who acts for the
+deployment's owner may still use the release; otherwise the deployment answers as
+one that does not offer the package (`400 NOT_OFFERED`), and instances made before
+keep running. The
 instance records the deployment (`AppRecord::deployment`), and `CreateApp`
 checks again where it applies that the deployment exists and offers the
 release the instance runs. Instances created without a deployment, and those
@@ -536,8 +639,7 @@ from before, record none. The apps a release creates with its instance (its
 `create` references, the instance's unit) record the instance's deployment
 too: the offer of the instance's release covers them, and their `CreateApp`
 names that offer (`unit_offer`), which apply checks the deployment still
-offers. Deleting the instance deletes them (`DeleteApp { members }`);
-members created before 1.0.0-rc.32 record no deployment.
+offers. Deleting the instance deletes them (`DeleteApp { members }`).
 
 **Upgrades**: the deployment's managers decide which release its instances
 run; an instance's owner only accepts it. `POST /apps/{app}/upgrade` of an
@@ -551,6 +653,10 @@ refuses the same where it applies (`SystemState::within_deployment`) for an
 entry that says so (`in_deployment`, set once the cluster version brings
 `upgradeInDeployment`, 1.0.0-rc.32) or once the logged cluster version brings
 the rule; an earlier entry replays as it applied.
+An offer moves an instance (one app, any run, the operator's, an update on its
+own) only while someone who acts for the deployment's owner may still use the
+release it names; from the logged cluster version that brings
+`privateReleases`, apply judges the same.
 
 **Secrets**: a value a manager sets for a secret its offered releases declare
 is the value the node attaches where the release binds `NAME`, for every instance created from the deployment that
@@ -589,10 +695,19 @@ Each step is tried only for a name the running release declares; the first
 value found is used, and the gate still sends it only to that secret's
 declared hosts.
 
+**Customers see who offers it**: the install and update sheets of an instance
+created from a deployment, and `GET /apps/{app}/update`, name the deployment
+with its id and its owner's kind and name ("Offered by acme-labs, run by the
+organization Acme Labs"). Names are not unique, so the id and the owner always
+come with the name. An instance from no deployment names none. This is
+read-only: nothing new is logged.
+
 **Releases**: `DELETE /packages/{p}[/{v}]` is refused for a release any
 deployment offers, whoever installed it first; a release no deployment
 offers keeps the rules it had (its first installer uninstalls it once no app
-runs it). Records from before deployments are not moved into one.
+runs it). Records from before deployments are not moved into one: attaching an
+old install would bind its customer to a deployer they never chose, so a
+customer who wants a deployer's offer creates an instance from it.
 
 **Reads**:
 - `GET /deployments`: the deployments the caller manages.
@@ -600,12 +715,15 @@ runs it). Records from before deployments are not moved into one.
   owner's kind and name, and the apps it offers with their releases. Never its managers or customers.
 - `GET /deployments/{id}/orgs`: for its managers, on fresh state: each
   organization with instances created from it, with its id and name, how many,
-  which of the deployment's apps and the releases they run, and when the
+  which of the deployment's apps and the releases they run (as each instance's
+  record names them, never a release found by its WASM), and when the
   first was created, and `memberCount` and `activeMembers30d` (members whose
   last sign-in or session exchange is within 30 days). Never who the members
-  are, teams, instance names or app data; instances in a personal
-  organization are only counted (`outsideOrgs`). Another deployment's
-  customers never appear, even on the same release.
+  are, teams, instance names or app data. Another deployment's
+  customers never appear, even on the same release. An organization is a
+  customer only through its instances: the listing is worked out from the
+  instances that record the deployment, so deleting its last one ends it,
+  with no other record to undo: the customer stays in control of it.
 - `GET /deployments/{id}/secrets`: for its managers, on fresh state: every
   secret its offered releases, or the releases they reference, declare and
   every one it holds a value of, with the offered apps that reach it, the
@@ -626,8 +744,7 @@ show it, each paged (`?after=ID&limit=N`, at most 100 per page):
   to anyone else, as `GET /orgs/{org}`).
 - **An account, for its own apps:** `GET /auth/apps`: the apps it owns in
   any organization (scope `{ kind: "account" }`; the top-level
-  `approvedReleases` are its only organization's (below cluster version
-  1.0.0-rc.32 its personal organization's), and each app's own set
+  `approvedReleases` are its only organization's, and each app's own set
   is in its entry). An app's frontend (a session bound to its package) reads
   only that package's apps, so a developer's app can tell its users that a
   release waits for their approval.
@@ -648,8 +765,7 @@ yet" is one read), and per app:
   organization). The app's `approvedReleases` is that party's set, which for a
   publisher's package is not the scope's own;
 - `upgradesHeldBy`: who upgrades it: `operator`, else `owner` (the owner and
-  admins of its organization; before 1.0.0-rc.33, what its release's manifest
-  declares, `owner` or `publisher`);
+  admins of its organization);
 - newer releases it could upgrade to (one with the same WASM included: its
   frontend may differ), its last upgrade (each end's release) with the actor's kind
   (`owner`, `member`, `operator`), and each replica's release and whether it
@@ -688,174 +804,81 @@ deployment's, made once, and visible to every user who verifies the cluster.
 
 ## In `calimero-node`
 
-Where the node implements this chapter, by the names in its code: paths are under `crates/node/src`
-unless another crate is named. The design and its reasons are above; a module's own detail is in its
-`//!` doc, and the node's mental model is [`crates/node/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/node/AGENTS.md).
+Where the node implements this chapter, by the names in its code: paths are under `crates/node/src` unless another crate is named.
+The design and its reasons are above; a module's own detail is in its `//!` doc, and the node's mental model is [`crates/node/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/node/AGENTS.md).
 
 ### Governance
 
 Code: `system::Governance`, `Authority`, shared with clients in `calimero_client::attest`.
 
-Three decisions, each held by exactly one party chosen at deployment, `owner` (default) or
-`operator`: `--release-approvals` (which mero-tee releases may hold the data), `--app-upgrades`,
-`--outbound-approvals`.
-The first leader writes `SystemCmd::Genesis` before any account exists (`CreateAccount` waits for
-it); a second genesis is refused, so a restart with other flags changes nothing.
-Every receipt-key quote binds it (`receipt_key_binding(key, governance, cluster, node)`,
-`AttestationDoc::governance`), so `verify_app_cluster` proves it.
-A node attesting a peer as a session issuer (`Node::attest_issuer`) requires that bound form, and
-takes a peer's unbound `receipt-key.v2` quote (a release before `RECEIPT_KEY_BOUND_SINCE`) only
-while the logged cluster version is below that release (`takes_unbound_receipt_key`), so an earlier
-node's sessions keep working while a cluster rolls onto it.
-Operator side: `POST /ops/releases` (`operator_releases`, which `approved_releases` then answers),
-`POST /ops/apps/{app}/upgrade` (an installed release; `UpgradeApp { by_operator }`), `POST
-/ops/outbound` (`operator_outbound`, `ReleaseScope::Cluster`).
-The operator installs the releases it upgrades to: `POST /ops/packages` (an `.mpk`),
-`/ops/packages/install` (the registry), `GET /ops/packages`, `DELETE /ops/packages/{p}[/{v}]` (only
-what it installed), recorded as `system::OPERATOR`, which no account can be and which no account
-quota counts.
-Owner side: the passkey routes below.
-Whichever party does not hold a decision gets 403 (API) and a refusal (`apply`).
-Two more rules, `--deployments open|granted` and `--deployers operator|owner`
-(`Governance::deployments`, `deployers`; below), are left out of the governance JSON when default,
-so a default cluster attests the bytes it did before; the one change after genesis is
-`SetDeploymentsGranted` (open to granted, operator-signed, never back).
+- The first leader writes `SystemCmd::Genesis` before any account exists (`CreateAccount` waits for it); a second genesis is refused.
+- Every receipt-key quote binds it (`receipt_key_binding(key, governance, cluster, node)`, `AttestationDoc::governance`), so `verify_app_cluster` proves it.
+- `Node::attest_issuer` requires that bound form.
+  It takes a peer's unbound `receipt-key.v2` quote only while the logged cluster version is below `RECEIPT_KEY_BOUND_SINCE` (`takes_unbound_receipt_key`).
+- Operator routes: `POST /ops/releases` (`operator_releases`, answered by `approved_releases`), `POST /ops/apps/{app}/upgrade` (`UpgradeApp { by_operator }`), `POST /ops/outbound` (`operator_outbound`, `ReleaseScope::Cluster`).
+- Managed packages: `Approvals::managed_packages`, set by `SystemCmd::SetManagedPackage` (`system/approvals.rs`, gated by `Feature::ManagedPackages`) and mirrored to tenant groups in `ClusterRecords`; `SystemState::operator_manages` decides what `SystemState::outbound_approval` reads, and `refuse_operator_managed` (`api/approvals.rs`) refuses the owner's paths before any passkey.
+- The operator's installs (`/ops/packages`, `/ops/packages/install`) are recorded as `system::OPERATOR`, which no account can be and no account quota counts; it deletes only what it installed.
+- `Governance::deployments` and `deployers` are left out of the governance JSON when default, so a default cluster attests the bytes it did before.
+- The one change after genesis is `SetDeploymentsGranted` (open to granted, operator-signed, never back).
 
-### The approval model
-
-(Where governance says `owner`; the same on every cluster, shared or dedicated.)
-
-Decision × who holds it × who acts × where:
-
-#### Node images
+### Node images
 
 Code: `SystemState::approved_for_release`.
 
-The app's **publisher**, the org its package's signing key is bound to (`BindPublisher`, `POST
-/orgs/{org}/publishers { signerId, publicKey, signature }` by an `APPROVE_RELEASES` holder with
-passkey consent; the key's Ed25519 signature over `system::publisher_binding_message` (cluster name,
-org, key, the key's generation from `GET /publishers/{signer}`), verified at apply over
-`SystemMachine::cluster` (the node's `--cluster`), not the command's own `cluster`; each binding
-bumps the generation, so a signature never replays; rebinding needs a new signature from the pinned
-key; `SystemState::publishers`).
-`DeleteOrg` unbinds the organization's keys and keeps their generations
-(`SystemState::unbound_publishers`), so a later organization of the same id is not their publisher.
-`PackageRecord::owner` is only the first installer and is never the publisher.
-The publisher's `Org::approved_releases` cover every instance of every package the key signs,
-customers' included.
-Unbound key or raw bundle: the app's own org's set, or its owner account's.
-Acted on by members holding `caps::APPROVE_RELEASES` (bit 10; owner and admins hold it, a member
-when granted org-wide; `SystemState::approves_releases`, 403 at the API and refused at apply; the
-account's own apps' are its personal organization's) (`POST /orgs/{org}/releases`, logged as
-consent).
-Enforced by the replicas that hold the data: `Node::may_send` refuses Raft entries/snapshots to a
-peer whose attested release (`HttpAttestor::seen_release`) is not approved, `Node::place` skips such
-nodes, `/ops/apps/{app}/replicas` refuses them.
+- `BindPublisher` verifies the key's signature over `system::publisher_binding_message` at apply, against `SystemMachine::cluster` (the node's `--cluster`), not the command's own `cluster`.
+- Each binding bumps the key's generation, so a signature never replays; bindings live in `Packages::publishers`.
+- `DeleteOrg` unbinds the org's keys and keeps their generations (`Packages::unbound_publishers`), so a later org with the same id is not their publisher.
+- `PackageRecord::owner` is only the first installer, never the publisher.
+- Approvers hold `caps::APPROVE_RELEASES` (`SystemState::approves_releases`).
+- `Node::may_send` refuses Raft entries and snapshots to a peer whose attested release (`HttpAttestor::seen_release`, read through `Node::release_at`) `group_may_hold` does not allow.
+  `Node::place` skips such nodes, and `/ops/apps/{app}/replicas` refuses them.
 
-#### App upgrades
+### App upgrades
 
-, per app: the **owner and admins of its organization** (`SystemState::approves_upgrades`:
-`OrgRole::Admin` or above), whatever the package's signed manifest says (`upgrades: owner |
-publisher`, `calimero_bundle::UpgradeAuthority`, kept on `PackageVersion::upgrades`; absent =
-`owner`) and its key bound or not; not the app's creator as a member, a team's lead, a
-`MANAGE_APPLICATION` holder, nor the publisher for another organization's instance
-(`Feature::OwnerApprovedUpgrades`, rc.33).
-`SystemState::may_upgrade(app, account, owner_approves)`; at apply `UpgradeApp`, `StartUpgradeRun`
-(its starter, before the run's apps are derived) and `CreateApiKey` judge it when their
-`owner_approves` flag is set or the logged cluster version brings the feature
-(`SystemState::owner_approves`, over `cluster_brings`; `NOT_AN_UPGRADE_APPROVER`).
-The API asks `api::owner_approves` (`require_features`, which logs the version first when every node
-supports it), refuses `403` before the step-up (`api::upgrade_refusal`; `run_refusal` for runs) and
-sets the flag; the consent page's upgrade sheets ask the same before any page exists, and `act` runs
-`upgrade_app`.
-Not in `hold_to_current_rules`: an entry logged below the version replays as it applied, under the
-rule before: `owner`: the app's owner, or, for an org app, whoever holds `MANAGE_APPLICATION` on its
-team or org-wide (`SystemState::manages_apps`, which still gates outbound approvals, backup keys and
-deployers); `publisher`: the publisher's org-wide `MANAGE_APPLICATION` holders, for every instance,
-and nobody (`409`) while the key is unbound.
-Only loosens toward owners: `PackageRecord::upgrades_in_order` at install,
-`SystemState::upgrade_keeps_authority` at upgrade (API and apply).
-Each with their own passkey assertion (`consent` on `UpgradeApp`).
-`run_upgrade` judges who and where before anything runs on the app's group.
+- `SystemState::approves_upgrades` (`OrgRole::Admin` or above) holds whatever `PackageVersion::upgrades` (`calimero_bundle::UpgradeAuthority`) says.
+- `SystemState::may_upgrade(app, account)` decides.
+  `UpgradeApp`, `StartUpgradeRun` (its starter) and `CreateApiKey` judge it (`NOT_AN_UPGRADE_APPROVER`).
+- The API refuses `403` before the step-up (`api::upgrade_refusal`, `run_refusal` for runs).
+- `SystemState::manages_apps` still gates outbound approvals, backup keys and deployers.
+- Authority only loosens toward owners: `PackageRecord::upgrades_in_order` at install and `SystemState::upgrade_keeps_authority` at upgrade.
+- `run_upgrade` judges who and where before anything runs on the app's group.
 
-#### Which release governs
+### Which release governs
 
 Code: `SystemState::governing_release`, `governing`.
 
-Upgrades, publisher and approvals follow the release the app runs (`AppRecord::release`, or an
-upgrade's or create's target release); with none (raw upload, by hash, a record from before), the
-bundle's recorded release, only if installed by the time the app took the bundle (`created_at`, or
-its last successful upgrade's `at`).
-A WASM belongs to one signer: `InstallPackage` of a release shipping a WASM a release of another
-signer's package ships is refused (`SHIPS_IN_OTHER_PACKAGE`, `409` in `verify_release`); one signer
-may ship it in several packages, each instance judged by the release it runs.
-Both hold from `SystemState::attributes_by_release` on, set by the `AttributeByRelease` the first
-system leader on this release writes (`reconcile`, once the logged cluster version brings
-`Feature::AttributeByRelease`); entries before it replay judging the bundle's first recorded
-release, as they applied.
+- Without `AppRecord::release`, the bundle's recorded release counts only if installed by the time the app took the bundle (`created_at`, or its last successful upgrade's `at`).
+- `SHIPS_IN_OTHER_PACKAGE` (`409`, `verify_release`) enforces one signer per WASM.
+- Both rules hold from genesis.
 
-#### Release deadlines
+### Release deadlines
 
-Code: `SetReleaseDeadline`, `SystemState::release_deadlines`.
+Code: `SetReleaseDeadline`, `Approvals::release_deadlines`.
 
-The operator's, any governance, `POST|DELETE /ops/releases/{version}/deadline` (signed with the
-operator key, `__release_deadline`; `after: null` lifts), public at `GET /releases`.
-Past one, a party whose newest approved release is older (judged on the set that governs the app)
-creates, installs and upgrades nothing (`SystemState::stalled_for_release`, `install_stalled`; `409
-RELEASE_DEADLINE`, `node::stalled`), placement skips retired nodes (`SystemState::retired`); running
-apps go on.
-Judged at the command's own time (`createdAt`, `at`, `installedAt`), never a node's clock;
-`run_upgrade` stamps `at` before the migration so apply agrees.
-No mixed-version support: every node runs the same release.
+- Routes: `POST|DELETE /ops/releases/{version}/deadline` (operator key, `__release_deadline`; `after: null` lifts it).
+- A stalled party is judged by `SystemState::stalled_for_release` and `install_stalled` (`409 RELEASE_DEADLINE`, `node::stalled`); placement skips `SystemState::retired` nodes.
+- A registry install judges the package's pinned key only for an installer that may use the package (`package_used`), else as unbound.
+- `run_upgrade` stamps `at` before the upgrade runs, so apply judges the same time.
 
 ### Deployers
 
-Code: `SystemState::deployers`, `cluster_owner`, `may_deploy`.
+Code: `DeploymentTables::deployers`, `cluster_owner`, `may_deploy`.
 
-Where deployments are `granted`, an account installs (`InstallPackage`, `PutBundle`) only with a
-live `DeployerGrant` of its own (`account:<id>`) or, holding `MANAGE_APPLICATION` org-wide, of its
-organization (`org:<id>`); `until` is judged at the command's own time (`installedAt`,
-`PutBundle::at`), never a node's clock.
-The API refuses first, before any registry fetch, verification or store (`Node::refuse_undeployable`
-in `install_from_registry`, `install_upload` and `POST /bundles`; `403 DEPLOY_NOT_GRANTED`); `apply`
-refuses again (`system::NOT_A_DEPLOYER`).
-So does `POST /apps` (and an upgrade run, the consent page) where it would install a release from
-the registry first.
-An instance from no deployment is a live deployer's, or of the operator's catalog
-(`SystemState::creates_outside_offers`): anyone else, a revoked deployer of a release it installed
-and a customer who sees a release through an instance included, creates only from an offer (`POST
-/apps` `403 DEPLOY_NOT_GRANTED`; `CreateApp { offers_only }` at apply, `Feature::OffersOnly`, rc.36,
-or the logged cluster version bringing it; earlier entries replay as they applied).
-Such an instance moves into another package only as its upgrader could create one there
-(`SystemState::upgrades_outside_offers`; `UpgradeApp` from that logged version, the operator's
-excepted).
-The operator's installs never need one.
-Grants: `GrantDeployer`/`RevokeDeployer`, the operator's signature (`POST /ops/deployers`, `DELETE
-/ops/deployers/{key}` or `POST /ops/deployers/{key}/revoke`; `cluster / __grant_deployer / {
-deployer, until }`, `__revoke_deployer / { deployer }`; `at` is not signed: the 428 and the signed
-retry are two requests) until, with `deployers: owner`, the operator names the owner once
-(`SetClusterOwner`, `POST /ops/cluster-owner`, `__cluster_owner`); from then on only the owner
-account or the owner org's org-wide `MANAGE_APPLICATION` holders, with passkey consent (`POST
-/deployers`, `DELETE /deployers/{key}`), and the operator's signature is refused
-(`SystemState::deployers_owner`, `authorize`).
-Revoking keeps what was installed and running.
-`GET /deployers` for the operator and the owner side.
+- `Node::refuse_undeployable` refuses before any fetch, verification or store, in `install_from_registry`, `install_upload` and `POST /bundles` (`403 DEPLOY_NOT_GRANTED`).
+- `apply` refuses again with `system::NOT_A_DEPLOYER`.
+- `SystemState::creates_outside_offers` decides who may create outside an offer; `CreateApp { offers_only }` applies it.
+- `SystemState::upgrades_outside_offers` applies the same rule to `UpgradeApp`, the operator's excepted.
+- `GrantDeployer` and `RevokeDeployer` are signed by the operator until `SetClusterOwner`.
+  From then on the owner side grants with a passkey, and `SystemState::deployers_owner` makes `authorize` refuse the operator's signature.
+- The grant's `at` is not signed: the `428` and the signed retry are two requests.
 
 ### Sign-up policy
 
-Code: `Governance::sign_up`, `--sign-up open|invite|closed`, left out of the governance JSON when
-`open`.
+Code: `Governance::sign_up`, left out of the governance JSON when `open`.
 
-`CreateAccount { invite }` is judged at apply by `SystemState::admits` (`open`: anyone; `invite`: an
-org invite, which joins the org, or a cluster sign-up invite; `closed`: a sign-up invite only; an
-invite presented is checked on every policy).
-The invite is `SignUpRedemption { inviteKey, now, signature }`, the token key's
-`proof::sign_invite_redeem` over the new account, spent in `used_proofs`; refusals are
-`Rejection::sign_up` (`403 SIGN_UP_REFUSED`), and `register/begin` and `register/finish` refuse
-first (`api::refuse_sign_up`, fresh state before refusing; the finish before its challenge is
-spent).
-`SystemState::sign_up_invites` (`CreateSignUpInvite`, `RevokeSignUpInvite`, bounded by
-`MAX_SIGN_UP_INVITES` and `MAX_SIGN_UP_INVITE_USES`) and `SetSignUp` are run by the operator's
-signature until the cluster's owner is named, then the owner's passkey (`SystemState::runs_sign_up`;
-`__sign_up`, `__create_sign_up_invite`, `__revoke_sign_up_invite`).
-Routes: `GET /sign-up` (public), `/ops/sign-up[/invites]`, `/sign-up[/invites]` (owner).
+- `CreateAccount { invite }` is judged at apply by `SystemState::admits`; an invite presented is checked under every policy.
+- The invite is a `SignUpRedemption { inviteKey, now, signature }` (`proof::sign_invite_redeem` over the new account), spent in `used_proofs`.
+- Refusals are `Rejection::sign_up` (`403 SIGN_UP_REFUSED`).
+- `api::refuse_sign_up` refuses `register/begin` and `register/finish` first, on fresh state; the finish refuses before its challenge is spent.
+- `SignUps::invites` is bounded by `MAX_SIGN_UP_INVITES` and `MAX_SIGN_UP_INVITE_USES`.
+- `SystemState::runs_sign_up` says who runs the invites and `SetSignUp`: the operator until the owner is named, then the owner.

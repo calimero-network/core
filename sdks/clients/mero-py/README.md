@@ -82,7 +82,8 @@ Hand-written, because a generated client cannot be made of it: the attested
 sealed channel (the native `SealedClient`, which the generated code's httpx
 transport sends through), the step-ups (`calimero_client_py/sealed.py`), the
 passkey ceremonies (`sign_up`, `sign_in`, `add_passkey`, account recovery) and
-the event streams (`events`, `presence_stream`). Earlier releases had a method
+the event streams (`events`, `presence_stream`), byte-body calls and streamed
+views (`call_with_body`, `view_stream`). Earlier releases had a method
 per route; 1.0.0rc4 removed them (CHANGELOG.md maps each to its facade method).
 
 Regenerate after a change to core's API:
@@ -148,7 +149,7 @@ came, for a node older than the document. Not routes, and so methods of
 `use_operator_signer`; account recovery's `start_account_recovery(code,
 passkey)` and `finish_account_recovery(passkey, account_id=None)`; an
 organization's `start_recovery(org, seed)`; the streams `events` and
-`presence_stream`; `verify_app_cluster`, `attestation`; the key helpers
+`presence_stream`; `call_with_body` and `view_stream`; `verify_app_cluster`, `attestation`; the key helpers
 (`api_key_public`, `normalize_recovery_code`, `recovery_code_key`,
 `new_recovery_seed`, `recovery_public_key`, `sign_recovery`,
 `operator_public_key`); and, for any path, `get`, `get_text`, `post`, `put`,
@@ -182,6 +183,30 @@ print(ops.ops.backup().written, "snapshots written")
 `merod` (set `MEROD_BINARY` and `KV_STORE_WASM`, or keep a `core` checkout
 beside this one).
 
+### Byte bodies and streamed views
+
+A file reaches an app as the byte body of a call, and a view that answers byte
+parts is read as each part verifies:
+
+```python
+client.call_with_body(app, "put", {"name": "notes.txt"}, data)  # bytes, up to 16 MiB
+
+view = client.view_stream(app, "read", {"name": "notes.txt"})
+for part in view:
+    sink.write(part)
+print(view.size, view.sha256)  # set once the iteration ends
+```
+
+`call_with_body(app, method, args, data, idempotency_key=None)` sends `data` as
+the body and `args` in the `X-Calimero-Args` header. A `503` and a `429` that
+carries `Retry-After` are sent again under one idempotency key (yours, or one
+made on the first send); a `429` without it is raised at once.
+`view_stream(app, method, args, min_index=None)` raises `StreamError` for a
+segment, trailer, record or length that does not check out, or for an answer
+that is not a stream; the bytes already yielded are then a prefix to discard.
+The answer is read as it arrives and verified in Rust (core's `StreamReader`), so
+memory stays at one segment (at most 16 MiB) however long the stream.
+
 ## Confidential KV
 
 A service reaches a Confidential KV store from its environment
@@ -191,12 +216,16 @@ A service reaches a Confidential KV store from its environment
 import json
 
 from calimero_client_py import Calimero
+from calimero_confidential_kv import kv
 
-kv = Calimero.from_env().kv()
-kv.set("default", "flags/beta", json.dumps({"enabled": True}))
+store = kv(Calimero.from_env())
+store.set("default", "flags/beta", json.dumps({"enabled": True}))
 ```
 
-`kv()` is a `KvClient` generated from the store's ABI. Every variable is in the
+The KV client now ships as `calimero-confidential-kv`.
+`Calimero.from_env().kv()` still works but is deprecated: it warns once per process and will be removed in a later release.
+
+The client is generated from the store's ABI. Every variable is in the
 [Confidential KV guide](https://calimero-network.github.io/core/clients/mero-py/guides/confidential-kv/).
 
 ## Development

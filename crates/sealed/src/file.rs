@@ -1,6 +1,13 @@
-//! A file as a STREAM of AES-256-GCM chunks under a fresh data key.
-//! Layout: chunks concatenated, each `ciphertext || tag`; every chunk but the
-//! last holds [`CHUNK_BYTES`] of plaintext.
+//! Two things a file is made of.
+//!
+//! - **Segments** ([`SegmentWriter`], [`SegmentReader`], [`file_id`]): a sealed file of a
+//!   component app is its plaintext cut into [`SEGMENT_BYTES`] segments, each named by its
+//!   SHA-256, and the file by the hash of that list. A file is not encrypted on its own: it
+//!   lives only on the TD's encrypted disk and moves only over sealed channels
+//!   ([Files of component apps](https://calimero-network.github.io/core/protocol/blobs/#files-of-component-apps)).
+//! - **A STREAM of AES-256-GCM chunks** under a fresh data key ([`FileSealer`], [`FileOpener`]),
+//!   for bytes that leave the TD: the recovery disk's files. Layout: chunks concatenated, each
+//!   `ciphertext || tag`; every chunk but the last holds [`CHUNK_BYTES`] of plaintext.
 
 use eyre::{bail, eyre, Result as EyreResult};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
@@ -14,14 +21,12 @@ pub const TAG_BYTES: usize = 16;
 
 const AAD_PREFIX: &[u8] = b"calimero.file.v1"; // AAD of every chunk, then the last-chunk flag
 const SEALED_CHUNK_BYTES: usize = CHUNK_BYTES + TAG_BYTES; // a chunk as stored
-const SEGMENT_DOMAIN: &[u8] = b"calimero.file.segments.v1\0"; // prefix of a file id's preimage
+const SEGMENT_DOMAIN: &[u8] = b"calimero.file.segments.v2\0"; // prefix of a file id's preimage
 
-/// Sealed chunks in every segment but the last.
-pub const SEGMENT_CHUNKS: usize = 256;
-/// Plaintext bytes of a segment's worth of chunks: the part size of an upload.
-pub const PART_BYTES: usize = SEGMENT_CHUNKS * CHUNK_BYTES;
-/// Stored bytes of every segment but the last (16,781,312).
-pub const SEGMENT_BYTES: usize = SEGMENT_CHUNKS * SEALED_CHUNK_BYTES;
+/// Bytes of every segment of a file but the last (16 MiB).
+pub const SEGMENT_BYTES: usize = 16 * 1024 * 1024;
+/// The part size of an upload: one segment.
+pub const PART_BYTES: usize = SEGMENT_BYTES;
 const _: () = assert!(SEGMENT_BYTES <= crate::server::MAX_SEALED_BYTES); // a segment fits one sealed request
 
 pub fn cipher(key: &[u8; 32]) -> LessSafeKey {
@@ -41,6 +46,21 @@ fn aad(last: bool) -> Aad<[u8; AAD_PREFIX.len() + 1]> {
     bytes[AAD_PREFIX.len()] = u8::from(last);
     Aad::from(bytes)
 }
+
+/// The content type of a view answered as a stream.
+pub const STREAM_CONTENT_TYPE: &str = "application/vnd.calimero.stream";
+/// The header that carries a byte-body call's args (base64url JSON).
+pub const ARGS_HEADER: &str = "x-calimero-args";
+/// The header that carries a byte-body call's idempotency key.
+pub const KEY_HEADER: &str = "idempotency-key";
+
+mod stream;
+
+#[cfg(any(test, feature = "testing"))]
+pub use stream::stream_wire;
+pub use stream::{
+    pieces_of, ExportManifest, ExportRef, StreamFault, StreamPiece, StreamReader, StreamRecord,
+};
 
 /// What a finished file adds up to.
 pub struct Sealed {
@@ -74,8 +94,10 @@ impl FileSealer {
         Self::with_data_key(Zeroizing::new(calimero_identity::random::<32>()))
     }
 
-    #[cfg(test)]
-    fn with_key(key: [u8; 32]) -> Self {
+    /// A sealer under `key`, for a key that seals one content only (a key derived from what it
+    /// seals): the nonces are counters, so a key must never seal two different contents.
+    #[must_use]
+    pub fn with_key(key: [u8; 32]) -> Self {
         Self::with_data_key(Zeroizing::new(key))
     }
 
@@ -229,7 +251,7 @@ impl FileOpener {
     }
 }
 
-/// One segment of a sealed file, with its SHA-256.
+/// One segment of a file, with its SHA-256.
 pub struct Segment {
     pub hash: [u8; 32],
     pub bytes: Vec<u8>,
@@ -241,9 +263,9 @@ pub struct SegmentedFile {
     /// Every segment's hash, in order.
     pub segments: Vec<[u8; 32]>,
     pub id: [u8; 32],
-    /// Plaintext bytes.
+    /// Bytes of content.
     pub size: u64,
-    /// SHA-256 of the plaintext.
+    /// SHA-256 of the content.
     pub sha256: [u8; 32],
 }
 
@@ -267,74 +289,74 @@ fn segment_of(bytes: Vec<u8>) -> Segment {
     }
 }
 
-/// Seals plaintext fed in any split and cuts the ciphertext into segments; holds at most one partial segment.
+/// Cuts content fed in any split into segments; holds at most one segment. A full segment is
+/// closed only once more content follows it, so a file is never closed by an empty segment.
 pub struct SegmentWriter {
-    sealer: FileSealer,
     pending: Vec<u8>,
     segments: Vec<[u8; 32]>,
+    hasher: Context,
+    size: u64,
 }
 
 impl SegmentWriter {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            sealer: FileSealer::new(),
             pending: Vec::new(),
             segments: Vec::new(),
+            hasher: Context::new(&SHA256),
+            size: 0,
         }
     }
 
-    /// The file's data key, to be wrapped before it is stored.
-    #[must_use]
-    pub fn data_key(&self) -> &[u8; 32] {
-        self.sealer.data_key()
-    }
-
-    /// Bytes the writer holds: the partial segment and the sealer's partial chunk.
+    /// Bytes the writer holds: the partial segment.
     #[must_use]
     pub fn buffered(&self) -> usize {
-        self.pending.len() + self.sealer.buffered()
+        self.pending.len()
     }
 
-    /// Take more plaintext; returns every segment it completed.
+    /// Take more content; returns every segment it completed.
     pub fn write(&mut self, data: &[u8]) -> EyreResult<Vec<Segment>> {
-        let sealed = self.sealer.write(data)?;
-        Ok(self.cut(&sealed))
+        self.take(data);
+        Ok(self.cut(false))
     }
 
-    /// [`Self::write`] for a part after which more data follows: a full last chunk is sealed too,
-    /// so a part of whole chunks closes its segments at once.
+    /// [`Self::write`] for a part after which more data follows: a full segment is closed at
+    /// once, so a part of whole segments closes its segments.
     pub fn write_more(&mut self, data: &[u8]) -> EyreResult<Vec<Segment>> {
-        let sealed = self.sealer.write_more(data)?;
-        Ok(self.cut(&sealed))
+        self.take(data);
+        Ok(self.cut(true))
     }
 
-    fn cut(&mut self, sealed: &[u8]) -> Vec<Segment> {
-        self.pending.extend_from_slice(sealed);
+    fn take(&mut self, data: &[u8]) {
+        self.hasher.update(data);
+        self.size += data.len() as u64;
+        self.pending.extend_from_slice(data);
+    }
+
+    fn cut(&mut self, more: bool) -> Vec<Segment> {
         let mut done = Vec::new();
-        // The sealer withholds the file's last chunk, so a full segment here is never the last.
-        let full = self.pending.len() / SEGMENT_BYTES * SEGMENT_BYTES;
-        for piece in self.pending[..full].chunks(SEGMENT_BYTES) {
-            let segment = segment_of(piece.to_vec());
+        while self.pending.len() > SEGMENT_BYTES || (more && self.pending.len() == SEGMENT_BYTES) {
+            let rest = self.pending.split_off(SEGMENT_BYTES);
+            let segment = segment_of(std::mem::replace(&mut self.pending, rest));
             self.segments.push(segment.hash);
             done.push(segment);
         }
-        self.pending.drain(..full);
         done
     }
 
-    /// Seal the last chunk and close the last segment.
+    /// Close the last segment.
     pub fn finish(mut self) -> EyreResult<SegmentedFile> {
-        let sealed = self.sealer.finish()?;
-        self.pending.extend_from_slice(&sealed.tail);
         let last = segment_of(self.pending);
         self.segments.push(last.hash);
+        let mut sha256 = [0u8; 32];
+        sha256.copy_from_slice(self.hasher.finish().as_ref());
         Ok(SegmentedFile {
             id: file_id(&self.segments),
             segments: self.segments,
             last,
-            size: sealed.size,
-            sha256: sealed.sha256,
+            size: self.size,
+            sha256,
         })
     }
 }
@@ -345,25 +367,29 @@ impl Default for SegmentWriter {
     }
 }
 
-/// Joins the segments of a file in order, checking each against the list, and opens them.
+/// Joins the segments of a file in order, checking each against the list, then the whole
+/// against the content's size and SHA-256.
 pub struct SegmentReader {
-    opener: FileOpener,
     segments: Vec<[u8; 32]>,
     next: usize,
+    hasher: Context,
+    size: u64,
 }
 
 impl SegmentReader {
     #[must_use]
-    pub fn new(data_key: &[u8; 32], segments: Vec<[u8; 32]>) -> Self {
+    pub fn new(segments: Vec<[u8; 32]>) -> Self {
         Self {
-            opener: FileOpener::new(data_key),
             segments,
             next: 0,
+            hasher: Context::new(&SHA256),
+            size: 0,
         }
     }
 
-    /// Take the next segment; returns the plaintext of every chunk it completed.
-    pub fn push(&mut self, segment: &[u8]) -> EyreResult<Vec<u8>> {
+    /// Check the next segment: its length and hash. The caller keeps the bytes, which are
+    /// authentic but may be a prefix of the file until [`Self::finish_expecting`] returns `Ok`.
+    pub fn check(&mut self, segment: &[u8]) -> EyreResult<()> {
         let Some(want) = self.segments.get(self.next) else {
             bail!("the file has no segment {}", self.next);
         };
@@ -374,15 +400,20 @@ impl SegmentReader {
             bail!("segment {} is not the one the file lists", self.next);
         }
         self.next += 1;
-        self.opener.push(segment)
+        self.hasher.update(segment);
+        self.size += segment.len() as u64;
+        Ok(())
     }
 
-    /// Open the last chunk and prove the plaintext size and SHA-256; refuses a missing segment.
-    pub fn finish_expecting(self, size: u64, sha256: &[u8; 32]) -> EyreResult<Vec<u8>> {
+    /// Prove the content's size and SHA-256; refuses a missing segment.
+    pub fn finish_expecting(self, size: u64, sha256: &[u8; 32]) -> EyreResult<()> {
         if self.next != self.segments.len() {
             bail!("the file is missing segments");
         }
-        self.opener.finish_expecting(size, sha256)
+        if self.size != size || self.hasher.finish().as_ref() != sha256 {
+            bail!("the file is not the size and hash it was recorded with");
+        }
+        Ok(())
     }
 }
 
@@ -590,13 +621,12 @@ mod tests {
         }
     }
 
-    /// 2.5 segments of plaintext, so the file is three segments.
-    const SEGMENTED_LEN: usize = SEGMENT_CHUNKS * CHUNK_BYTES * 5 / 2;
+    /// 2.5 segments of content, so the file is three segments.
+    const SEGMENTED_LEN: usize = SEGMENT_BYTES * 5 / 2;
 
     struct Made {
         segments: Vec<Vec<u8>>,
         file: SegmentedFile,
-        key: [u8; 32],
     }
 
     fn make(data: &[u8], split: usize) -> Made {
@@ -605,71 +635,64 @@ mod tests {
         for piece in data.chunks(split.max(1)) {
             segments.extend(writer.write(piece).unwrap().into_iter().map(|s| s.bytes));
         }
-        let key = *writer.data_key();
         let file = writer.finish().unwrap();
         segments.push(file.last.bytes.clone());
-        Made {
-            segments,
-            file,
-            key,
-        }
+        Made { segments, file }
     }
 
     fn join(made: &Made, segments: &[Vec<u8>]) -> EyreResult<Vec<u8>> {
-        let mut reader = SegmentReader::new(&made.key, made.file.segments.clone());
+        let mut reader = SegmentReader::new(made.file.segments.clone());
         let mut out = Vec::new();
         for segment in segments {
-            out.extend(reader.push(segment)?);
+            reader.check(segment)?;
+            out.extend_from_slice(segment);
         }
-        out.extend(reader.finish_expecting(made.file.size, &made.file.sha256)?);
+        reader.finish_expecting(made.file.size, &made.file.sha256)?;
         Ok(out)
     }
 
     #[test]
-    fn two_and_a_half_segments_of_data_make_three_segments_of_whole_chunks() {
+    fn two_and_a_half_segments_of_data_make_three_segments() {
         let data = plaintext(SEGMENTED_LEN);
         let made = make(&data, 1 << 20);
         let lens: Vec<usize> = made.segments.iter().map(Vec::len).collect();
-        assert_eq!(SEGMENT_BYTES, 16_781_312);
-        assert_eq!(lens.len(), 3);
-        assert_eq!(lens[..2], [SEGMENT_BYTES; 2]);
-        assert_eq!(lens[2], SEGMENT_BYTES / 2);
+        assert_eq!(lens, [SEGMENT_BYTES, SEGMENT_BYTES, SEGMENT_BYTES / 2]);
         assert_eq!(made.file.segments.len(), 3);
         for (segment, hash) in made.segments.iter().zip(&made.file.segments) {
             assert_eq!(Sha256::digest(segment).as_slice(), hash);
         }
+        assert_eq!(made.file.size, SEGMENTED_LEN as u64);
+        assert_eq!(
+            made.file.sha256.as_slice(),
+            Sha256::digest(&data).as_slice()
+        );
     }
 
     #[test]
     fn cutting_ignores_the_split_the_writer_was_fed() {
         let data = plaintext(SEGMENTED_LEN);
-        let key = [5; 32];
-        let cut = |split: usize| {
-            let mut writer = SegmentWriter {
-                sealer: FileSealer::with_key(key),
-                ..SegmentWriter::new()
-            };
-            let mut out: Vec<Vec<u8>> = Vec::new();
-            for piece in data.chunks(split) {
-                out.extend(writer.write(piece).unwrap().into_iter().map(|s| s.bytes));
-            }
-            out.push(writer.finish().unwrap().last.bytes);
-            out
-        };
-        assert_eq!(cut(7919), cut(CHUNK_BYTES * 3));
+        assert_eq!(make(&data, 7919).segments, make(&data, 3 << 20).segments);
+    }
+
+    /// The same content makes the same segments and id: files are named by what they hold.
+    #[test]
+    fn the_same_content_is_the_same_file() {
+        let data = plaintext(70_000);
+        assert_eq!(make(&data, 100).file.id, make(&data, 9).file.id);
+        assert_ne!(make(&data, 100).file.id, make(&data[1..], 100).file.id);
     }
 
     #[test]
     fn a_file_of_exactly_one_full_segment_is_one_segment() {
-        let made = make(&plaintext(SEGMENT_CHUNKS * CHUNK_BYTES), 1 << 20);
+        let made = make(&plaintext(SEGMENT_BYTES), 1 << 20);
         assert_eq!(made.segments.len(), 1);
         assert_eq!(made.segments[0].len(), SEGMENT_BYTES);
-        let made = make(&plaintext(SEGMENT_CHUNKS * CHUNK_BYTES + 1), 1 << 20);
+        let made = make(&plaintext(SEGMENT_BYTES + 1), 1 << 20);
         assert_eq!(made.segments.len(), 2);
-        assert_eq!(made.segments[1].len(), 1 + TAG_BYTES);
+        assert_eq!(made.segments[1].len(), 1);
         let made = make(&[], 1);
         assert_eq!(made.segments.len(), 1);
-        assert_eq!(made.segments[0].len(), TAG_BYTES);
+        assert!(made.segments[0].is_empty());
     }
 
     #[test]
@@ -713,6 +736,19 @@ mod tests {
         assert!(join(&made, &segments).is_err());
     }
 
+    /// Segments that check out against a list but not against the recorded size and hash
+    /// (a mark naming another file's list) do not pass.
+    #[test]
+    fn a_list_that_is_not_the_recorded_content_fails() {
+        let made = make(&plaintext(10), 4);
+        let mut reader = SegmentReader::new(made.file.segments.clone());
+        reader.check(&made.segments[0]).unwrap();
+        assert!(reader.finish_expecting(11, &made.file.sha256).is_err());
+        let mut reader = SegmentReader::new(made.file.segments.clone());
+        reader.check(&made.segments[0]).unwrap();
+        assert!(reader.finish_expecting(10, &[0; 32]).is_err());
+    }
+
     #[test]
     fn the_id_changes_with_any_list_change() {
         let a = [[1u8; 32], [2; 32], [3; 32]];
@@ -730,14 +766,13 @@ mod tests {
         let data = plaintext(SEGMENTED_LEN);
         let small = make(&data, 1 << 20);
         let whole = make(&data, data.len());
-        let lens = |m: &Made| m.segments.iter().map(Vec::len).collect::<Vec<_>>();
-        assert_eq!(lens(&whole), lens(&small));
+        assert_eq!(whole.segments, small.segments);
         assert_eq!(join(&whole, &whole.segments).unwrap(), data);
     }
 
     #[test]
     fn the_id_matches_its_known_answer() {
-        let mut preimage = b"calimero.file.segments.v1\0".to_vec();
+        let mut preimage = b"calimero.file.segments.v2\0".to_vec();
         preimage.extend_from_slice(&2u32.to_be_bytes());
         preimage.extend_from_slice(&[1; 32]);
         preimage.extend_from_slice(&[2; 32]);
@@ -752,35 +787,24 @@ mod tests {
         let mut writer = SegmentWriter::new();
         for piece in plaintext(SEGMENTED_LEN).chunks(1 << 20) {
             writer.write(piece).unwrap();
-            assert!(writer.pending.len() <= SEGMENT_BYTES);
+            assert!(writer.buffered() <= SEGMENT_BYTES);
         }
     }
 
     #[test]
     fn a_full_part_closes_its_segment_and_the_file_is_the_one_a_single_write_makes() {
-        const PART: usize = SEGMENT_CHUNKS * CHUNK_BYTES;
-        let data = plaintext(2 * PART + 1000);
-        let writer = || SegmentWriter {
-            sealer: FileSealer::with_key([5; 32]),
-            ..SegmentWriter::new()
-        };
-        let mut parted = writer();
+        let data = plaintext(2 * PART_BYTES + 1000);
+        let mut parted = SegmentWriter::new();
         let mut segments = Vec::new();
-        for part in data[..2 * PART].chunks(PART) {
+        for part in data[..2 * PART_BYTES].chunks(PART_BYTES) {
             let done = parted.write_more(part).unwrap();
             assert_eq!(done.len(), 1, "a full part closes one segment at once");
             assert_eq!(done[0].bytes.len(), SEGMENT_BYTES);
             assert_eq!(parted.buffered(), 0);
             segments.extend(done.into_iter().map(|s| s.bytes));
         }
-        assert!(parted.write(&data[2 * PART..]).unwrap().is_empty());
+        assert!(parted.write(&data[2 * PART_BYTES..]).unwrap().is_empty());
         segments.push(parted.finish().unwrap().last.bytes);
-
-        let mut single = writer();
-        let mut whole: Vec<Vec<u8>> = (single.write(&data).unwrap().into_iter())
-            .map(|s| s.bytes)
-            .collect();
-        whole.push(single.finish().unwrap().last.bytes);
-        assert_eq!(segments, whole);
+        assert_eq!(segments, make(&data, data.len()).segments);
     }
 }

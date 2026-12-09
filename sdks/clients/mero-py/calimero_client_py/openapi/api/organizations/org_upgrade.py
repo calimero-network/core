@@ -63,6 +63,16 @@ def _parse_response(
 
         return response_412
 
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
+
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
 
@@ -94,9 +104,9 @@ def sync_detailed(
     """Start an upgrade run
 
      Upgrade every app of the organization (or of `team`, with `cascade` its subtree) that runs `package`
-    to `version`, with one passkey assertion over the whole run; the organization's owner or an admin
-    (on a cluster still below 1.0.0-rc.32, whoever holds `MANAGE_APPLICATION` there). Each app is
-    upgraded as `POST /apps/{app}/upgrade` would; `GET /orgs/{org}/upgrades/{run}` follows it.
+    to `version`, with one passkey assertion over the whole run; the organization's owner or an admin.
+    Each app is upgraded as `POST /apps/{app}/upgrade` would; `GET /orgs/{org}/upgrades/{run}` follows
+    it.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -104,7 +114,8 @@ def sync_detailed(
 
     Args:
         org (str):
-        body (OrgUpgradeBody):
+        body (OrgUpgradeBody): The request body of `POST /orgs/{org}/upgrade`, `POST
+            /ops/orgs/{org}/upgrade`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -135,9 +146,9 @@ def sync(
     """Start an upgrade run
 
      Upgrade every app of the organization (or of `team`, with `cascade` its subtree) that runs `package`
-    to `version`, with one passkey assertion over the whole run; the organization's owner or an admin
-    (on a cluster still below 1.0.0-rc.32, whoever holds `MANAGE_APPLICATION` there). Each app is
-    upgraded as `POST /apps/{app}/upgrade` would; `GET /orgs/{org}/upgrades/{run}` follows it.
+    to `version`, with one passkey assertion over the whole run; the organization's owner or an admin.
+    Each app is upgraded as `POST /apps/{app}/upgrade` would; `GET /orgs/{org}/upgrades/{run}` follows
+    it.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -145,7 +156,8 @@ def sync(
 
     Args:
         org (str):
-        body (OrgUpgradeBody):
+        body (OrgUpgradeBody): The request body of `POST /orgs/{org}/upgrade`, `POST
+            /ops/orgs/{org}/upgrade`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -171,9 +183,9 @@ async def asyncio_detailed(
     """Start an upgrade run
 
      Upgrade every app of the organization (or of `team`, with `cascade` its subtree) that runs `package`
-    to `version`, with one passkey assertion over the whole run; the organization's owner or an admin
-    (on a cluster still below 1.0.0-rc.32, whoever holds `MANAGE_APPLICATION` there). Each app is
-    upgraded as `POST /apps/{app}/upgrade` would; `GET /orgs/{org}/upgrades/{run}` follows it.
+    to `version`, with one passkey assertion over the whole run; the organization's owner or an admin.
+    Each app is upgraded as `POST /apps/{app}/upgrade` would; `GET /orgs/{org}/upgrades/{run}` follows
+    it.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -181,7 +193,8 @@ async def asyncio_detailed(
 
     Args:
         org (str):
-        body (OrgUpgradeBody):
+        body (OrgUpgradeBody): The request body of `POST /orgs/{org}/upgrade`, `POST
+            /ops/orgs/{org}/upgrade`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -210,9 +223,9 @@ async def asyncio(
     """Start an upgrade run
 
      Upgrade every app of the organization (or of `team`, with `cascade` its subtree) that runs `package`
-    to `version`, with one passkey assertion over the whole run; the organization's owner or an admin
-    (on a cluster still below 1.0.0-rc.32, whoever holds `MANAGE_APPLICATION` there). Each app is
-    upgraded as `POST /apps/{app}/upgrade` would; `GET /orgs/{org}/upgrades/{run}` follows it.
+    to `version`, with one passkey assertion over the whole run; the organization's owner or an admin.
+    Each app is upgraded as `POST /apps/{app}/upgrade` would; `GET /orgs/{org}/upgrades/{run}` follows
+    it.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -220,7 +233,8 @@ async def asyncio(
 
     Args:
         org (str):
-        body (OrgUpgradeBody):
+        body (OrgUpgradeBody): The request body of `POST /orgs/{org}/upgrade`, `POST
+            /ops/orgs/{org}/upgrade`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

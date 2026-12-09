@@ -11,7 +11,9 @@ import { Aside } from '@astrojs/starlight/components';
 state. In a component every function reaches the host through the
 `calimero:app` world's imports ([below](#the-world-underneath)); in host-target
 tests they read a thread-local stand-in (`env::mock`). Source:
-`crates/sdk/src/env.rs`.
+`crates/sdk/src/env.rs`. A function the kind of run does not allow (an event
+from a view, state from an action) traps `HostDenied`; which kind may do what
+is in [Kinds of run](/protocol/execution/#kinds-of-run).
 
 ## The caller and the org
 
@@ -57,9 +59,9 @@ See [Access control](/build/guides/access-control/) for the full pattern.
 
 | Function | Returns |
 | --- | --- |
-| `env::time_now()` | Milliseconds since the epoch. A logged run sees its entry's timestamp, so every replica agrees. |
-| `env::random_bytes(len)` | `len` bytes, seeded per logged run: deterministic when replayed. |
-| `env::unique_id()` | `<leader term>.<call seq>.<n>`, unique across the app. Prefer it to counting with a `Counter`. |
+| `env::time_now()` | Milliseconds since the epoch. A logged run sees its entry's timestamp, so every replica agrees; a view sees the newest applied entry's, an action the node's clock rounded down to the second ([Time and randomness](/protocol/execution/#time-and-randomness)). `std::time` reads the same clock. |
+| `env::random_bytes(len)` | `len` bytes, seeded per logged run: deterministic when replayed. A view or an action draws from the node's CSPRNG, unrecorded. |
+| `env::unique_id()` | `<leader term>.<call seq>.<n>`: the leader's Raft term, its execution counter in that term and the id's position in the run, unique across the app. Built from the term, not the log index, which is assigned only when the entry is proposed. In `init`, calls, timers and deliveries only. Prefer it to counting with a `Counter`. |
 | `env::applied_index()` | The log index this run applies on top of. |
 | `env::timer()` | In an `#[app::every]` method, the tick (`scheduled`, `previous`); otherwise `None`. |
 
@@ -79,12 +81,16 @@ Events are delivered once the entry commits. See [Events](/build/guides/events/)
 | Function | Does |
 | --- | --- |
 | `env::xcall(app, method, &args)` | Sends a message delivered after this run commits, only if it succeeds, at least once and in order per sending app. The target must be in the same organization and allow this app. At most 100 per run. |
+| `env::xcall_with_bytes(app, method, &args, &[blob])` | `env::xcall` with byte refs this app holds, which the target receives as its own (`files::received()` in a `#[app::accepts_body]` method). The target must be named by this release's `uses` (or attached by the owner), and a target that declares `bytes.egress` takes bytes only from a release that declares it too. At most 16 refs ([Bytes in xcalls](/protocol/xcall/#bytes-in-xcalls)). |
 | `env::xcall_call::<T>(app, method, &args)` | A future: calls the target (one call in its own log, not atomic with this run) and decodes its result as `T`. Calls, timers and actions. |
 | `env::xcall_view::<T>(app, method, &args)` | A future: reads the target's latest committed state. Calls, timers, views and actions. |
 | `app::join!(a, b, ..)`, `app::join_all(v)` | Awaits futures together: their xcalls go to the node in one batch, which it runs at once. `app::block_on(fut)` runs a future from a plain `fn`; an `async fn` app method needs none. |
 
 A failed `xcall_call`/`xcall_view` is `AppError` `XcallFailed` carrying the
 target's error. See [Cross-app calls](/build/guides/cross-context/).
+
+`calimero_sdk::pipeline` (`start`, `get`, `cancel`) are such calls to a linked pipeline app
+([Start a run from another app](/build/guides/files-and-pipelines/#start-a-run-from-another-app)).
 
 ## Outbound HTTP and actions
 
@@ -95,20 +101,18 @@ starts an `#[app::action]` method and returns its key. See
 
 ## Files, blobs and search
 
-`calimero_sdk::files` writes and reads sealed files (`files::create()`,
-`files::open(&BlobRef)`); `BlobRef::info` and `BlobRef::grant` wrap
-`env::blob_info` and `env::blob_grant`. `Table::search` wraps
+`calimero_sdk::files` writes and reads files (`files::create()`,
+`files::open(&BlobRef)`, `files::info(&BlobRef)`). `Table::search` wraps
 `env::search_query`. See [Blobs](/build/guides/blobs/) and
 [Search](/build/guides/search/).
 
 ## Compute runs
 
 `calimero_sdk::compute` starts and cancels runs from a logged write
-(`compute::start(method, &args, &inputs)`, `compute::cancel(&run)`), publishes a
-done run's output (`compute::publish(&output)`), and, inside an
+(`compute::start(method, &args, &inputs)`, `compute::cancel(&run)`) and, inside an
 `#[app::compute]` method, lists the run's inputs (`compute::inputs()`) and
 reports progress (`compute::progress(percent, step)`).
-`files::uploader(&file)` names the account that uploaded a sealed file. See
+See
 [Compute actions](/build/guides/compute-actions/).
 
 ## Logging
@@ -131,7 +135,7 @@ To diagnose a production app, reproduce the call on a development node.
 
 ## The world underneath
 
-An app is a component of the world `calimero:app@0.5.7`
+An app is a component of the world `calimero:app@1.0.1`
 (`crates/app-wit/wit/calimero-app.wit`). It exports one function,
 `handle(kind, method, args) -> result<list<u8>, app-error>`, which
 `#[app::logic]` generates, and imports the interfaces below. The node refuses at
@@ -144,15 +148,20 @@ system, a socket or the network except through these.
 | `rebuild` | Nothing: it is for state migrations, which this version does not run |
 | `context` | `env::caller` (with `visitor`), `via`, `grant_scope`, `app_id`, `linked`, `unit_of`, `app_owner`, `org`, `org_role`, `in_team`, `applied_index`, `unique_id`, `start_action` (`org-role-strict` and `orgs-of` have no SDK wrapper) |
 | `events` | `env::emit`, `env::emit_raw` |
-| `blobs` | `BlobRef::info`, `BlobRef::grant` (`env::blob_info`, `env::blob_grant`) |
-| `search` | `Table::search` (`env::search_query`), views only |
-| `files` | `files::create`, `files::open`, `files::info` |
-| `xcall` (`send`, `batch`; `call` and `view` for components built before 0.5.4) | `env::xcall`; `env::xcall_call`, `env::xcall_view` and typed clients, awaited, through `batch` |
-| `action` | `ActionCtx::key`, `view`, `call` inside an `#[app::action]` |
-| `runs` | `compute::start`, `cancel`, `publish`, `files::uploader` |
+| `search` | `Table::search` (`env::search_query`), views only; `query-any` (1.0.1) for `SearchMode::Any` |
+| `crypto` (0.5.10) | `env::sign`, `env::verify`: an HMAC-SHA256 tag of up to 64 KiB of data, valid on every node of the cluster and for this app only, in every run but a migration and a compute run |
+| `bytes` (0.5.11) | `files::body`: the ref of the byte body of the call being run, in a method marked `#[app::accepts_body]`; `files::open` (0.5.12), in a call, a view or a timer while the release declares `bytes.egress` and the owner has it on (else the error `EGRESS_OFF`), 1 MiB a read and 64 MiB a run; `app::stream` (0.5.12), a view answered with byte ranges of files the app holds, which the node sends to the caller |
+| `files` | `files::create`, `files::open` (a compute run), `files::info` |
+| `xcall` (`send`, `send-with-bytes` (0.6.1), `batch`; `call` and `view` for components built before 0.5.4) | `env::xcall`, `env::xcall_with_bytes`; `env::xcall_call`, `env::xcall_view` and typed clients, awaited, through `batch` |
+| `action` | `ActionCtx::key`, `view`, `call` inside an `#[app::action]`; `env::usage` (0.5.13): add to the app's counter of a unit it names, for the node's [usage metrics](/operate/observability/#usage-an-app-reports), actions only |
+| `runs` | `compute::start`, `cancel` |
 | `wasi:clocks`, `wasi:random` | `env::time_now`, `env::random_bytes` (and `std`'s clock and `HashMap` seed), served by the host so a logged run is deterministic |
 | `wasi:cli/stdout`, `stderr` | `env::log` |
 | `wasi:http` | `env::fetch`, `ActionCtx::fetch` |
+
+A tag proves only that this app signed the data: sign only data the app's own logic built, never caller-chosen bytes in a view or a public method, or any caller can mint tags.
+A tag has no purpose, expiry or revocation and the key never rotates: put a purpose label and an expiry in the signed data, and keep a revocation counter in state if a tag must be withdrawn.
+A tag stays valid when the deployment is transferred, as the app id and the cluster key do not change, and stops verifying in another cluster, whose cluster key differs.
 
 The `compute` world, which the compute component of an app is built against,
 imports only `types`, `files`, `job` (`compute::run_id`, `inputs`, `progress`)

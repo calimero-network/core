@@ -7,7 +7,7 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
-from ...models.app_usage_response_200 import AppUsageResponse200
+from ...models.app_usage import AppUsage
 from ...models.error import Error
 from typing import cast
 
@@ -28,11 +28,16 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[AppUsageResponse200, Error]]:
+) -> Optional[Union[AppUsage, Error]]:
     if response.status_code == 200:
-        response_200 = AppUsageResponse200.from_dict(response.json())
+        response_200 = AppUsage.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
 
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
@@ -57,7 +62,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[AppUsageResponse200, Error]]:
+) -> Response[Union[AppUsage, Error]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -70,7 +75,7 @@ def sync_detailed(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[AppUsageResponse200, Error]]:
+) -> Response[Union[AppUsage, Error]]:
     """An app's runs per day
 
      The owner or an organization admin: `today` and the 30 `days` before it, figures as decimal strings;
@@ -86,7 +91,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppUsageResponse200, Error]]
+        Response[Union[AppUsage, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -104,7 +109,7 @@ def sync(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[AppUsageResponse200, Error]]:
+) -> Optional[Union[AppUsage, Error]]:
     """An app's runs per day
 
      The owner or an organization admin: `today` and the 30 `days` before it, figures as decimal strings;
@@ -120,7 +125,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppUsageResponse200, Error]
+        Union[AppUsage, Error]
     """
 
     return sync_detailed(
@@ -133,7 +138,7 @@ async def asyncio_detailed(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[AppUsageResponse200, Error]]:
+) -> Response[Union[AppUsage, Error]]:
     """An app's runs per day
 
      The owner or an organization admin: `today` and the 30 `days` before it, figures as decimal strings;
@@ -149,7 +154,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppUsageResponse200, Error]]
+        Response[Union[AppUsage, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -165,7 +170,7 @@ async def asyncio(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[AppUsageResponse200, Error]]:
+) -> Optional[Union[AppUsage, Error]]:
     """An app's runs per day
 
      The owner or an organization admin: `today` and the 30 `days` before it, figures as decimal strings;
@@ -181,7 +186,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppUsageResponse200, Error]
+        Union[AppUsage, Error]
     """
 
     return (

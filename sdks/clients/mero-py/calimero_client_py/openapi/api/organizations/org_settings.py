@@ -9,7 +9,7 @@ from ... import errors
 
 from ...models.error import Error
 from ...models.org_settings_body import OrgSettingsBody
-from ...models.org_settings_response_200 import OrgSettingsResponse200
+from ...models.org_settings_set import OrgSettingsSet
 from typing import cast
 
 
@@ -37,9 +37,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, OrgSettingsResponse200]]:
+) -> Optional[Union[Error, OrgSettingsSet]]:
     if response.status_code == 200:
-        response_200 = OrgSettingsResponse200.from_dict(response.json())
+        response_200 = OrgSettingsSet.from_dict(response.json())
 
         return response_200
 
@@ -73,6 +73,16 @@ def _parse_response(
 
         return response_412
 
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
+
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
 
@@ -86,7 +96,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, OrgSettingsResponse200]]:
+) -> Response[Union[Error, OrgSettingsSet]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -100,7 +110,7 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: OrgSettingsBody,
-) -> Response[Union[Error, OrgSettingsResponse200]]:
+) -> Response[Union[Error, OrgSettingsSet]]:
     """Change the organization's settings
 
      `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an
@@ -108,22 +118,21 @@ def sync_detailed(
     allowed` in its signed manifest); off, every guest stops reaching its instances at their next
     request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off,
     creating one is refused and existing ones admit nobody at the visitor's next call. A setting left
-    out is kept; none is `400`. The owner or an admin; `412` first. `409 FEATURE_NOT_ACTIVE` below
-    cluster version 1.0.0-rc.33.
+    out is kept; none is `400`. The owner or an admin; `412` first.
 
     **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED`
     first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
     Args:
         org (str):
-        body (OrgSettingsBody):
+        body (OrgSettingsBody): The request body of `POST /orgs/{org}/settings`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, OrgSettingsResponse200]]
+        Response[Union[Error, OrgSettingsSet]]
     """
 
     kwargs = _get_kwargs(
@@ -143,7 +152,7 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: OrgSettingsBody,
-) -> Optional[Union[Error, OrgSettingsResponse200]]:
+) -> Optional[Union[Error, OrgSettingsSet]]:
     """Change the organization's settings
 
      `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an
@@ -151,22 +160,21 @@ def sync(
     allowed` in its signed manifest); off, every guest stops reaching its instances at their next
     request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off,
     creating one is refused and existing ones admit nobody at the visitor's next call. A setting left
-    out is kept; none is `400`. The owner or an admin; `412` first. `409 FEATURE_NOT_ACTIVE` below
-    cluster version 1.0.0-rc.33.
+    out is kept; none is `400`. The owner or an admin; `412` first.
 
     **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED`
     first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
     Args:
         org (str):
-        body (OrgSettingsBody):
+        body (OrgSettingsBody): The request body of `POST /orgs/{org}/settings`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, OrgSettingsResponse200]
+        Union[Error, OrgSettingsSet]
     """
 
     return sync_detailed(
@@ -181,7 +189,7 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: OrgSettingsBody,
-) -> Response[Union[Error, OrgSettingsResponse200]]:
+) -> Response[Union[Error, OrgSettingsSet]]:
     """Change the organization's settings
 
      `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an
@@ -189,22 +197,21 @@ async def asyncio_detailed(
     allowed` in its signed manifest); off, every guest stops reaching its instances at their next
     request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off,
     creating one is refused and existing ones admit nobody at the visitor's next call. A setting left
-    out is kept; none is `400`. The owner or an admin; `412` first. `409 FEATURE_NOT_ACTIVE` below
-    cluster version 1.0.0-rc.33.
+    out is kept; none is `400`. The owner or an admin; `412` first.
 
     **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED`
     first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
     Args:
         org (str):
-        body (OrgSettingsBody):
+        body (OrgSettingsBody): The request body of `POST /orgs/{org}/settings`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, OrgSettingsResponse200]]
+        Response[Union[Error, OrgSettingsSet]]
     """
 
     kwargs = _get_kwargs(
@@ -222,7 +229,7 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: OrgSettingsBody,
-) -> Optional[Union[Error, OrgSettingsResponse200]]:
+) -> Optional[Union[Error, OrgSettingsSet]]:
     """Change the organization's settings
 
      `allowGuests` (default on): whether its instances take guests, accounts named on one instance (an
@@ -230,22 +237,21 @@ async def asyncio(
     allowed` in its signed manifest); off, every guest stops reaching its instances at their next
     request. `allowPublicLinks` (default on): whether its instances' public links admit visitors; off,
     creating one is refused and existing ones admit nobody at the visitor's next call. A setting left
-    out is kept; none is `400`. The owner or an admin; `412` first. `409 FEATURE_NOT_ACTIVE` below
-    cluster version 1.0.0-rc.33.
+    out is kept; none is `400`. The owner or an admin; `412` first.
 
     **Who:** a passkey session (an API key is refused). **Step-up:** answers `412 CONFIRM_REQUIRED`
     first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
     Args:
         org (str):
-        body (OrgSettingsBody):
+        body (OrgSettingsBody): The request body of `POST /orgs/{org}/settings`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, OrgSettingsResponse200]
+        Union[Error, OrgSettingsSet]
     """
 
     return (

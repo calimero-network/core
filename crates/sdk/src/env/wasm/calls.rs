@@ -1,8 +1,8 @@
 //! The calls of `env` that need the app world.
 
 use crate::bindings::calimero::app::action;
-use crate::bindings::calimero::app::blobs;
 use crate::bindings::calimero::app::context;
+use crate::bindings::calimero::app::crypto;
 use crate::bindings::calimero::app::events;
 use crate::bindings::calimero::app::search;
 use crate::bindings::calimero::app::types;
@@ -106,16 +106,12 @@ fn no_org() -> Result<String> {
         .ok_or_else(|| AppError::with_fields("Emit", json!({ "message": "the app has no org" })))
 }
 
-pub fn blob_info(id: &str) -> Option<crate::BlobInfo> {
-    blobs::info(id).map(|i| crate::BlobInfo {
-        size: i.size,
-        sha256: i.sha256,
-        mime: i.mime,
-    })
+pub fn crypto_sign(data: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    crypto::sign(data)
 }
 
-pub fn blob_grant(id: &str, ttl_seconds: u32) -> String {
-    blobs::grant(id, ttl_seconds)
+pub fn crypto_verify(data: &[u8], tag: &[u8]) -> std::result::Result<bool, String> {
+    crypto::verify(data, tag)
 }
 
 pub fn search_query(
@@ -130,9 +126,17 @@ pub fn search_query(
         crate::SearchMode::Prefix => search::SearchMode::Prefix,
         crate::SearchMode::Substring => search::SearchMode::Substring,
         crate::SearchMode::Fuzzy => search::SearchMode::Fuzzy,
+        crate::SearchMode::Any { min_match } => {
+            return Ok(page_of(search::query_any(
+                table, text, min_match, cursor, limit,
+            )?));
+        }
     };
-    let page = search::query(table, text, mode, cursor, limit)?;
-    Ok(crate::search::RawPage {
+    Ok(page_of(search::query(table, text, mode, cursor, limit)?))
+}
+
+fn page_of(page: search::SearchPage) -> crate::search::RawPage {
+    crate::search::RawPage {
         hits: page
             .hits
             .into_iter()
@@ -144,11 +148,20 @@ pub fn search_query(
             .collect(),
         next: page.next,
         total: page.total,
-    })
+    }
 }
 
 pub fn xcall(app: &str, method: &str, args: &[u8]) -> std::result::Result<(), String> {
     xcall::send(app, method, args)
+}
+
+pub fn xcall_with_bytes(
+    app: &str,
+    method: &str,
+    args: &[u8],
+    refs: &[String],
+) -> std::result::Result<(), String> {
+    xcall::send_with_bytes(app, method, args, refs)
 }
 
 pub fn xcall_batch(
@@ -181,6 +194,10 @@ pub fn action_view(method: &str, args: &[u8]) -> std::result::Result<Vec<u8>, St
     action::view(method, args)
 }
 
+pub fn action_usage(unit: &str, amount: u64) -> std::result::Result<(), String> {
+    action::usage(unit, amount)
+}
+
 pub fn action_call(method: &str, args: &[u8]) -> std::result::Result<Vec<u8>, String> {
     action::call(method, args)
 }
@@ -192,7 +209,7 @@ pub fn fetch(
 ) -> std::result::Result<crate::action::Response, String> {
     use crate::bindings::wasi::http::outgoing_handler;
     use crate::bindings::wasi::http::types::{
-        Fields, IncomingBody, Method, OutgoingBody, OutgoingRequest, Scheme,
+        ErrorCode, Fields, IncomingBody, Method, OutgoingBody, OutgoingRequest, Scheme,
     };
     use crate::bindings::wasi::io::streams::StreamError;
 
@@ -248,7 +265,11 @@ pub fn fetch(
         .get()
         .ok_or_else(|| "no response".to_owned())?
         .map_err(|()| "response taken".to_owned())?
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| match e {
+            // The node's own refusal reason, which says what to change.
+            ErrorCode::InternalError(Some(why)) => why,
+            e => format!("{e:?}"),
+        })?;
     let status = response.status();
     let headers = response
         .headers()

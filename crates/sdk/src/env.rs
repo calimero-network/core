@@ -11,6 +11,8 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::json;
 
+pub use calimero_app_wit::{MAX_USAGE_UNITS, MAX_USAGE_UNIT_BYTES};
+
 use crate::app::AppEvent;
 use crate::error::{AppError, Result};
 
@@ -24,7 +26,8 @@ pub mod mock;
 #[cfg(not(target_arch = "wasm32"))]
 use mock as backend;
 
-/// Who invoked the method (D13).
+/// Who invoked the method: every run has one, `System` for timers and `App` for a delivered
+/// xcall.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Caller {
     /// A signed-in account.
@@ -186,7 +189,8 @@ pub fn applied_index() -> u64 {
     backend::applied_index()
 }
 
-/// A unique id: `<leader term>.<call seq>.<n>` (D52). Prefer it to `Counter::increment` (D47).
+/// A unique id: `<leader term>.<call seq>.<n>`. Prefer it to `Counter::increment`, which
+/// serializes every call that uses it.
 pub fn unique_id() -> String {
     backend::unique_id()
 }
@@ -205,7 +209,7 @@ pub fn random_bytes(len: usize) -> Vec<u8> {
     backend::random_bytes(len)
 }
 
-/// Emit an `#[app::event]` value: its variant name and JSON data (D20: 64-bit integers as
+/// Emit an `#[app::event]` value: its variant name and JSON data (64-bit integers as
 /// decimal strings).
 ///
 /// # Errors
@@ -224,7 +228,7 @@ pub fn emit_raw<T: Serialize + ?Sized>(name: &str, data: &T, audience: Audience)
     backend::emit(name, data, audience)
 }
 
-/// Send `args` (serialized as JSON) to `method` of app `app` (D25): the message waits in
+/// Send `args` (serialized as JSON) to `method` of app `app`: the message waits in
 /// this run's outbox and the platform delivers it after the entry commits, only if the run
 /// succeeds, at least once and in order per sending app, as `Caller::App(<this app>)`. The
 /// target app must be in the same organization (or, for a personal app, have the same
@@ -240,6 +244,31 @@ pub fn xcall<T: Serialize + ?Sized>(app: &str, method: &str, args: &T) -> Result
     let args = serde_json::to_vec(args)
         .map_err(|e| AppError::with_fields("Xcall", json!({ "message": e.to_string() })))?;
     backend::xcall(app, method, &args).map_err(|message| AppError::host_soft("Xcall", message))
+}
+
+/// [`xcall`] with byte refs this app holds, which the target receives as its own
+/// (`files::received` in its method): the bytes are not copied, each app keeps its own refs, and
+/// this app's stay until it drops them.
+///
+/// The target must be in this app's organization and named by this release's `uses` (or attached
+/// to this app by its owner), its method must be `#[app::accepts_body]`, and if its release
+/// declares `bytes.egress` so must this one's, judged again at each delivery. At most 16 refs.
+///
+/// # Errors
+///
+/// `Xcall` with the host's reason: [`xcall`]'s, a ref this app does not hold (one this run made is
+/// not held yet), one named twice, too many refs, or a target the bytes may not reach.
+pub fn xcall_with_bytes<T: Serialize + ?Sized>(
+    app: &str,
+    method: &str,
+    args: &T,
+    refs: &[crate::blob::BlobRef],
+) -> Result<()> {
+    let args = serde_json::to_vec(args)
+        .map_err(|e| AppError::with_fields("Xcall", json!({ "message": e.to_string() })))?;
+    let ids: Vec<String> = refs.iter().map(crate::blob::BlobRef::id).collect();
+    backend::xcall_with_bytes(app, method, &args, &ids)
+        .map_err(|message| AppError::host_soft("Xcall", message))
 }
 
 /// Call `method` of app `app` synchronously and decode its JSON result: the target runs it
@@ -310,14 +339,14 @@ fn xcall_failure(message: &str) -> AppError {
     AppError::with_fields("XcallFailed", fields)
 }
 
-/// Send `request` over `wasi:http` from a call, a timer or a delivery (D76), as an action's
+/// Send `request` over `wasi:http` from a call, a timer or a delivery, as an action's
 /// `ctx.fetch` does: only to a URL under a prefix the app's signed manifest declares and its
 /// organization approved, with the credentials its manifest binds to the host (`secrets`)
-/// attached by the node, never by the app (R14; a request writing the retired
-/// `{{secret:NAME}}`, or setting a bound header or field itself, is refused), at most 8
-/// requests per run (`MAX_HTTP_REQUESTS`) and within the call's time budget. The exchange is recorded in the call's log
-/// entry: followers and a retry with the same idempotency key read the recorded answer and
-/// never fetch again. Views, `init` and migrations cannot send (the run traps).
+/// attached by the node, never by the app (a request writing `{{secret:NAME}}`, or setting a
+/// bound header or field itself, is refused), at most 8 requests per run
+/// (`MAX_HTTP_REQUESTS`) and within the call's time budget. The exchange is recorded in the
+/// call's log entry: followers and a retry with the same idempotency key read the recorded
+/// answer and never fetch again. Views, `init` and migrations cannot send (the run traps).
 ///
 /// # Errors
 ///
@@ -328,9 +357,9 @@ pub fn fetch(request: &crate::action::Request) -> Result<crate::action::Response
         .map_err(|message| AppError::with_fields("Fetch", json!({ "message": message })))
 }
 
-/// Start the `#[app::action]` `method` with `args` (D17): logged as started with this run's
+/// Start the `#[app::action]` `method` with `args`: logged as started with this run's
 /// entry, only if the run succeeds, then run by the leader outside the log with this run's
-/// caller. Calls and timers only. Returns the action's key.
+/// caller. Calls, timers and deliveries only. Returns the action's key.
 ///
 /// # Errors
 ///
@@ -341,6 +370,12 @@ pub fn start_action<T: Serialize + ?Sized>(method: &str, args: &T) -> Result<Str
         .map_err(|e| AppError::with_fields("StartAction", json!({ "message": e.to_string() })))?;
     backend::start_action(method, &args)
         .map_err(|message| AppError::host_soft("StartAction", message))
+}
+
+/// Adds `amount` to this app's counter of `unit` (1 to [`MAX_USAGE_UNIT_BYTES`] of `[a-z0-9_:./-]`, [`MAX_USAGE_UNITS`]
+/// per app) in the node's metrics, which operators read: name what was used, never a person. Actions only; else `Usage`.
+pub fn usage(unit: &str, amount: u64) -> Result<()> {
+    backend::action_usage(unit, amount).map_err(|message| AppError::host_soft("Usage", message))
 }
 
 pub(crate) fn backend_action_key() -> String {
@@ -367,17 +402,6 @@ pub(crate) fn backend_fetch(
     backend::fetch(request)
 }
 
-/// Blob `id`'s metadata, if the app holds it (R8). Prefer [`crate::BlobRef::info`].
-pub fn blob_info(id: &str) -> Option<crate::BlobInfo> {
-    backend::blob_info(id)
-}
-
-/// A download grant for blob `id`, valid `ttl_seconds` from the run's clock. Prefer
-/// [`crate::BlobRef::grant`].
-pub fn blob_grant(id: &str, ttl_seconds: u32) -> String {
-    backend::blob_grant(id, ttl_seconds)
-}
-
 /// Query the host's full-text index of `table` (views only). Prefer
 /// [`crate::Table::search`], which reads the records back.
 pub fn search_query(
@@ -390,6 +414,18 @@ pub fn search_query(
     backend::search_query(table, text, mode, cursor, limit)
 }
 
+/// HMAC-SHA256 tag of `data` under this app's key, valid cluster-wide for this app only; `Crypto` over 64 KiB.
+/// Tags never expire: sign a purpose label and expiry, and keep a revocation counter in state to withdraw one.
+pub fn sign(data: &[u8]) -> Result<Vec<u8>> {
+    backend::crypto_sign(data).map_err(|message| AppError::host_soft("Crypto", message))
+}
+
+/// Whether `tag` is [`sign`]'s tag of `data`, checked in constant time. `Crypto` for data
+/// over 64 KiB.
+pub fn verify(data: &[u8], tag: &[u8]) -> Result<bool> {
+    backend::crypto_verify(data, tag).map_err(|message| AppError::host_soft("Crypto", message))
+}
+
 /// The tick this timer method runs for; none in any other invocation.
 pub fn timer() -> Option<TimerInfo> {
     TIMER.with(Cell::get)
@@ -400,7 +436,7 @@ pub fn set_timer(info: Option<TimerInfo>) {
     TIMER.with(|t| t.set(info));
 }
 
-/// Write a line to the run's log (stderr; the host keeps 64 KiB per run, D50).
+/// Write a line to the run's log (stderr; the host keeps 64 KiB per run).
 pub fn log(message: &str) {
     // The host owns the sink; a failed write to it has nowhere to be reported.
     let _ = writeln!(std::io::stderr(), "{message}");

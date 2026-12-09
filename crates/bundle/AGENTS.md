@@ -1,103 +1,173 @@
-# calimero-bundle - `.mpk` Manifest Types & Signature Canonicalization
+# calimero-bundle - signed app packages (`.mpk`)
 
-The `BundleManifest` schema and the RFC 8785 (JCS) canonicalization / Ed25519 signing and verification logic shared by every producer and consumer of a Calimero app bundle.
+Everything about a Calimero app package that is not the node: the `manifest.json` schema, its RFC 8785 (JCS) canonical bytes, the Ed25519 signature and `did:key` signer id, reading the archive so that only digest-checked bytes ever come out, and the rules a node enforces on what a manifest declares (frontend, outbound, secrets, uses, policies).
+It is the one place both sides agree on: `meroctl app pack`/`sign` writes packages through it, and `calimero-node` installs them through it.
 
-## Package Identity
-
-- **Crate**: `calimero-bundle`
-- **Entry**: `src/lib.rs` (types), `src/signature.rs` (canonicalization, signing, verification)
-- **Key deps**: `serde`/`serde_json` ((de)serialization), `serde_json_canonicalizer` (RFC 8785 JCS), `ed25519-dalek` (sign/verify), `sha2` (bundle hash), `base64`/`bs58`/`hex` (encodings), `eyre` and `thiserror` (errors), `html5ever` (HTML tokenizer for the frontend check)
-
-## Commands
+Spec: [What a release carries](https://calimero-network.github.io/core/protocol/applications/#what-a-release-carries), [Packaging & signing](https://calimero-network.github.io/core/build/packaging-signing/), [Frontends](https://calimero-network.github.io/core/protocol/applications/#frontends).
 
 ```bash
-# Build
 cargo build -p calimero-bundle
-
-# Test
-cargo test -p calimero-bundle
+cargo test -p calimero-bundle --all-features   # `html` adds the HTML lint and its tests
+cargo clippy -p calimero-bundle --all-targets --all-features -- -D warnings
 ```
 
-## Public API
+## The package at a glance
 
-| Item | Kind | Purpose |
-| --- | --- | --- |
-| `BundleManifest` | struct | The full `manifest.json` shape: `version`, `package`, `app_version`, `signer_id`, `min_runtime_version`, `upgrades`, `metadata`, `handlers`, `interfaces`, `wasm`/`abi`/`compute`/`pipelines` (single-service) or `services` (multi-service), `frontend`, `links`, `frontend_aliases`, `outbound`, `uses`, `instance_org`, `guests`, `signature` |
-| `BundleManifest::artifacts()` | fn | Every artifact the manifest declares, paired with its field name; a `..`-free destructure, so a new `BundleManifest` field is a compile error here until classified |
-| `BundleManifest::wasm_artifacts()` | fn | Iterates wasm artifacts, each with its compute component, uniformly across single- and multi-service bundles |
-| `BundleManifest::service_names()` / `is_multi_service()` | fn | Shape queries over `services` |
-| `BundleManifest::to_metadata_json()` | fn | Flattens `package`/`app_version`/`metadata.*`/`links.*`/`frontendAliases`/`outbound` to JSON, keeping only web URLs (`is_web_url`) and, under `outbound`, only `is_outbound_url` ones. The context-era node stored it; nothing in the workspace calls it now |
-| `InstanceOrg` | enum | The manifest's `instanceOrg`: `standalone` (an organization made with each instance), `org` (one its creator is in) or `either` (default, omitted); the node keeps it on `PackageVersion::instance_org` and places an instance by it. An older node ignores the field |
-| `GuestPolicy` | enum | The manifest's `guests`: `allowed`, or `forbidden` (default, omitted); the node keeps it on `PackageVersion::guests` and admits an instance's listed outsiders only when it says `allowed` and the organization allows guests. An older node ignores the field |
-| `UpgradeAuthority` | enum | The manifest's `upgrades`: `owner` (default, omitted) or `publisher`; a later version may only move toward `owner` (the node keeps it on `PackageVersion::upgrades`) |
-| `VerifiedBundle` (`archive.rs`) | struct | An `.mpk` whose manifest signature verified (`open(data, runtime_version)`, which also refuses a `minRuntimeVersion` above it); every artifact accessor (`wasm`, `contents` → `VerifiedContents`/`VerifiedWasm`) checks the digest first, so unverified bytes have no representation. `manifest_hash`, `signer_id` |
-| `extract_bundle_manifest`, `is_bundle_blob`, `validate_artifact_path`, `MAX_ARCHIVE_BYTES` (`archive.rs`) | fn/const | Reading the archive: bounded, no path traversal; `fuzz_api` for `fuzz/fuzz_targets/bundle_open.rs` |
-| `BundleSecret`, `SecretPlacement`, `BundleManifest::check_secrets()`, `is_secret_name()`, `is_secret_header()`, `is_secret_format()`, `is_secret_body_field()`, `is_forbidden_header()`, `outbound_host()`, `SecretsError`, `MAX_SECRETS` (`secrets.rs`) | struct/fn | The manifest's `secrets`, credential bindings: name -> `{ host, paths, header + format? \| bodyField, description, required }`, signed. Each is one host (an `outbound` prefix's), 1 to `MAX_SECRET_PATHS` (8) path prefixes there each under an `outbound` prefix (`path_covers`: whole segments; `["/"]` for the whole host, said explicitly) and one place, where `calimero-outbound` attaches it; the app never places or reads it. `check_secrets` is what a node enforces at install and `meroctl app pack` checks first: names `A-Z0-9_` starting with a letter, at most `MAX_SECRETS` (16), exactly one of a lowercase header that is not `FORBIDDEN_HEADERS`/`proxy-`/`content-type` and a body field (`A-Za-z0-9_.-`), each at most `MAX_SECRET_FIELD_BYTES` (64), a `format` with `{}` once and no other brace (`MAX_SECRET_FORMAT_BYTES`, 64), paths well formed (`is_secret_path`: `/`, printable ASCII, no `?`/`#`/`%`/space, no `.`/`..` segment, `MAX_SECRET_PATH_BYTES`), no two on one host's same place on a shared path, a description of at most 256 bytes. `describe` words a binding for the consent page and the classifier; `narrows` (fewer paths, same host and place) keeps an update green. The shape replaced `{ hosts }` and `{{secret:NAME}}` placeholders in 1.0.0-rc.37, a hard cutover: a manifest in the earlier shape does not parse (`deny_unknown_fields`) |
-| `BundleUse`, `UseMode`, `BundleManifest::check_uses()`, `is_use_name()`, `UsesError`, `MAX_USES` | struct/enum/fn | The manifest's `uses`: name -> `{ package, range, mode: create\|attach, version?, abi? }`, signed. `check_uses` is what a node enforces at install and `meroctl app pack` checks first: names `a-z0-9_` starting with a letter, at most `MAX_USES` (16), not the release's own package, a semver range, a locked version inside it, an ABI digest `sha256:<64 hex>`. An older node ignores the field |
-| `update::{classify, Release, Unit, Classification, Class, Reason, EgressDiff, covers}` (`update.rs`) | mod | The update classifier the node and `meroctl` share: a unit's releases (`Release::new` from a manifest, its signer and embedded ABI) before and after give `green` or `red` with `reasons` (signer changed, egress added, state version changed, a member with egress added or removed, a new method called as the person, a secret added or bound elsewhere (`secretBindingChanged`); `unclassified`, a release no longer installed, is the node's to say, never `classify`'s), the egress diff (`before`/`after`/`added`/`removed`; an empty list means no data leaves Calimero, and an external endpoint, a TEE included, is just a destination) and new/removed methods. Pure; the rules are in the module docs |
-| `is_outbound_url()` | fn | Whether a URL prefix may be declared under `outbound`: `https://` with a host, no credentials, query or fragment, no whitespace or control characters, at most `MAX_URL` bytes. `calimero-outbound` (`merge_approval`) refuses an approval of any other; `to_metadata_json()` drops it |
-| `BundleArtifact`, `BundleMetadata`, `BundleInterfaces`, `BundleLinks`, `BundleHandlers`, `BundleSignature`, `BundleService` | structs | The manifest's nested shapes |
-| `WasmArtifact` | struct | Borrowed `(name, wasm)` pair, the common type `wasm_artifacts()` returns |
-| `BundleFrontend::validate()`, `verify_frontend_file()` | fn | What the node enforces at install: manifest-level (paths, case-insensitive duplicates, HTML entry, MIME allowlist, `MAX_FRONTEND_BYTES`), then per file size and hash |
-| `check_frontend_html()` | fn (feature `html`) | Build-time HTML feedback (UTF-8, no remote or bundle-escaping URL, no inline code) for a bundling tool; the node never calls it, `meroctl app pack` does |
-| `FrontendError` | enum | Each refusal, with a stable `code()` (`FRONTEND_*`) that `Display` also prints, `FRONTEND_MISSING_FILE` included for the node and CLI to raise; tooling matches the code, never the message |
-| `FRONTEND_ROOT` | const | The `frontend/` prefix every frontend archive path starts with |
-| `mime_type()` | fn | The `Content-Type` a frontend file is served with; `None` outside the allowlist |
-| `MAX_MANIFEST_BYTES` | const | 1 MiB cap the node enforces on `manifest.json`, before any signature check |
-| `canonicalize_manifest`, `compute_bundle_hash`, `compute_signing_payload` | fn | RFC 8785 canonical bytes (signature and `_`-prefixed transient fields stripped first), then their SHA-256; the signing payload is that SHA-256 over `MANIFEST_SIGNING_DOMAIN` followed by the canonical bytes |
-| `sign_manifest_json`, `verify_manifest_signature`, `verify_ed25519` | fn | Sign/verify a manifest `Value` in place; `ManifestVerification` carries the result |
-| `DEV_SIGNER_ID` | const | The signerId of the development key (`meroctl app sign --dev`, `meroctl app pack` without `--key`); a node without `--allow-unsigned-bundles` (on with `--dev`) refuses releases it signed |
-| `derive_signer_id_did_key`, `decode_public_key`, `decode_signature`, `format_bundle_hash` | fn | `did:key` derivation and base64url/hex codecs |
+An `.mpk` is a gzipped tar with `manifest.json` at its root and every file the manifest lists beside it.
+The manifest names each file with its SHA-256 and size, and carries a signature over itself, so one signature covers every byte of the package.
 
-## Mental Model
+```text
+app.mpk (tar.gz)
+├── manifest.json            signed; lists every file below with { path, hash, size }
+├── app.wasm                 wasm      (or services[i].wasm for a multi-service bundle)
+├── abi.json                 abi       (optional)
+├── compute.wasm             compute   (optional: the component job nodes run)
+├── pipelines/*.yaml         pipelines (at most 16, 64 KiB each)
+├── recipes/<name>.yaml      recipes   (at most 32, 64 KiB each; never interpreted)
+└── frontend/**              frontend.files (32 MiB in all; served per version)
+```
 
-This crate is the single source of truth for the bundle schema: `meroctl-sign` re-exports the canonicalization/signing functions for `meroctl`, and `calimero-node` reads and verifies installed bundles against the same type (the node's tests build a `BundleManifest` directly, with no `..Default::default()`, so a new field must be handled there before the workspace compiles). `meroctl app pack` (`crates/meroctl/src/make.rs`) writes the same manifest as JSON.
+```mermaid
+flowchart LR
+    subgraph producer["meroctl app pack / sign"]
+        M[manifest JSON] --> C[canonicalize_manifest<br/>drop signature and _fields,<br/>RFC 8785]
+        C --> P[compute_signing_payload<br/>sha256 of domain tag + bytes]
+        P --> S[Ed25519 sign]
+        S --> W["write signerId + signature<br/>(sign_manifest_json)"]
+    end
+    W --> MPK[(app.mpk)]
+    subgraph node["calimero-node install"]
+        MPK --> E[extract_bundle_manifest<br/>bounded scan, shape, paths,<br/>limits, minRuntimeVersion]
+        E --> V[verify_manifest_signature<br/>key derives to signerId]
+        V --> VB[VerifiedBundle]
+        VB --> CT["contents() / wasm()<br/>one walk, every digest checked"]
+        CT --> OK[verified bytes]
+    end
+```
 
-`handlers` (the deep-link `slug`) is a sibling of `metadata`, not nested inside it, so it never reaches `to_metadata_json()` and never reaches the display metadata an install stores; only `package` + `signerId` decide a bundle's identity (see `ApplicationId::for_bundle` in `calimero-primitives`).
+## Module map
 
-Signing is two SHA-256 hashes over the same canonical bytes (the signing payload one is domain-tagged with `MANIFEST_SIGNING_DOMAIN`, so a signature over the bare hash is refused and a bundle's hash does not depend on the tag): `canonicalize_manifest` clones the manifest, drops `signature` and any `_`-prefixed field (the transient-field convention: `_binary`, `_overwrite`, and any future underscore-prefixed key), then RFC 8785-canonicalizes what's left. `compute_bundle_hash`/`compute_signing_payload` differ only by that tag. `sign_manifest_json` signs that hash with Ed25519 and writes both `signerId` (always overwritten to match the signing key) and `signature` back into the `Value`; `verify_manifest_signature` reverses this and additionally checks the manifest's declared `signerId` matches the one the public key derives to, so a manifest can't claim a different signer than the key that actually signed it.
+```mermaid
+flowchart TD
+    lib[lib.rs<br/>re-exports only]
+    lib --> archive[archive.rs<br/>.mpk reading, VerifiedBundle]
+    lib --> signature[signature.rs<br/>JCS, hashes, Ed25519, did:key]
+    lib --> manifest[manifest.rs<br/>BundleManifest + nested shapes]
+    lib --> policy[policy.rs<br/>upgrades, instanceOrg, guests,<br/>lineage]
+    lib --> url[url.rs<br/>web links, outbound prefixes]
+    lib --> uses[uses.rs<br/>references to other apps]
+    lib --> secrets[secrets.rs<br/>credential bindings]
+    lib --> frontend[frontend.rs<br/>web build rules, MIME]
+    lib --> html["html.rs (feature html)<br/>build-time HTML lint"]
+    lib --> update[update.rs<br/>green / red update classifier]
+    archive --> signature
+    archive --> manifest
+    archive --> frontend
+    secrets --> url
+    secrets --> update
+    update --> manifest
+```
 
-## Key Files
-
-| Path | What's there |
+| File | What it holds |
 | --- | --- |
-| `src/lib.rs` | `BundleManifest` and its nested types, `UpgradeAuthority`, `MAX_MANIFEST_BYTES`, and the manifest-shape tests |
-| `src/archive.rs` | Reading an `.mpk`: `VerifiedBundle`, `extract_bundle_manifest`, path checks; tests in `src/archive/` (compute, pipelines, sparse entries) |
-| `src/html.rs` | `check_frontend_html` (feature `html`) |
-| `src/frontend.rs` | `BundleFrontend`, `FrontendError` and the shared frontend rules |
-| `src/signature.rs` | Canonicalization, hashing, Ed25519 sign/verify, `did:key` derivation, and their tests |
-| `src/secrets.rs` | `BundleSecret` (credential bindings), their checks, limits and words |
-| `src/update.rs` | The update classifier (green/red over a unit's egress, signer, state versions) and its tests |
+| `src/lib.rs` | The crate doc and the public re-exports; no logic |
+| `src/archive.rs` | `extract_bundle_manifest`, `is_bundle_blob`, path validators, `VerifiedBundle` (`open`, `wasm`, `contents`), `fuzz_api` |
+| `src/signature.rs` | `canonicalize_manifest`, `compute_bundle_hash`, `compute_signing_payload`, `sign_manifest_json`, `verify_manifest_signature`, `derive_signer_id_did_key`, `DEV_SIGNER_ID` |
+| `src/manifest.rs` | `BundleManifest`, `BundleArtifact`, `BundleService`, the other nested shapes, `artifacts()`, `wasm_artifacts()`, the package limits |
+| `src/policy.rs` | `UpgradeAuthority`, `InstanceOrg`, `GuestPolicy`, `Lineage` and `BundleBytes` |
+| `src/url.rs` | `is_web_url`, `is_outbound_url`, `outbound_host`, `MAX_OUTBOUND_URL_BYTES` |
+| `src/approval.rs` | `Approval`, `merge_approval`, `MAX_OUTBOUND_APPROVALS`: what an approver approved of the declared prefixes (the control plane keeps it, `calimero-outbound` checks runs against it) |
+| `src/uses.rs` | `BundleUse`, `UseMode`, `BundleManifest::check_uses`, `UsesError` and the name rules |
+| `src/secrets.rs` | `BundleSecret`, `SecretPlacement`, `BundleManifest::check_secrets`, `path_covers`, `describe`/`narrows`, the limits |
+| `src/frontend.rs` | `BundleFrontend::validate`, `verify_frontend_file`, `is_connect_origin`, `mime_type`, `FrontendError` |
+| `src/html.rs` | `check_frontend_html` (feature `html`, which only `meroctl` enables) |
+| `src/update.rs` | `classify`, `Release`, `Unit`, `Reason`, `covers`: the update classifier; its rules are the module docs |
+| `src/test_support.rs` | Test-only fixtures every test file shares: `manifest_json`, `merged`, `artifact`, `pack`, `signed_bundle`, `open`, `refused`, `assert_signature_covers` |
 
-## Invariants and Gotchas
+Tests live beside the module they test, one file per module: `src/<module>/tests.rs` (declared `#[cfg(test)] mod tests;` at the bottom of `src/<module>.rs`).
+The archive's are split by kind of artifact under `src/archive/tests/` (`compute.rs`, `pipelines.rs`, `recipes.rs`, `sparse_entry.rs`).
+Build manifests and archives with `test_support`, never a private copy of the same helper.
 
-- **No `..` in `BundleManifest::artifacts()`.** Keep the exhaustive destructure; it is the trip-wire that forces every new field through a deliberate classification instead of silently being skipped.
-- **A service's compute component is an artifact like the rest.**
-  `BundleManifest::compute` and `BundleService::compute` (`Option<BundleArtifact>`) are signed, listed by `artifacts()` and digest-checked by `VerifiedBundle::contents` (`VerifiedWasm::compute`).
-  An older node ignores the field, and a manifest without it verifies as before.
-  What the compute component may contain is the node's and the engine's rule, not this crate's.
-- **Pipelines are artifacts too.**
-  `BundleManifest::pipelines` and `BundleService::pipelines` list YAML files, signed, in `artifacts()` and digest-checked by `contents()` (`VerifiedWasm::pipelines`, by archive path), each read bounded by its declared size.
-  At most `MAX_PIPELINES_PER_PACKAGE` (16) per package and `MAX_PIPELINE_BYTES` (64 KiB) each, refused when the manifest is read.
-  What a pipeline may say is the pipeline crate's and the node's rule, not this crate's.
-- **`_`-prefixed fields never reach the signed bytes.** `canonicalize_manifest` strips them unconditionally; don't add a real (signed) field with a leading underscore.
-- **`outbound` is signed and is the app's half of the outbound gate.** A node keeps it on the release record at install (`PackageVersion::outbound`) and hands it to `calimero-outbound` (`Node::outbound_for`), which lets a run send a request only to a URL under a prefix listed there (same host; the prefix's path, or one below it at a `/`; any query string), and only to a host its operator also allows. A prefix has no query or fragment. Empty is omitted from the manifest, so a bundle without it signs as before.
-- **`frontend_aliases` is a sibling of `links`, on purpose.** The registry refuses any `links` value that is not one URL string, and clients iterate `links` as one URL each. The node's consent page reads them from the verified manifest: with the frontend link they are the origins a sign-in callback may land on (`login_origins` in `consent_page/diff.rs`), and an upgrade's page shows a change to them.
-- **A frontend path has one spelling.** `frontend/` then non-empty components of only `A-Za-z0-9._~@+-` (no `.` or `..`), compared ASCII-case-insensitively, so the archive entry, the manifest and a served URL cannot name different files.
-- **The node enforces paths, sizes, hashes and the MIME allowlist.** The HTML rules are build-time feedback, not a security boundary.
-  The serve-time boundary is the per-app origin (`{label}.{base_domain}`, serving only that app's files) plus the CSP below.
-- **HTML is checked with the spec tokenizer, never by substring and never with a tree build.** `check_html` reads `html5ever`'s decoded attributes, so entity-encoded schemes are caught; a tree build is quadratic on deep nesting.
-  The tokenizer's duplicate-attribute scan is quadratic in one tag's attributes and `check_frontend_html` has no size cap, so it is for trusted build output only.
-  Bound the input before running it on anything untrusted.
-- **The HTML lint is behind the `html` feature, which only `meroctl` enables.**
-  `html5ever` is therefore absent from the node's dependency tree, so the node cannot parse HTML.
-- **Raw-text elements hide their content, except after an `svg`, `math` or `select`.** There everything is scanned as markup, and any tag or comment inside a raw-text element (or any CDATA comment) is refused, so a browser's text reading and ours cannot disagree.
-- **The static check mirrors the serving contract.** Each app is served from its own origin `{label}.{base_domain}` under `/{version}/`, so a root-absolute URL resolves outside that version's folder.
-  Root-absolute or climbing resource URLs and any `<base>` (`FRONTEND_ESCAPING_URL`), remote resource URLs (`FRONTEND_REMOTE_RESOURCE`), and inline code including `srcdoc` (`FRONTEND_INLINE_SCRIPT`) are refused.
-  SVG files are left to the CSP.
-- **The server must send this CSP with the frontend.** `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'`.
-  `'wasm-unsafe-eval'` lets an app compile WebAssembly (the SDK's WASM client) and does not allow `eval` or inline script.
-  Loosening it without loosening `check_html` refuses bundles that would work, and tightening it without `check_html` ships pages that break.
-- **`handlers` is a sibling of `metadata`, on purpose.** Keep it out of `to_metadata_json()` - see `handlers_does_not_affect_metadata` in `lib.rs`.
+## Signing
+
+```text
+manifest JSON
+  │  drop "signature" and every "_"-prefixed key (_binary, _overwrite, ...)
+  ▼
+canonical bytes  (RFC 8785: sorted keys, canonical numbers)
+  ├─► sha256(bytes)                                   = bundle hash   (identity, VerifiedBundle::manifest_hash)
+  └─► sha256("calimero.bundle.manifest.v1\0" ‖ bytes) = signing payload ──► Ed25519 ──► signature.signature
+```
+
+- `sign_manifest_json` always overwrites `signerId` with the `did:key` of the signing key, then signs; `verify_manifest_signature` refuses a manifest whose `signerId` is not what its key derives to, so a manifest cannot claim another signer.
+- The two hashes differ only by the domain tag (`MANIFEST_SIGNING_DOMAIN`): a signature over the bare hash is refused, and a bundle's identity does not depend on the tag.
+- Verification is strict Ed25519 (`verify_strict`): small-order keys and non-canonical signatures are refused.
+- `DEV_SIGNER_ID` is the public development key's signer (`meroctl app sign --dev`); a node without `--allow-unsigned-bundles` refuses it.
+- The same vector is pinned in the registry's verifier (`the_signing_payload_matches_the_cross_implementation_vector`), so the implementations cannot drift.
+
+## Reading an archive
+
+`VerifiedBundle::open(data, runtime_version)` is the only constructor, and every accessor checks digests first, so unverified artifact bytes have no type to live in.
+
+1. `extract_bundle_manifest` scans at most 8 MiB decompressed for a top-level `manifest.json` (at most `MAX_MANIFEST_BYTES`, 1 MiB), parses it and runs `validate_manifest`: package and version safe as path components, every artifact path relative with no `..`, the pipeline and recipe limits, and `minRuntimeVersion` not above the running node.
+2. `verify_manifest_signature` checks the signature and signer.
+3. Only then `ensure_single_manifest` walks the whole archive (bounded by `MAX_ARCHIVE_BYTES`, 512 MiB) and refuses a second `manifest.json`.
+4. `contents()` reads every declared file in one walk: frontend rules first, each read bounded by its declared size (a wasm or compute component is read whole), each declaration checked against its own digest.
+
+## The manifest's declarations
+
+| Field | Type | What it says | Enforced by |
+| --- | --- | --- | --- |
+| `wasm`/`abi`/`compute`/`pipelines` or `services` | `BundleArtifact`, `BundleService` | The code: one service at the top, or named services (a non-empty `services` wins) | `artifacts()`, `contents()` |
+| `recipes` | `Vec<BundleArtifact>` | `recipes/<name>.yaml`, signed bytes never interpreted | `validate_recipes` |
+| `frontend` | `BundleFrontend` | The static web build, its entry and `connect` origins | `BundleFrontend::validate`, `verify_frontend_file` |
+| `outbound` | `Vec<String>` | `https://` prefixes the app's requests may go under | `is_outbound_url`; `calimero-outbound` at run time |
+| `secrets` | `BTreeMap<String, BundleSecret>` | Credentials: one host, path prefixes, one header or body field | `check_secrets` |
+| `uses` | `BTreeMap<String, BundleUse>` | Other apps it calls, their range, lock and delegated methods | `check_uses` |
+| `upgrades`, `instanceOrg`, `guests`, `lineage` | `policy.rs` enums | Who upgrades, where instances go, guests, pinning | The node, from `PackageVersion` |
+| `files` | the removed declaration, kept as raw JSON | Nothing: a manifest with a `files` block is refused | `BundleManifest::check_removed` (`RemovedError`, `REMOVED_DECLARATION`) |
+| `bytes` | `BundleBytes` | `egress`: the release's views may stream bytes to callers outside the owner and the organization once the owner turns it on (`deny_unknown_fields`); the node keeps it on `PackageVersion::bytes_egress`, and `update::Release::bytes_egress` and the red reason `bytesEgress` carry it into the classifier | The node |
+| `metadata`, `links`, `frontendAliases`, `handlers`, `buildInfo`, `interfaces` | display shapes | What a person sees; none of them moves an app's id | `is_web_url` where a URL |
+
+Every optional field is left out when absent, so a manifest that does not use a newer field signs exactly as before the field existed; an older node ignores fields it does not know.
+A policy word or a secret/use shape it does not know fails to parse, so a bundle is refused rather than read with a rule it did not declare.
+
+### `check_secrets`, step by step
+
+```mermaid
+flowchart TD
+    A[secrets] -->|"> MAX_SECRETS (16)"| X1[TooMany]
+    A --> B["each binding: BundleSecret::check<br/>name A-Z0-9_, description ≤ 256,<br/>1..8 well-formed paths, stream pointer,<br/>exactly one header (+format) or body field"]
+    B --> C["check_declared<br/>host is an outbound prefix's host,<br/>each path under an outbound prefix"]
+    C --> D["shares_place<br/>no two on one host's same place<br/>on a path both cover"]
+    D --> OK[Ok]
+```
+
+`describe` words a binding for the consent page and `update`; `narrows` (fewer paths, same host and place) keeps an update green.
+
+### The update classifier
+
+`update::classify(before, after)` judges an instance's move from one unit of releases (the app and every app it created through `uses` mode `create`) to another: **green** when nothing new can leave, **red** with `reasons` otherwise (`egressAdded`, `signerChanged`, `stateVersionChanged`, `memberAdded`/`memberRemoved` with egress, `delegatedMethodsAdded`, `secretBindingChanged`, `pinsLineage`, `bytesEgress`; `unclassified` is the node's to say).
+A release's egress is its `outbound` prefixes, `<origin>/` for each `frontend.connect` origin, and `https://<host>/` for a secret's host no prefix names; `covers` (same authority, a `*.` origin covering the hosts below it, then `path_covers`) decides what a destination already allowed.
+The full rules are the module docs in `src/update.rs`.
+
+## Invariants and gotchas
+
+- **No `..` in `BundleManifest::artifacts()`.** The destructure names every field, so a new field does not compile until it is listed as an artifact or ignored on purpose. The node's tests build a `BundleManifest` literal with no `..Default::default()`, so a new field must be handled there too.
+- **Every artifact is signed and digest-checked**, the compute component, pipelines and recipes included. What a compute component or pipeline may contain is the engine's, the pipeline crate's and the node's rule, not this crate's.
+- **One walk, whole paths.** `extract_bundle_files` reads every wanted path in a single pass and matches whole archive paths (a leading `./` aside); a duplicated entry at a wanted path refuses the archive. A sparse or other non-regular entry is refused, since `tar` would expand its holes without reading the capped stream.
+- **`is_bundle_blob` mirrors `extract_bundle_manifest`'s walk and predicate.** Where they disagree, one path installs a verified bundle the other serves as raw bytes.
+- **`_`-prefixed fields never reach the signed bytes.** Never add a signed field with a leading underscore.
+- **`outbound` is the app's half of the outbound gate.** The node keeps it on the release record and `calimero-outbound` sends a request only under a prefix listed there, to a host its operator also allows. A prefix has no query or fragment and is at most `MAX_OUTBOUND_URL_BYTES`.
+- **Secrets go only where data already goes.** A secret's host must be an `outbound` prefix's host and each of its paths under a prefix; the app never places or reads one (`calimero-outbound` attaches it and refuses a request that sets that place).
+- **`handlers`, `buildInfo` and `frontendAliases` are siblings, on purpose.** `handlers` and `buildInfo` sit beside `metadata`, and an app's id derives from `package` and `signerId` only (`ApplicationId::for_bundle` in `calimero-primitives`). `frontendAliases` sits beside `links` because the registry refuses any `links` value that is not one URL; the node's sign-in page trusts a login callback to them (`login_origins`).
+- **A frontend path has one spelling.** `frontend/` then non-empty components of `A-Za-z0-9._~@+-` (no `.` or `..`), compared ASCII-case-insensitively, so the archive entry, the manifest and a served URL cannot name different files.
+- **The node enforces paths, sizes, hashes and the MIME allowlist; the HTML lint is build-time feedback.** The serve-time boundary is the per-app origin (`{label}.{base_domain}`) and the CSP below. `html5ever` is behind the `html` feature, absent from the node's dependency tree.
+- **HTML is checked with the spec tokenizer, never by substring or a tree build.** It reads decoded attributes, so entity-encoded schemes are caught. The tokenizer's duplicate-attribute scan is quadratic in one tag's attributes and `check_frontend_html` has no size cap: bound the input before running it on anything untrusted.
+- **Raw-text elements hide their content, except after an `svg`, `math` or `select`.** There everything is scanned as markup, and any tag or comment inside a raw-text element (or any CDATA comment) is refused, so a browser's reading and ours cannot disagree.
+- **The static check mirrors the serving contract.** Each app is served under `/{version}/` of its own origin, so root-absolute or climbing resource URLs and any `<base>` (`FRONTEND_ESCAPING_URL`), remote resources (`FRONTEND_REMOTE_RESOURCE`) and inline code including `srcdoc` (`FRONTEND_INLINE_SCRIPT`) are refused. SVG files are left to the CSP.
+- **The server sends this CSP with the frontend:** `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'`, with `connect-src` naming the page's own origin, the attestation mirror, the cluster's nodes and the release's `frontend.connect` origins. Loosening it without loosening `check_frontend_html` refuses bundles that would work; tightening it without the lint ships pages that break.
+- **`FrontendError::code()` is stable** (`FRONTEND_*`, also printed in the message); tooling matches the code, never the message.
+- **Secrets' current shape is a hard cutover.** The `{ hosts }` shape with `{{secret:NAME}}` placeholders was replaced in 1.0.0-rc.37; a manifest in it does not parse (`deny_unknown_fields`).
 
 Part of [crates/](../AGENTS.md).

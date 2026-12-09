@@ -1,0 +1,22 @@
+package calimero:app@1.0.0;
+
+interface types {
+  type blob-id = string;
+  type action-id = string;
+  record app-error { code: string, message: string }
+  enum invocation-kind { call, view, action, timer, xcall-deliver, init, migrate }
+}
+
+// The `runs` interface as the world before the removal had it: `publish` is a function the host no longer serves.
+interface runs {
+  use types.{blob-id, action-id};
+  start: func(method: string, args: list<u8>, inputs: list<blob-id>) -> result<action-id, string>;
+  cancel: func(run: action-id) -> result<_, string>;
+  publish: func(id: blob-id) -> result<blob-id, string>;
+}
+
+world app {
+  import runs;
+  use types.{invocation-kind, app-error};
+  export handle: func(kind: invocation-kind, method: string, args: list<u8>) -> result<list<u8>, app-error>;
+}

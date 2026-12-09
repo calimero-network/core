@@ -144,6 +144,37 @@ fn pack_ships_what_it_is_given_and_declares_it() {
     assert_eq!(declared[0]["path"], "pipelines/first.yaml");
     assert_eq!(declared[1]["path"], "pipelines/second.yaml");
 
+    // Pipelines alone, for a package whose steps all name registry modules.
+    let files = pack(d, &["--pipeline", "first.yaml"], false).unwrap();
+    assert_eq!(names(&files), ["manifest.json", "pipelines/first.yaml"]);
+    let m = manifest(&files);
+    assert!(m.get("wasm").is_none() && m.get("compute").is_none());
+    assert_eq!(m["pipelines"][0]["path"], "pipelines/first.yaml");
+
+    // Recipes, each under recipes/ and declared apart from the pipelines.
+    let files = pack(
+        d,
+        &[
+            "--compute",
+            "compute.component.wasm",
+            "--recipe",
+            "first.yaml",
+        ],
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        names(&files),
+        ["compute.wasm", "manifest.json", "recipes/first.yaml"]
+    );
+    let m = manifest(&files);
+    assert_eq!(m["recipes"][0]["path"], "recipes/first.yaml");
+    assert!(m.get("pipelines").is_none());
+    std::fs::write(d.join("notes.txt"), "x").unwrap();
+    assert!(pack(d, &["--recipe", "notes.txt"], true)
+        .unwrap_err()
+        .contains("recipe"));
+
     // A frontend build, under frontend/.
     std::fs::create_dir_all(d.join("dist/assets")).unwrap();
     std::fs::write(d.join("dist/index.html"), "<!doctype html><title>x</title>").unwrap();
@@ -528,6 +559,166 @@ async fn publish_pushes_the_bundle_to_the_registry() {
     .await
     .unwrap();
     assert!(String::from_utf8_lossy(&out.stderr).contains("https://"));
+}
+
+/// A bundle whose hex body would pass the registry's 4.5 MB request cap (Vercel's)
+/// goes to storage first: `POST /api/bundles/upload-url`, the raw `.mpk` PUT to
+/// the URL it returns with its headers replayed, then the push with
+/// `_upload: { object }` and no `_binary`. A registry without the route gets the
+/// inline push, and its refusal says the bundle is too large for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bundle_over_the_inline_limit_is_uploaded_to_storage_first() {
+    use std::sync::{Arc, Mutex};
+
+    use axum::extract::{DefaultBodyLimit, Path as UrlPath, State};
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::{post, put};
+    use axum::Json;
+    use rand_chacha::rand_core::{Rng, SeedableRng};
+
+    #[derive(Default)]
+    struct Registry {
+        url: String,
+        stored: Option<(String, Vec<u8>)>,
+        pushed: Option<(String, Value)>,
+        upload_auth: Option<String>,
+    }
+    type Shared = Arc<Mutex<Registry>>;
+    async fn upload_url(State(r): State<Shared>, headers: HeaderMap) -> Json<Value> {
+        let mut r = r.lock().unwrap();
+        r.upload_auth = Some(headers["authorization"].to_str().unwrap().to_owned());
+        let object = "uploads/owner/0b8a7e2c-5d1f-4c3a-9e6b-2f4d8c1a7b90.mpk";
+        Json(serde_json::json!({
+            "object": object,
+            "url": format!("{}/storage/{object}", r.url),
+            "method": "PUT",
+            "headers": {
+                "Content-Type": "application/octet-stream",
+                "x-goog-content-length-range": "0,52428800"
+            },
+            "expiresAt": "2099-01-01T00:00:00Z"
+        }))
+    }
+    async fn storage(
+        State(r): State<Shared>,
+        UrlPath(object): UrlPath<String>,
+        headers: HeaderMap,
+        body: axum::body::Bytes,
+    ) -> StatusCode {
+        // A signed URL takes exactly the signed headers, and never the API key.
+        if headers.contains_key("authorization")
+            || headers["x-goog-content-length-range"] != "0,52428800"
+            || headers["content-type"] != "application/octet-stream"
+        {
+            return StatusCode::FORBIDDEN;
+        }
+        r.lock().unwrap().stored = Some((object, body.to_vec()));
+        StatusCode::OK
+    }
+    // Vercel refuses a function body over 4.5 MB before the function runs.
+    const VERCEL_BODY_LIMIT: usize = 4_500_000;
+    // Vercel's edge proxy takes the request before it refuses it, so the
+    // client reads a `413`. This registry reads the whole body too, then
+    // refuses: axum's `DefaultBodyLimit` would answer from `Content-Length`
+    // before reading any of it and close the connection while meroctl was
+    // still writing, which meroctl reports as a broken pipe, not the refusal.
+    async fn push(
+        State(r): State<Shared>,
+        headers: HeaderMap,
+        body: axum::body::Bytes,
+    ) -> (StatusCode, Json<Value>) {
+        if body.len() > VERCEL_BODY_LIMIT {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(serde_json::json!({
+                    "error": "FUNCTION_PAYLOAD_TOO_LARGE",
+                    "message": "Request Entity Too Large"
+                })),
+            );
+        }
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        let auth = headers["authorization"].to_str().unwrap().to_owned();
+        r.lock().unwrap().pushed = Some((auth, body));
+        (
+            StatusCode::CREATED,
+            Json(serde_json::json!({"package": "p", "version": "1.0.0"})),
+        )
+    }
+    let serve = |with_upload_url: bool| async move {
+        let shared: Shared = Arc::default();
+        let mut app = axum::Router::new().route(
+            "/api/bundles/push",
+            post(push).layer(DefaultBodyLimit::disable()),
+        );
+        if with_upload_url {
+            app = app
+                .route("/api/bundles/upload-url", post(upload_url))
+                .route(
+                    "/storage/{*object}",
+                    put(storage).layer(DefaultBodyLimit::disable()),
+                );
+        }
+        let app = app.with_state(Arc::clone(&shared));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        shared.lock().unwrap().url = url.clone();
+        let _server = tokio::spawn(async move { axum::serve(listener, app).await });
+        (url, shared)
+    };
+
+    // A frontend asset that does not compress: a 3 MB `.mpk`, 6 MB as hex.
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path().to_owned();
+    std::fs::create_dir_all(d.join("dist/assets")).unwrap();
+    std::fs::write(d.join("dist/index.html"), "<!doctype html><title>x</title>").unwrap();
+    let mut asset = vec![0; 3 * 1024 * 1024];
+    rand_chacha::ChaCha8Rng::seed_from_u64(7).fill_bytes(&mut asset);
+    std::fs::write(d.join("dist/assets/photo.png"), asset).unwrap();
+    let _ = pack(&d, &["--frontend", "dist"], true).unwrap();
+    let mpk = std::fs::read(d.join("out.mpk")).unwrap();
+    assert!(mpk.len() * 2 > VERCEL_BODY_LIMIT);
+
+    let publish = |url: String| {
+        let d = d.clone();
+        tokio::task::spawn_blocking(move || {
+            meroctl(
+                &d,
+                &[
+                    "app",
+                    "publish",
+                    "out.mpk",
+                    "--registry",
+                    &url,
+                    "--api-key",
+                    "secret",
+                ],
+            )
+        })
+    };
+    let (url, registry) = serve(true).await;
+    let out = publish(url).await.unwrap();
+    assert_eq!(ok(&out)["version"], "1.0.0");
+    let (upload_auth, stored, pushed) = {
+        let r = registry.lock().unwrap();
+        (r.upload_auth.clone(), r.stored.clone(), r.pushed.clone())
+    };
+    assert_eq!(upload_auth.as_deref(), Some("Bearer secret"));
+    let (object, stored) = stored.expect("the .mpk was PUT to storage");
+    assert_eq!(stored, mpk);
+    let (auth, body) = pushed.expect("pushed");
+    assert_eq!(auth, "Bearer secret");
+    assert_eq!(body["package"], "p");
+    assert_eq!(body["_upload"], serde_json::json!({ "object": object }));
+    assert!(body.get("_binary").is_none());
+
+    // A registry without upload-url: the inline push, refused for its size.
+    let (url, registry) = serve(false).await;
+    let out = publish(url).await.unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("413"), "{stderr}");
+    assert!(stderr.contains("upload-url"), "{stderr}");
+    assert!(registry.lock().unwrap().pushed.is_none());
 }
 
 /// What a registry needs to list a new package: `metadata` (name, description,
@@ -1083,4 +1274,242 @@ fn uses_update_pins_and_vendors_what_pack_signs() {
         ok(&meroctl(d, &["app", "uses", "check"]))["uses"][0]["version"],
         "0.1.3"
     );
+}
+
+/// Writes a crate `name` under `root` (an empty library) with `tail` after its `[package]`.
+fn fixture_crate(root: &Path, name: &str, tail: &str) {
+    let dir = root.join(name);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n{tail}"),
+    )
+    .unwrap();
+}
+
+/// Packs the fixture crate `root/app` with a stand-in component, answering the manifest and
+/// pack's stderr, or the failure.
+fn pack_app(root: &Path) -> Result<(Value, String), String> {
+    let app = root.join("app");
+    std::fs::write(app.join("app.wasm"), [COMPONENT, b"app"].concat()).unwrap();
+    let out = meroctl(
+        &app,
+        &["app", "pack", ".", "--wasm", "app.wasm", "--out", "a.mpk"],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    if !out.status.success() {
+        return Err(stderr);
+    }
+    Ok((manifest(&untar(&app.join("a.mpk"))), stderr))
+}
+
+/// A connector declaring one prefix and the key `KEY` bound to it, as `format`.
+fn connector_with(format: &str) -> String {
+    format!(
+        "[package.metadata.calimero.connector]\noutbound = [\"https://api.example.com/v1/\"]\n\n\
+         [package.metadata.calimero.connector.secrets.KEY]\nhost = \"api.example.com\"\n\
+         paths = [\"/v1/\"]\nheader = \"authorization\"\nformat = \"{format}\"\n\
+         description = \"Example key\"\nrequired = true\n"
+    )
+}
+
+/// An app listing `connectors`, depending on each of `deps` by path, with `extra` in its table.
+fn app_with(connectors: &[&str], deps: &[&str], extra: &str) -> String {
+    let deps: String = deps
+        .iter()
+        .map(|d| format!("{d} = {{ path = \"../{d}\" }}\n"))
+        .collect();
+    format!(
+        "[dependencies]\n{deps}\n[package.metadata.calimero]\npackage = \"com.example.app\"\n\
+         connectors = {connectors:?}\n{extra}"
+    )
+}
+
+/// `connectors = [NAME]` signs the listed dependency's `[package.metadata.calimero.connector]`
+/// into the manifest as if the app had written it, and pack says what it added and from where;
+/// here from the NEAR AI connector itself.
+#[test]
+fn pack_merges_what_a_listed_connector_declares() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    let nearai = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdks/plugins/connectors/nearai");
+    let declared: toml::Table = std::fs::read_to_string(nearai.join("Cargo.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let declared =
+        serde_json::to_value(&declared["package"]["metadata"]["calimero"]["connector"]).unwrap();
+    fixture_crate(
+        d,
+        "app",
+        &format!(
+            "[dependencies]\ncalimero-connector-nearai = {{ path = {:?} }}\n\n\
+             [package.metadata.calimero]\npackage = \"com.example.app\"\n\
+             connectors = [\"calimero-connector-nearai\"]\n\
+             outbound = [\"https://own.example.com/\"]\n",
+            nearai.display().to_string()
+        ),
+    );
+
+    let (m, stderr) = pack_app(d).unwrap();
+    let mut outbound = vec![serde_json::json!("https://own.example.com/")];
+    outbound.extend(declared["outbound"].as_array().unwrap().iter().cloned());
+    assert_eq!(m["outbound"], Value::Array(outbound));
+    assert_eq!(m["secrets"], declared["secrets"]);
+    assert!(m.get("connectors").is_none(), "{m}");
+    for (name, _) in declared["secrets"].as_object().unwrap() {
+        assert!(
+            stderr.contains(&format!("calimero-connector-nearai: secret {name}")),
+            "{stderr}"
+        );
+    }
+    for prefix in declared["outbound"].as_array().unwrap() {
+        assert!(
+            stderr.contains(&format!(
+                "calimero-connector-nearai: outbound {}",
+                prefix.as_str().unwrap()
+            )),
+            "{stderr}"
+        );
+    }
+}
+
+/// Only a listed dependency contributes: one with a `connector` table the app does not list
+/// adds nothing.
+#[test]
+fn pack_ignores_a_connector_the_app_does_not_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    fixture_crate(d, "conn", &connector_with("Bearer {}"));
+    fixture_crate(d, "app", &app_with(&[], &["conn"], ""));
+
+    let (m, stderr) = pack_app(d).unwrap();
+    assert!(m.get("outbound").is_none(), "{m}");
+    assert!(m.get("secrets").is_none(), "{m}");
+    assert!(!stderr.contains("conn:"), "{stderr}");
+}
+
+/// A listed name that is not a normal dependency of the app, or a dependency that declares no
+/// connector, is refused, naming it.
+#[test]
+fn pack_refuses_a_listed_connector_it_cannot_find() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    fixture_crate(d, "conn", &connector_with("Bearer {}"));
+    fixture_crate(d, "plain", "");
+
+    fixture_crate(d, "app", &app_with(&["conn"], &[], ""));
+    let err = pack_app(d).unwrap_err();
+    assert!(
+        err.contains("conn") && err.contains("not a dependency"),
+        "{err}"
+    );
+
+    fixture_crate(
+        d,
+        "app",
+        &format!(
+            "[dev-dependencies]\nconn = {{ path = \"../conn\" }}\n\n{}",
+            app_with(&["conn"], &[], "")
+        ),
+    );
+    let err = pack_app(d).unwrap_err();
+    assert!(
+        err.contains("conn") && err.contains("not a dependency"),
+        "{err}"
+    );
+
+    fixture_crate(d, "app", &app_with(&["plain"], &["plain"], ""));
+    let err = pack_app(d).unwrap_err();
+    assert!(
+        err.contains("plain") && err.contains("[package.metadata.calimero.connector]"),
+        "{err}"
+    );
+}
+
+/// A secret declared twice, by the app and a connector or by two connectors, is refused unless
+/// both bindings are the same.
+#[test]
+fn pack_refuses_a_secret_two_declarations_bind_differently() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    fixture_crate(d, "conn", &connector_with("Bearer {}"));
+    fixture_crate(d, "same", &connector_with("Bearer {}"));
+    fixture_crate(d, "other", &connector_with("Token {}"));
+
+    fixture_crate(
+        d,
+        "app",
+        &app_with(&["conn", "same"], &["conn", "same"], ""),
+    );
+    let (m, _) = pack_app(d).unwrap();
+    assert_eq!(m["secrets"]["KEY"]["format"], "Bearer {}");
+    assert_eq!(
+        m["outbound"],
+        serde_json::json!(["https://api.example.com/v1/"])
+    );
+
+    fixture_crate(
+        d,
+        "app",
+        &app_with(&["conn", "other"], &["conn", "other"], ""),
+    );
+    let err = pack_app(d).unwrap_err();
+    assert!(err.contains("KEY") && err.contains("other"), "{err}");
+
+    // The app's own binding of the same name, differently.
+    let own = connector_with("Token {}")
+        .replace("[package.metadata.calimero.connector]\n", "")
+        .replace(".connector.secrets", ".secrets");
+    fixture_crate(d, "app", &app_with(&["conn"], &["conn"], &own));
+    let err = pack_app(d).unwrap_err();
+    assert!(err.contains("KEY") && err.contains("conn"), "{err}");
+}
+
+/// `frontend-connect` lands on the packed frontend (`frontend.connect`), signed with
+/// it; a list that is not origins, or one with no frontend to apply to, is refused
+/// before anything is written.
+#[test]
+fn pack_puts_frontend_connect_on_the_frontend() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    std::fs::create_dir_all(d.join("logic")).unwrap();
+    std::fs::create_dir_all(d.join("dist")).unwrap();
+    std::fs::write(d.join("dist/index.html"), "<!doctype html><title>x</title>").unwrap();
+    std::fs::write(d.join("app.wasm"), [COMPONENT, b"app"].concat()).unwrap();
+    let cargo = |connect: &str| {
+        std::fs::write(
+            d.join("logic/Cargo.toml"),
+            format!(
+                "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[package.metadata.calimero]\npackage = \"com.example.x\"\nfrontend-connect = {connect}\n"
+            ),
+        )
+        .unwrap();
+    };
+    let pack = |extra: &[&str]| {
+        let mut args = vec![
+            "app", "pack", "logic", "--wasm", "app.wasm", "--out", "x.mpk",
+        ];
+        args.extend_from_slice(extra);
+        meroctl(d, &args)
+    };
+
+    cargo(r#"["https://models.example.com", "https://*.cdn.example.net"]"#);
+    let _ = ok(&pack(&["--frontend", "dist"]));
+    let m = manifest(&untar(&d.join("x.mpk")));
+    assert_eq!(
+        m["frontend"]["connect"],
+        serde_json::json!(["https://models.example.com", "https://*.cdn.example.net"])
+    );
+
+    cargo(r#"["https://a.example/path"]"#);
+    let out = pack(&["--frontend", "dist"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("FRONTEND_BAD_CONNECT"));
+
+    cargo(r#"["https://models.example.com"]"#);
+    let out = pack(&["--no-frontend"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no frontend is packed"));
 }

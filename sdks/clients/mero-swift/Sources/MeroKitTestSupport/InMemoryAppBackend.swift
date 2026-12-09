@@ -132,10 +132,9 @@ public final class RecordingContextContract: ContextContract, @unchecked Sendabl
 /// namespace, creating a subgroup or a context adds it (the creator is a
 /// member of a context it creates), joining a context makes the account a
 /// member, and redeeming an invitation adds the namespace and gives a
-/// relayless account its relay. Names, members and blobs behave the same way:
+/// relayless account its relay. Names and members behave the same way:
 /// the founder or creator of a group is its `Admin`, a joiner a `Member`;
-/// leaving or deleting takes the contexts with it; a blob reads back only
-/// through the context it was stored in. Seed state with the `namespaces`,
+/// leaving or deleting takes the contexts with it. Seed state with the `namespaces`,
 /// `subgroups`, `members`, `contextNames` and `groupMembers` properties; make every admin-side call fail with ``failure``;
 /// push live events with ``emit(_:)``. ``log`` lists what was asked, in order.
 public final class InMemoryAppBackend: MeroAppBackend, @unchecked Sendable {
@@ -161,7 +160,6 @@ public final class InMemoryAppBackend: MeroAppBackend, @unchecked Sendable {
         var contextNames: [String: String] = [:]
         var groupData: [String: [String: String]] = [:]
         var groupMembers: [String: [AppMember]] = [:]
-        var blobs: [String: (contextId: String, data: Data)] = [:]
         var log: [String] = []
         var next = 0
         var streams:
@@ -242,8 +240,6 @@ public final class InMemoryAppBackend: MeroAppBackend, @unchecked Sendable {
         get { read { $0.groupMembers } }
         set { write { $0.groupMembers = newValue } }
     }
-    /// The stored blobs' bytes, by blob id.
-    public var blobs: [String: Data] { read { $0.blobs.mapValues(\.data) } }
     /// What was asked, in order: `"foundNamespace Team"`, `"joinContext <id>"`, ...
     public var log: [String] { read { $0.log } }
 
@@ -377,27 +373,6 @@ public final class InMemoryAppBackend: MeroAppBackend, @unchecked Sendable {
 
     public func setContextName(groupId: String, contextId: String, name: String) async throws {
         try step("setContextName \(groupId) \(contextId) \(name)") { $0.contextNames[contextId] = name }
-    }
-
-    // MARK: Blobs
-
-    public func uploadBlob(contextId: String, data: Data) async throws -> AppBlob {
-        try step("uploadBlob \(contextId) \(data.count)") { state in
-            guard state.hasRelay else { throw SignedOutError(method: "uploadBlob") }
-            let id = Self.mint("dd", &state.next)
-            state.blobs[id] = (contextId, data)
-            return AppBlob(blobId: id, size: data.count)
-        }
-    }
-
-    /// Throws unless the blob was stored through `contextId`, as the relay refuses it.
-    public func getBlob(blobId: String, contextId: String) async throws -> Data {
-        try step("getBlob \(blobId) \(contextId)") { state in
-            guard let blob = state.blobs[blobId], blob.contextId == contextId else {
-                throw AccountError.invalidInput("no blob \(blobId) in context \(contextId)")
-            }
-            return blob.data
-        }
     }
 
     // MARK: Leaving and deleting

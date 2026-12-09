@@ -31,6 +31,10 @@ pub(super) struct Raising {
     behind: BTreeSet<NodeId>,
 }
 
+fn not_active(refused: cv::NotActive) -> ApiError {
+    ApiError::new(409, FEATURE_NOT_ACTIVE, &refused.message()).with_details(refused.details())
+}
+
 impl Node {
     /// The newest cluster version this node supports, as its `/health` advertises it:
     /// this build's ([`cv::supported`]), or in a test the older one
@@ -50,7 +54,7 @@ impl Node {
         if id == self.config.node_id {
             return Some(self.advertises());
         }
-        let addr = self.sys(|s| s.nodes.get(&id).map(|n| n.addr.clone()))?;
+        let addr = self.sys(|s| s.fleet.nodes.get(&id).map(|n| n.addr.clone()))?;
         self.advertised_at(&addr).await
     }
 
@@ -78,7 +82,7 @@ impl Node {
         let mut ids: Vec<NodeId> = self.sys(|s| {
             s.replica_nodes()
                 .map(|n| n.id)
-                .filter(|id| !s.removed_nodes.contains(id))
+                .filter(|id| !s.fleet.removed_nodes.contains(id))
                 .collect()
         });
         ids.extend(status.voters.iter().chain(&status.learners));
@@ -98,10 +102,6 @@ impl Node {
         if features.is_empty() {
             return Ok(());
         }
-        let not_active = |refused: cv::NotActive| {
-            ApiError::new(409, FEATURE_NOT_ACTIVE, &refused.message())
-                .with_details(refused.details())
-        };
         let logged = self.sys(|s| s.cluster_version.clone());
         if cv::check(logged.as_deref(), features).is_ok() {
             return Ok(());
@@ -121,6 +121,18 @@ impl Node {
                 cv::check(logged.as_deref(), features).map_err(not_active)
             }
         }
+    }
+
+    /// Whether the logged cluster version brings `feature`: what the node's leader may write.
+    pub(crate) fn feature_logged(&self, feature: Feature) -> bool {
+        self.require_logged(feature).is_ok()
+    }
+
+    /// `409 FEATURE_NOT_ACTIVE` unless the logged cluster version brings `feature`; asks no node
+    /// and logs nothing.
+    pub(crate) fn require_logged(&self, feature: Feature) -> Result<(), ApiError> {
+        let logged = self.sys(|s| s.cluster_version.clone());
+        cv::check(logged.as_deref(), &[feature]).map_err(not_active)
     }
 
     /// On the system leader: log the cluster version every registered node
@@ -175,7 +187,7 @@ impl Node {
         let registered: Vec<NodeId> = self.sys(|s| {
             s.replica_nodes()
                 .map(|n| n.id)
-                .filter(|id| !s.removed_nodes.contains(id))
+                .filter(|id| !s.fleet.removed_nodes.contains(id))
                 .collect()
         });
         let nodes: BTreeMap<u64, String> = registered

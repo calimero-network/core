@@ -37,3 +37,49 @@ where
         tokio::time::sleep(POLL).await;
     }
 }
+
+/// [`eventually`] for a condition read without waiting (a node's applied state, a
+/// group's status): polls `holds` until it is true.
+pub async fn until(timeout: Duration, what: &str, mut holds: impl FnMut() -> bool) {
+    eventually(timeout, what, || {
+        std::future::ready(if holds() { Ok(()) } else { Err("not yet") })
+    })
+    .await;
+}
+
+/// [`eventually`] for a value read without waiting: polls `find` until it answers
+/// `Some`, and returns that.
+pub async fn found<T>(timeout: Duration, what: &str, mut find: impl FnMut() -> Option<T>) -> T {
+    eventually(timeout, what, || {
+        std::future::ready(find().ok_or("none yet"))
+    })
+    .await
+}
+
+/// Polls `read` until it answers `expect`; once `timeout` has passed, panics naming
+/// `what`, `expect` and the last answer. For what a node reads from its own replica
+/// (an app's record, a group's applied state): a write that another node answered
+/// for is committed there, but this node applies it a moment later
+/// ([reads](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/reads.mdx)),
+/// so an assertion made at once can see the state before it.
+pub async fn settles<T, F, Fut>(timeout: Duration, what: &str, expect: T, mut read: F)
+where
+    T: PartialEq + Debug,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = T>,
+{
+    let expect = &expect;
+    let what = format!("{what} (expecting {expect:?})");
+    eventually(timeout, &what, || {
+        let answer = read();
+        async move {
+            let got = answer.await;
+            if got == *expect {
+                Ok(())
+            } else {
+                Err(got)
+            }
+        }
+    })
+    .await;
+}

@@ -4,15 +4,15 @@
 //! executor batches, and `env::xcall` for messages). `calimero-app-build`'s `uses` writes it from the app's `calimero.lock` and
 //! vendored ABIs, for the app's `build.rs`.
 //!
-//! The JSON is the SDK's (D20): `u64`/`i64` as decimal strings and `bytes` as base64url at the
+//! The JSON is the SDK's ([App interface types](https://calimero-network.github.io/core/build/app-abi/#types)): `u64`/`i64` as decimal strings and `bytes` as base64url at the
 //! top level of an argument, a result or a field, through `calimero_sdk::json`'s `with`
 //! modules; nested inside another type they have no JSON form, and generation fails.
 //!
 //! Each declared type derives the SDK's `AbiType` too, so an app may take or answer it in its
-//! own methods (the SDK requires a shape of every such type, D20): a `u64_number` or
+//! own methods (the SDK requires a shape of every such type): a `u64_number` or
 //! `i64_number` field is `#[abi(plain)]`, as the target declared it. A type that reaches one
 //! the ABI does not describe (its JSON, a `serde_json::Value`) or an integer with no JSON form
-//! (`u128`, `usize`, ..., from an ABI built before they were refused) derives only serde.
+//! (`u128`, `i128`, `usize`, `isize`) derives only serde.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -20,7 +20,7 @@ use std::fmt::Write;
 use eyre::{bail, Result as EyreResult};
 
 use crate::abi::{AppAbi, EnumRepr, Field, Kind, Method, Shape, TypeDef, VariantData};
-use crate::openapi::pascal;
+use crate::names::pascal;
 use crate::ty::{Int, Type};
 
 use super::ident::{sanitize, Scope};
@@ -197,14 +197,14 @@ impl<'a> Module<'a> {
     // ── types ──────────────────────────────────────────────────────────────────────────────
 
     /// The Rust spelling of `ty`. `nested`: inside another type, where `u64`, `i64` and
-    /// `bytes` have no JSON form (D20).
+    /// `bytes` have no JSON form.
     fn ty(&mut self, ty: &Type, nested: bool) -> EyreResult<String> {
         Ok(match ty {
             Type::Unit => "()".to_owned(),
             Type::Bool => "bool".to_owned(),
             Type::Int(int) => {
                 if nested && int.is_string() {
-                    bail!("{ty} inside another type has no JSON form (D20)");
+                    bail!("{ty} inside another type has no JSON form");
                 }
                 match int {
                     Int::U64Number => "u64".to_owned(),
@@ -218,12 +218,12 @@ impl<'a> Module<'a> {
             Type::String => "String".to_owned(),
             Type::Bytes => {
                 if nested {
-                    bail!("bytes inside another type has no JSON form (D20)");
+                    bail!("bytes inside another type has no JSON form");
                 }
                 "Vec<u8>".to_owned()
             }
             Type::Option(inner) => {
-                let inner_nested = nested || !is_d20(inner);
+                let inner_nested = nested || !inner.has_string_form();
                 format!("Option<{}>", self.ty(inner, inner_nested)?)
             }
             Type::List(inner) => format!("Vec<{}>", self.ty(inner, true)?),
@@ -312,8 +312,9 @@ impl<'a> Module<'a> {
                 if !seen.insert(name) {
                     return false;
                 }
-                inline_types(&def.shape)
-                    .iter()
+                def.shape
+                    .types()
+                    .into_iter()
                     .any(|t| self.reaches(t, target, seen))
             }
             _ => false,
@@ -325,8 +326,10 @@ impl<'a> Module<'a> {
         self.params.clone_from(&def.params);
         self.current = Some(abi_name.to_owned());
         let mut seen = BTreeSet::from([abi_name.to_owned()]);
-        self.described = inline_types(&def.shape)
-            .iter()
+        self.described = def
+            .shape
+            .types()
+            .into_iter()
             .all(|t| describable(self.abi, t, &def.params, &mut seen));
         let abi_type = if self.described {
             format!(", {SDK}::AbiType")
@@ -414,7 +417,7 @@ impl<'a> Module<'a> {
         Ok(s)
     }
 
-    /// A tuple item or newtype field: its D20 `with`, then its type.
+    /// A tuple item or newtype field: its `calimero_sdk::json` `with`, then its type.
     fn item(&mut self, ty: &Type, vis: &str) -> EyreResult<String> {
         let rust = self.field_ty(ty)?;
         let plain = if self.described && plain_json(ty) {
@@ -422,7 +425,7 @@ impl<'a> Module<'a> {
         } else {
             ""
         };
-        Ok(match d20_module(ty) {
+        Ok(match string_form_module(ty) {
             Some(m) => format!("{plain}#[serde(with = \"{SDK}::json::{m}\")] {vis}{rust}"),
             None => format!("{plain}{vis}{rust}"),
         })
@@ -442,7 +445,7 @@ impl<'a> Module<'a> {
             };
             let rust = self.field_ty(&ty)?;
             let mut attrs = vec![format!("rename = {:?}", f.name)];
-            if let Some(m) = d20_module(&ty) {
+            if let Some(m) = string_form_module(&ty) {
                 attrs.push(format!("with = \"{SDK}::json::{m}\""));
             }
             if ty.is_optional() {
@@ -482,7 +485,7 @@ impl<'a> Module<'a> {
                 let field = field_scope.take(snake(name));
                 let rust = self.ty(ty, false)?;
                 let mut attrs = vec![format!("rename = {name:?}")];
-                if let Some(m) = d20_module(ty) {
+                if let Some(m) = string_form_module(ty) {
                     attrs.push(format!("with = \"{SDK}::json::{m}\""));
                 }
                 if ty.is_optional() {
@@ -648,7 +651,7 @@ impl<'a> Module<'a> {
             };
             let ret = self.ty(&m.returns, false)?;
             let start = if view { "view" } else { "call" };
-            let decode = match d20_module(&m.returns) {
+            let decode = match string_form_module(&m.returns) {
                 Some(module) => format!(
                     "            #[derive({SERDE}::Deserialize)]\n            #[serde(crate = \"{SERDE}\")]\n            \
                      struct Out(#[serde(with = \"{SDK}::json::{module}\")] {ret});\n            \
@@ -706,7 +709,7 @@ impl<'a> Module<'a> {
     /// `serde` attributes its JSON needs.
     fn arg(&mut self, ty: &Type) -> EyreResult<(String, Vec<String>)> {
         let mut attrs = Vec::new();
-        if let Some(m) = d20_module(ty) {
+        if let Some(m) = string_form_module(ty) {
             attrs.push(format!("serialize_with = \"{SDK}::json::{m}::serialize\""));
         }
         let rust = match ty {
@@ -733,29 +736,9 @@ impl<'a> Module<'a> {
     }
 }
 
-/// The types a shape holds inline (not behind a list, set or map).
-fn inline_types(shape: &Shape) -> Vec<Type> {
-    let fields = |fs: &[Field]| fs.iter().map(|f| f.ty.clone()).collect::<Vec<_>>();
-    match shape {
-        Shape::Record(fs) => fields(fs),
-        Shape::Newtype(t) => vec![t.clone()],
-        Shape::Tuple(ts) => ts.clone(),
-        Shape::Unit => Vec::new(),
-        Shape::Enum { variants, .. } => variants
-            .iter()
-            .flat_map(|v| match &v.data {
-                VariantData::Unit => Vec::new(),
-                VariantData::Newtype(t) => vec![t.clone()],
-                VariantData::Tuple(ts) => ts.clone(),
-                VariantData::Record(fs) => fields(fs),
-            })
-            .collect(),
-    }
-}
-
 /// Whether `#[derive(AbiType)]` can describe what `ty` holds, with `params` the generic
 /// parameters in scope: every app type it reaches has a shape in `abi`, and every integer a
-/// JSON form (`u128`, `i128`, `usize` and `isize` have none, D20).
+/// JSON form (`u128`, `i128`, `usize` and `isize` have none).
 fn describable(abi: &AppAbi, ty: &Type, params: &[String], seen: &mut BTreeSet<String>) -> bool {
     match ty {
         Type::Int(Int::U128 | Int::I128 | Int::Usize | Int::Isize) => false,
@@ -771,8 +754,10 @@ fn describable(abi: &AppAbi, ty: &Type, params: &[String], seen: &mut BTreeSet<S
             };
             args.iter().all(|a| describable(abi, a, params, seen))
                 && (!seen.insert(name)
-                    || inline_types(&def.shape)
-                        .iter()
+                    || def
+                        .shape
+                        .types()
+                        .into_iter()
                         .all(|t| describable(abi, t, &def.params, seen)))
         }
         _ => true,
@@ -795,13 +780,8 @@ fn plain_json(ty: &Type) -> bool {
     }
 }
 
-/// `u64`, `i64` or `bytes`: a decimal string or base64url in JSON (D20).
-fn is_d20(ty: &Type) -> bool {
-    matches!(ty, Type::Int(Int::U64 | Int::I64) | Type::Bytes)
-}
-
-/// The `calimero_sdk::json` module that writes `ty` at the top level, when D20 needs one.
-fn d20_module(ty: &Type) -> Option<&'static str> {
+/// The `calimero_sdk::json` module that writes `ty` at the top level, when the type needs one.
+fn string_form_module(ty: &Type) -> Option<&'static str> {
     Some(match ty {
         Type::Int(Int::U64) => "u64_str",
         Type::Int(Int::I64) => "i64_str",
@@ -900,159 +880,4 @@ fn is_keyword(word: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn abi() -> AppAbi {
-        AppAbi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": {
-                "get": { "kind": "view", "params": [["bucket", "string"], ["key", "string"]], "returns": "option<Entry>", "allowApps": ["*"] },
-                "set": { "kind": "call", "params": [["key", "string"], ["ttlMs", "option<u64>"]], "returns": "u64", "allowApps": ["*"] },
-                "grant": { "kind": "call", "params": [["bucket", "string"]], "confirm": true, "allowApps": ["*"] },
-                "buckets": { "kind": "view", "params": [], "returns": "list<string>" },
-                "store": { "kind": "call", "params": [["price", "u64"]], "allowApps": ["*"], "allowAction": true },
-            },
-            "errors": { "NotGranted": { "bucket": "string" }, "EmptyKey": {} },
-            "types": {
-                "Entry": { "kind": "record", "fields": [["key", "string"], ["version", "u64"], ["note", "option<string>", { "optional": true }], ["next", "option<Entry>", { "optional": true }]] },
-            },
-        }))
-        .unwrap()
-    }
-
-    fn reference<'a>(methods: &'a [String]) -> Use<'a> {
-        Use {
-            name: "kv",
-            package: "com.example.kv",
-            version: "0.1.0",
-            range: "^0.1",
-            mode: "create",
-            methods,
-        }
-    }
-
-    #[test]
-    fn only_what_an_app_may_call_gets_a_method() {
-        let abi = abi();
-        let code = uses_module(&[(reference(&[]), &abi)]).unwrap();
-        assert!(
-            code.contains(
-                "pub fn get(&self, bucket: &str, key: &str) -> ::calimero_sdk::xcall::Pending<Result<Option<Entry>, Error>>"
-            ),
-            "{code}"
-        );
-        assert!(
-            code.contains(
-                "pub fn set(&self, key: &str, ttl_ms: Option<u64>) -> ::calimero_sdk::xcall::Pending<Result<u64, Error>>"
-            ),
-            "{code}"
-        );
-        assert!(code.contains("opt_u64_str::serialize"), "{code}");
-        assert!(code.contains("next: Option<Box<Entry>>"), "{code}");
-        // A passkey method, one no app may call and one only actions call are left out.
-        for left_out in ["fn grant(", "fn buckets(", "fn store("] {
-            assert!(!code.contains(left_out), "{left_out}: {code}");
-        }
-        assert!(code.contains("NotGranted {"), "{code}");
-        assert!(code.contains("EmptyKey,"), "{code}");
-        assert!(code.contains("pub fn kv() ->"), "{code}");
-    }
-
-    #[test]
-    fn a_reference_listing_methods_gets_only_those() {
-        let abi = abi();
-        let methods = ["get".to_owned()];
-        let code = uses_module(&[(reference(&methods), &abi)]).unwrap();
-        assert!(code.contains("pub fn get("), "{code}");
-        assert!(!code.contains("pub fn set("), "{code}");
-    }
-
-    #[test]
-    fn an_undescribed_type_is_its_json_and_nested_u64_is_refused() {
-        let abi = AppAbi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": {
-                "list": { "kind": "view", "returns": "Vec<Event>", "allowApps": ["*"] },
-            },
-        }))
-        .unwrap();
-        let code = uses_module(&[(reference(&[]), &abi)]).unwrap();
-        assert!(code.contains("pub type Event = "), "{code}");
-        assert!(code.contains("Result<Vec<Event>, Error>"), "{code}");
-        let bad = AppAbi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": { "ids": { "kind": "view", "returns": "list<u64>", "allowApps": ["*"] } },
-        }))
-        .unwrap();
-        let err = uses_module(&[(reference(&[]), &bad)]).unwrap_err();
-        assert!(err.to_string().contains("D20"), "{err}");
-    }
-
-    #[test]
-    fn described_types_derive_abi_type_so_an_app_may_answer_them() {
-        let abi = AppAbi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": {
-                "get": { "kind": "view", "returns": "Stats", "allowApps": ["*"] },
-                "raw": { "kind": "view", "returns": "Wrapped", "allowApps": ["*"] },
-            },
-            "types": {
-                "Stats": { "kind": "record", "fields": [["at", "u64"], ["views", "u64_number"], ["peaks", "list<i64_number>"], ["shots", "byte_list"]] },
-                "Shot": { "kind": "tuple", "items": ["u64_number", "string"] },
-                "Wrapped": { "kind": "record", "fields": [["inner", "Opaque"]] },
-                "Wide": { "kind": "record", "fields": [["n", "usize"]] },
-                "Page": { "kind": "record", "params": ["T"], "fields": [["items", "list<T>"]] },
-            },
-        }))
-        .unwrap();
-        let code = uses_module(&[(reference(&[]), &abi)]).unwrap();
-        let decl = |name: &str| {
-            let end = code.find(&format!("pub struct {name}")).unwrap();
-            code[..end].rsplit("#[derive(").next().unwrap().to_owned()
-        };
-        assert!(decl("Stats").contains("::calimero_sdk::AbiType"), "{code}");
-        assert!(decl("Shot").contains("::calimero_sdk::AbiType"), "{code}");
-        assert!(
-            decl("Page<T>").contains("::calimero_sdk::AbiType"),
-            "{code}"
-        );
-        // A D20 field keeps its `with`; a plain number is marked as one.
-        assert!(
-            code.contains("#[serde(rename = \"at\", with = \"::calimero_sdk::json::u64_str\")]"),
-            "{code}"
-        );
-        assert!(
-            code.contains("#[abi(plain)]\n        #[serde(rename = \"views\")]"),
-            "{code}"
-        );
-        assert!(
-            code.contains("#[abi(plain)]\n        #[serde(rename = \"peaks\")]"),
-            "{code}"
-        );
-        assert!(
-            code.contains("#[abi(plain)]\n        #[serde(rename = \"shots\")]"),
-            "{code}"
-        );
-        assert!(
-            code.contains("pub struct Shot(#[abi(plain)] pub u64, pub String);"),
-            "{code}"
-        );
-        // What reaches an undescribed type, or an integer with no JSON form, derives serde only.
-        assert!(!decl("Wrapped").contains("AbiType"), "{code}");
-        assert!(!decl("Wide").contains("AbiType"), "{code}");
-    }
-
-    #[test]
-    fn identifiers() {
-        assert_eq!(snake("addEvent"), "add_event");
-        assert_eq!(snake("ttlMs"), "ttl_ms");
-        assert_eq!(snake("type"), "r#type");
-        assert_eq!(snake("self"), "self_");
-        assert_eq!(snake("0"), "_0");
-        assert!(!is_reference_name("Kv"));
-        assert!(!is_reference_name("type"));
-    }
-}
+mod tests;

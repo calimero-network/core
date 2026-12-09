@@ -7,8 +7,8 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
+from ...models.backup_written import BackupWritten
 from ...models.error import Error
-from ...models.ops_backup_response_200 import OpsBackupResponse200
 from ...types import UNSET, Unset
 from typing import cast
 from typing import Union
@@ -36,11 +36,16 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, OpsBackupResponse200]]:
+) -> Optional[Union[BackupWritten, Error]]:
     if response.status_code == 200:
-        response_200 = OpsBackupResponse200.from_dict(response.json())
+        response_200 = BackupWritten.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
 
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
@@ -60,7 +65,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, OpsBackupResponse200]]:
+) -> Response[Union[BackupWritten, Error]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -73,12 +78,15 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     all_: Union[Unset, bool] = UNSET,
-) -> Response[Union[Error, OpsBackupResponse200]]:
+) -> Response[Union[BackupWritten, Error]]:
     """Snapshot the apps this node leads
 
      Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a
     cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap
-    --restore-from`). `written`: how many snapshots it wrote.
+    --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name
+    the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and
+    the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the
+    backup.
 
     **Who:** the ops token.
 
@@ -90,7 +98,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, OpsBackupResponse200]]
+        Response[Union[BackupWritten, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -108,12 +116,15 @@ def sync(
     *,
     client: AuthenticatedClient,
     all_: Union[Unset, bool] = UNSET,
-) -> Optional[Union[Error, OpsBackupResponse200]]:
+) -> Optional[Union[BackupWritten, Error]]:
     """Snapshot the apps this node leads
 
      Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a
     cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap
-    --restore-from`). `written`: how many snapshots it wrote.
+    --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name
+    the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and
+    the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the
+    backup.
 
     **Who:** the ops token.
 
@@ -125,7 +136,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, OpsBackupResponse200]
+        Union[BackupWritten, Error]
     """
 
     return sync_detailed(
@@ -138,12 +149,15 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     all_: Union[Unset, bool] = UNSET,
-) -> Response[Union[Error, OpsBackupResponse200]]:
+) -> Response[Union[BackupWritten, Error]]:
     """Snapshot the apps this node leads
 
      Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a
     cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap
-    --restore-from`). `written`: how many snapshots it wrote.
+    --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name
+    the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and
+    the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the
+    backup.
 
     **Who:** the ops token.
 
@@ -155,7 +169,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, OpsBackupResponse200]]
+        Response[Union[BackupWritten, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -171,12 +185,15 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     all_: Union[Unset, bool] = UNSET,
-) -> Optional[Union[Error, OpsBackupResponse200]]:
+) -> Optional[Union[BackupWritten, Error]]:
     """Snapshot the apps this node leads
 
      Into `--backup-dir`. With `all=true`, every group this node holds, leader or not: what a node of a
     cluster that lost a majority still has, to found the cluster again from (`merod --bootstrap
-    --restore-from`). `written`: how many snapshots it wrote.
+    --restore-from`). `written`: how many snapshots it wrote; `backedUp`, `skipped` and `behind` name
+    the groups it backed up, the ones the node stopped holding while it ran (skipped, not an error) and
+    the ones backed up from a snapshot behind what the node applied. Any other group's failure fails the
+    backup.
 
     **Who:** the ops token.
 
@@ -188,7 +205,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, OpsBackupResponse200]
+        Union[BackupWritten, Error]
     """
 
     return (

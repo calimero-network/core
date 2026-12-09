@@ -444,6 +444,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "calimero-identity",
+ "calimero-primitives",
  "calimero-sealed",
  "calimero-tee-attestation",
  "calimero-tee-release",
@@ -474,6 +475,19 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "calimero-primitives"
+version = "0.0.0"
+dependencies = [
+ "eyre",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "thiserror 2.0.20",
+ "url",
 ]
 
 [[package]]
@@ -508,14 +522,13 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
- "configfs-tsm",
  "dcap-qvl",
  "hex",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.11.0",
- "tdx-quote",
+ "thiserror 2.0.20",
  "time",
  "tracing",
 ]
@@ -713,12 +726,6 @@ dependencies = [
  "bytes",
  "memchr",
 ]
-
-[[package]]
-name = "configfs-tsm"
-version = "0.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "187437900921c8172f33316ad51a3267df588e99a2aebfa5ca1a2ed44df9e703"
 
 [[package]]
 name = "const-oid"
@@ -2371,18 +2378,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "k256"
-version = "0.13.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6e3919bbaa2945715f0bb6d3934a173d1e9a59ac23767fbaaef277265a7411b"
-dependencies = [
- "cfg-if",
- "ecdsa",
- "elliptic-curve",
- "sha2 0.10.9",
-]
-
-[[package]]
 name = "konst"
 version = "0.2.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2475,8 +2470,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "mero-py"
-version = "1.0.0-rc.37"
+version = "1.0.0-rc.44"
 dependencies = [
+ "axum",
  "calimero-client",
  "calimero-identity",
  "calimero-sealed",
@@ -2490,6 +2486,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tower",
  "url",
 ]
 
@@ -2622,7 +2619,7 @@ version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51e219e79014df21a225b1860a479e2dcd7cbd9130f4defd4bd0e191ea31d67d"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.21.7",
  "chrono",
  "getrandom 0.2.17",
  "http",
@@ -2864,19 +2861,6 @@ version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fe42f1670a52a47d448f14b6a5c61dd78fce51856e68edaa38f7ae3a46b8d6b6"
 dependencies = [
- "ecdsa",
- "elliptic-curve",
- "primeorder",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "p521"
-version = "0.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fc9e2161f1f215afdfce23677034ae137bbd45016a880c2eb3ba8eb95f085b2"
-dependencies = [
- "base16ct",
  "ecdsa",
  "elliptic-curve",
  "primeorder",
@@ -4325,9 +4309,9 @@ dependencies = [
 
 [[package]]
 name = "snow"
-version = "0.9.6"
+version = "0.9.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "850948bee068e713b8ab860fe1adc4d109676ab4c3b621fd8147f06b261f2f85"
+checksum = "5009f31bf053078fec5741f014e5ab0dfc17fb474a105a7bc3ff3a41b1481444"
 dependencies = [
  "aes-gcm 0.10.3",
  "blake2",
@@ -4491,20 +4475,6 @@ name = "target-lexicon"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
-
-[[package]]
-name = "tdx-quote"
-version = "0.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a2b5801f4d44185197dffb3a63147bb227e19987b5b93628269625676ab1635"
-dependencies = [
- "nom",
- "p256",
- "pem 3.0.6",
- "sha2 0.10.9",
- "spki 0.7.3",
- "x509-verify",
-]
 
 [[package]]
 name = "tempfile"
@@ -5350,39 +5320,6 @@ dependencies = [
  "signature 3.0.0",
  "spki 0.8.1",
  "tls_codec",
-]
-
-[[package]]
-name = "x509-ocsp"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e54e695a31f0fecb826cf59ae2093c941d7ef932a1f8508185dd23b29ce2e2e"
-dependencies = [
- "const-oid 0.9.6",
- "der 0.7.10",
- "spki 0.7.3",
- "x509-cert 0.2.5",
-]
-
-[[package]]
-name = "x509-verify"
-version = "0.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c43a49bf845cd2f3aff9603a4276409dbf2b8fa4454d3e9501bf5b0028342964"
-dependencies = [
- "const-oid 0.9.6",
- "der 0.7.10",
- "ecdsa",
- "ed25519-dalek 2.2.0",
- "k256",
- "p256",
- "p384",
- "p521",
- "sha2 0.10.9",
- "signature 2.2.0",
- "spki 0.7.3",
- "x509-cert 0.2.5",
- "x509-ocsp",
 ]
 
 [[package]]

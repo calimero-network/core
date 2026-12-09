@@ -56,10 +56,25 @@ def _parse_response(
 
         return response_403
 
+    if response.status_code == 404:
+        response_404 = Error.from_dict(response.json())
+
+        return response_404
+
     if response.status_code == 412:
         response_412 = Error.from_dict(response.json())
 
         return response_412
+
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
 
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
@@ -92,9 +107,8 @@ def sync_detailed(
     """Hand an app to another account
 
      The owner (for an organization's app, while a member and in the app's team), or an organization
-    admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for;
-    below cluster version 1.0.0-rc.32 an app in a personal organization went to the new owner's personal
-    one). Answers `null`.
+    admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for).
+    Answers `null`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -133,9 +147,8 @@ def sync(
     """Hand an app to another account
 
      The owner (for an organization's app, while a member and in the app's team), or an organization
-    admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for;
-    below cluster version 1.0.0-rc.32 an app in a personal organization went to the new owner's personal
-    one). Answers `null`.
+    admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for).
+    Answers `null`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -169,9 +182,8 @@ async def asyncio_detailed(
     """Hand an app to another account
 
      The owner (for an organization's app, while a member and in the app's team), or an organization
-    admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for;
-    below cluster version 1.0.0-rc.32 an app in a personal organization went to the new owner's personal
-    one). Answers `null`.
+    admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for).
+    Answers `null`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -208,9 +220,8 @@ async def asyncio(
     """Hand an app to another account
 
      The owner (for an organization's app, while a member and in the app's team), or an organization
-    admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for;
-    below cluster version 1.0.0-rc.32 an app in a personal organization went to the new owner's personal
-    one). Answers `null`.
+    admin; only to a member of the app's organization (`400 REJECTED` before the passkey is asked for).
+    Answers `null`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

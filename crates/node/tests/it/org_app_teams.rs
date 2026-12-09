@@ -33,6 +33,13 @@ const CREATE_CHILD_TEAM: u32 = 1 << 11;
 
 /// A signed single-service `.mpk` of `package@1.0.0`, its WASM tagged so each
 /// package ships its own.
+/// Installs `mpk` as the operator: the cluster's catalog, which every account here uses.
+async fn catalog(c: &Cluster, mpk: Vec<u8>) {
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    let _ok = ops.ops().package_upload(mpk).await.unwrap();
+}
+
 fn release(package: &str) -> Vec<u8> {
     let mut wasm = kv_wasm();
     let tag = package.as_bytes();
@@ -75,11 +82,15 @@ fn release_shipping(package: &str, wasm: Vec<u8>) -> Vec<u8> {
         upgrades: None,
         instance_org: None,
         guests: None,
+        lineage: None,
         outbound: Vec::new(),
         secrets: None,
         uses: None,
         services: None,
         pipelines: Vec::new(),
+        files: None,
+        bytes: None,
+        recipes: Vec::new(),
         signature: None,
     };
     let mut manifest = serde_json::to_value(&manifest).unwrap();
@@ -176,7 +187,7 @@ async fn reaches(c: &Client, org: &str) -> Vec<String> {
 
 /// The accounts `c` sees in `org`'s member directory (`GET /orgs/{org}`).
 async fn directory(c: &Client, org: &str) -> Vec<String> {
-    let v = c.orgs().get(org).await.map(wire).unwrap();
+    let v = c.orgs().get(org, None, None, None).await.map(wire).unwrap();
     v["members"].as_object().unwrap().keys().cloned().collect()
 }
 
@@ -222,7 +233,7 @@ async fn app_team(c: &Client, org: &str, package: &str) -> Value {
         .unwrap_or_else(|| panic!("no app team of {package} in {v}"))
 }
 
-/// G1: an app's access is changed by its owner, an organization admin, or
+/// An app's access is changed by its owner, an organization admin, or
 /// whoever manages its team's apps (`MANAGE_APPLICATION` there, a lead) and,
 /// for another team, that team's too; organization-wide access needs it
 /// organization-wide. A plain member never.
@@ -317,9 +328,10 @@ async fn an_admin_and_the_apps_team_manager_change_its_access_not_only_its_owner
     // The owner, not in team two, holds no owner powers over an app on it;
     // once in it, they may change its access anywhere in the organization.
     let to_org = vec![Grant::Org];
+    // Out of the team, the app is not theirs to see: as if missing.
     refused(
         &bob.apps().access(&app, to_org).await.unwrap_err(),
-        "MANAGE_APPLICATION",
+        "404 NOT_FOUND: no such app",
     );
     let _ok = alice
         .orgs()
@@ -338,10 +350,71 @@ async fn an_admin_and_the_apps_team_manager_change_its_access_not_only_its_owner
         .unwrap();
 }
 
-/// G2: pending invites are listed (key, terms, creator, creation time, never
+/// Pending invites are listed (key, terms, creator, creation time, never
 /// a token) to whoever may revoke them: an admin all, a team's lead those
 /// naming only their teams, a creator their own; a revoked invite redeems no
 /// more. Revoking takes the actor's passkey.
+/// A member the grants name, who does not manage them, reads the app's record without
+/// its `init` arguments and without the grants naming other people: who else reaches it,
+/// and what its owner started it with, are its managers' to see.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_who_does_not_manage_an_app_sees_only_their_own_grant() {
+    let c = Cluster::start(3).await;
+    let (alice, mut a) = signed_up(&c, 0, "alice").await;
+    let (bob, _b) = signed_up(&c, 1, "bob").await;
+    let (carol, _c) = signed_up(&c, 2, "carol").await;
+    let org = new_org(&alice).await;
+    for p in [&bob, &carol] {
+        join(
+            p,
+            &invite(&alice, &mut a, &org, "member", &[]).await.unwrap(),
+        )
+        .await;
+    }
+    let (bob_id, carol_id) = (id(&bob).await, id(&carol).await);
+    let bundle = alice
+        .packages()
+        .bundle_put(kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let team = new_team(&alice, &org, "one").await;
+    let app = alice
+        .apps()
+        .create(typed(json!({
+            "name": "shared",
+            "bundle": &bundle,
+            "org": org,
+            // Not null, which the record leaves out for everyone.
+            "initArgs": {},
+            "grants": [
+                { "kind": "team", "team": team },
+                { "kind": "account", "account": bob_id },
+                { "kind": "account", "account": carol_id },
+            ],
+        })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+
+    let seen = bob.apps().get(&app).await.map(wire).unwrap();
+    assert_eq!(
+        seen["grants"],
+        json!([
+            { "kind": "team", "team": team },
+            { "kind": "account", "account": bob_id },
+        ]),
+        "a member sees no other person's grant: {seen}"
+    );
+    assert!(seen.get("initArgs").is_none(), "{seen}");
+    let all = alice.apps().get(&app).await.map(wire).unwrap();
+    assert_eq!(all["grants"].as_array().unwrap().len(), 3, "{all}");
+    assert!(
+        all.get("initArgs").is_some(),
+        "its manager reads them: {all}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn invites_are_listed_and_revoked_by_whoever_may_see_them() {
     let c = Cluster::start(3).await;
@@ -432,7 +505,7 @@ async fn invites_are_listed_and_revoked_by_whoever_may_see_them() {
     );
 }
 
-/// G3, G9 and who installs: an admin converts an organization whose apps
+/// Converting to app teams, and who installs: an admin converts an organization whose apps
 /// use organization access into app teams in one step; everyone who reached
 /// an app keeps it, two apps make the organization shared (every app team
 /// closed), a package has one app team, and only an admin installs a new
@@ -446,7 +519,7 @@ async fn scoping_apps_keeps_everyone_in_and_separates_the_apps() {
     let (carol, _c) = signed_up(&c, 2, "carol").await;
     let (dave, _d) = signed_up(&c, 0, "dave").await;
     for p in [CHAT, BLOCKS, NOTES] {
-        let _ok = alice.packages().upload(release(p)).await.unwrap();
+        catalog(&c, release(p)).await;
     }
     let org = new_org(&alice).await;
     for p in [&bob, &carol] {
@@ -461,7 +534,12 @@ async fn scoping_apps_keeps_everyone_in_and_separates_the_apps() {
     let chat = instance(&alice, &org, CHAT, Value::Null).await.unwrap();
     let blocks = instance(&alice, &org, BLOCKS, Value::Null).await.unwrap();
     assert_eq!(
-        alice.orgs().get(&org).await.map(wire).unwrap()["mode"],
+        alice
+            .orgs()
+            .get(&org, None, None, None)
+            .await
+            .map(wire)
+            .unwrap()["mode"],
         "legacy"
     );
     for p in [&bob, &carol] {
@@ -536,7 +614,12 @@ async fn scoping_apps_keeps_everyone_in_and_separates_the_apps() {
     assert!(!seen.contains(&carol_id), "{seen:?}");
     assert!(!directory(&carol, &org).await.contains(&dave_id));
     assert_eq!(directory(&alice, &org).await.len(), 4);
-    let full = dave.orgs().get(&org).await.map(wire).unwrap();
+    let full = dave
+        .orgs()
+        .get(&org, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert!(
         !serde_json::to_string(&full).unwrap().contains(&carol_id),
         "{full}"
@@ -626,11 +709,7 @@ async fn scoping_two_packages_that_ship_one_component_keeps_their_instances_apar
     let c = Cluster::start(3).await;
     let (alice, mut a) = signed_up(&c, 0, "alice").await;
     for p in [CHAT, NOTES] {
-        let _ok = alice
-            .packages()
-            .upload(release_shipping(p, kv_wasm()))
-            .await
-            .unwrap();
+        catalog(&c, release_shipping(p, kv_wasm())).await;
     }
     // Naming both packages, and naming none (every package with an instance).
     let both = json!({ "apps": [{ "package": CHAT }, { "package": NOTES }] });
@@ -652,7 +731,7 @@ async fn scoping_two_packages_that_ship_one_component_keeps_their_instances_apar
     }
 }
 
-/// G6 and the guest role: in a standalone organization (one open app team)
+/// Who invites, and the guest role: in a standalone organization (one open app team)
 /// its members invite others to the app; once the organization is shared
 /// only leads and admins do, until an admin turns on the team's default
 /// capability. Where apps have app teams, a guest reaches only the apps of
@@ -665,7 +744,7 @@ async fn members_invite_to_a_standalone_app_and_guests_get_only_their_apps() {
     let (eve, _e) = signed_up(&c, 2, "eve").await;
     let (gail, _g) = signed_up(&c, 0, "gail").await;
     for p in [CHAT, BLOCKS] {
-        let _ok = alice.packages().upload(release(p)).await.unwrap();
+        catalog(&c, release(p)).await;
     }
     let org = new_org(&alice).await;
     join(
@@ -810,7 +889,7 @@ async fn a_dm_is_reached_only_by_those_in_its_apps_team() {
     let (frank, _f) = signed_up(&c, 1, "frank").await;
     let (erin, _e) = signed_up(&c, 2, "erin").await;
     for p in [CHAT, NOTES] {
-        let _ok = alice.packages().upload(release(p)).await.unwrap();
+        catalog(&c, release(p)).await;
     }
     let org = new_org(&alice).await;
     for p in [&bob, &carol, &frank] {
@@ -953,7 +1032,7 @@ async fn members_of_an_app_team_make_private_channels_below_it() {
     let (dave, _d) = signed_up(&c, 0, "dave").await;
     let (gail, _g) = signed_up(&c, 1, "gail").await;
     let (erin, _e) = signed_up(&c, 2, "erin").await;
-    let _ok = alice.packages().upload(release(CHAT)).await.unwrap();
+    catalog(&c, release(CHAT)).await;
     let org = new_org(&alice).await;
     for p in [&bob, &carol, &dave] {
         join(
@@ -1020,7 +1099,7 @@ async fn members_of_an_app_team_make_private_channels_below_it() {
             .team_create(&org, "design", TeamJoin::Invite, Some(&chat_team))
             .await
             .unwrap_err(),
-        "not allowed to create this team",
+        "404 NOT_FOUND: no such team",
     );
     let _outside = erin
         .orgs()
@@ -1032,12 +1111,13 @@ async fn members_of_an_app_team_make_private_channels_below_it() {
         .team_remove_member(&org, &chat_team, &bob_id, Some(&mut a))
         .await
         .unwrap();
+    // Out of Chat, it is not theirs to see: as if missing.
     refused(
         &bob.orgs()
             .team_create(&org, "design", TeamJoin::Invite, Some(&chat_team))
             .await
             .unwrap_err(),
-        "not allowed to create this team",
+        "404 NOT_FOUND: no such team",
     );
 
     // Dave, removed from Chat, and Carol, who leaves it, are out of the
@@ -1081,7 +1161,7 @@ async fn an_admin_closes_one_app_team_keeping_whom_they_name() {
     let (frank, _f) = signed_up(&c, 1, "frank").await;
     let (erin, mut e) = signed_up(&c, 2, "erin").await;
     for p in [CHAT, BLOCKS] {
-        let _ok = alice.packages().upload(release(p)).await.unwrap();
+        catalog(&c, release(p)).await;
     }
     let org = new_org(&alice).await;
     for p in [&bob, &carol, &dave, &frank] {
@@ -1274,7 +1354,7 @@ async fn an_all_apps_member_gets_every_app_added_later() {
     let (carol, _c) = signed_up(&c, 2, "carol").await;
     let (dave, mut d) = signed_up(&c, 0, "dave").await;
     for p in [CHAT, NOTES, BLOCKS] {
-        let _ok = alice.packages().upload(release(p)).await.unwrap();
+        catalog(&c, release(p)).await;
     }
     let org = new_org(&alice).await;
     for p in [&carol, &dave] {
@@ -1323,7 +1403,12 @@ async fn an_all_apps_member_gets_every_app_added_later() {
     assert!(listed.iter().any(|i| i["allApps"] == true), "{listed:?}");
     join(&bob, &s(&token)).await;
     let bob_id = id(&bob).await;
-    let o = alice.orgs().get(&org).await.map(wire).unwrap();
+    let o = alice
+        .orgs()
+        .get(&org, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(o["allApps"], json!([bob_id]), "{o}");
     // Chat was there before: Bob is not in it.
     assert!(!reaches(&bob, &org).await.contains(&chat));
@@ -1369,7 +1454,12 @@ async fn an_all_apps_member_gets_every_app_added_later() {
         .await
         .map(wire)
         .unwrap();
-    let o = alice.orgs().get(&org).await.map(wire).unwrap();
+    let o = alice
+        .orgs()
+        .get(&org, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(o["allApps"], json!([carol_id]), "{o}");
 }
 
@@ -1385,7 +1475,7 @@ async fn closing_an_app_team_takes_the_channels_of_whoever_loses_it() {
     let (alice, mut a) = signed_up(&c, 0, "alice").await;
     let (bob, _b) = signed_up(&c, 1, "bob").await;
     let (dave, mut d) = signed_up(&c, 2, "dave").await;
-    let _ok = alice.packages().upload(release(CHAT)).await.unwrap();
+    catalog(&c, release(CHAT)).await;
     let org = new_org(&alice).await;
     join(
         &bob,
@@ -1475,7 +1565,7 @@ async fn an_admin_lets_an_app_teams_members_make_channels() {
     let (alice, mut a) = signed_up(&c, 0, "alice").await;
     let (bob, mut b) = signed_up(&c, 1, "bob").await;
     for p in [CHAT, BLOCKS] {
-        let _ok = alice.packages().upload(release(p)).await.unwrap();
+        catalog(&c, release(p)).await;
     }
     let org = new_org(&alice).await;
     join(
@@ -1544,7 +1634,7 @@ async fn an_admin_gives_a_member_every_app_in_one_step() {
     let (bob, mut b) = signed_up(&c, 1, "bob").await;
     let (carol, _c) = signed_up(&c, 2, "carol").await;
     for p in [CHAT, BLOCKS, NOTES] {
-        let _ok = alice.packages().upload(release(p)).await.unwrap();
+        catalog(&c, release(p)).await;
     }
     let org = new_org(&alice).await;
     join(
@@ -1666,7 +1756,7 @@ async fn a_frontend_session_manages_its_own_packages_channels() {
     let (alice, mut a) = signed_up(&c, 0, "alice").await;
     let (bob, _b) = signed_up(&c, 1, "bob").await;
     for p in [CHAT, BLOCKS] {
-        let _ok = alice.packages().upload(release(p)).await.unwrap();
+        catalog(&c, release(p)).await;
     }
     let org = new_org(&alice).await;
     join(
@@ -1907,4 +1997,156 @@ async fn a_frontend_session_manages_its_own_packages_channels() {
     assert!(alice.apps().get(&room).await.is_err());
     assert!(alice.orgs().team_get(&org, &channel).await.is_err());
     assert!(alice.apps().get(&chat_app).await.is_ok());
+}
+
+/// A frontend session reads only the organizations that hold its package (an app team or an
+/// instance of it), and in them only its package's teams, app team and invites: Alice's
+/// session on chat's frontend reads nothing of her organization that runs only blocks, and
+/// none of blocks' or the organization-wide teams of the one that runs both. Members stay,
+/// which a chat lists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_frontend_session_reads_only_the_organizations_and_teams_of_its_package() {
+    let c = Cluster::start_with(3, |cfg| cfg.apps_domain = Some("localhost".into())).await;
+    let (alice, mut a) = signed_up(&c, 0, "alice").await;
+    let (bob, _b) = signed_up(&c, 1, "bob").await;
+    for p in [CHAT, BLOCKS] {
+        catalog(&c, release(p)).await;
+    }
+    let org = new_org(&alice).await;
+    join(
+        &bob,
+        &invite(&alice, &mut a, &org, "member", &[]).await.unwrap(),
+    )
+    .await;
+    let bob_id = id(&bob).await;
+    let _chat_app = instance(&alice, &org, CHAT, Value::Null).await.unwrap();
+    let _blocks_app = instance(&alice, &org, BLOCKS, Value::Null).await.unwrap();
+    let _done = scope(&alice, &mut a, &org, json!({ "shared": false }))
+        .await
+        .unwrap();
+    let chat_team = s(&app_team(&alice, &org, CHAT).await["teamId"]);
+    let blocks_team = s(&app_team(&alice, &org, BLOCKS).await["teamId"]);
+    let org_wide = new_team(&alice, &org, "ops").await;
+    let _chat_invite = invite(&alice, &mut a, &org, "member", &[&chat_team])
+        .await
+        .unwrap();
+    let _blocks_invite = invite(&alice, &mut a, &org, "member", &[&blocks_team])
+        .await
+        .unwrap();
+    // Her other organization runs blocks only.
+    let other = new_org(&alice).await;
+    let _other_app = instance(&alice, &other, BLOCKS, Value::Null).await.unwrap();
+    let other_team = new_team(&alice, &other, "board").await;
+    let _other_invite = invite(&alice, &mut a, &other, "member", &[]).await.unwrap();
+
+    let label = calimero_node::app_host::label(CHAT);
+    let port = url::Url::parse(&c.urls[0]).unwrap().port().unwrap();
+    let origin = format!("http://{label}.localhost:{port}");
+    let site = c.client(0);
+    let mut site_key = SoftAuthenticator::with_key(&a, "localhost", &origin);
+    let _s = site.sign_in(&mut site_key).await.unwrap();
+
+    let missing = |what: &str, r: Result<Value, Error>| {
+        let e = r.expect_err(what);
+        assert!(matches!(e, Error::Api { status: 404, .. }), "{what}: {e}");
+    };
+    missing(
+        "an organization without chat",
+        site.orgs().get(&other, None, None, None).await.map(wire),
+    );
+    missing(
+        "its invites",
+        site.orgs().invite_list(&other).await.map(wire),
+    );
+    missing(
+        "its team",
+        site.orgs().team_get(&other, &other_team).await.map(wire),
+    );
+    missing(
+        "its app teams",
+        site.orgs().app_team_list(&other).await.map(wire),
+    );
+    missing(
+        "another package's app team",
+        site.orgs().team_get(&org, &blocks_team).await.map(wire),
+    );
+    missing(
+        "an organization-wide team",
+        site.orgs().team_get(&org, &org_wide).await.map(wire),
+    );
+
+    let v = site
+        .orgs()
+        .get(&org, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
+    let teams: Vec<&String> = v["teams"].as_object().unwrap().keys().collect();
+    assert_eq!(teams, vec![&chat_team], "{v}");
+    assert!(
+        v["members"].as_object().unwrap().contains_key(&bob_id),
+        "{v}"
+    );
+    let _t = site.orgs().team_get(&org, &chat_team).await.unwrap();
+    let rows = site.orgs().app_team_list(&org).await.map(wire).unwrap();
+    let packages: Vec<&Value> = rows["appTeams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| &t["package"])
+        .collect();
+    assert_eq!(packages, vec![&json!(CHAT)], "{rows}");
+    let invites = invites_of(&site, &org).await;
+    assert_eq!(invites.len(), 1, "{invites:?}");
+    assert_eq!(invites[0]["teams"], json!([chat_team]), "{invites:?}");
+
+    // On the cluster's own page she reads all of both.
+    assert_eq!(invites_of(&alice, &org).await.len(), 2);
+    let _all = alice.orgs().get(&other, None, None, None).await.unwrap();
+    let _team = alice.orgs().team_get(&org, &blocks_team).await.unwrap();
+}
+
+/// An app team is made only for a package the admin may use: Mal, an admin of his own
+/// organization, asking for one of Bob's private package is answered as for a package
+/// the cluster lacks, before his passkey, and no team is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_app_team_of_a_private_package_answers_as_a_missing_package() {
+    let c = Cluster::start(3).await;
+    let (bob, _b) = signed_up(&c, 0, "bob").await;
+    let (mal, mut mal_pk) = signed_up(&c, 1, "mal").await;
+    let _bobco = new_org(&bob).await;
+    let _ok = bob.packages().upload(release(NOTES), None).await.unwrap();
+    let malco = new_org(&mal).await;
+
+    let private = scope(
+        &mal,
+        &mut mal_pk,
+        &malco,
+        json!({ "apps": [{ "package": NOTES }] }),
+    )
+    .await
+    .unwrap_err();
+    let missing = scope(
+        &mal,
+        &mut mal_pk,
+        &malco,
+        json!({ "apps": [{ "package": "com.test.missing" }] }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(private.to_string(), missing.to_string());
+    // Before the passkey: asked without one, the private package is no step-up away.
+    let unsigned = mal
+        .orgs()
+        .app_teams_scope(
+            &malco,
+            Some(typed(json!([{ "package": NOTES }]))),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(unsigned.to_string(), missing.to_string());
+    let teams = mal.orgs().app_team_list(&malco).await.map(wire).unwrap();
+    assert_eq!(teams["appTeams"], json!([]), "{teams}");
 }

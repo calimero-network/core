@@ -246,8 +246,13 @@ final class ClusterE2ETests: XCTestCase {
         let app = try await kvApp(alice, "kv")
         let first = try await alice.call(app, "set", ["key": "a", "value": "1"], idempotencyKey: "k1")
         XCTAssertGreaterThan(first.index, 0)
-        let replay = try await alice.call(app, "set", ["key": "a", "value": "other"], idempotencyKey: "k1")
+        let replay = try await alice.call(app, "set", ["key": "a", "value": "1"], idempotencyKey: "k1")
         XCTAssertEqual(replay.index, first.index)
+        // The key spent on other arguments is refused.
+        let reused = await refusal {
+            _ = try await alice.call(app, "set", ["key": "a", "value": "other"], idempotencyKey: "k1")
+        }
+        XCTAssertEqual((reused as? CalimeroError)?.code, "IDEMPOTENCY_KEY_REUSED", "\(String(describing: reused))")
 
         // The same account on another node reads it.
         let laptop = try client(1)
@@ -299,17 +304,6 @@ final class ClusterE2ETests: XCTestCase {
             break
         }
         _ = try await alice.apps.presencePublish(app: app, seq: 2, state: .some(presenceState(nil)))
-
-        let data = Data("hello blob".utf8)
-        let up = try JSONValue(encoding: try await alice.apps.blobUpload(app: app, body: data))
-        let blobId = try XCTUnwrap(up["blobId"]?.stringValue ?? up["id"]?.stringValue)
-        let content = try await alice.blobContent(app, blobId)
-        XCTAssertEqual(content.data, data)
-        let blobs = try await alice.listBlobs(app)
-        XCTAssertTrue(blobs.contains { $0.id == up["id"]?.stringValue })
-        _ = try await alice.apps.blobDelete(app: app, id: blobId)
-        let gone = await refusal { _ = try await alice.blobInfo(app, blobId) }
-        XCTAssertEqual((gone as? CalimeroError)?.status, 404, "\(String(describing: gone))")
     }
 
     func testAliasesAccessAndTransfer() async throws {
@@ -548,40 +542,7 @@ final class ClusterE2ETests: XCTestCase {
         XCTAssertTrue(ended is LoginRequired, "\(String(describing: ended))")
     }
 
-    // MARK: - Sealed files and receipts
-
-    func testUploadsAMultiPartSealedFileAndExportsItBackByteForByte() async throws {
-        let (alice, _) = try await person(0, "alice-files")
-        let app = try await kvApp(alice, "sealed")
-        var generator = SystemRandomNumberGenerator()
-        let data = Data(
-            (0..<(CalimeroClient.filePartBytes + 3_000_000)).map { _ in UInt8.random(in: 0...255, using: &generator) })
-        let up = try await alice.uploadFile(app, data)
-        XCTAssertEqual(up.size, data.count)
-        XCTAssertEqual(up.sha256, Hex.encode(sha256(data)))
-
-        let info = try JSONValue(encoding: try await alice.apps.fileInfo(app: app, id: up.id))
-        XCTAssertEqual(info["id"]?.stringValue, up.id)
-        XCTAssertEqual(info["sha256"]?.stringValue, up.sha256)
-
-        let back = try await alice.exportFile(app, up.id)
-        XCTAssertEqual(back.count, data.count)
-        XCTAssertTrue(back == data)
-
-        let chunks = ChunkCount()
-        let exported = try await alice.exportFile(app, up.id, to: { chunks.add($0.count) })
-        XCTAssertEqual(exported, ExportedFile(size: data.count, sha256: up.sha256 ?? ""))
-        XCTAssertEqual(chunks.total, data.count)
-    }
-
-    func testRefusesAnExportToAStranger() async throws {
-        let (alice, _) = try await person(0, "alice-owner")
-        let (mallory, _) = try await person(1, "mallory")
-        let app = try await kvApp(alice, "private-files")
-        let up = try await alice.uploadFile(app, Data(repeating: 7, count: 50_000))
-        let refused = await refusal { _ = try await mallory.exportFile(app, up.id) }
-        XCTAssertEqual((refused as? CalimeroError)?.code, "NOT_FOUND", "\(String(describing: refused))")
-    }
+    // MARK: - Receipts
 
     func testAttestsEveryReplicasReceiptKey() async throws {
         let (alice, _) = try await person(0, "alice-receipts")
@@ -603,23 +564,5 @@ final class ClusterE2ETests: XCTestCase {
         XCTAssertEqual(doc["mock"]?.boolValue, true)
         let usage = try JSONValue(encoding: try await alice.auth.usage())
         XCTAssertNotNil(usage.objectValue)
-    }
-}
-
-/// How many plaintext bytes an export handed its sink.
-private final class ChunkCount: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-
-    func add(_ n: Int) {
-        lock.lock()
-        defer { lock.unlock() }
-        count += n
-    }
-
-    var total: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return count
     }
 }

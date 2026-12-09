@@ -1,43 +1,165 @@
-# calimero-app-wit - the `calimero:app` WIT world
+# calimero-app-wit - the `calimero:app` WIT worlds
 
-## Package Identity
+The contract between an app and the node. Everything an app component can ask of the host
+is declared in one WIT file, and this crate tells the engine which of those interfaces a
+component may import.
 
-- **Crate**: `calimero-app-wit` (`publish = false`, prototype)
-- **Entry**: `src/lib.rs`; WIT in `wit/calimero-app.wit`, vendored WASI 0.2.12 in `wit/deps/`
-- **Spec**: `docs/specs/app-runtime-v0.14.md` section 4 is the authority
+- **Crate**: `calimero-app-wit` (`publish = false`)
+- **WIT**: `wit/calimero-app.wit` (package `calimero:app@1.0.1`); vendored WASI 0.2.12 in `wit/deps/`
+- **Rust**: `src/lib.rs`, the version constants and the import allow-lists
+- **Spec**: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run), [Kinds of run](https://calimero-network.github.io/core/protocol/execution/#kinds-of-run); the WIT is the authority, the docs explain it
 
-## What This Crate Does
+## Where it sits
 
-Holds the `calimero:app@0.5.7` world: the spec's 0.5.0 plus `search`, below, plus the additive `files`, `runs` and `job` interfaces (0.5.1), `context.via` (0.5.2), `context.linked` (0.5.3), `xcall.batch` (0.5.4), `context.unit-of` (0.5.5), `context.visitor` and `context.grant-scope` (0.5.6) and `storage.put-checked`, `delete-checked` and `add-checked` (0.5.7), and exposes `WIT_DIR`, `WORLD`, `COMPUTE_WORLD`, `allowed_imports()` (what the app world imports), `compute_allowed_imports()` (what the compute world imports) and `stubbed_imports()` (the nine D44 interfaces accepted at install). Anything in neither list is refused.
+The SDK compiles an app against the WIT, and the engine links the host against the same
+WIT, so the two only ever meet here.
 
-## The compute world
+```mermaid
+flowchart LR
+    subgraph wit["calimero-app-wit"]
+        W["wit/calimero-app.wit<br/>world app, world compute"]
+        L["src/lib.rs<br/>WORLD, COMPUTE_WORLD,<br/>allow-lists"]
+    end
+    SDK["calimero-sdk<br/>(the guest side)"] -- "MAX_RANDOM_BYTES_PER_CALL" --> L
+    BUILD["calimero-app-build tests"] -- "check built components import only the lists" --> L
+    ENG["calimero-app-engine-wasmtime<br/>(the host side)"] -- "bindgen! over wit/" --> W
+    ENG -- "install-time import check" --> L
+    HOST["calimero-app-host"] -- "names_compute_world" --> L
+```
 
-`runs.publish(id) -> result<blob-id, string>` turns a done run's output into a plain blob; it lives in `runs`, so the compute world cannot import it, and the engine test `a_compute_component_that_imports_the_publish_call_is_refused_at_prepare` pins the link-time refusal.
-`world compute` is the compute methods of an app built as their own component for job nodes: it imports `types`, `files`, `job` (`run-id`, `inputs`, `progress`) and the WASI set a Rust guest needs, and exports `run(method, args)`.
-`runs.uploader(id) -> option<string>` answers who uploaded a sealed file (none for a file a call or a run made); it is in `runs` because the compute world imports `files` whole and must not see it, and it adds no field to `blob-info`.
-The app world imports `runs` (`start`, `cancel`: logged writes only) and not `job`, so it has 23 imports.
-It cannot be named `compute`, which is the world's name; the compute world does not import `runs`, so a run cannot start runs.
-The compute world imports no state, xcall, context, events, blobs, search, action or `wasi:http`, so a compute component cannot even ask for them: the install-time import check is the enforcement.
+## The two worlds
 
-## Beyond the spec's section 4
+A package ships an **app component** (world `app`), run by every node of the instance's
+log, and may ship a **compute component** (world `compute`), run by one job node outside
+the log. The compute world is a strict sandbox: its imports are everything it can touch.
 
-- `interface search` (views only): spec section 7 says full-text search is a host-maintained index queried from views but its world names no interface for it; this one is ours, pending the spec's next version.
-- `xcall.call` and `xcall.view` (synchronous xcalls): the spec's `xcall` has only `send`, the outbox. These wait for another app's answer in the same run (`docs/src/content/docs/protocol/xcall.mdx`, "Synchronous xcalls"); a node before them refuses a component that imports them (unknown import).
+```mermaid
+flowchart TB
+    subgraph app["world app · export handle(kind, method, args)"]
+        direction LR
+        A1["storage · rebuild<br/>context · events"]
+        A2["files · search"]
+        A3["xcall · action · runs"]
+        A4["wasi:http<br/>(outbound HTTPS)"]
+    end
+    subgraph compute["world compute · export run(method, args)"]
+        direction LR
+        C1["types · files · job"]
+    end
+    G["guest WASI (both worlds)<br/>io · clocks · random · cli stdout/stderr/environment"]
+    S["stubbed WASI (accepted, every call refused)<br/>cli stdin/exit/terminal-* · filesystem"]
+    app --- G
+    compute --- G
+    app -. "Rust std imports these" .- S
+    compute -. "Rust std imports these" .- S
+```
 
-- `context.via` (0.5.2): for a call another app made as the person it serves, with their grant (`caller` is that person), the app it came through; see `docs/src/content/docs/protocol/xcall.mdx`, "As the person".
-- `xcall.batch` (0.5.4): a list of `request { kind: call | view, app, method, args }`, answered in order; the node runs them at once, each with the checks, count and key of the same `call`/`view` alone. The SDK sends every synchronous xcall through it; `call` and `view` stay for components built before.
-- `context.visitor` (0.5.6): the visitor a public link let in (`record visitor-caller { link, key }`), when `caller` is `public` because of one; `caller` stays `public` for it, so a component built before 0.5.6 sees an anonymous caller.
-- `context.grant-scope` (0.5.6): the scope (JSON text) of the caller's grant on the instance, which its managers set for the app; none for a caller who is no person or is named without one, and in a compute run. The host asks `Directory::grant_scope`, which answers none by default.
-- `storage.put-checked`, `delete-checked`, `add-checked` (0.5.7): the same writes as `put`, `delete` and `add`, but a write past the run's `MAX_WRITES` or `MAX_RUN_BYTES` answers `limit-exceeded { limit: run-limit, max, attempted }` instead of trapping, so the guest sees a typed error (the SDK's `StorageError::RunLimit`, `AppError` `RunLimit`); nothing is written or counted for it. `put`, `delete` and `add` keep trapping with their old details, for components built before.
-- `context.unit-of` (0.5.5): the app whose unit this one is a member of (the instance whose release created it); none otherwise and in a compute run. The host asks `Directory::unit_of`, which answers none by default.
-- `context.linked` (0.5.3): the app linked under a name of the release's `uses` (a unit member or an attached app); none in a compute run. The host asks `Directory::linked`, which answers none by default.
+| Interface | In `app` | In `compute` | What it is |
+| --- | :-: | :-: | --- |
+| `types` | ✓ (through `use`) | ✓ | Shared records: caller, audience, event, `app-error`, `blob-info`, `invocation-kind` |
+| `storage` | ✓ | | The replicated state: `get`, `put`, `delete`, commutative `add`, `range`; `*-checked` writes answer a run limit as an error |
+| `rebuild` | ✓ | | A migration's new key space; migrations are refused, so no run gets it |
+| `context` | ✓ | | Who is calling and through what, the app, its org and teams, unique ids, `start-action` |
+| `events` | ✓ | | Emit an event to an audience |
+| `files` | ✓ | ✓ | Sealed files: create (optionally typed), open (compute runs only), info |
+| `search` | ✓ | | Full-text queries over the app's own indexes (`query`, `query-any`), views only |
+| `xcall` | ✓ | | Other apps: `send` (outbox), synchronous `call`/`view`, `batch` |
+| `action` | ✓ | | Inside an action: its key, views and calls of the app, `usage` |
+| `runs` | ✓ | | Start/cancel compute runs |
+| `job` | | ✓ | What a compute run sees of itself: `run-id`, `inputs`, `progress` |
+| `wasi:http/*` | ✓ | | Outbound HTTPS from calls, timers, deliveries and actions |
 
-## Rules
+Which kind of run may call what (a view never writes, an action has no state) is the
+host's rule, not the WIT's: see [Kinds of run](https://calimero-network.github.io/core/protocol/execution/#kinds-of-run).
 
-- A patch bump is additive only: no existing type or function changes, so a component built against an older 0.5.z still links (the engine accepts `calimero:app/*` imports at any 0.5 patch up to the world's).
-- Change the WIT only together with the spec (or name the gap, as below); keep `allowed_imports()` in step with the world.
-- `wit/deps/sockets` is vendored only because `wasi:cli` and `wasi:http` reference it; it is not imported by the world.
+### Why some functions live in `runs`
+
+The compute world imports `files` whole, so anything a compute run must not do is declared in `runs`, which the compute world does not import.
+A run cannot start runs: `start` and `cancel` are in `runs`.
+
+## How the allow-lists are enforced
+
+`src/lib.rs` exports three lists, spelled the way a component names its imports
+(`calimero:app/storage@1.0.1`, `wasi:io/poll@0.2.12`):
+
+| Function | Holds |
+| --- | --- |
+| `allowed_imports()` | The 24 interfaces the app world imports |
+| `compute_allowed_imports()` | The 13 interfaces the compute world imports |
+| `stubbed_imports()` | The 9 WASI interfaces Rust's std imports whatever the app does; in neither world |
+
+```mermaid
+flowchart TD
+    I["a component import<br/>name@version"] --> Q{"in its world's list<br/>or stubbed_imports()?"}
+    Q -- "yes, same version" --> OK["linked"]
+    Q -- "yes, older patch<br/>(1.0.z / 0.2.z, z ≤ current)" --> OK
+    Q -- "no (wasi:sockets, unknown,<br/>newer patch, other minor)" --> NO["refused at install<br/>400 BAD_BUNDLE"]
+    OK --> R{"stubbed?"}
+    R -- "no" --> H["served by the host"]
+    R -- "yes" --> X["served by a stub<br/>that refuses every call"]
+```
+
+The engine (`import_allowed` in `crates/app-engine-wasmtime/src/lib.rs`) does the check;
+this crate only supplies the lists. A component's ABI names its world, and
+`names_compute_world` takes the compute world at the current patch or any older `1.0`
+patch, so a compute component built before a patch bump still prepares on a job node; one of the earlier minor does not.
+
+## How `src/lib.rs` is built
+
+The versions are written once, in two macros (`app_version!`, `wasi_version!`); every name
+is built from them, so a version bump touches one line:
+
+```rust
+const COMPUTE_ALLOWED_IMPORTS: &[&str] =
+    with_guest_wasi![app!("types"), app!("files"), app!("job")];
+// = ["calimero:app/types@1.0.1", …, "wasi:io/error@0.2.12", …]
+```
+
+`with_guest_wasi!` appends the WASI set both worlds share, so the two lists cannot drift
+apart on it. They are `macro_rules!` rather than `const fn`s because `concat!` only joins
+literals, and the lists must stay `&'static [&'static str]`.
+
+## Version history
+
+Each patch only adds; nothing existing changes.
+
+| Version | Added |
+| --- | --- |
+| 1.0.0 | The worlds as core 1.0.0 ships them. The numbering started again at 1.0.0: a component built on any `0.y.z` world (core's release candidates) is refused at install and must be rebuilt with this release's SDK. From here a patch only adds, and an older patch of the same minor keeps linking |
+| 1.0.1 | `search.query-any`: the records holding at least `min-match` of the text's words, ranked by BM25 (`calimero-search`'s `MAX_ANY_WORDS` distinct words count); a view only, as `query` |
+
+`context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`
+(`crates/app-host/src/types.rs`), which answers none by default.
+
+## Changing the WIT
+
+- **A patch bump is additive only.** Add interfaces or functions; never change an existing
+  type or function, so a component built against an older 1.0.z still links. **Removing or changing a function is a minor bump** and a hard cutover: components of the earlier minor are refused.
+- **Bump the version** in `package calimero:app@…;` and in `app_version!` (`src/lib.rs`).
+  CI's `Compatibility` job fails a WIT change without it (`scripts/check-api-compat.py`).
+- **A new interface** goes in its world's list in `src/lib.rs`; the `wit` tests fail until
+  the list and the world agree.
+- **Docs in the same change**: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run)
+  and the version history above.
+- `wit/deps/` is vendored WASI. `wit/deps/sockets` exists only because `wasi:cli` and
+  `wasi:http` reference it; no world imports it.
+
+## Tests
+
+One test binary, `tests/wit/main.rs`, parses `wit/` with `wit-parser` and compares each
+world with its list:
+
+| Module | Pins |
+| --- | --- |
+| `common.rs` | Helpers: the parsed package (`Wit`), a world's qualified imports, its one export |
+| `app_world.rs` | The app world's name, imports (= `allowed_imports()`), sole export `handle`, no `job` |
+| `compute_world.rs` | The compute world's name, imports (= `compute_allowed_imports()`), sole export `run`, no state, xcall, `runs` or HTTP; `uploader` and `publish` live in `runs` |
+| `allow_lists.rs` | Nine stubs, none `wasi:sockets`, none in either world |
+| `world_name.rs` | `names_compute_world` on current, older and newer patches |
 
 ## Verify
 
-`cargo test -p calimero-app-wit`
+```bash
+cargo test -p calimero-app-wit
+cargo clippy -p calimero-app-wit --all-targets -- -D warnings
+```

@@ -1,0 +1,380 @@
+//! The world of the bytes egress tests: a three-node cluster, an organization, an app of a
+//! release that declares `bytes.egress` or not, and one file in it.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use calimero_client::types::ViewsRequestConsistency;
+use calimero_client::Client;
+use calimero_identity::testing::SoftAuthenticator;
+use calimero_node::system::cluster_version::{check, Feature};
+use serde_json::{json, Value};
+
+use super::{self as common, code, sha256_hex, signed_up, typed, wire, Cluster};
+
+pub const PACKAGE: &str = "com.test.egress-files";
+pub const FILE_LEN: usize = 5000; // one small file, streamed whole
+pub const SHORT_READ_WAIT: Duration = Duration::from_millis(500); // a lagging node's answer, not the 2 s default
+pub const BIG_LEN: usize = 8 << 20; // a file that cannot sit in the socket buffers
+pub const BIG_PARTS: usize = 6; // times the stream names it
+
+pub fn s(v: &Value) -> String {
+    v.as_str()
+        .unwrap_or_else(|| panic!("not a string: {v}"))
+        .to_owned()
+}
+
+pub fn file_bytes() -> Vec<u8> {
+    (0..FILE_LEN).map(|n| (n % 251) as u8).collect()
+}
+
+pub struct World {
+    pub c: Cluster,
+    pub alice: Client,
+    pub alice_pk: SoftAuthenticator,
+    pub org: String,
+    pub app: String,
+    pub file: String,
+    /// Bob is a member of alice's organization.
+    pub bob: Client,
+    pub bob_id: String,
+    /// Carol is signed in on every node and is no member.
+    pub carol: Vec<Client>,
+    pub carol_pk: SoftAuthenticator,
+}
+
+pub async fn applied_everywhere(c: &Cluster, app: &str, index: u64) {
+    for _ in 0..100 {
+        let hosting = |i: usize| c.nodes[i].as_ref().unwrap().node.hosted(app);
+        if (0..c.nodes.len()).all(|i| hosting(i).is_none_or(|g| g.applied() >= index)) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("not every replica applied entry {index}");
+}
+
+/// Makes `who` a member of `org` at `role`, invited by `alice`.
+pub async fn join(alice: &Client, pk: &mut SoftAuthenticator, org: &str, role: &str, who: &Client) {
+    let token = alice
+        .orgs()
+        .invite_create(org, typed(json!({ "role": role })), Some(&mut *pk))
+        .await
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ok = who.orgs().invite_redeem(&token).await.unwrap();
+}
+
+/// Whether the cluster version node `i` logged brings the features of this release.
+pub fn logged_on(c: &Cluster, i: usize) -> bool {
+    let logged = c.nodes[i]
+        .as_ref()
+        .unwrap()
+        .node
+        .sys(|s| s.cluster_version.clone());
+    check(
+        logged.as_deref(),
+        &[Feature::CallEgressRows, Feature::PageKeyRetention],
+    )
+    .is_ok()
+}
+
+/// Has the cluster version logged on every node, as the system leader's background pass does
+/// within seconds, so a test does not race it. Every node advertises this build's version.
+pub async fn activate(c: &Cluster) {
+    for url in &c.urls {
+        calimero_node::testing::advertise_cluster_version(url, None);
+    }
+    for _ in 0..200 {
+        for n in c.nodes.iter().flatten() {
+            let _pass = n.node.raise_cluster_version_once().await;
+        }
+        if (0..c.nodes.len()).all(|i| logged_on(c, i)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the cluster version was not logged");
+}
+
+/// An app of alice's organization anyone signed in reaches, from a release that declares
+/// `bytes.egress` when `declared`, holding one file.
+pub async fn open(declared: bool) -> World {
+    open_with(declared, |_| {}).await
+}
+
+/// [`open`] on a cluster whose nodes `configure` changes.
+pub async fn open_with(declared: bool, configure: impl Fn(&mut calimero_node::Config)) -> World {
+    open_in(Cluster::start_with(3, configure).await, declared).await
+}
+
+/// [`open`] on cluster `c`, which has at least three nodes.
+pub async fn open_in(c: Cluster, declared: bool) -> World {
+    let held = |cfg: &calimero_node::Config| {
+        calimero_node::testing::advertised_cluster_version(&cfg.public_url).is_some()
+    };
+    if !c.configs.iter().any(held) {
+        activate(&c).await;
+    }
+    let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
+    let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
+    let (carol0, mut carol_pk) = signed_up(&c, 2, "carol").await;
+    let mut carol = vec![];
+    for i in 0..2 {
+        let client = c.client(i);
+        let _s = client.sign_in(&mut carol_pk).await;
+        carol.push(client);
+    }
+    carol.push(carol0);
+    let org = s(&alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]);
+    join(&alice, &mut alice_pk, &org, "member", &bob).await;
+    let _s = bob.sign_in(&mut bob_pk).await;
+    let bob_id = s(&bob.auth().me().await.map(wire).unwrap()["accountId"]);
+    let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
+    let wasm = common::component("fixture-files");
+    let mpk = if declared {
+        common::mpk_with_bytes_egress(PACKAGE, "1.0.0", &wasm, &key)
+    } else {
+        common::mpk_parts(PACKAGE, "1.0.0", Some(&wasm), None, "0.1.0", &key)
+    };
+    let _ok = alice.packages().upload(mpk, Some(&org)).await.unwrap();
+    let app = s(&alice
+        .apps()
+        .create(typed(json!({
+            "name": "files", "org": org, "package": PACKAGE, "version": "1.0.0",
+            "grants": [{ "kind": "anyone" }]
+        })))
+        .await
+        .map(wire)
+        .unwrap()["appId"]);
+    let put = alice
+        .call_with_body(&app, "putBody", &json!({}), None, file_bytes())
+        .await
+        .unwrap();
+    applied_everywhere(&c, &app, put.index).await;
+    World {
+        c,
+        alice,
+        alice_pk,
+        org,
+        app,
+        file: s(&put.result),
+        bob,
+        bob_id,
+        carol,
+        carol_pk,
+    }
+}
+
+/// What `client` receives streaming the world's file whole.
+#[allow(
+    clippy::result_large_err,
+    reason = "the client's own error type, as its calls return it"
+)]
+pub async fn stream(w: &World, client: &Client) -> Result<Vec<u8>, calimero_client::Error> {
+    let mut out = Vec::new();
+    client
+        .view_stream_to(
+            &w.app,
+            "streamParts",
+            &json!({ "parts": [{ "id": w.file }] }),
+            None,
+            &mut out,
+        )
+        .await
+        .map(|_done| out)
+}
+
+pub async fn set(w: &mut World, on: bool) {
+    let _logged = w
+        .alice
+        .apps()
+        .bytes_egress_set(&w.app, on, Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+}
+
+pub async fn log(w: &World) -> Vec<calimero_client::types::BytesEgressLogRowsItem> {
+    w.alice.apps().bytes_egress_log(&w.app).await.unwrap().rows
+}
+
+#[allow(clippy::result_large_err, reason = "the client's own error type")]
+pub fn not_found(got: Result<Vec<u8>, calimero_client::Error>, who: &str) {
+    let e = got.expect_err(who);
+    assert_eq!(code(&e), (404, "NOT_FOUND".to_owned()), "{who}: {e}");
+}
+
+/// Keeps every node from mirroring a tenant to root, or lets them again.
+pub fn hold_mirrors(c: &Cluster, hold: bool) {
+    for config in &c.configs {
+        calimero_node::testing::hold_mirror(&config.public_url, hold);
+    }
+}
+
+/// A client of node `i` signed in with `pk` on the package's own page, the frontend the
+/// cluster serves (nodes started with `apps_domain` `localhost`).
+pub async fn on_own_page(c: &Cluster, i: usize, pk: &SoftAuthenticator) -> Client {
+    on_page_of(c, i, pk, PACKAGE).await
+}
+
+/// [`on_own_page`] of `package`'s page.
+pub async fn on_page_of(c: &Cluster, i: usize, pk: &SoftAuthenticator, package: &str) -> Client {
+    let port = url::Url::parse(&c.urls[i]).unwrap().port().unwrap();
+    let page = format!(
+        "http://{}.localhost:{port}",
+        calimero_node::app_host::label(package)
+    );
+    let client = c.client(i);
+    let mut there = SoftAuthenticator::with_key(pk, "localhost", &page);
+    let _s = client.sign_in_at(&mut there, Some(&page)).await.unwrap();
+    let me = client.auth().me().await.map(wire).unwrap();
+    assert_eq!(me["app"], package, "bound to the app's page: {me}");
+    client
+}
+
+pub async fn set_role(
+    alice: &Client,
+    pk: &mut SoftAuthenticator,
+    org: &str,
+    account: &str,
+    role: &str,
+) {
+    let _ok = alice
+        .orgs()
+        .set_member(org, account, typed(json!(role)), Some(&mut *pk))
+        .await
+        .unwrap();
+}
+
+pub const EGRESS_OFF: &str = "EGRESS_OFF";
+
+/// What `client`'s view `readFile` answers for the world's file, read on its own node.
+#[allow(clippy::result_large_err, reason = "the client's own error type")]
+pub async fn read_view(w: &World, client: &Client) -> Result<Value, calimero_client::Error> {
+    let got = client
+        .apps()
+        .view(
+            &w.app,
+            "readFile",
+            Some(json!({ "id": w.file })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await;
+    got.map(|v| v.result)
+}
+
+#[allow(clippy::result_large_err, reason = "the client's own error type")]
+pub async fn read_call(w: &World, client: &Client) -> Result<Value, calimero_client::Error> {
+    let got = client
+        .apps()
+        .call(
+            &w.app,
+            "touchFile",
+            Some(json!({ "id": w.file })),
+            None,
+            None,
+        )
+        .await;
+    got.map(|v| v.result)
+}
+
+#[allow(clippy::result_large_err, reason = "the client's own error type")]
+pub fn egress_off(got: Result<Value, calimero_client::Error>, who: &str) {
+    let e = got.expect_err(who);
+    assert_eq!(e.code(), Some("APP_ERROR"), "{who}: {e}");
+    assert!(
+        format!("{:?}", e.details()).contains(EGRESS_OFF),
+        "{who}: {e}"
+    );
+}
+
+pub fn read_ok() -> Value {
+    json!({ "size": FILE_LEN.to_string(), "sha256": sha256_hex(&file_bytes()) })
+}
+
+pub async fn log_switch_off(w: &World) -> bool {
+    let state = w.alice.apps().bytes_egress_read(&w.app).await.unwrap();
+    state.switch.is_none_or(|sw| !sw.on)
+}
+
+/// The status `client` gets for `method` `path`.
+pub async fn status_of(client: &Client, method: reqwest::Method, path: String) -> u16 {
+    let req = calimero_client::Request::new(method, path);
+    client
+        .transport()
+        .send(req)
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+/// A member's client on the app's own page, and the same member's on the console.
+pub async fn member_on_page(w: &mut World) -> (Client, Client) {
+    let (dave, mut dave_pk) = signed_up(&w.c, 0, "dave").await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "member", &dave).await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    (on_own_page(&w.c, 0, &dave_pk).await, dave)
+}
+
+pub async fn big_file(w: &World) -> String {
+    let body: Vec<u8> = (0..BIG_LEN).map(|n| (n % 253) as u8).collect();
+    let put = w
+        .alice
+        .call_with_body(&w.app, "putBody", &json!({}), None, body)
+        .await
+        .unwrap();
+    applied_everywhere(&w.c, &w.app, put.index).await;
+    s(&put.result)
+}
+
+/// Makes every node hold the call answers that reach their post-commit egress check, or not.
+pub fn hold_answers(w: &World, hold: bool) {
+    for cfg in &w.c.configs {
+        calimero_node::testing::hold_call_answers(&cfg.data_dir, hold);
+    }
+}
+
+/// Waits until a call answer is parked after its entry committed.
+pub async fn wait_parked(w: &World) {
+    for _ in 0..200 {
+        if w.c
+            .configs
+            .iter()
+            .any(|c| calimero_node::testing::parked_call_answers(&c.data_dir) > 0)
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the call's answer was never parked");
+}
+
+/// Starts `client`'s call of `method` on the world's file under `key`, and returns once its
+/// answer is parked after the call's entry committed.
+pub async fn parked_call(
+    w: &World,
+    client: &Arc<Client>,
+    (method, key): (&'static str, Option<&'static str>),
+) -> tokio::task::JoinHandle<Result<Value, calimero_client::Error>> {
+    hold_answers(w, true);
+    let (client, app, file) = (Arc::clone(client), w.app.clone(), w.file.clone());
+    let call = tokio::spawn(async move {
+        let got = client
+            .apps()
+            .call(&app, method, Some(json!({ "id": file })), key, None)
+            .await;
+        got.map(|a| a.result)
+    });
+    wait_parked(w).await;
+    call
+}

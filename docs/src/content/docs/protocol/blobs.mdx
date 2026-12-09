@@ -1,6 +1,6 @@
 ---
 title: Blobs
-description: Large content kept outside the logs — the cluster's sealed blob store, the host records that make a blob an app's, typed references and retention, uploads, grants, downloads, deletion, sealed files and published compute outputs.
+description: Large content kept outside the logs - the cluster's blob store, the files an app holds, typed references and retention, byte bodies of calls, streamed views, bytes egress, exports and public views.
 sidebar:
   order: 21
 ---
@@ -11,8 +11,7 @@ A **blob** is immutable, content-addressed bytes kept outside every log: an
 attachment, an image, a model. Log entries are capped at 1 MiB and should stay
 small, so anything large goes to the **blob store** and the log carries only
 its id. The same store holds bundles and uploaded `.mpk` releases. Apps are
-`calimero:app` components, and the node keeps their blobs as described here
-(spec `app-runtime-v0.14` R8).
+`calimero:app` components, and the node keeps their blobs as described here.
 
 ## The store
 
@@ -24,7 +23,7 @@ A blob's id is `hex(SHA-256(bytes))`; the API also accepts the base58 form.
   every other node (`internal/blob`); the write succeeds once a majority of the
   cluster's nodes hold it.
 - **A node that missed one fetches it.** A node asked for a blob it does not
-  hold — it was down when the blob was stored — fetches it from a peer
+  hold (it was down when the blob was stored) fetches it from a peer
   (`internal/blob/get`), checks the hash, and keeps it.
 
 A blob larger than `MAX_BLOB_BYTES` (47 MiB, what still reaches every node
@@ -32,519 +31,502 @@ inside the sealed envelope) is refused `413 TOO_LARGE` up front; one past the
 sealed cap (64 MiB) is refused by the envelope. Larger content is a sealed
 [file](#files-of-component-apps), which is stored in segments.
 
-## Which blobs are an app's
+## Which files are an app's
 
-Bytes in the store belong to no one. The node records each of an app's blobs
-(`size`, the uploader's `Content-Type`, a reference count) as host-owned hidden
-rows of the app's group (`rows::CBLOB`), outside the keyspace the app writes.
+Bytes in the store belong to no one.
+The node records each of an app's files (`size`, its content type, a reference count) as host-owned hidden rows of the app's group (`rows::CBLOB`), outside the keyspace the app writes.
 The records replicate with the app and are ordered with its calls.
 
-- **Typed references.** State refers to a blob through a `BlobRef`, which the
-  SDK stores as CBOR tag 51,739 (`0xCA1B`) around the blob's 32-byte SHA-256
-  and sends in JSON as the 64-hex-digit id. A run that stores a reference to a
-  blob the app does not hold traps `HostDenied`.
-- **Host-tracked retention.** Every replica counts references from the diffs it
-  applies and the values they replace. A blob nothing refers to is held for one
-  hour after its upload or after its last reference went (`BLOB_IDLE_MS`), so a
-  client uploads first and attaches it with a later call. After that the app
-  forgets it, judged against entry timestamps so every replica forgets it in
-  the same entry; the leader then collects the bytes (below) and logs
-  `componentBlobsCollected`.
-- **No bytes in runs.** The WIT `blobs` interface has `info` (size, SHA-256,
-  content type; none for a blob the app does not hold) and `grant(id, ttl)`.
-  Calls, views, timers, `init` and xcall deliveries may use them; actions may
-  not. Content a run must read is a sealed file, below.
-
-<SeqDiagram
-  id="d-blob-attach"
-  title="Uploading a blob and attaching it"
-  lanes={[
-    { label: 'Client', color: '#f0883e' },
-    { label: 'Any node', color: '#3fb950' },
-    { label: 'Blob store (majority)', color: '#a371f7' },
-    { label: "App's log", color: '#58a6ff' },
-  ]}
-  steps={[
-    { from: 0, to: 1, label: 'POST /apps/{app}/blobs (raw bytes, Content-Type)' },
-    { from: 1, to: 1, label: "pin the id on the app's leader" },
-    { from: 1, to: 2, label: 'store and push; a majority holds it' },
-    { from: 1, to: 3, label: 'componentBlob { id, size, mime, tsMs }' },
-    { from: 1, to: 0, label: '{ blobId, id, size, index }', dashed: true },
-    { type: 'divider', label: 'within the hour' },
-    { from: 0, to: 3, label: 'a call stores the BlobRef in state: refcount 1, kept' },
-    { type: 'divider', label: 'no reference for an hour' },
-    { from: 3, to: 3, label: 'forgotten in one entry on every replica; bytes collected' },
-  ]}
-/>
-
-## Getting a blob in
-
-`POST /apps/{app}/blobs` (raw bytes) by a signed-in caller who reaches the app
-and may write it — not a read-only API key and not a read-only team member.
-The blob is stored with the request's `Content-Type` (printable ASCII, at most
-127 bytes; `application/octet-stream` when none), which downloads answer with.
-The node pins the id on the app's leader, stores the bytes on a majority, then
-commits `componentBlob { id, size, mime, tsMs }` to the app's log. Any `sealed`
-parameter is refused `400 USE_FILES_API`: sealed files have their own routes.
-An app holds at most 100,000 blobs (`429 QUOTA_EXCEEDED` past it).
-
-## Reading, grants and listing
-
-- `GET /apps/{app}/blobs/{id}` downloads a blob the app holds, by anyone who
-  reaches the app, with its recorded content type, except a published compute
-  output (a grant is needed). A blob the app does not hold is `404`, whether or
-  not the bytes exist. A download asks the app's leader whether the app still
-  holds it; with no leader answering, `503`.
-- **Grants.** `blobs.grant(id, ttl)` returns `<expiresMs>.<mac>`, an HMAC under
-  a key derived from the cluster key over the app, the blob and the expiry (the
-  run's clock plus 1 s to 24 h). `GET /apps/{app}/blobs/{id}?grant=<grant>`
-  downloads with no session on any node until it expires; a bad or expired
-  grant answers `404`.
-- `GET /apps/{app}/blobs` and `/blobs/{id}/info` list the app's plain blobs and
-  their sizes (files are listed only to those who may handle them, below).
-- Inside the sealed channel, a download is sealed frame by frame like any
-  response.
-
-## Deleting
-
-`DELETE /apps/{app}/blobs/{id}`, by the app's owner (while a member of its
-organization) or an organization admin, commits `componentBlobForget`: the app
-no longer has the blob, and the API answers `404` for it. Then the node
-collects the bytes (`Node::collect_blob`): it deletes them on every node
-unless
-
-- another app still holds the same content — asked of each app's **leader**,
-  because a lagging replica could miss a record committed a moment ago, and an
-  app whose leader does not answer counts as holding it;
-- an upload of the same id is between storing its bytes and committing its
-  record: every path that stores bytes first pins the id on the app's leader
-  until its record commits or fails (a peer's pin is a lease that expires after
-  60 s), and every deletion asks whether the id is held or pinned; or
-- the content is a bundle or a release `.mpk`.
-
-A leader change between a pin and its commit is not covered: the pin stays on
-the old leader.
+- **Typed references.** State refers to a file through a `BlobRef`, which the SDK stores as CBOR tag 51,739 (`0xCA1B`) around the file's 32-byte id and sends in JSON as the 64-hex-digit id. A run that stores a reference to a file the app does not hold traps `HostDenied`.
+- **Host-tracked retention.** Every replica counts references from the diffs it applies and the values they replace. A file nothing refers to is held for one hour after it was made or after its last reference went (`BLOB_IDLE_MS`), so a call can make it and attach it later. After that the app forgets it, judged against entry timestamps so every replica forgets it in the same entry; the leader then logs `componentBlobsCollected` and the file's charge is released.
 
 ## Files of component apps
 
-A component app's runs can also make sealed files: a file is written in a call, tick or `init`, and its contents are read only inside a compute run.
-A file is a sealed blob.
-It shares the blob id namespace and the `BlobRef` type, and `blobs.info` answers for it with an empty content type.
-It cannot be downloaded or granted, and no blob upload can claim its id.
-A call, view, timer or `init` may create a file and ask for its size and hash, and `files.open` is refused there.
-So a sealed file's contents can be read only inside a compute run of the app release the organization approved, and leave only as a compute output published through a logged call.
-The node seals a file in the TD as 64 KiB AES-256-GCM chunks under a random data key, and wraps that key under a key derived from the cluster key for this app.
-The blob id is the SHA-256 of the ciphertext, so a replica can check what a peer sends.
-The app's blob record for the file holds the plaintext size and SHA-256 and the wrapped key, in the hidden rows the guest cannot reach.
-The log entry carries these marks and never the ciphertext.
+A component app's runs can also make files: a file is written in a call, tick or `init`, and its contents are read in a call, a view, a timer or a compute run.
+A file is named by the hash of its segment list, and state refers to it through the `BlobRef` type.
+A call, timer, `init` or xcall delivery may create a file, any run may ask for a file's size and hash (`files.info`), and `bytes.open` (`files::open` in the Rust SDK) reads it in a call, a view or a timer, at most 1 MiB a read and 64 MiB a run (a larger read, or one past the run's bytes, answers an error), and only while the release declares `bytes.egress` and the owner has it on ([Bytes egress](#bytes-egress)); a compute run opens its inputs with `files.open`.
+So a file's contents are read only by code of the app release the organization approved, and leave only through an export (to the owner or a member of the organization, never from the app's own page), a streamed or public view under [Bytes egress](#bytes-egress), or a compute result an app stores in its state.
+The node keeps a file's bytes as they are, with no key of its own: they rest on the TD's encrypted data disk, travel between nodes and to clients only over attested sealed channels, and are plaintext only in the TD's memory (see [Encryption](/protocol/encryption/)).
+A file is cut into segments of 16 MiB, each named by its SHA-256, and the file's id is the hash of that list, so a replica checks what a peer sends and the same bytes are always the same file.
+The app's blob record for the file holds the size, the SHA-256 and the segment list, in the hidden rows the guest cannot reach.
+The log entry carries these marks and never the bytes.
 
-A client uploads a file with `POST /apps/{app}/files` (the raw bytes, up to one part of 16 MiB) or, for a larger file, through an upload session.
-The answer is `{ id, blobId, size, sha256, index }` for the plaintext.
-A node that does not lead the app passes the request to the leader.
-The leader seals the file as a run's files are sealed, stores it on a majority of the app's voters, and then commits the blob record as a command of the node's own, which no `/intents` call can name.
-Only the app's owner and the members (not guests) of its organization may upload and list files, even where the app is public.
+A file of a pipeline run's inputs or intermediate steps goes with that run: no backup or recovery file carries it, as [Run-scoped files](#run-scoped-files) says.
 
-An upload session lives in the leader's memory, belongs to the account that began it, and takes the file one part per segment.
-`POST /apps/{app}/files/uploads { size }` answers `{ uploadId, partBytes, parts, expiresAt }` (`expiresAt` in Unix seconds).
-`PUT /apps/{app}/files/uploads/{uploadId}/parts/{k}` takes part `k` as raw bytes, exactly `partBytes` but for the last, and answers `{ next }` once the part is sealed and stored; its segment is pushed to a majority of the voters in the background, at most four segments ahead (past that the answer waits for a slot, up to 20 seconds, then is `503 FILES_UNAVAILABLE` and the resent part replays its answer).
-Parts go in order: a part ahead of `next` is `409 PART_OUT_OF_ORDER` naming `next`, a resent part answers its first answer, and a resent part with other bytes is `409 PART_CONFLICT`.
-`GET .../uploads/{uploadId}` answers `{ uploadId, size, partBytes, parts, next, expiresAt }`, for a client that resumes.
-`POST .../uploads/{uploadId}/complete` waits up to 20 seconds for every segment to reach a majority (else `503 FILES_UNAVAILABLE`, and a retry resumes), charges the quota, commits the mark and answers like the single request; before every part is in it is `409 UPLOAD_INCOMPLETE` naming `next`.
-It commits under the key `node:upload-{uploadId}`, so a retried `complete` answers the same file, even after a leader change.
-`DELETE .../uploads/{uploadId}` aborts the session and deletes what it stored.
-A session that is unknown, belongs to another account, has run out (no part for 15 minutes, or six hours old) or whose leader changed answers `404 UPLOAD_UNKNOWN`, and the client begins again.
-An app holds at most 4 sessions, a node 32, and a leader's open sessions declare at most 16 GiB together (`429 TOO_MANY_UPLOADS`).
-Nothing is charged before `complete`; a `complete` past the quota is `429 QUOTA_EXCEEDED` and deletes the bytes.
-`GET /apps/{app}/files` lists the files (`{ files: [{ id, blobId, size, sha256 }] }`) and `GET /apps/{app}/files/{id}` answers one, to the app's owner and its organization's members; `/apps/{app}/blobs` lists plain blobs only and answers `409 NOT_SUPPORTED` for a file id.
-The reason is that a file's SHA-256 is the plaintext's, and would let anyone confirm a guessed document.
-`GET /apps/{app}/blobs` lists the files after the blobs, and `GET /apps/{app}/blobs/{id}/info` answers a file's size and SHA-256, to those people only.
-
-The committed entry also records the account that uploaded the file, taken from the authenticated session or API key of the upload, never from a field of the request; a node that forwards the upload to the leader names it, and the leader refuses a name that is no account id.
-The app reads it with `runs.uploader` (`files::uploader` in the Rust SDK), which answers none for a file a call or a run made and for an unknown id.
-Every upload is sealed under a key of its own, so the same bytes uploaded twice are two files with two ids and two uploaders; the entry of an id the app already holds is refused, so a later upload never replaces the first uploader.
-A compute run does not see it.
-Everyone else gets the list without files, and `404` for a file's info, as for an id the app does not hold.
-Neither answer ever carries the key or any content.
-An uploaded file is held like any file: for an hour unless the app stores a `BlobRef` to it.
+A file gets into an app through a call that carries it as its [byte body](#byte-bodies-of-calls) or through a run that writes it.
+Only the app's owner and the members (not guests) of its organization may call a method with a body.
+A file's SHA-256 is the plaintext's, so it is shown only to those who may handle files: a caller outside them gets no listing and no size or hash.
 
 There is no delete.
-`files.finish` returns the blob id, and the app keeps the file by storing it as a `BlobRef`, exactly as for an uploaded blob.
+`files.finish` returns the file id, and the app keeps the file by storing it as a `BlobRef`.
 The entry that makes the file also applies the state write that stores the reference, so the file is never collectable in between.
 A file nothing refers to is held for an hour from its entry, and one whose last reference went is forgotten the same way a blob is.
 Every replica forgets the record in the same entry, and the bytes are then collected from the nodes that hold them.
+A run may store a `BlobRef` to a file the app holds or one it finished earlier in the same run; a file exists only once that run's entry commits, and a writer dropped unfinished leaves nothing.
 
-The ciphertext lives on the app's replicas, not on every node.
+A run holds at most 16 readers and writers at once, writes at most 2 GiB to one file and 64 MiB in all (a compute run 2 GiB in all), finishes at most 1,000 new files, and reads at most 1 MiB per `read`; an empty read is the end of the file.
+Every refusal that is not a policy violation is a fixed soft error string: `no such file`, `files are not enabled`, `too many open files`, `file too large`, `run wrote too much`, `too many new files`, `file already finished` or `file write failed`.
+A write refused for a size cap, or failed in the node, leaves the writer failed: it answers `file write failed` from then on, so `finish` never makes a truncated file.
+A run that finishes bytes the app already holds, or the same bytes twice, gets that file's id and makes no new file.
+An unknown reader or writer handle traps `HostDenied`.
+
+The bytes live on the app's replicas, not on every node.
 Before the leader proposes the entry, the new files are stored on it and pushed to the app's other replicas.
 The call proceeds only once a majority of the app's voters hold every new file; otherwise it fails with a retryable `503`, nothing is logged, and its idempotency key is not spent.
-A node holds at most 256 MiB of new files' ciphertext across all runs until their entries are proposed; a call that cannot get its share fails with a retryable `503`, is not logged, and does not spend its idempotency key.
-A file is stored as segments of 256 sealed chunks (16 MiB of plaintext), each under its own hash, and the file's id is the hash of that list; a replica that misses a segment fetches it from the other replicas when a run opens the file.
+A node holds at most 256 MiB of new files' bytes across all runs until their entries are proposed; a call that cannot get its share fails with a retryable `503`, is not logged, and does not spend its idempotency key.
+A file is stored as its segments, each under its own hash; a replica that misses a segment fetches it from the other replicas when a run opens the file.
 If no replica can serve it, a call, tick or `init` is aborted with a retryable `503` and not logged, while a view is told the bytes are not available.
-A run reads a file by decrypting it as it goes, and the end of the stream checks the plaintext size and SHA-256 against the mark.
+A run reads a file segment by segment, checking each against its hash, and the end of the stream checks the size and SHA-256 against the mark.
 A file that was altered or cut short fails the run with a trap, so no app can ignore it.
-Each file has its own random key, so no other app can mark the same ciphertext.
+Two apps that hold the same bytes on one node share its stored segments; a segment is deleted only once no app hosted there lists it.
+A node deletes a segment at once (a failed run's, an aborted body's, a deleted app's) only if it was written there once; one written again may be another writer's, not yet listed, and waits for the sweep.
 
 The plaintext bytes of an organization's files count against `maxFileBytesPerOrg` (default 50 GB).
 A file counts from the moment it is charged until retention collects it.
-The charge is taken before any bytes move, so an upload or a call that would pass the quota fails with `429 QUOTA_EXCEEDED`, nothing is logged and the stored bytes are removed.
+The charge is taken before any bytes move, so a call that would pass the quota fails with `429 QUOTA_EXCEEDED`, nothing is logged and the stored bytes are removed.
 When the leader collects the bytes of files the app forgot, the same entry that logs the collection tells the node how many plaintext bytes it released.
 Deleting an app or an organization frees its files in the same system command.
 A node that stops hosting a deleted app drops the bytes of its files.
 The count and the app's log are not one atomic step.
 When a record's commit fails, the leader checks whether it was logged and settles the count either way.
 A crash between the two can still leave an over-count.
-Below cluster version 1.0.0-rc.32, transferring an app from a personal organization to someone outside it, which moved it to their personal organization, was refused if its files would pass that organization's quota; from that version an app is transferred only within its organization.
+An app is transferred only within its organization, so a transfer moves no file bytes between quotas.
 `GET /auth/usage` shows an account's file bytes per payer.
 
-## Publishing a compute output
+### Byte streams of views
 
-A sealed file never leaves the cluster, with one exception: an app's logged write can publish the output of one of its finished compute runs with `runs.publish` (`compute::publish` in the Rust SDK).
-The node answers a plain blob of the app, named by the SHA-256 of the plaintext.
-From then on `blobs.info` answers it, and `blobs.grant` gives a time-limited link, for example to an outside auditor.
-Until an app publishes, the same download answers `409`.
+A view may answer a stream instead of a value: it calls `bytes.answer-stream` (`app::stream` in the Rust SDK) with up to 1,024 parts, each a file the app holds and, optionally, a byte range `start..end` of it.
+A small object is a list of one part.
+The host refuses an empty list, a ref the app does not hold, and a range that is empty, inverted or past its file, before the view returns, and a view streams once and only a view does.
+What the view returns is then dropped.
+`POST /apps/{app}/views` (and `POST /apps/{app}/methods/{view}`) answers the stream with `Content-Type: application/vnd.calimero.stream` over the caller's sealed channel, to whoever the view answered, as it would have answered its value: the view is where an app decides who may read.
+A caller outside the app's owner and organization, and any session on the app's own page, is served only under [Bytes egress](#bytes-egress).
+Another route that runs a view (an xcall, a pipeline, an `intents` call) refuses a view that streams with `409 STREAM_NOT_SERVED`.
+The answer is a 4-byte big-endian length, that many bytes of JSON record, the bytes of the parts in order, then a 32-byte trailer.
+The record holds the total length and, for each segment the stream touches, the segment's SHA-256 as stored, its length, and the offset and length of the part of it that is sent.
+The trailer is the SHA-256 of the bytes sent.
+The node reads the leader's record of each ref when the stream starts, so a ref that is not the app's is `404` before any byte.
+It then reads each segment from its own store, else from a replica, checks it against its hash and sends only the part the range covers, one segment at a time: it never reads the whole object before the first byte, and a range sends nothing outside it.
+A segment that no replica can supply ends the body with an error, so a client sees a cut stream and never a short one that looks whole.
+A client checks each segment the stream sends whole against its stored hash and, at the end, the trailer; the part of a segment a range cuts is confirmed by the trailer alone.
+`Client::view_stream_to` does so and writes each piece before it reads the next, so its output may hold unconfirmed ranged bytes until it returns `Ok`; it returns an error whenever the trailer does not match.
+The record is not tied to a ref: the node's attested channel is what authenticates it.
+A node serves at most 16 streams at once, 4 to one account and 8 to one app, and answers `503 BUSY` with `Retry-After` past the first and `429 RATE_LIMITED` with `Retry-After: 1` past either share.
+Callers without an account share 2 streams per app.
+The node sends at most 256 KiB at a time, so a slot is freed when the stream ends, the client leaves, or the client takes nothing for 30 seconds.
+A stream lasts at most 60 seconds plus its size at 64 KiB a second, and never more than 6 hours; one still open then is cut and its slot freed.
+The 16 slots are shared by every app and account of the node, so slow readers of one tenant's streams can keep others waiting, answered `503 BUSY`, for that long.
+[Exports](#exports) take none of them: they are held only to 4 at once for one account.
+A stream cut for any reason, by the deadline, a stalled reader, a lost scope or a segment that cannot be had, ends its body in a transport error, so a plain HTTP client sees an incomplete transfer and not a clean end.
+Before any byte, an answer whose segment loads are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`.
+A segment counts each time a part names it after a part of another segment, because the node keeps only the last segment it read.
+The bytes an answer loads beyond the bytes it sends are also charged to the app, at 4,096 MiB a minute per node, and past that a stream is `429 RATE_LIMITED` before any byte.
+A download that sends what it loads is never charged.
+A run-scoped file's scope is judged when the stream starts and again at each part, a part of a segment already read included; a stream whose scope is gone is cut.
+A segment the node does not hold is asked of a replica for at most 5 seconds.
+`minIndex` with `consistency: "stale"` waits for the replica as for any view (`503 NOT_CAUGHT_UP`).
 
-A published blob downloads only through a grant, for every caller including the owner: the plain `GET /apps/{app}/blobs/{id}` answers `404`.
-`blobs.grant` of it works only in logged writes (calls, timers, init, xcall deliveries), never in a view, so the log records who shared it.
-The owner or an org admin can revoke every grant made so far with `POST /apps/{app}/blobs/{id}/revoke`, after which a new grant holds.
-The blob record counts the revokes and a grant names the count it was made under, so every replica refuses a revoked grant, and a new leader does too.
-The app also keeps a floor above the count of every published blob it forgot, and a blob made again starts there, so a revoked grant stays refused when the same output is published again.
-`DELETE /apps/{app}/blobs/{id}` takes a published blob down: the app forgets it, its bytes are collected and its charge is released.
+### Bytes egress
 
-The platform enforces one rule: the id must be an output of a `done` run of this app.
-An uploaded file, a file a call made, another app's output, a failed or cancelled run's output and an unknown id answer the soft error `NOT_A_RUN_OUTPUT`.
-Each app decides who may publish, in the method that calls it.
-The rule is in the log, not in the leader.
-The leader decrypts the output, stores the plaintext on a majority of the app's voters as it does a new file, and only then proposes the entry.
-The entry carries the source, the plain blob's id and its size, never the bytes.
-Every replica applies the entry only if the source is a file the app's records mark as a done run's output, and the id and size are that file's plaintext hash and size.
-Otherwise it answers `NOT_A_RUN_OUTPUT` and changes nothing, so a leader cannot publish anything else.
+The one rule core enforces about bytes leaving: file content reaches a caller outside the app's owner and organization, or the app's own code, only through a declared egress the owner turned on.
+Two things have to hold (a member on the app's own page needs only the first, below).
+- **Declared by the release.** The signed manifest declares `bytes: { egress: true }`.
+  The release's capability card carries it, and an update that adds it is red (`bytesEgress`), so no update on its own installs it and the update's consent page says so.
+- **Turned on by the owner.** The switch is off on every new install, even when the release declares egress, and an upgrade never turns it on.
+  The app's owner or an admin of its organization sets it with `POST /apps/{app}/egress/bytes { "on": bool }`, with a passkey both ways.
+  Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
+  `GET /apps/{app}/egress/bytes` reads whether the release declares it, `on` (whether callers outside the organization may receive the app's bytes: declared and switched on; members and the owner stream regardless) and the switch as last set; any member of the organization may read it, and gets `on` and `declared` without the switch (who set it and when).
+  A switch ends when the app moves to another organization (`POST /apps/{app}/move`), when a release that does not declare egress takes over, and on an undo or an operator restore, which bring back state with an older switch, so each needs a fresh turn-on.
 
-The plaintext counts against the organization's file quota from the entry until retention collects it.
-Retention is R8: the plain blob is held while a `BlobRef` in state names it, and for an hour after.
-Publishing an output the app already holds as a plain blob stores and charges nothing again.
-A run publishes at most 16 outputs, each at most 47 MiB (the plain blob it becomes; a larger output answers `file too large`) and 64 MiB together.
-Past that `publish` answers the soft error `run published too much` and records nothing.
+With egress off, no file content enters app code outside compute runs.
+`bytes.open` answers the soft error `EGRESS_OFF` in a call, a view and a timer, whoever the caller is, a member or the owner included, because a call could copy what it read into state a later view returns.
+`bytes.body` and `bytes.answer-stream` pass refs, not content, and work with egress off, as do `bytes.info` and `files.info`, which answer metadata.
+A compute run reads its inputs as before: it runs isolated from the app, and what it returns reaches the app as its result.
+With egress on, the app may read bytes in calls, views and timers, within the read bounds, and return them in ordinary answers.
+The switch covers the file bytes core sends out to non-members, and `bytes.open`, each logged.
+It cannot cover what a release's own code does with bytes it was allowed to read: it can copy them into its state and return them like any value, so approving a release is what guards against that.
+
+A streamed view whose caller is neither the app's owner nor a member of its organization is an egress stream.
+An API key is judged by the account that owns it, and a caller with no account is outside.
+A stream from the app's own page is an egress stream too, whoever signed in: a session opened on the app's frontend, one the cluster serves or a registered origin, runs the release's code under that sign-in.
+A member is judged as the file routes judge "owner and organization members only", on the app's and its organization's own records as of the request, not root's mirror of them, so a removed or demoted member is outside at once; a node that cannot catch up to decide that answers `503`.
+An egress stream to a non-member, on the app's own page or not, is served only while egress is declared and on, and is otherwise `404`.
+An egress stream to the owner or a member on the app's own page is served while the running release declares egress, whatever the switch, and is otherwise `404`.
+That page is the release's signed bundle, served under the node's CSP (`connect-src` limited to the node and the manifest's declared `frontend-connect`), and the organization approved the release that declared egress, so a member's recording plays in the app without the owner's switch; the switch governs everyone outside.
+Such a stream is logged and counted against the caller's starts of the minute like any egress stream, and the origins of the files it sends (below) must still be open.
+Streams to the owner and to members, other than from the app's own page, are never affected by the declaration or the switch, and are not logged.
+The check runs when the stream starts, after the view answered and before any byte is sent.
+A stream to a non-member asks again every 250 ms, without slowing what it sends, and ends without its trailer once the switch is off; a member's stream on the app's own page asks the same way whether the release still declares egress.
+An ask that gets no answer (a leader election, a node behind) is not an off: the stream goes on and ends only if no answer has confirmed the switch for 5 s.
+A stream to a member outside the app's own page is never asked.
+The switch is read from the app's leader, so turning it off stops the next egress stream, and the next read of a call or view, on every node.
+A call's reads are decided by its leader, and followers apply what the leader logged, so no node judges a read on its own.
+A view on any node, a stale one included, that sees the switch on confirms it with the app's leader before it may read bytes.
+A view that cannot confirm it answers `503 EGRESS_UNCONFIRMED` and does not run, so a client or an app never holds an answer of off that was only a failed check.
+The confirmation costs a round trip to the app's leader and a caught-up check of the system state for each run of a view whose switch reads on, a stale view and the re-run of a watched view included; a view that sees the switch off on its own node makes none.
+The switch also counts only on a node whose system state is caught up, so a switch set before a move is not taken as on by a node that has not applied the move: a stream is `503` there, and so is a view while its switch reads on.
+A call, timer or compute result that runs on a leader whose system state is not caught up runs, but a `bytes.open` there ends the run unavailable: it is not logged and its idempotency key is not spent.
+Setting, reading or logging the switch is `503` on a node that cannot establish the organization's state, so an admin removed a moment ago does not reach it through a node behind.
+
+Only `bytes.open` and egress streams to non-members read the switch.
+A session opened on the app's own page exports nothing (`404`), whoever signed in; members and the owner outside it export as before, with no log.
+
+Bytes an app received from another app with an xcall keep their origin ([Bytes in xcalls](/protocol/xcall/#where-received-bytes-may-go)).
+The record names every app the bytes came from, a forwarder included, and bytes the app made itself name none.
+Such bytes go out in an egress stream or a public view, or are read with `bytes.open`, only while egress is open for each of those apps as well as for the holding app.
+Each is judged as above: declared, on, and under its current epoch, as its own leader holds it.
+A source whose switch is off, whose release no longer declares egress, that moved organization or that no longer exists keeps the bytes in.
+A source that cannot be read now is `503` on a stream and an unavailable `bytes.open` in a logged run, never open.
+A stream already running asks about each source with the holder, and ends when one is closed.
+Streams to the owner and to members outside the app's own page, and exports, do not look at origins.
+A `HEAD` of a public view answers as the `GET` does: `404` while an origin is closed.
+A compute run gives the origins of the files it opens to its outputs ([Bytes in xcalls](/protocol/xcall/#where-received-bytes-may-go)), so a copy or a derivation of received bytes is gated the same.
+
+The switch governs the reads and streams above and nothing else.
+A compute result up to its size cap is returned to app code and can be stored in state, so the switch does not cover it, unless the run read received files whose origin is closed: the result is then withheld.
+An upgrade between two releases that both declare egress keeps the switch as it is.
+
+Core logs every egress stream, and every run of a view or call that opened a file with `bytes.open` for a caller outside the owner and organization (or on the app's own page), as a row of the app's own state that the app cannot write or drop: `seq`, `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`, as core authenticated the caller), `bytes` (what the stream sends, or the sizes of the files the run opened), `atMs` and `count`.
+A stream that could not be logged is not sent (`503`), and a view that could not be logged is not answered.
+A call's row is part of the call's own log entry, written when the entry applies on every replica, so a call that took effect has its row and a retry with the same idempotency key replays the recorded answer without writing a second one.
+A node writes the row (and the apps its files came from, which the idempotency record keeps) only once the logged cluster version brings `callEgressRows`, which every registered node must support first: until every one runs a release that brings it, a call that opens a file for a caller outside the organization or on the app's own page answers `409 FEATURE_NOT_ACTIVE`, with no row and no effect, since a node of the release before would apply it without the row and bytes would leave unlogged.
+One node that never upgrades, or does not answer, keeps the version where it is.
+The same `409` answers such a call, or a replay of a call recorded before the version rose, when the leader that answered runs the release before: its answer does not say its files were logged (`egressJudged`), so only one that reports opening none goes.
+A call is judged in its run, and again once its entry committed, before its answer is returned: the answer goes only when the entry carries the row and egress is still open for the app and for each source of the files it opened, as a stream's start is judged, and that second look logs and counts nothing.
+A retry is judged the same way: the call's idempotency record keeps the apps the files its run opened came from, none when it opened no file, and whether its entry carried the row, and the saved answer goes only if it passes that second look, so a retry after egress closed, or by a caller who has since left the organization, is `404`.
+A call whose row the log could not keep (a caller's name too long for it) is refused before it commits, and a call that trapped keeps no row, as its answer carries nothing the app returned; one that ended with an app error is logged and judged like one that ended `Ok`, since its error fields are the app's to fill.
+A page session's idempotency keys are kept apart from the console's by a `page:` prefix, so a saved answer is never replayed to the other surface; a client's own key may not start with `page:` (`400 RESERVED_IDEMPOTENCY_KEY`).
+Until the logged cluster version brings `pageKeyRetention` the API node sends a page session's key as the client gave it, and once it does it adds the prefix and the leader marks such a call's entry (`CallEntry::page_key`) and every replica keeps the key as long as the key it wraps; an unmarked entry, written before, keeps its own prefix's retention, whatever release a replica runs.
+A stream or read of the same caller and files that starts within a minute of the newest row's first folds into that row: `count` rises and `bytes` adds up, so a loop of identical requests does not push an earlier row out of the log.
+One caller starts at most 120 streams and reads a minute on one app on one node (`429 RATE_LIMITED`), a watched view's add and each of its refreshes among them, and a call that opened files, counted once on the app's leader before its entry is proposed, however many times the call runs again: a call that opened files with none left is refused, with no row and no effect, and a call that opened none is not counted.
+An action's view or call runs as the caller that started it and is logged, counted and judged like the same view or call of that caller: a nested view opens no file for a caller outside the organization without its row, and a nested call's answer is judged again once its entry committed, failing the action when refused.
+A visitor of a public link is one caller per key, so one that mints a new key for each request gets a fresh allowance each time and this limit does not hold it; a shared allowance would let one visitor block all the others.
+`totals` still count every one of those streams.
+The log keeps the last 1,000 rows, and `totals` (`rows` and `bytes`) count every stream ever logged, so trimming drops no evidence of how much left.
+`GET /apps/{app}/egress/bytes/log` reads it, for the owner and organization admins only.
+`GET /apps/{app}/egress` is unrelated: it names where the app's unit may send data over the network.
+
+### Byte bodies of calls
+
+A call may carry up to 16 MiB of bytes: `POST /apps/{app}/methods/{method}` with a `Content-Type` other than JSON takes the request's bytes as the call's body.
+The args travel in the `X-Calimero-Args` header (base64url JSON, at most 8 KiB, else `400 BAD_ARGS_HEADER`) and the idempotency key in `Idempotency-Key`.
+The body's `Content-Type` is the file's content type (printable ASCII, at most 127 bytes; none for `application/octet-stream` or a value that is not one), carried in the call's entry with the file's mark; a file the app already holds keeps its own.
+Only a method marked `#[app::accepts_body]` (`acceptsBody` in the ABI) takes a body; any other method, a view included, answers `400 NO_BODY_EXPECTED` before any byte is stored, and a method cannot be both `accepts_body` and `confirm`.
+The call's usual gate runs first, so a caller it refuses stores nothing, and only a person or an API key may send a body.
+A body over 16 MiB is `413 TOO_LARGE`, refused as the request is read, before the caller is judged.
+The idempotency key is looked up before the body is uploaded: a key already spent answers the first call's answer for the same body, and nothing is stored; another body, or none where the first had one (or the reverse), is `409 KEY_BODY_MISMATCH`.
+The node that got the request sends the body to the app's leader, which seals it as one segment and stores it on a majority of the app's voters.
+Nothing is logged or charged yet: an account (its pipeline keys together) may have two bodies in flight on a leader (`429 TOO_MANY_BODIES` with `Retry-After: 1`), and an app eight.
+A body stays counted against those bounds until its call returns, and a node holds at most 32 bodies at once across the apps it leads.
+It counts against the node's pending bytes only while the leader seals and stores it.
+Its segments are collected like an unfinished body's if no entry records them, and what unrecorded bodies add up to is bounded: each counts as at least one segment (16 MiB), however short or empty, and once an account's reach 256 MiB in the last day (`SEGMENT_GRACE`) for an app, or all accounts' reach 4 GiB for that app, the next body is `429 TOO_MANY_UNUSED_BODIES` before any byte is stored.
+A body a call recorded, or the app held already, does not count.
+Both caps count the bodies in flight.
+They are held on a majority of replicas for up to the sweep grace, and a segment written again restarts its grace.
+The count is in memory on the app's leader, so it restarts when the app's leader changes.
+The leader runs the method, then proposes one call entry that carries the body's mark and its sender.
+Counting the bytes against the organization's `maxFileBytesPerOrg` happens when that entry is proposed, and is undone with it as for any file a run made; applying the entry records the file.
+A call that is refused, whose method fails, that conflicts, or that carries a body the app holds already, charges nothing for the body and logs no file record.
+A file an app sends another app with an xcall reaches the target the same way, as `bytes.received` ([Bytes in xcalls](/protocol/xcall/#bytes-in-xcalls)).
+In the run `bytes.body` (`files::body` in the Rust SDK) answers the file's id, and none in every other run: a view, a timer, an action, an xcall delivery and a call that carried no body.
+The leader judges the body again: a method without `acceptsBody` in the release it runs answers `400 NO_BODY_EXPECTED`, a mark that is not a file's, or whose size, hash or uploader is not the held segment's and the caller's, `400 BAD_BODY`, and a mark whose segment no replica holds `503 BYTES_UNAVAILABLE`.
+A body no majority took, or that would pass the node's 256 MiB budget for bytes not yet logged, is `503 BYTES_UNAVAILABLE` with `Retry-After`: the call is not run, nothing is logged and its idempotency key is not spent.
+A body past the quota is `429 QUOTA_EXCEEDED`.
+A file is named by its bytes, so a body the app holds already is not stored or charged again.
+The call's caller is who sent the body.
+The body is held like any file: for an hour, and for good only if the method stores the id as a `BlobRef`.
+
+## Exports
+
+The organization's data can always leave with it, whatever the app's code does.
+The app's owner and its organization's members take one file out with `POST /apps/{app}/export/{ref}`; the app's owner or an admin of its organization takes the whole app out with `POST /apps/{app}/export`.
+Neither runs app code, and neither depends on the egress declaration or the switch, because the exporter belongs to the organization.
+
+- **Who.** One file: the owner and the organization's members, held to the reach rules of the files routes (`POST /apps/{app}/export/{ref}`): an API key made for pipelines reaches only the files of its pipelines, and an API key scoped to methods without `__blob` is `403`.
+  A non-member gets `404` and a caller with no account `401`.
+  A read from the app's own page counts as leaving: a session opened on the app's frontend, one the cluster serves or a registered origin, gets `404` for one file whatever the switch says, and `403` for the whole app.
+  The whole app, which holds every member's private state as well as the files, goes only to its owner or an organization admin (`manages_app`, as the egress switch), with a passkey step-up signed over this app and this export (`412 CONFIRM_REQUIRED` first, then the retry's `confirm`), and never through an API key of any kind, `allow_confirm` or not.
+  It answers as `GET /apps/{app}/egress/bytes/log` does for anyone else: a member or an API key `403`, a caller who cannot see the app `404`, no account `401`.
+  A member removed on another node is refused too: a node that cannot show the organization is caught up answers `503`, as a stream does, and a stream already going stops when the caller's right is gone (asked again every 250 ms, as egress is).
+- **One stream.** The answer is a view's stream: the record, the bytes, then the SHA-256 trailer ([Byte streams of views](#byte-streams-of-views)).
+  The record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`.
+  `state` is the app's state as a file of rows (id, size, SHA-256, segments), and each of `refs` a file the app holds (id, size, SHA-256, `contentType`, segments).
+  The bytes are the state, then each ref in the manifest's order, so a client writes them to files as they arrive and checks each against the manifest.
+- **Complete or not.** `complete` is true only when `missing` is empty.
+  `missing` lists the files whose segments the node could not confirm before the stream began.
+  It asks its replicas for every segment it lacks and keeps what it gets, for at most 30 seconds in all, the time one peer request may take.
+  A file it cannot complete in that time is left out of `refs` while every other file is exported.
+  The client writes `manifest.json` last, into an empty directory only, and `meroctl app export` exits non-zero when `complete` is false unless `--allow-incomplete` is given.
+- **One index.** The state and the list of refs come from one snapshot of the app's group, brought up to what the answering node applied, and the manifest names its log index.
+  A file collected after that index cannot be fetched from any replica, and the stream then ends with an error, so an export never silently omits what its manifest lists.
+  The answering node must host the app, else `503`.
+- **What is in it.** Every row of the app's state except its secrets and its run scopes, and every file the app's records list whose bytes may leave.
+  A run's log, a file a pipeline run holds and a run-scoped file are left out with their records, as a backup leaves the run-scoped ones out; one file's export refuses them too.
+  The egress log and the export log are rows of the state, so they are in the export, as in a backup.
+- **Limits.** An export takes one of the 30 a minute of the account, after it has one of the account's 4 export slots, so a refused slot costs no budget.
+  An export is not held to the node's or the app's share of view streams, so other tenants' slow readers do not keep it waiting; a node streams at most `maxExportStreamsPerNode` exports at once (32), of which at most `maxRefExportStreamsPerNode` (24) are single-file ones so a whole-app export keeps a slot (both cluster quotas, read at each admission), and a further one is `429 RATE_LIMITED` with `Retry-After: 1` before it spends a token.
+  A whole-app export of more than 200,000 files, 8 GiB of state or a state that takes over ten minutes to read is refused `413 TOO_LARGE` before any byte or log row.
+  One whole-app export of an app runs at a time on a node (`503 BUSY`).
+  The passkey approval is consumed last: a whole-app export refused for the budget or by a node that does not host the app leaves it unused, and an approval that does not verify takes no token.
+  It streams: the state is cut into segments on disk under the node's data directory while it is read, and nothing is buffered whole.
+  Those segments are raw, as the store's own rows are: the data directory is on the disk the TD encrypts, and a node removes whatever a crash left under `exports/` when it starts.
+  The stream's deadline is a stream's: 60 seconds plus the size at 64 KiB a second, at most 6 hours.
+- **Logged.** Each export made through `POST /apps/{app}/export` or `POST /apps/{app}/export/{ref}` is a row of the app's export log before any byte leaves, apart from the egress log.
+  So these exports neither push non-members' rows out of the egress log nor count in its totals.
+  `GET /apps/{app}/export/log` answers the last 1,000 rows (a single-file row is dropped before a whole-export row, the row's `whole` flag telling them apart, and a new row is never the one dropped) and the totals, to the owner and admins: `by` is `account:<id>`, `bytes` what the stream sends, and `refs` the file's id, or for a whole export the state's SHA-256 followed by the first files.
+
+## Public views
+
+Some answers are meant for everyone: a product image, a published report, an avatar.
+A view the app's release marks `#[app::public_view]` (`publicView` in the ABI) is served to anyone, with no credentials, at `GET /apps/{app}/public/{method}`.
+Only a view takes the mark: it is a compile error on any other method, and the host refuses an ABI that puts it on one.
+It is not `#[app::public]`, which marks the methods a public link's visitor may call, and neither implies the other.
+The consent page lists a release's public views (`publicViews` on its capability card, and the `publicView` flag of each added or changed method in an upgrade's sheet).
+
+- **Egress.** Every public view answer, a value or a stream, is egress: it is served only while the release declares `bytes.egress` and the owner has the switch on, with the same epoch rule as [Bytes egress](#bytes-egress).
+  Otherwise the answer is `404`, the same one a method that is not a public view gets, so it never says whether the method exists.
+  Anything short of an app that declares `bytes.egress`, a method its release marks and the switch on is that same `404` (same body, same headers), before `args` is read and before a read token is taken.
+  The switch is first read from the node's own copy of the app, so a switch that is off never costs a leader read; a copy that lags the owner's change answers by its own state for a short window.
+  A node that holds no copy asks a replica instead, at most 6,000 such reads a minute per app, and answers the `404` when it cannot tell, so a switched-on app is `404` there while its replicas are unreachable.
+  A node-reserved name (`__secrets`, `__run`) is never a public view, and a release that declares one is refused at upload.
+  When the node's own copy says the switch is on and the app's leader cannot confirm it, the answer is `503`, never a guess.
+- **The caller.** The view runs as the anonymous `public` caller of the WIT, with no account and no sealed channel.
+  Only a request to this route reaches a public view as that caller; the node refuses an anonymous call of it anywhere else.
+  With egress on, a public view may read bytes with `bytes.open` as any view may.
+- **The query.** `args` is the view's arguments as URL-encoded JSON and `minIndex` an entry the view waits for, as the `minIndex` of `POST /apps/{app}/views` (`503 NOT_CAUGHT_UP`).
+  The whole query is at most 16 KiB, and anything but JSON `args`, `minIndex` or a repeated name is `400 BAD_QUERY`.
+- **The answer.** A value is its JSON, at most 64 KiB (`413 TOO_LARGE` over it, with the headers below).
+  A stream is its bytes alone, with no record and no trailer, the first file's stored content type (`application/octet-stream` for none) and its length, so a browser's `<img>` or a download link works.
+  `Range` is not supported: the whole answer is sent.
+  Only `GET` and `HEAD` are served; any other method is `405`.
+  A `HEAD` of a stream answers the same headers from the stream's plan, with no body, no stream slot and no log row.
+  An app id or a method with a percent escape is `404` with the headers below.
+- **Where it is served.** In the clear, outside the sealed channel and with `Access-Control-Allow-Origin: *`, and also over the sealed channel.
+  Every answer, an error too, carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, so a stored content type never makes the node's origin run the bytes as a page.
+  A success may be cached for 60 seconds, so turning egress off reaches readers within that; an error is `no-store`.
+  No credentials are sent or taken.
+- **Logged and cut.** A stream is logged in the egress log as `public`, like the stream of any caller outside the organization, and ends without its remaining bytes once the owner turns egress off.
+  The JSON value answers of public views are not logged or counted.
+- **Rate.** A node serves at most 600 public reads a minute per app and 6,000 in all (`429 TOO_MANY_READS`); only a read that reached a declaring app, a marked method and the switch on, as this node holds it, takes from them.
+  The caps are per app per node and per node.
+  Each default read is served through the app's leader, so the leader carries the sum over the nodes.
+  A value answer is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) can leave unlogged; streams are logged.
+  The node limits public reads per app and per node only: behind the TLS front every client has the front's address and the node trusts no forwarding header, so it cannot tell clients apart.
+  The operator must rate-limit `/apps/*/public/*` per client at the front.
+  An app takes at most 2 anonymous streams at once on a node and all apps together at most 8, as for any caller without an account.
+
+A file's content type comes from the run that made it (`files.create-typed`), printable ASCII of at most 127 bytes (else `400 BAD_CONTENT_TYPE`).
+A file is named by its bytes, so the first record of them keeps its type.
 
 ## Limits
 
 | Limit | Value |
 | --- | --- |
-| A plain blob (`MAX_BLOB_BYTES`) | 47 MiB (`413 TOO_LARGE`) |
-| A sealed request (and so one upload request) | 64 MiB |
-| Blobs one app holds (`MAX_COMPONENT_BLOBS`) | 100,000 (`429 QUOTA_EXCEEDED` past it) |
-| A blob's content type | 127 bytes, printable ASCII |
-| A blob held with no reference (`BLOB_IDLE_MS`) | 1 hour |
-| A sealed file held with no reference | 1 hour |
+| Files one app holds (`MAX_COMPONENT_BLOBS`) | 100,000 (`429 QUOTA_EXCEEDED` past it) |
+| A file held with no reference (`BLOB_IDLE_MS`) | 1 hour |
 | Plaintext bytes of an organization's files | `maxFileBytesPerOrg`, 50 GB (`429 QUOTA_EXCEEDED` past it) |
-| New-file ciphertext all runs of a node hold before their entries | 256 MiB |
-| A grant | 1 s to 24 h |
+| New-file bytes all runs of a node hold before their entries | 256 MiB |
+| A call's byte body | 16 MiB (`413 TOO_LARGE`) |
+| The `X-Calimero-Args` header of a call with a body | 8 KiB (`400 BAD_ARGS_HEADER`) |
 
 ## In `calimero-node`
 
-Where the node implements this chapter, by the names in its code: paths are under `crates/node/src`
-unless another crate is named. The design and its reasons are above; a module's own detail is in its
-`//!` doc, and the node's mental model is [`crates/node/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/node/AGENTS.md).
+Where the node implements this chapter, by the names in its code: paths are under `crates/node/src` unless another crate is named.
+The design and its reasons are above; a module's own detail is in its `//!` doc, and the node's mental model is [`crates/node/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/node/AGENTS.md).
 
 ### Bundles are blobs, not log entries
 
-`POST /bundles` stores the WASM in every node's sealed blob store (`internal/blob`, majority
-required), then the system log records only `{hash, size}`.
-A node missing a blob fetches it from a peer (`internal/blob/get`) on first use.
-Log entries are capped at `calimero_log::MAX_ENTRY_BYTES` (1 MiB): openraft gives each append one
-heartbeat.
-A call whose arguments pass `MAX_ARGS_BYTES` (below that cap) is refused where it arrives (`413
-ARGS_TOO_LARGE`), never proposed.
+`POST /bundles` stores the WASM through `internal/blob` (majority required), and the system log records only `{hash, size}`.
+Log entries are capped at `calimero_log::MAX_ENTRY_BYTES` (1 MiB) because openraft gives each append one heartbeat.
+A call whose arguments pass `MAX_ARGS_BYTES` (512 KiB) is refused where it arrives (`413 ARGS_TOO_LARGE`), never proposed.
 
-### Blob routes and deletion
+### Bytes egress
 
-Code: `POST/GET /apps/{app}/blobs[/{id}]`; how an app holds one: below.
+`api/bytes_egress.rs` holds the three routes, `Node::egress_stream`, which `api/view_stream.rs` calls when a stream starts for a caller outside the owner and the organization's members (`may_handle_files` judges membership), or for a session bound to the app's own page (`view_stream::serve_session`), and `Node::egress_reads`, which the view and call routes call with the files the run opened (`NodeFiles` records them; `ViewAnswer::opened`, and `internal/call` answers them as `opened`, the previous release's shape, beside `openedFrom`, `rowLogged` and `egressJudged`), and `NodeAction::view` and `NodeAction::call` call it and `egress_recheck` for an action's nested runs.
+`Node::egress_open_for` decides whether a stream may start: the release's declaration alone for the owner or a member on the app's own page, `Node::egress_open_now` (declaration and switch) for anyone else, and `EgressWatch` asks it again while the stream runs.
+A call's leader puts the files its run opened in the call's entry (`CallEntry::egressed`) when the caller is outside the organization or on the app's own page, and `apply` writes the row.
+`Node::egress_recheck` judges the committed call's answer again on the apps the opened files came from (`Opened::from`, kept in `CallEntry::opened` and `IdemRecord::opened`, beside `judged`, which marks an entry written under the logged version that records them; `call_component_reading`, and `internal/call` answers it as `openedFrom` with `rowLogged`), without writing or counting.
+The limit is `ApiLimits::egress_start`, and `EgressRow::folds` decides the folding where `Blobs::log_egress` applies the entry.
+The switch (`EgressSwitch`) and the log (`EgressRow`, at most `MAX_EGRESS_LOG`) are hidden rows of the app's group in `rows::CBLOB`, set by the node's own `componentBytesEgress` and `componentEgressed` commands.
+Both are reserved host methods (`__bytes_egress`, `__egressed`), so no call, view or xcall reaches them.
+`PackageVersion::bytes_egress` records the declaration, and `Node::declares_bytes_egress` reads it for the release the app runs.
+`AppRecord::egress_epoch` counts the moves, undeclared releases, undos and restores, and the switch holds only under the count it was set under (`Node::egress_open`).
+Each run gets its read permission from that and the switch as the run's state holds it, and `bytes.open` answers `EGRESS_OFF` when it is false.
+A view whose switch reads on confirms it with the leader on a caught-up system state first, and is `503` when it cannot.
+A logged run fences its system state before it runs: where that fails and the switch reads on, `bytes.open` ends the run unavailable instead of reading.
+A non-member's stream asks in a task apart from its send loop.
+The node gives each non-compute run `Files::bytes_readable(id)` from that and from `Node::sources_open` for the origins the record of `id` names (`FileSeal::sources`).
+`Node::egress_stream` asks `Node::sources_open` for the origins of every ref of the stream, `Node::egress_reads` for those of the files a run opened, and a running stream asks again with the holder.
+A compute final carries `origins` (`RunOrigins`): the union of the origins of the run's inputs, which `add_output`, `add_log` and `add_file` add to the records, and whether they were closed when the leader ended the run.
+Only `add_uploaded`, for a client's body, clears the origins of a record.
 
-Bytes live in the cluster's blob store (`hex(SHA-256)`, a majority before the answer, a missing one
-fetched from a peer).
-A download asks the app's leader whether the app still holds the blob (`blob_held_strong`, through
-`Node::ask_leader`, which asks the replicas again through an election for up to
-`LEADER_ANSWER_WAIT`; 503 when no leader answers by then).
-`DELETE /apps/{app}/blobs/{id}` (owner or org admin) forgets it, then `Node::collect_blob` deletes
-the bytes on every node (`internal/blob/delete`) unless another app still holds the same content
-(asked of each app's leader; an app whose leader does not answer counts as holding it) or it is a
-bundle or a release `.mpk`.
-Every path that stores bytes before their record commits pins the ids on the app's leader first, and
-holds the pin until the record commits or fails (`node/blob_guards.rs`): `logged_entry` (a publish,
-a call's files, a run's outputs; it runs on the leader) and the plain upload (`Node::pin_on_leader`:
-locally on the leader, else through `internal/blob/pin`, a lease that expires after `LEASE_TTL` if
-the receiving node never releases it).
-Every deletion of bytes (`collect_blob`, which the owner's delete, the queued collection and
-discarded files call, and a peer's `internal/blob/delete`) asks `Node::blob_in_use`: held or pinned,
-as each app's leader answers, unknown counting as in use.
-A put of an id (`BlobGuards::put`) also stops a deletion of that id that was between its checks and
-its delete, here and on every peer.
-A leader change between the pin and the commit is not covered: the pin stays on the old leader.
-A blob past `MAX_BLOB_BYTES` (47 MiB) is refused `413 TOO_LARGE` by the node, one past the sealed
-cap (64 MiB) by the envelope, in the clear; the client reports both as `TOO_LARGE`.
+### Files a component holds
 
-### Blobs a component holds
+Code: `component/blobs.rs`.
 
-(R8, `component/blobs.rs`.)
+- `BlobRecord { size, mime, refs, idleSinceMs, file }` lives in `rows::CBLOB`, in memory as `BlobTable`; `file` is the file's `FileSeal`.
+- A call's byte body is recorded with its call entry (`CallBody`), a run's new files with the entry that finished them, and the owner's egress switch and the logs through `CallRequest::host` (`Node::component_blob_cmd`).
+- An app holds at most `MAX_COMPONENT_BLOBS` files (`refuse_full_app`, in `api/files.rs`).
+- The `BlobRef` CBOR tag is `calimero_app_host::BLOB_REF_TAG`; `apply` counts references with `ref_deltas`.
+- Idle files are forgotten by `expiry_now` at most `BLOB_EXPIRY_STEP` per entry and queued in `ComponentHead::collect`; the leader's timer poll collects them, for a compute-only app too, and logs a `componentSweep` when a hold is due so an app with no other entry still releases them.
+- A download of bundle bytes asks `Node::blob_in_use`, held as each app's leader answers it, unknown counting as in use; `node/blob_guards.rs` stops a deletion caught between its checks and its delete by a put of the same id.
+- Runs see the records through `NodeFiles`.
+- `/apps/{app}/storage` counts files' bytes in `blobBytes`.
 
-The cluster's store and routes (`store_blob`, a majority, `fetch_blob`, `collect_blob`,
-`blob_held_strong`), but the app holds a blob through a host record (`BlobRecord { size, mime, refs,
-idleSinceMs }`, hidden rows `rows::CBLOB`, in memory as `BlobTable`), not a mark in its keyspace.
-Upload (`POST /apps/{app}/blobs`, `Content-Type` kept as the mime, at most `MAX_BLOB_MIME_BYTES`)
-commits `componentBlob`; the owner's delete `componentBlobForget` (both through `CallRequest::host`,
-`Node::component_blob_cmd`).
-A `BlobRef` in a stored value is CBOR tag `calimero_app_host::BLOB_REF_TAG`; `apply` counts
-references from each diff and the values it replaces (`ref_deltas`), so every replica agrees; a blob
-with none is held `BLOB_IDLE_MS` (1 h) from its upload or its last reference, then forgotten against
-entry timestamps (`expiry_now`, at most `BLOB_EXPIRY_STEP` per entry) and queued in
-`ComponentHead::collect`; the leader's timer poll collects the bytes (`collect_blob`) and logs
-`componentBlobsCollected`.
-Runs see the records through `RunBlobs` (`HostCore::with_blobs`): `info`, and `grant` =
-`<expiresMs>.<HMAC>` under `grant_key(K_c)`, which `GET /apps/{app}/blobs/{id}?grant=` takes without
-a session (a bad one is `404`).
-At most `MAX_COMPONENT_BLOBS` per app (`429`).
-
-### The sealed file format
+### The file format
 
 Code: `files.rs` (re-exporting `calimero_sealed::file`), `files/wrap.rs`.
 
-A file is 64 KiB AES-256-GCM STREAM chunks (`FileSealer`, `FileOpener`) under a random data key.
-The nonce is 4 zero bytes then the big-endian chunk index; the AAD is `calimero.file.v1` then a
-last-chunk flag byte.
-`FileOpener::finish_expecting` checks the plaintext size and SHA-256 against the mark, as GCM does
-not commit to its key.
-A file is stored as segments: `SegmentWriter` cuts the ciphertext stream into segments of
-`SEGMENT_CHUNKS` (256) whole chunks (`SEGMENT_BYTES`, 16,781,312 stored bytes; the last segment is
-the rest), and `SegmentReader` joins them, checking each against the list.
-A segment's hash is the SHA-256 of its bytes and the file id is `file_id`: SHA-256 of
-`"calimero.file.segments.v1\0" || u32 count || h0 ||... || hn-1`, so an id never equals a plain
-blob's content hash.
-A mark (`FileMark`) and a record (`FileSeal`) list the segments (`segments`, required, hex, at least
-one); `FileMark::segment_hashes` is the one check that the list is well formed and hashes to the
-mark's id.
-`wrap_key` wraps the data key as salt || nonce || AES-256-GCM under a subkey of `backup::file_key`
-(per app, from K_c, not the TEE key), with the app id as AAD.
-`wrap_for_job` re-wraps a secret to a job node: ephemeral X25519, then HKDF over both public keys,
-the kind (file key or noise seed), the length-prefixed app and run ids, attempt and index.
-The job node opens it through `SealedTransport::derive`, which never returns the raw DH output and
-labels its HKDF (`calimero_sealed::derive_shared`, shared with the wrap side).
-`noise_seed` and `run_token` derive a run's seed and capability from the file key.
+| Piece | Format |
+| --- | --- |
+| Segment | `SEGMENT_BYTES` (16 MiB) of the file's bytes, the last one shorter, an empty file one empty segment (`SegmentWriter`, `SegmentReader`); named by its SHA-256 |
+| File id | `file_id`: SHA-256 of `"calimero.file.segments.v2\0" \|\| u32 count \|\| h0 \|\| ... \|\| hn-1` |
 
-**Exporting a file** (`api/exports.rs`): `POST /apps/{app}/files/{id}/export { recipient }` (64 hex,
-an X25519 public key) and `GET /apps/{app}/files/{id}/segments/{k}` take the `/files` gate
-(`files_gate`: `api::may_handle_files`, fresh system read, even where an `anyone` grant admits
-others) and judge the file on the app's leader (`Node::file_record_strong`: `internal/blob/held`
-with `record`, which answers the size and `FileSeal`), else `404`; a segment past the last is `404
-NO_SUCH_SEGMENT`, and one is read from this node's store or a replica (`segment_from`).
-The export answer is `{ app, id, size, sha256, segments, ephemeral, wrapped }`; `wrapped` is `nonce
-|| AES-256-GCM` of the data key (unwrapped from the `FileSeal` with the app file key, then zeroized)
-under `HKDF(X25519(ephemeral secret, recipient))`, salt `calimero.export-wrap.v1`, info `ephemeral
-public || recipient public || u32 length-prefixed app id || u32 length-prefixed hex file id`
-(`calimero_sealed::wrap::wrap_export`, over `derive_shared`, which refuses a low-order key: `400
-BAD_RECIPIENT`, as does a recipient that is not 64 hex).
-The construction lives in `calimero-sealed` (`wrap.rs`, with the AES-GCM helpers `wrap_for_job`
-shares, and `file.rs`, the file STREAM format) so `calimero_client::Client::export_file_to` opens it
-with `unwrap_export`, checks the segment list against the file id, each segment against its hash,
-and the size and plaintext SHA-256 with `finish_expecting`, and succeeds only when all match.
-An account may export `MAX_EXPORTS_PER_MINUTE` (30) times a minute per node (`ExportLimits`, an
-in-memory token bucket over at most `MAX_TRACKED_ACCOUNTS` accounts): `429 TOO_MANY_EXPORTS`.
+- `SegmentReader::push` checks each whole segment's length and hash; `finish_expecting` checks the size and SHA-256.
+- `FileMark` and `FileSeal` list the segments (`segments`, required, at least one); `FileMark::segment_hashes` is the one well-formedness check.
+- `NodeFiles::writer_finish` (in `calimero-app-host`) answers a file the run made or the app holds by its id and adds no new file; `BlobTable::add_sealed` keeps an existing record (its references, hold and first uploader).
+- The segment index counts how many records list each segment (`index_segments`, `unindex_segments`), and `Node::delete_unheld_segments` deletes only a segment no record lists, nothing pins and one write stored.
+- `wrap_for_job` wraps a run's noise seed to a job node: ephemeral X25519, then HKDF over both public keys, the kind, the length-prefixed app and run ids, attempt and index.
+- The job node opens it through `SealedTransport::derive`, which never returns the raw DH output (`calimero_sealed::derive_shared`).
+- `noise_seed` and `run_token` derive a run's seed and capability from `backup::file_key`.
+- `FileSealer` and `FileOpener` (AES-256-GCM STREAM) remain only for the recovery disk, which lies outside the TD (`node/recovery_disk.rs`, `seal_segment`).
+- Releases before 1.0.0-rc.41 sealed each file under a data key of its own and named it by its sealed segments (`calimero.file.segments.v1`). No reader of that format is kept: rc.41 reads no rc.40 data ([Compatibility](/operate/compatibility/)), so no node of this release holds such a file.
+- A job node keeps a run's files in its scratch as they are on its mero-kms data disk or in memory, else each segment sealed under a key it holds only in memory ([The job node](/protocol/compute-actions/#the-job-node)).
 
-### Sealed files of a component
+#### Run-scoped files
+
+Code: `component/run_scope.rs`, `backup::write`, `node/recovery_disk.rs`.
+
+A pipeline run started once the logged cluster version brings `runScopedFiles` has a scope of its own, and its inputs and intermediate outputs go with it: their blob records name the run in `scope`.
+The final outputs, the steps the pipeline's `outputs` names, are the app's own as any other file.
+A scope is a hidden row of the app's state (`rows::CRUNSCOPE`) that lists the runs holding it, so every replica holds it and a new replica receives it with the snapshot; it holds no key and no secret.
+
+Nothing outside the live nodes keeps a run-scoped file.
+The recovery disk copies no segment of one, and no backup, recovery file or restore point carries a scope row: `backup::write` writes an app's snapshot again without the `CRUNSCOPE` rows (`calimero_log::filter_snapshot_file`, under the snapshot id `<id>-k`, because frames are bound to the id), and the recovery disk skips them (`recovery_disk::on_disk`).
+A backup never holds a file's bytes at all, so a run-scoped file's only copies are on the replicas' encrypted data disks and the job node that runs a step on it.
+
+A run holds its own scope and the scope of every input it was handed (a retry holds the scope of the run it repeats); a scope is dropped when the last run holding it releases its inputs or its record is dropped.
+Its files then read as lost (`the file is lost: it went with its pipeline run`) until retention collects them and the nodes delete their segments.
+After a restore the inputs and intermediates of every run are lost by design, since no backup or recovery file carries a scope: a start or retry that names such an input answers `410 INPUT_EXPIRED`, a run that was running when the backup was taken ends refused at the step that needs them, and a read of one answers `the file is lost`.
+A call that stores a reference to a run-scoped file is refused (`a value refers to a file that goes with its run`), because the file goes when its run does.
+The same bytes sent as a call's body, or made as a final output, are the app's own file from then on: a file stays run-scoped only while every mark of it is.
+The final outputs are restored, and a final output the owner deleted stays on the recovery disk until its next pass, as any file.
+
+An input made by a call before its run starts is the app's own until the run's start moves it, so a recovery pass in between copies its segments, and a restore from that pass brings it back.
+At the start the leader names each input nothing refers to yet, and apply moves it only if that still holds (`BlobTable::rescope`): a file the app also refers to, or a final output another run holds, stays the app's.
+
+#### Exporting the app
+
+Code: `api/app_export.rs`, with `api/view_stream.rs` sending.
+
+- `exporter` (one file) is `gate` for `__blob`, a caught-up organization read (`require_caught_up`), then `may_handle_files`; a non-member and a session bound to the app's own page are `404`. `export_ref` then applies `files::reach_file` as the files routes do, takes an export slot, a token (`spend_export`) and the file's record on the leader (`record_of`, refusing what `exportable` refuses), and sends it with `view_stream::serve_export`.
+- `export_app` takes the egress switch's `manager` (owner or admin, `403` or `404` for the rest), refuses any API key, takes the app's place among `AppExports` (dropped when the stream ends), an export slot and the hosted group, a look at the account's budget once the request carries its `confirm` (`require_export_budget`), the passkey step-up (`consent` over `{}` for method `__export` of this app), the token (`spend_export`, taken once `consent` succeeded), and `Node::fresh_snapshot` of the hosted group, read once off the async workers (`collect`): each row goes through `recovery_disk::write_row` into a `SegmentWriter` whose segments are written to a temporary directory under `exports/`, each `BlobRecord` that `classify` keeps as a file goes into the manifest. `reachable` then asks for every file segment the store lacks, within `PROBE_DEADLINE`, and lists the files it cannot complete in that time as `missing`.
+- `view_stream::serve_export` sends the record with the manifest, the state's pieces from the temporary directory, and the files' from the store or a replica (`segment_from`); the directory is removed when the stream ends, and `Holder::keeps` asks again every `EXPORT_RECHECK`, and whenever the segment in flight belongs to other files than the last asked about, whether the caller still may export and whether the leader still lists those files as ones that may leave (a run-scoped one does not); a segment the stream does not send is never kept, and a leader that answers nothing cuts the stream at the third check in a row (`MAX_SILENT_CHECKS` is the two it lives through).
+- Both log through `Node::log_export`, which proposes `__exported` with the caller named `account:<id>`; `Node::start` removes `exports/` first.
+- `calimero_client::Client::export_app` and `export_ref` check that the manifest names the app asked for, and the manifest against the pieces (each id is the hash of its segment list), each segment against its hash, each file against its SHA-256 and the stream against its trailer; `export_app` answers the step-up with a passkey, refuses a directory that is not empty and writes `manifest.json` last, through a temporary file renamed into place.
+
+#### Export limits
+
+Code: `api/exports.rs`.
+
+- `ExportLimits` is an in-memory token bucket per key over at most `MAX_TRACKED_ACCOUNTS` keys (`429 TOO_MANY_EXPORTS`): an account's of `MAX_EXPORTS_PER_MINUTE`, which a per-ref export and a whole-app export each take one token of; segments take none.
+- The public views an app serves take from `public:*` and `public:<id>` buckets of the same type (`public_views.rs`).
+
+### Files of a component
 
 Code: `node/component/files.rs`.
 
-A file is a sealed blob.
-It shares the blob id namespace and the `BlobRef` type; there is no delete, retention is R8.
-A run's `files` provider (`NodeFiles`) is built per run from the app id, the file key
-(`backup::file_key`, not the TEE key) and the app's blob records.
-A sealed file's record carries a `FileSeal` (`BlobRecord::file`: the plaintext hash and the wrapped
-key) in the hidden `rows::CBLOB` rows the guest cannot reach, so a snapshot and `restore` carry it.
-A writer seals (`SegmentWriter`), stores each segment on this node the moment it is complete and
-wraps the data key; the file id is the hash of its segment list (`FileSeal::segments`,
-`FileMark::segments`).
-Each segment is stored in the `blobs` column under `seg.<hex hash>` and, in the same batch, an empty
-index row `seg/<hash>` in `meta` (`Engine::put_segment`, `list_segments`), so segments are listed
-without reading a byte of them; no whole-file row exists.
-Segments travel raw (no base64): a push is `PUT /internal/segment/{hash}`, checked on receipt
-(`SHA-256(body)` is the hash, at most `SEGMENT_BYTES`), a fetch `GET /internal/segment/{hash}`,
-served only to a node approved for an app hosted here whose files list it (`caller_may_hold`; `404`
-for a hash no hosted app lists); there is no peer delete, a replica's unreferenced segments go with
-the sweep after `SEGMENT_GRACE` (`Node::pin_segments` holds an upload's or a pending entry's out of
-it).
-A job transfer still sends and receives the joined segments in one request.
-The outcome and the entry carry marks only (`Outcome::files`, a serde default: old entries decode
-unchanged).
-`apply` records them as unreferenced blobs before the diff, only for status `Ok`, so a `BlobRef` the
-same entry stores is counted and a file is never collectable in between.
-A file is then held while a stored `BlobRef` names it, `BLOB_IDLE_MS` after its entry or after the
-last reference went, and forgotten by `expire_blobs` in the same entry on every replica.
-The leader then collects the file's id through the same `collect_blob` and `componentBlobsCollected`
-as any blob, which releases its quota and deletes no file bytes: no blob path (`collect_blob`, the
-blob routes) deletes a `seg.` row.
-Every node deletes segments itself: `Node::sweep_segments` (every `SWEEP_EVERY`, 10 min, over the
-`meta` index; `node/segments.rs`) deletes a stored segment no hosted app lists
-(`BlobTable::holds_segment`, a map from segment hash to file rebuilt on `load`) and nothing pins, if
-this node saw it listed at an earlier sweep (its file was forgotten) or it has been unlisted for
-`SEGMENT_GRACE` (24 h) since first seen so; first-seen times are in memory, so a restart restarts
-the grace, and there is no caught-up check, so segments handed to a joining node before it applies
-survive the grace.
-`BlobTable::upload` and `forget_blob` refuse a file id, so a blob upload or an owner delete cannot
-take one.
+#### Records and segments
 
-**Publishing** (`runs.publish`): `NodeFiles::publish` answers only a sealed file whose
-`FileSeal.output` is set, which `apply_compute_final` sets on a done run's outputs and nothing else
-sets.
-A run attempt's log is a sealed file marked `FileSeal.log` instead (see [compute
-actions](/protocol/compute-actions/)), so it is never published.
-It opens and proves the whole file, holds the plaintext against the pending budget (`plaintext`),
-and answers a `PublishedFile` (a file over `MAX_BLOB_BYTES`, the plain blob it becomes, is a soft
-`file too large`).
-The outcome and entry carry `Outcome::published` (`PublishedMark { source, id, size }`, never bytes;
-a serde default).
-`run_with` adds the plaintext of each published blob the app does not hold to the run's blobs, so
-`logged_entry` charges it (`new_file_bytes`, once per id) and `persist_files` pushes it to a
-majority before the entry is proposed.
-`apply_component_outcome` checks every mark first (`publishes_only_outputs`): the source must be an
-output record, its plaintext hash must be the mark's id and its size the mark's, and at most
-`MAX_PUBLISHED_PER_RUN` marks.
-A failing mark makes the whole entry a no-op that answers `NOT_A_RUN_OUTPUT`, on every replica, so a
-leader cannot publish an uploaded file, a file a call made, another app's output or a different
-plaintext.
-Any entry that applies as a no-op (a conflict or a refusal) has the bytes it stored discarded and
-its charge refunded (`recorded_nothing`).
-Then `BlobTable::add_published` records the plain blob (`BlobRecord::charged`,
-`application/octet-stream`) before the diff, unless the app already holds that id; `expire` and
-`BlobsCollected` release the charge of a file or a charged blob.
-A published blob is served only through a grant (`blob_download` judges it on the leader's record,
-`Node::blob_standing_strong`), and `blobs.grant` is refused for it outside a logged write.
-`BlobRecord::epoch` counts the owner's revokes (`ComponentCmd::BlobRevoke`, `POST
-/apps/{app}/blobs/{id}/revoke`, `__blob_revoke`); a grant above zero carries its epoch
-(`grant_token`), and a download whose grant names another epoch than the record's answers `404`.
-The app also keeps an epoch floor (`BlobTable::floor`, the hidden `rows::CBLOB` row `floor`):
-forgetting any blob but a sealed file raises it above that blob's epoch, and a record made again
-(`add_published`, `upload`) starts there, so a grant of a forgotten blob never holds for its
-successor.
-`load` fails on an unreadable floor or record instead of defaulting, and `revoke` refuses at
-`u32::MAX` (`no revocation left`).
-The owner's delete (`forget_blob`) forgets a published blob too, queuing its bytes and charge in
-`collect` and `collect_files` like `expire` does; it still refuses a sealed file.
-A result method sees its own run's outputs without the flag (`blob_view_with_outputs`), so it cannot
-publish them; it stores the `BlobRef` and a later call publishes.
-`RunBlobs::info` answers a file with its plaintext size and hash and an empty mime, as `files.info`
-does; the host core refuses `blobs.grant` for it.
-`GET`, `POST` and `DELETE` on `/apps/{app}/blobs` refuse a file id with `409 NOT_SUPPORTED`
-(`refuse_sealed_file`, judged by the app's leader through `file_held_strong`).
-`/apps/{app}/storage` counts their sealed bytes in `blobBytes` (a tag per chunk).
+- A run's `files` provider (`NodeFiles`) is built per run from the app id and the blob records; it touches budgets and bytes only when the run touches a file.
+- A file's record is `BlobRecord::file`, a `FileSeal` in `rows::CBLOB`, so snapshots and `restore` carry it.
+- Each segment is stored in the `blobs` column under `seg.<hex hash>`, with an empty index row `seg/<hash>` in `meta` in the same batch (`Engine::put_segment`, `list_segments`); there is no whole-file row.
+- Segments travel raw: `PUT /internal/segment/{hash}` (checked: the body's SHA-256, at most `SEGMENT_BYTES`) and `GET /internal/segment/{hash}`.
+- A fetch is served only to a node approved for an app hosted here whose files list the hash (`caller_may_hold`), else `404`.
+- A job transfer still sends the joined segments in one request.
+- `Outcome::files` carries marks only; `apply` records them as unreferenced blobs before the diff, for status `Ok` only.
 
-**Uploads** are `POST /apps/{app}/files` for a file of up to one part (`PART_BYTES`, 16 MiB;
-`Client::upload_file`) and, for a larger one, upload sessions (`node/component/uploads.rs`):
-`POST.../files/uploads { size }` answers `{ uploadId, partBytes, parts, expiresAt }` (Unix seconds),
-`PUT.../uploads/{u}/parts/{k}` takes part `k` raw and answers `{ next }`, `GET.../uploads/{u}`
-answers `next`, `POST.../uploads/{u}/complete` waits up to `COMPLETE_WAIT` (20 s) for every segment
-to reach a majority (else `503 FILES_UNAVAILABLE`; a retry resumes) and answers the file,
-`DELETE.../uploads/{u}` aborts.
-Only the app's owner and the members of its organization (role Member or above,
-`api::may_handle_files`, through `api::files_gate`) may upload, list and read files, even where the
-app is public; anyone else gets `403` on every `/files` route.
-`GET /apps/{app}/files` lists the files (`{ files: [{ id, blobId, size, sha256 }] }`) and `GET
-/apps/{app}/files/{id}` answers one (never the key); `/apps/{app}/blobs` lists plain blobs only and
-answers `409 NOT_SUPPORTED` to `info` of a file id, as to a download.
-A session lives in the leader's memory (`Uploads`, one `Session` per upload: segment writer, segment
-and part hashes, what is on a majority), belongs to its account (another account, an unknown id, a
-leader change, `UPLOAD_IDLE` 15 minutes without a part or `UPLOAD_TTL` 6 hours all answer `404
-UPLOAD_UNKNOWN`) and is ended by `Node::expire_uploads` (the timer poll) when it lapses or this node
-stops leading the app.
-Part `k` is sealed into segment `k` (`SegmentWriter::write_more`: a full part closes its segment
-without waiting for the next) and stored here, and a background task pushes it to a majority
-(`push_blobs`, no discard on failure; retried with backoff until it lands or the session ends); the
-answer waits only for a slot in the window (at most `UPLOAD_WINDOW` = 4 segments stored but not yet
-on a majority; the part is sealed and stored anyway, and past `PART_PUSH_WAIT` the answer is `503
-FILES_UNAVAILABLE` and the resent part replays its answer); parts go in order (`409
-PART_OUT_OF_ORDER` names `next`), a resent part answers its first answer and other bytes are `409
-PART_CONFLICT`, a part of the wrong length `400 BAD_PART`.
-Begin refuses past 4 sessions per app, 32 per node or 16 GiB declared per leader (`429
-TOO_MANY_UPLOADS`, `admit`) and when the payer's file bytes plus its open sessions plus `size` pass
-the quota (`429 QUOTA_EXCEEDED`); nothing is charged until `complete`, which charges once
-(`State::charged`) and commits through `commit_mark` under the key `node:upload-<id>`, so a retried
-`complete` replays, from the leader's record of that key (`replayed`, only for the uploader) even
-when no session is left.
-A `complete` before every part is in is `409 UPLOAD_INCOMPLETE`; one past the quota is `429`,
-deletes the bytes and ends the session; one whose commit may yet land (`Upload::Unknown`) keeps the
-session and its bytes until it ends, when a barrier tells whether the mark committed: absent, the
-charge is refunded and the segments deleted (`Node::undo_unmarked`).
-Ending a session (abort, idle, age, leader change) answers unknown at once, then stops its pushes
-and deletes its segments here (`Node::end`); replicas' copies go with the sweep.
-A follower forwards every session request one hop to the leader (`internal/upload*`, raw part
-bodies, `PART_FORWARD_TIMEOUT`).
-The single request (`POST /apps/{app}/files`, one part) is a session of one part run through the
-same operations (`Node::upload_file`): begin, part 0, complete, retrying a `503` `complete`,
-starting over when the leader changed, aborting on failure.
-`StorageStats::files` carries each file's id, size and SHA-256 for these routes, and
-`internal/storage` sends it to a peer.
-The command carries the uploader (`uploader`, a serde default), the account the API's `principal`
-derived, which the `internal/upload*` routes refuse unless it is an account id (`valid_uploader`);
-`BlobTable::add_uploaded` stores it as `FileSeal::uploader`, and files made by calls and runs have
-none.
-`NodeFiles::uploader` answers it to `runs.uploader`; an id already held is refused (`file exists`),
-so a second upload never replaces the first uploader.
-A recorded answer for another file under the same key wins and the new file is undone.
-`apply` records the file as an unreferenced blob stamped with the entry's `ts_ms`, as
-`Node::component_blob_cmd` stamps an upload, so a client has the idle time to attach it.
-If the commit fails, a `componentBarrier` entry (applies as nothing) is committed through the
-leader, so the failed entry has either committed or never will.
-The leader then reads the record: present, the upload succeeded; absent, its bytes and charge go; no
-barrier possible, they stay.
-A file is held while its blob record exists, and the quota counts it for as long.
-A logged entry's new files are charged first, within `CHARGE_WAIT` (`Node::charge_files`, from the
-run's thread).
-A refused charge pushes nothing, answers `429` and logs nothing; a charge that lands after the wait
-is refunded when its answer arrives.
-`Node::discard` undoes the bytes and the charge if the entry does not commit.
-The charge is released by retention: `expire_blobs` queues a forgotten file's plaintext size in
-`ComponentHead::collect_files` beside its id in `collect`.
-The leader's `componentBlobsCollected` entry answers `freed`, the bytes of the queued files it
-really took off, and the node releases that many (`collect_component_blobs`), so a repeated entry
-releases nothing.
-A node that stops hosting an app that is deleted everywhere drops its sealed files' segments
-(`Node::drop_deleted_files`); plain blobs stay, as they may be another app's.
-A crash between the entry and the release leaves an over-count, never a loss; a queue past
-`MAX_COLLECT_QUEUE` drops its oldest ids with their sizes.
-Before a call, tick or `init` proposes, `Node::persist_files` pushes the new files' segments, read
-back from this node's store, at most `MAX_PUSHING_BLOBS` (2) at a time and each body shared by every
-target, to the app group's voters and learners (its own Raft membership, not the directory's
-replicas), under one deadline below `FORWARD_TIMEOUT` and a node-wide byte budget
-(`MAX_PUSH_BYTES`).
-It needs a majority of the voters, this node counted; a voter with no address still counts.
-It runs only after the entry bytes are built, so an entry the log replaces as too large stores
-nothing.
-When the majority is missing the call is `503 FILES_UNAVAILABLE` (the forward loops pass it on
-unchanged and do not retry it; the client does, with its key), nothing is logged and the pushed
-bytes are removed; so are the bytes of an entry that conflicts or whose proposal fails.
-A run's writers hold only their partial segment in memory, which draws on a node-wide budget
-(`MAX_PENDING_FILE_BYTES`, `PendingBytes`) and returns as each segment is stored; the segments of a
-file no entry marks are deleted when the run ends (`NodeFiles::forget_made`).
-A write it cannot hold takes nothing and aborts the logged run as `FileError::Unavailable`, so runs
-together never hold more than the budget.
-`open` reads the file one segment at a time: a local segment is used only if its SHA-256 is its
-hash, else it is dropped and fetched from the other replicas (5 s); a segment nobody holds ends the
-read as unavailable.
-Any opener failure, including at the end of the stream, is `ReadError::Corrupt`, which the host core
-makes a `HostDenied` trap.
-Open readers hold one segment and its plaintext (`OPEN_READER_BYTES`, at most the file) against a
-per-run budget (`MAX_RUN_OPEN_BYTES`) and a node-wide one (`MAX_OPEN_FILE_BYTES`; logged runs wait 1
-s for it).
-Only a compute run opens a file (the host core refuses `files.open` in every other kind), so a
-sealed file's contents are readable only inside a compute run of the release the organization
-approved.
-A file that cannot be had (no replica holds it, or a budget is spent) aborts a logged run as `503
-TIMEOUT`, not logged, key not spent (`FileError::Unavailable`, for `create`, `write` and `finish`)
-and ends a compute run `Unavailable`.
-The provider is built for every run but touches keys, budgets and bytes only when a run touches a
-file.
+#### Who deletes segments
+
+No blob path (`collect_blob`, the blob routes) deletes a `seg.` row, and there is no peer delete.
+Collecting a file's id releases its quota only.
+`Node::sweep_segments` (`node/segments.rs`, every `SWEEP_EVERY`, 10 min) deletes a segment no hosted app lists (`BlobTable::holds_segment`) and nothing pins (`Node::pin_segments`), when:
+
+- this node saw it listed at an earlier sweep, so its file was forgotten; or
+- it has been unlisted for `SEGMENT_GRACE` (24 h) since first seen.
+
+First-seen times are in memory, so a restart restarts the grace.
+`Disk::put_segment` marks a segment it finds stored already as shared, under the sweep's lock: `Node::delete_unheld_segments` skips it, and only the sweep deletes it.
+There is no caught-up check, so segments handed to a joining node before it applies survive the grace.
+A node that stops hosting an app deleted everywhere drops its segments that are not shared at once (`Node::drop_deleted_files`).
+
+#### Who repairs segments
+
+A segment is copied to a majority of an app's replicas when it is written, and again only when a read misses it or the app's replicas move.
+`Node::repair_segments` (`node/segments.rs`) runs after each sweep, so every `SWEEP_EVERY` (10 min), and closes the rest of that gap.
+For each app this node hosts a replica of, it compares the segments the app's files list (`BlobTable::listed_segments`) with the segments stored here.
+It fetches up to `REPAIR_PER_PASS` (16) missing ones, one at a time, from the other replicas of that app through `segment_from`, which keeps a segment only if it is the hash asked for.
+A segment is fetched only while a file of a hosted app lists it.
+The pass deletes nothing: a segment fetched for a file collected meanwhile is removed by the sweep after `SEGMENT_GRACE`.
+One segment is tried for up to 30 s per replica, so a stalled replica delays the pass but does not stop it asking the next.
+A segment two apps list is asked of the other replicas of both.
+A segment with no replica to ask does not use up one of the pass's places.
+An app this node holds no replica of is skipped, so a node that only cached segments fetches nothing.
+A segment no replica supplies is tried once a pass and stays missing.
+A pass moves at most 16 segments of 16 MiB, so 256 MiB per node every 10 minutes, roughly 1.5 GiB an hour.
+The serving side has no per-peer throttle: a replica answers each request for a segment it lists, whoever asks.
+A node stopping ends the pass at once.
+`/ops/metrics` carries `calimero_segments_missing`: the segments hosted apps list that this node did not hold at the last completed pass (a pass that could not list its segments, or that a stop cut short, leaves it as it was), counted after that pass's fetches, whether or not a replica could supply them.
+A pass logs one line with the counts when it repaired or still misses a segment.
+Bundles are not part of the pass: `hand_over_bytes` gives a joining replica its bundle.
+A replica that lost a bundle fetches it from a peer, or from its release's source, the next time the app is prepared (`Node::bundle_wasm`).
+
+#### Writing in a logged run
+
+1. A run's writers hold only their partial segment in memory, against `MAX_PENDING_FILE_BYTES` (`PendingBytes`).
+   A write the budget cannot hold aborts the run as `FileError::Unavailable`.
+2. `Node::charge_files` charges the new files within `CHARGE_WAIT`, from the run's thread.
+   A refused charge answers `429` and logs nothing; one landing after the wait is refunded.
+3. `Node::persist_files` pushes the segments to the group's voters and learners (its Raft membership), `MAX_PUSHING_BLOBS` at a time, under one deadline below `FORWARD_TIMEOUT` and `MAX_PUSH_BYTES`.
+   It runs only after the entry bytes are built, so an entry replaced as too large stores nothing.
+   It needs a majority of voters, this node counted; a voter with no address still counts.
+4. Without a majority the call is `503 FILES_UNAVAILABLE`: the forward loops pass it on unretried, and the pushed bytes are removed.
+5. `Node::discard` undoes bytes and charge if the entry does not commit; `NodeFiles::forget_made` deletes segments no entry marks when the run ends.
+
+A file that cannot be had aborts a logged run as `503 TIMEOUT` (`FileError::Unavailable`) and ends a compute run `Unavailable`.
+A read that fails in a logged run aborts it: the call answers `503`, nothing is logged and its key is not spent.
+A file that stays unavailable therefore fails every call that reads it.
 Blocking on the runtime from a run needs a multi-thread runtime, else the run is refused.
-Pushes skip members `may_send` refuses, and `fetch_blob_from` asks only the app's other replicas,
-which serve a file as a blob their app holds (`holds_blob`); bundles and other blobs still use every
-node.
-Replica moves hand over the app's files, segment by segment, with the bundle (`hand_over_bytes`),
-and again after the voters change, only what the joining nodes do not hold, for files made while the
-move ran; the second hand-over is retried for 10 s and never abandons the move.
-A snapshot from before carries no file-byte counts, so files stored earlier start from zero, and
-their release floors at zero.
+
+#### Reading
+
+- `open` reads one segment at a time; a local segment is used only if its SHA-256 matches, else it is fetched from the other replicas (5 s).
+- Any opener failure is `ReadError::Corrupt`, which the host core makes a `HostDenied` trap.
+- Open readers hold `OPEN_READER_BYTES` against `MAX_RUN_OPEN_BYTES` per run and `MAX_OPEN_FILE_BYTES` per node; logged runs wait 1 s for it.
+- `fetch_blob_from` asks only the app's other replicas, which serve a file they hold (`holds_blob`); bundles and other blobs still use every node.
+- Pushes skip members `may_send` refuses.
+
+#### Quota and retention
+
+- `expire_blobs` queues a forgotten file's plaintext size in `ComponentHead::collect_files` beside its id in `collect`.
+- The leader's `componentBlobsCollected` answers `freed`, and the node releases that many (`collect_component_blobs`), so a repeated entry releases nothing.
+- A queue past `MAX_COLLECT_QUEUE` drops its oldest ids with their sizes.
+- A snapshot without file-byte counts starts them at zero, and their release floors at zero.
+
+#### Replica moves
+
+`hand_over_bytes` hands the files over segment by segment with the bundle, and again after the voters change for files made during the move.
+The second hand-over is retried for 10 s and never abandons the move.
+
+### Body sessions
+
+Code: `node/component/uploads.rs`.
+
+- A call's byte body is one part (`PART_BYTES`, 16 MiB) stored without a commit: `Node::store_body` begins a session (`UploadOp::BeginBody`, which answers `BYTES_UNAVAILABLE`), takes the part and completes it for the mark; its `BodyHold` ends the session when the call is over.
+- A session (`Uploads`, one `Session` each) holds the segment writer, the segment and part hashes and what is on a majority.
+- `UPLOAD_IDLE` and `UPLOAD_TTL` bound it; `Node::expire_uploads` ends it on the timer poll or when this node stops leading.
+- `SegmentWriter::write_more` cuts the part into its segment, and `push_blobs` pushes it in the background with backoff.
+- `admit` enforces the node's and the app's limits, and `begin_upload` the payer's quota and the account's bounds on bodies.
+- A follower forwards session requests one hop over `internal/upload*`, raw bodies, within `PART_FORWARD_TIMEOUT`.
+- `StorageStats::files` carries each file's id, size and SHA-256, and `internal/storage` sends it to a peer.
+- The uploader comes from the API's `principal` (`Principal::uploader`: the account, or `account#keyId` for a pipeline key); `internal/upload*` refuse anything but printable ASCII of at most 128 bytes.

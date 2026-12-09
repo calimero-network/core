@@ -4,6 +4,7 @@ import { concat, fromHex, fromHexUnsized, hex } from '../crypto/internal.js';
 import { SymmetricState, dh, initiate, x25519KeyPair, type X25519KeyPair } from './noise.js';
 import {
   HANDSHAKE_PATH,
+  RESEND_OF_HEADER,
   SEALED_CONTENT_TYPE,
   SEALED_PATH,
   SealedTransportError,
@@ -153,6 +154,10 @@ class StandInNode {
   handshakes = 0;
   requests: Array<{ head: RequestHead; body: string }> = [];
   private sessions = new Map<string, { requestKey: CryptoKey; responseKey: CryptoKey }>();
+  /** Every session's request key, forgotten or not, to check a resend's proof as the node does. */
+  private requestKeys = new Map<string, CryptoKey>();
+  /** Run the next request, then answer it with a forged `unknown_session`, as a relay can. */
+  forgeUnknownSessionOnce = false;
 
   private constructor(
     private transport: X25519KeyPair,
@@ -203,6 +208,7 @@ class StandInNode {
     const payload = concat(sessionId, new Uint8Array([0, 0, 0x0e, 0x10]));
     const message2 = concat(ephemeral.publicKey, await state.encryptAndHash(payload));
     const [requestKey, responseKey] = await state.split();
+    this.requestKeys.set(hex(sessionId), await crypto.subtle.importKey('raw', requestKey, 'AES-GCM', false, ['decrypt']));
     this.sessions.set(hex(sessionId), {
       requestKey: await crypto.subtle.importKey('raw', requestKey, 'AES-GCM', false, ['decrypt']),
       responseKey: await crypto.subtle.importKey('raw', responseKey, 'AES-GCM', false, ['encrypt']),
@@ -230,6 +236,10 @@ class StandInNode {
     const body = new TextDecoder().decode(inner.slice(4 + len));
     this.requests.push({ head, body });
     const reply = this.answer(head, body);
+    if (this.forgeUnknownSessionOnce) {
+      this.forgeUnknownSessionOnce = false;
+      return refusal(409, 'unknown_session');
+    }
 
     let index = 0;
     const frame = async (kind: number, data: Uint8Array) => {
@@ -257,6 +267,27 @@ class StandInNode {
       },
     });
     return new Response(stream, { headers: { 'content-type': SEALED_CONTENT_TYPE } });
+  }
+
+  /**
+   * Whether `value` is a resend proof the node accepts: the original session
+   * id, request id and the AES-GCM tag of nothing under that session's request
+   * key, as core's `server::resend_proof_holds` checks it.
+   */
+  async resendProofHolds(value: string): Promise<boolean> {
+    const [sessionId, requestId, tag] = value.split('.');
+    const key = this.requestKeys.get(sessionId);
+    if (!key || !/^\d+$/.test(requestId) || !tag) return false;
+    const iv = new Uint8Array(12);
+    new DataView(iv.buffer).setBigUint64(0, BigInt(requestId), false);
+    new DataView(iv.buffer).setUint32(8, 0xffffffff, false);
+    const aad = concat(new TextEncoder().encode('calimero.sealed.resend.v1\0'), fromHexUnsized(sessionId, 'session'));
+    try {
+      await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, fromHexUnsized(tag, 'tag'));
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 
@@ -317,6 +348,54 @@ describe('createSealedFetch', () => {
     const response = await sealedFetch(`${baseUrl}/admin-api/health`);
     expect(await response.json()).toBe('again');
     expect(node.handshakes).toBe(2);
+  });
+
+  it('marks a resend after unknown_session with the request it repeats, and a fresh request not', async () => {
+    const node = await StandInNode.start(() => ok('"done"'));
+    const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: node.transportKey, fetch: node.fetch as never });
+    const resendOf = (index: number) =>
+      node.requests[index].head.headers.find(([name]) => name === RESEND_OF_HEADER)?.[1];
+
+    await sealedFetch(`${baseUrl}/admin-api/invites`, { method: 'POST', body: '{"n":1}' });
+    node.forgeUnknownSessionOnce = true;
+    const response = await sealedFetch(`${baseUrl}/admin-api/invites`, { method: 'POST', body: '{"n":2}' });
+
+    expect(await response.json()).toBe('done');
+    expect(node.requests.map((r) => r.body)).toEqual(['{"n":1}', '{"n":2}', '{"n":2}']);
+    expect(resendOf(0)).toBeUndefined();
+    expect(resendOf(1)).toBeUndefined();
+    const proof = resendOf(2);
+    expect(proof).toMatch(/^[0-9a-f]{32}\.2\.[0-9a-f]{32}$/);
+    expect(await node.resendProofHolds(proof as string)).toBe(true);
+    expect(node.handshakes).toBe(2);
+
+    await sealedFetch(`${baseUrl}/admin-api/invites`, { method: 'POST', body: '{"n":3}' });
+    expect(resendOf(3)).toBeUndefined();
+  });
+
+  it('does not send a request again once its session may have lapsed', async () => {
+    const node = await StandInNode.start(() => ok());
+    const sealedFetch = createSealedFetch({ baseUrl, transportPublicKey: node.transportKey, fetch: node.fetch as never });
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      await sealedFetch(`${baseUrl}/admin-api/health`);
+      // The node answers past the session's hour: it keeps nothing of it then,
+      // so a resend could not be told apart from the original.
+      const real = node.fetch.getMockImplementation() as typeof node.fetch;
+      node.fetch.mockImplementationOnce(async (url: string, init: RequestInit) => {
+        clock.mockReturnValue(start + 3600_000 + 1);
+        return real(url, init);
+      });
+      node.forgeUnknownSessionOnce = true;
+      await expect(
+        sealedFetch(`${baseUrl}/admin-api/invites`, { method: 'POST', body: '{}' }),
+      ).rejects.toThrow(/lapsed with a request in it/);
+      expect(node.requests).toHaveLength(2);
+      expect(node.handshakes).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('attests again, through the caller, when the node restarted', async () => {

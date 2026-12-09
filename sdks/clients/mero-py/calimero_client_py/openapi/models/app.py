@@ -18,8 +18,10 @@ if TYPE_CHECKING:
     from ..models.grant_type_3 import GrantType3
     from ..models.app_restore import AppRestore
     from ..models.app_links import AppLinks
+    from ..models.app_lineage import AppLineage
     from ..models.upgrade import Upgrade
     from ..models.grant_type_2 import GrantType2
+    from ..models.grant_type_5 import GrantType5
     from ..models.package_ref import PackageRef
     from ..models.app_attached import AppAttached
     from ..models.grant_type_4 import GrantType4
@@ -32,11 +34,16 @@ T = TypeVar("T", bound="App")
 
 @_attrs_define
 class App:
-    """An app instance (a context) as the directory records it. `executor` is absent for an SDK 0.12 app (wasmer), which
-    this node lists but does not run; `release` is the package release it runs, absent for a record from before or a raw
-    upload; `restore` is a restore from a backup under way; `restorePoint` the restore point of its last upgrade, which
-    an owner or admin may undo for a week (`POST /apps/{app}/undo`); `egressOff`: the instance's own egress switch is
-    off (`POST /apps/{app}/egress`), absent while on.
+    """An app instance as the directory records it. `initArgs` and the grants that name another person are its managers' to
+    see: a member who does not manage its grants is answered neither (`grants` holds the others and their own).
+    `executor` is absent for an SDK 0.12 app (wasmer), which this node lists but does not run; `release` is the package
+    release it runs, absent for a record from before or a raw upload; `restore` is a restore from a backup under way;
+    `restorePoint` the restore point of its last upgrade, which an owner or admin may undo for a week (`POST
+    /apps/{app}/undo`); `egressEpoch` counts what ends the owner's bytes egress switch (a move, a release that does not
+    declare it, an undo, a restore), absent at zero; `egressOff`: the instance's own egress switch is off (`POST
+    /apps/{app}/egress`), absent while on; `lineage`: the package and signer a release declaring `lineage: pinned`
+    pinned it to, and `floor`, the newest version it has been judged at, absent while unpinned: it moves only to
+    releases of that package, never one older than `floor`.
 
         Attributes:
             app_id (str):
@@ -45,22 +52,23 @@ class App:
             bundle (str):
             owner (str):
             org (Union[None, str]):
-            grants (list[Union['GrantType0', 'GrantType1', 'GrantType2', 'GrantType3', 'GrantType4']]):
+            grants (list[Union['GrantType0', 'GrantType1', 'GrantType2', 'GrantType3', 'GrantType4', 'GrantType5']]):
             confirm_methods (list[str]):
             replicas (list[int]):
             created_at (int):
-            init_args (Any): Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             metadata (Any): Free-form JSON: its shape is not this API's (see the description around it for whose it is).
             executor (Union[Unset, AppExecutor]):
+            init_args (Union[Unset, Any]): Free-form JSON: its shape is not this API's (see the description around it for
+                whose it is).
             compute_bundle (Union[Unset, str]):
             components (Union[Unset, AppComponents]):
             last_upgrade (Union[Unset, Upgrade]): The last upgrade tried on an app, done or failed: `from` and `to` are
                 bundle hashes, `by` the account (or `operator`), `run` the organization-wide run it was part of, `apiKey` the
                 upgrade key that made it. `class` and `reasons`: what the update classifier said of it, judged again where it
-                applied (absent before cluster version 1.0.0-rc.34, for a raw bundle and a failed upgrade); `approvedBy`: the
-                first approver of a red update whose policy asks for a second. `auto`: it applied on its own under the app's
-                update policy (`by` is `policy:auto-update`); `undo`: it undid the upgrade before it (`fromRelease` the release
-                undone).
+                applied (absent for a raw bundle and a failed upgrade); `approvedBy`: the first approver of a red update whose
+                policy asks for a second. `auto`: it applied on its own under the app's update policy (`by` is `policy:auto-
+                update`); `undo`: it undid the upgrade before it (`fromRelease` the release undone).
+            owner_seen_at (Union[Unset, int]):
             deployment (Union[Unset, str]):
             release (Union[Unset, PackageRef]): One service of one package release: `service` is absent for a single-service
                 bundle, `compute` (absent: false) marks the service's compute component.
@@ -72,7 +80,9 @@ class App:
                 it) and by whom (`policy:auto-update` for an update that applied on its own), the run it was part of (a unit's
                 members undo with their instance), the app group's snapshot (`file`: the node that holds it, absent where the
                 upgrade ran nothing on the group) and `undoneAt` while an undo's restore is under way.
+            egress_epoch (Union[Unset, int]):
             egress_off (Union[Unset, bool]):
+            lineage (Union[Unset, AppLineage]):
     """
 
     app_id: str
@@ -82,24 +92,34 @@ class App:
     owner: str
     org: Union[None, str]
     grants: list[
-        Union["GrantType0", "GrantType1", "GrantType2", "GrantType3", "GrantType4"]
+        Union[
+            "GrantType0",
+            "GrantType1",
+            "GrantType2",
+            "GrantType3",
+            "GrantType4",
+            "GrantType5",
+        ]
     ]
     confirm_methods: list[str]
     replicas: list[int]
     created_at: int
-    init_args: Any
     metadata: Any
     executor: Union[Unset, AppExecutor] = UNSET
+    init_args: Union[Unset, Any] = UNSET
     compute_bundle: Union[Unset, str] = UNSET
     components: Union[Unset, AppComponents] = UNSET
     last_upgrade: Union[Unset, "Upgrade"] = UNSET
+    owner_seen_at: Union[Unset, int] = UNSET
     deployment: Union[Unset, str] = UNSET
     release: Union[Unset, "PackageRef"] = UNSET
     restore: Union[Unset, "AppRestore"] = UNSET
     links: Union[Unset, "AppLinks"] = UNSET
     attached: Union[Unset, "AppAttached"] = UNSET
     restore_point: Union[Unset, "RestorePoint"] = UNSET
+    egress_epoch: Union[Unset, int] = UNSET
     egress_off: Union[Unset, bool] = UNSET
+    lineage: Union[Unset, "AppLineage"] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -107,8 +127,10 @@ class App:
         from ..models.grant_type_3 import GrantType3
         from ..models.app_restore import AppRestore
         from ..models.app_links import AppLinks
+        from ..models.app_lineage import AppLineage
         from ..models.upgrade import Upgrade
         from ..models.grant_type_2 import GrantType2
+        from ..models.grant_type_5 import GrantType5
         from ..models.package_ref import PackageRef
         from ..models.app_attached import AppAttached
         from ..models.grant_type_4 import GrantType4
@@ -139,6 +161,8 @@ class App:
                 grants_item = grants_item_data.to_dict()
             elif isinstance(grants_item_data, GrantType3):
                 grants_item = grants_item_data.to_dict()
+            elif isinstance(grants_item_data, GrantType4):
+                grants_item = grants_item_data.to_dict()
             else:
                 grants_item = grants_item_data.to_dict()
 
@@ -150,13 +174,13 @@ class App:
 
         created_at = self.created_at
 
-        init_args = self.init_args
-
         metadata = self.metadata
 
         executor: Union[Unset, str] = UNSET
         if not isinstance(self.executor, Unset):
             executor = self.executor.value
+
+        init_args = self.init_args
 
         compute_bundle = self.compute_bundle
 
@@ -167,6 +191,8 @@ class App:
         last_upgrade: Union[Unset, dict[str, Any]] = UNSET
         if not isinstance(self.last_upgrade, Unset):
             last_upgrade = self.last_upgrade.to_dict()
+
+        owner_seen_at = self.owner_seen_at
 
         deployment = self.deployment
 
@@ -190,7 +216,13 @@ class App:
         if not isinstance(self.restore_point, Unset):
             restore_point = self.restore_point.to_dict()
 
+        egress_epoch = self.egress_epoch
+
         egress_off = self.egress_off
+
+        lineage: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.lineage, Unset):
+            lineage = self.lineage.to_dict()
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -206,18 +238,21 @@ class App:
                 "confirmMethods": confirm_methods,
                 "replicas": replicas,
                 "createdAt": created_at,
-                "initArgs": init_args,
                 "metadata": metadata,
             }
         )
         if executor is not UNSET:
             field_dict["executor"] = executor
+        if init_args is not UNSET:
+            field_dict["initArgs"] = init_args
         if compute_bundle is not UNSET:
             field_dict["computeBundle"] = compute_bundle
         if components is not UNSET:
             field_dict["components"] = components
         if last_upgrade is not UNSET:
             field_dict["lastUpgrade"] = last_upgrade
+        if owner_seen_at is not UNSET:
+            field_dict["ownerSeenAt"] = owner_seen_at
         if deployment is not UNSET:
             field_dict["deployment"] = deployment
         if release is not UNSET:
@@ -230,8 +265,12 @@ class App:
             field_dict["attached"] = attached
         if restore_point is not UNSET:
             field_dict["restorePoint"] = restore_point
+        if egress_epoch is not UNSET:
+            field_dict["egressEpoch"] = egress_epoch
         if egress_off is not UNSET:
             field_dict["egressOff"] = egress_off
+        if lineage is not UNSET:
+            field_dict["lineage"] = lineage
 
         return field_dict
 
@@ -241,8 +280,10 @@ class App:
         from ..models.grant_type_3 import GrantType3
         from ..models.app_restore import AppRestore
         from ..models.app_links import AppLinks
+        from ..models.app_lineage import AppLineage
         from ..models.upgrade import Upgrade
         from ..models.grant_type_2 import GrantType2
+        from ..models.grant_type_5 import GrantType5
         from ..models.package_ref import PackageRef
         from ..models.app_attached import AppAttached
         from ..models.grant_type_4 import GrantType4
@@ -274,7 +315,12 @@ class App:
             def _parse_grants_item(
                 data: object,
             ) -> Union[
-                "GrantType0", "GrantType1", "GrantType2", "GrantType3", "GrantType4"
+                "GrantType0",
+                "GrantType1",
+                "GrantType2",
+                "GrantType3",
+                "GrantType4",
+                "GrantType5",
             ]:
                 try:
                     if not isinstance(data, dict):
@@ -308,11 +354,19 @@ class App:
                     return componentsschemas_grant_type_3
                 except:  # noqa: E722
                     pass
+                try:
+                    if not isinstance(data, dict):
+                        raise TypeError()
+                    componentsschemas_grant_type_4 = GrantType4.from_dict(data)
+
+                    return componentsschemas_grant_type_4
+                except:  # noqa: E722
+                    pass
                 if not isinstance(data, dict):
                     raise TypeError()
-                componentsschemas_grant_type_4 = GrantType4.from_dict(data)
+                componentsschemas_grant_type_5 = GrantType5.from_dict(data)
 
-                return componentsschemas_grant_type_4
+                return componentsschemas_grant_type_5
 
             grants_item = _parse_grants_item(grants_item_data)
 
@@ -324,8 +378,6 @@ class App:
 
         created_at = d.pop("createdAt")
 
-        init_args = d.pop("initArgs")
-
         metadata = d.pop("metadata")
 
         _executor = d.pop("executor", UNSET)
@@ -334,6 +386,8 @@ class App:
             executor = UNSET
         else:
             executor = AppExecutor(_executor)
+
+        init_args = d.pop("initArgs", UNSET)
 
         compute_bundle = d.pop("computeBundle", UNSET)
 
@@ -350,6 +404,8 @@ class App:
             last_upgrade = UNSET
         else:
             last_upgrade = Upgrade.from_dict(_last_upgrade)
+
+        owner_seen_at = d.pop("ownerSeenAt", UNSET)
 
         deployment = d.pop("deployment", UNSET)
 
@@ -388,7 +444,16 @@ class App:
         else:
             restore_point = RestorePoint.from_dict(_restore_point)
 
+        egress_epoch = d.pop("egressEpoch", UNSET)
+
         egress_off = d.pop("egressOff", UNSET)
+
+        _lineage = d.pop("lineage", UNSET)
+        lineage: Union[Unset, AppLineage]
+        if isinstance(_lineage, Unset):
+            lineage = UNSET
+        else:
+            lineage = AppLineage.from_dict(_lineage)
 
         app = cls(
             app_id=app_id,
@@ -401,19 +466,22 @@ class App:
             confirm_methods=confirm_methods,
             replicas=replicas,
             created_at=created_at,
-            init_args=init_args,
             metadata=metadata,
             executor=executor,
+            init_args=init_args,
             compute_bundle=compute_bundle,
             components=components,
             last_upgrade=last_upgrade,
+            owner_seen_at=owner_seen_at,
             deployment=deployment,
             release=release,
             restore=restore,
             links=links,
             attached=attached,
             restore_point=restore_point,
+            egress_epoch=egress_epoch,
             egress_off=egress_off,
+            lineage=lineage,
         )
 
         app.additional_properties = d

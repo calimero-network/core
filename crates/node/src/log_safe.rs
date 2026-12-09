@@ -1,7 +1,7 @@
 //! What an always-on log line may say about an error whose words are not the node's.
 //!
 //! `merod run` logs at INFO, and on a fleet node every line ships to the
-//! operator's log store (review finding F6). An error's words can quote what it
+//! operator's log store. An error's words can quote what it
 //! failed on: serde_json's `invalid type: string "alice@example.com", expected
 //! u64` quotes the input, a peer's error quotes its answer, an upstream's quotes
 //! its body. A log line names such an error by what the node knows of it (a
@@ -16,6 +16,8 @@
 //! so a decode failure passes [`serde()`], never the error itself.
 
 use std::error::Error;
+
+pub use calimero_control_plane::log_safe::cbor;
 
 use crate::error::ApiError;
 
@@ -40,7 +42,7 @@ pub fn serde(e: &serde_json::Error) -> String {
 }
 
 /// An error by the first of its causes the node can name: an API error's code,
-/// a JSON error's category, an I/O error's kind, an HTTP client error's kind;
+/// a JSON error's category, a CBOR error's kind, an I/O error's kind, an HTTP client error's kind;
 /// `other` for any other.
 #[must_use]
 pub fn kind(e: &(dyn Error + 'static)) -> String {
@@ -51,6 +53,9 @@ pub fn kind(e: &(dyn Error + 'static)) -> String {
         }
         if let Some(json) = c.downcast_ref::<serde_json::Error>() {
             return serde(json);
+        }
+        if let Some(e) = c.downcast_ref::<calimero_cbor::Error>() {
+            return cbor(e);
         }
         if let Some(io) = c.downcast_ref::<std::io::Error>() {
             return format!("io {:?}", io.kind());
@@ -153,6 +158,16 @@ pub(crate) mod tests {
         let named = kind(wrapped.as_ref());
         assert!(!named.contains("alice"), "{named}");
         assert!(named.starts_with("a JSON data error"), "{named}");
+    }
+
+    #[test]
+    fn a_cbor_error_is_named_without_its_input() {
+        let bytes =
+            calimero_cbor::to_vec(&serde_json::json!({ "index": "alice@example.com" })).unwrap();
+        let e = calimero_cbor::from_slice::<Row>(&bytes).unwrap_err();
+        let named = kind(eyre::Report::new(e).wrap_err("reading a row").as_ref());
+        assert!(!named.contains("alice"), "{named}");
+        assert!(named.starts_with("a CBOR"), "{named}");
     }
 
     #[test]

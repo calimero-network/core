@@ -41,7 +41,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
 
 /// Largest request body, in bytes.
-pub const MAX_REQUEST_BODY: usize = 64 * 1024;
+pub const MAX_REQUEST_BODY: usize = 256 * 1024;
 
 /// Largest URL, in bytes.
 pub const MAX_URL: usize = 2048;
@@ -69,6 +69,13 @@ pub const SECRET_PLACEHOLDER: &str = "{{secret:";
 /// of a request that still writes [`SECRET_PLACEHOLDER`].
 pub const SECRETS_DOCS: &str =
     "https://calimero-network.github.io/core/build/guides/outbound/#secrets";
+
+/// A request header the node takes rather than sends: [`STREAM_SSE`] has it read a
+/// `text/event-stream` answer event by event, redacting each, and answer the events whole.
+pub const STREAM_HEADER: &str = "calimero-stream";
+
+/// [`STREAM_HEADER`]'s value: the answer is server-sent events.
+pub const STREAM_SSE: &str = "sse";
 
 /// The methods a request may use. Append only: the borsh tag is the index.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -127,6 +134,10 @@ pub enum OutboundRefusal {
     /// request leaves the cluster for it, whatever its manifest declares and
     /// whatever was approved, until an owner or admin turns it back on.
     EgressOff,
+    /// The request would carry a secret of the cluster operator's whose monthly ceiling the
+    /// instance, or its organization, reached: it is not sent until the UTC month turns or
+    /// the operator raises the ceiling.
+    SecretLimitReached,
 }
 
 impl OutboundRefusal {
@@ -138,19 +149,25 @@ impl OutboundRefusal {
             Self::NotApproved => "NotApproved",
             Self::AwaitingApproval => "AwaitingApproval",
             Self::EgressOff => "EgressOff",
+            Self::SecretLimitReached => "SecretLimitReached",
         }
     }
 
     /// The refusal a reason names, if it is one an app can act on.
     #[must_use]
     pub fn of(reason: &str) -> Option<Self> {
-        [Self::NotApproved, Self::AwaitingApproval, Self::EgressOff]
-            .into_iter()
-            .find(|refusal| {
-                reason
-                    .strip_prefix(refusal.word())
-                    .is_some_and(|rest| rest.starts_with(':'))
-            })
+        [
+            Self::NotApproved,
+            Self::AwaitingApproval,
+            Self::EgressOff,
+            Self::SecretLimitReached,
+        ]
+        .into_iter()
+        .find(|refusal| {
+            reason
+                .strip_prefix(refusal.word())
+                .is_some_and(|rest| rest.starts_with(':'))
+        })
     }
 }
 
@@ -217,6 +234,10 @@ mod selection_tests {
         assert_eq!(
             OutboundRefusal::of("EgressOff: the organization turned egress off"),
             Some(OutboundRefusal::EgressOff)
+        );
+        assert_eq!(
+            OutboundRefusal::of("SecretLimitReached: the operator's limit of 10 requests a month"),
+            Some(OutboundRefusal::SecretLimitReached)
         );
         assert_eq!(OutboundRefusal::of("NotApprovedYet: something else"), None);
     }

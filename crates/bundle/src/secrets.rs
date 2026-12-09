@@ -25,9 +25,12 @@
 //! makes an update red (`update::Reason::SecretBindingChanged`); one narrowed to fewer
 //! paths does not.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
+
+use crate::update::covers;
+use crate::{outbound_host, BundleManifest};
 
 /// Most secrets one release declares.
 pub const MAX_SECRETS: usize = 16;
@@ -43,6 +46,8 @@ pub const MAX_SECRET_FORMAT_BYTES: usize = 64;
 pub const MAX_SECRET_PATHS: usize = 8;
 /// Most bytes of one of a secret's path prefixes.
 pub const MAX_SECRET_PATH_BYTES: usize = 256;
+/// Most bytes of a binding's `stream.text` pointer.
+pub const MAX_STREAM_TEXT_BYTES: usize = 256;
 
 /// What a header binding's `format` holds once: where the value goes.
 pub const SECRET_FORMAT_SLOT: &str = "{}";
@@ -106,6 +111,18 @@ pub struct BundleSecret {
     /// no value. Otherwise such a request goes out without it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub required: bool,
+    /// Where a streamed answer from where it goes carries its text, so the node redacts a
+    /// value split across events. A request carrying it may ask for a stream only with this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<BundleStream>,
+}
+
+/// Where a server-sent event carries a streamed answer's text ([`BundleSecret::stream`]).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BundleStream {
+    /// The JSON Pointer (RFC 6901) to the text in each event's `data` JSON (`/items/0/text`).
+    pub text: String,
 }
 
 /// Where a [`BundleSecret`] is attached.
@@ -249,6 +266,19 @@ pub fn is_secret_path(path: &str) -> bool {
         && !path.split('/').any(|seg| seg == "." || seg == "..")
 }
 
+/// Whether `text` may be a binding's `stream.text`: a JSON Pointer of printable ASCII with
+/// `~` only as `~0` or `~1`, at most [`MAX_STREAM_TEXT_BYTES`].
+#[must_use]
+pub fn is_stream_text(text: &str) -> bool {
+    text.starts_with('/')
+        && text.len() <= MAX_STREAM_TEXT_BYTES
+        && text.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        && text
+            .split('~')
+            .skip(1)
+            .all(|rest| rest.starts_with(['0', '1']))
+}
+
 /// Whether `name` may name a secret: `A-Z`, `0-9` and `_`, starting with a letter, at most
 /// [`MAX_SECRET_NAME_BYTES`]. What an operator's binding, an owner's value and the
 /// manifest call it.
@@ -316,6 +346,8 @@ pub enum SecretsError {
     BadBodyField { name: String, field: String },
     #[error("secret {0} must name 1 to {MAX_SECRET_PATHS} path prefixes (`paths`; [\"/\"] for every path), each `/` then printable ASCII with no space, ?, # or %, no . or .. segment, at most {MAX_SECRET_PATH_BYTES} bytes")]
     BadPaths(String),
+    #[error("secret {0}'s stream.text must be a JSON Pointer: `/` then printable ASCII with no space, `~` only as `~0` or `~1`, at most {MAX_STREAM_TEXT_BYTES} bytes")]
+    BadStream(String),
     #[error("secret {name}'s path {path} on {host} is under no outbound prefix of the release")]
     PathNotDeclared {
         name: String,
@@ -342,211 +374,137 @@ impl SecretsError {
     }
 }
 
-/// Checks each binding of `secrets` against the install rules; `outbound` are the release's
-/// `outbound` prefixes, and `hosts` their hosts.
-pub(crate) fn check(
-    secrets: &BTreeMap<String, BundleSecret>,
-    outbound: &[String],
-    hosts: &std::collections::BTreeSet<String>,
-) -> Result<(), SecretsError> {
-    if secrets.len() > MAX_SECRETS {
-        return Err(SecretsError::TooMany);
-    }
-    let mut places: Vec<(String, String, &BundleSecret, &String)> = Vec::new();
-    for (name, secret) in secrets {
-        if !is_secret_name(name) {
-            return Err(SecretsError::BadName(name.clone()));
-        }
-        if secret.description.len() > MAX_SECRET_DESCRIPTION_BYTES {
-            return Err(SecretsError::LongDescription(name.clone()));
-        }
-        if !hosts.contains(&secret.host) {
-            return Err(SecretsError::HostNotDeclared {
-                name: name.clone(),
-                host: secret.host.clone(),
-            });
-        }
-        if secret.paths.is_empty()
-            || secret.paths.len() > MAX_SECRET_PATHS
-            || !secret.paths.iter().all(|p| is_secret_path(p))
-        {
-            return Err(SecretsError::BadPaths(name.clone()));
-        }
-        if let Some(path) = secret.paths.iter().find(|p| {
-            let url = format!("https://{}{p}", secret.host);
-            !outbound.iter().any(|o| crate::update::covers(o, &url))
-        }) {
-            return Err(SecretsError::PathNotDeclared {
-                name: name.clone(),
-                host: secret.host.clone(),
-                path: path.clone(),
-            });
-        }
-        let place = match secret.placement() {
-            None => return Err(SecretsError::NoPlacement(name.clone())),
-            Some(SecretPlacement::Header {
-                name: header,
-                format,
-            }) => {
-                if !is_secret_header(header) {
-                    return Err(SecretsError::BadHeader {
-                        name: name.clone(),
-                        header: header.to_owned(),
-                    });
-                }
-                if !is_secret_format(format) {
-                    return Err(SecretsError::BadFormat(name.clone()));
-                }
-                format!("header {header}")
-            }
-            Some(SecretPlacement::BodyField(field)) => {
-                if !is_secret_body_field(field) {
-                    return Err(SecretsError::BadBodyField {
-                        name: name.clone(),
-                        field: field.to_owned(),
-                    });
-                }
-                format!("field {field}")
-            }
+impl BundleManifest {
+    /// Checks `secrets` against the node's install rules: at most [`MAX_SECRETS`], each
+    /// binding well formed on its own and sent only where the release already
+    /// says data goes (its host an `outbound` prefix's, each path under one), and no two
+    /// bound to one place on one host on a path they share.
+    pub fn check_secrets(&self) -> Result<(), SecretsError> {
+        let Some(secrets) = &self.secrets else {
+            return Ok(());
         };
-        // One place on one host takes two secrets only on paths neither shares.
-        let overlaps = |other: &BundleSecret| {
-            secret.paths.iter().any(|p| {
-                other
-                    .paths
-                    .iter()
-                    .any(|o| path_covers(p, o) || path_covers(o, p))
-            })
-        };
-        if let Some((_, _, _, first)) = places
+        if secrets.len() > MAX_SECRETS {
+            return Err(SecretsError::TooMany);
+        }
+        let hosts: BTreeSet<String> = self
+            .outbound
             .iter()
-            .find(|(h, pl, other, _)| *h == secret.host && *pl == place && overlaps(other))
+            .filter_map(|p| outbound_host(p))
+            .collect();
+        let mut taken: Vec<(&String, &BundleSecret)> = Vec::new();
+        for (name, secret) in secrets {
+            secret.check(name)?;
+            secret.check_declared(name, &self.outbound, &hosts)?;
+            if let Some((first, _)) = taken.iter().find(|(_, other)| secret.shares_place(other)) {
+                return Err(SecretsError::SamePlace {
+                    first: (*first).clone(),
+                    second: name.clone(),
+                    host: secret.host.clone(),
+                });
+            }
+            taken.push((name, secret));
+        }
+        Ok(())
+    }
+}
+
+impl BundleSecret {
+    /// Checks the binding called `name` on its own: its name, description, paths, stream
+    /// pointer, and exactly one well-formed place.
+    fn check(&self, name: &str) -> Result<(), SecretsError> {
+        let name_owned = || name.to_owned();
+        if !is_secret_name(name) {
+            return Err(SecretsError::BadName(name_owned()));
+        }
+        if self.description.len() > MAX_SECRET_DESCRIPTION_BYTES {
+            return Err(SecretsError::LongDescription(name_owned()));
+        }
+        if self.paths.is_empty()
+            || self.paths.len() > MAX_SECRET_PATHS
+            || !self.paths.iter().all(|p| is_secret_path(p))
         {
-            return Err(SecretsError::SamePlace {
-                first: (*first).clone(),
-                second: name.clone(),
-                host: secret.host.clone(),
+            return Err(SecretsError::BadPaths(name_owned()));
+        }
+        if self
+            .stream
+            .as_ref()
+            .is_some_and(|s| !is_stream_text(&s.text))
+        {
+            return Err(SecretsError::BadStream(name_owned()));
+        }
+        match self.placement() {
+            None => Err(SecretsError::NoPlacement(name_owned())),
+            Some(SecretPlacement::Header { name: header, .. }) if !is_secret_header(header) => {
+                Err(SecretsError::BadHeader {
+                    name: name_owned(),
+                    header: header.to_owned(),
+                })
+            }
+            Some(SecretPlacement::Header { format, .. }) if !is_secret_format(format) => {
+                Err(SecretsError::BadFormat(name_owned()))
+            }
+            Some(SecretPlacement::BodyField(field)) if !is_secret_body_field(field) => {
+                Err(SecretsError::BadBodyField {
+                    name: name_owned(),
+                    field: field.to_owned(),
+                })
+            }
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// Checks the binding goes only where the release sends data: `hosts` (the hosts of its
+    /// `outbound` prefixes) holds its host, and an `outbound` prefix covers each path.
+    fn check_declared(
+        &self,
+        name: &str,
+        outbound: &[String],
+        hosts: &BTreeSet<String>,
+    ) -> Result<(), SecretsError> {
+        if !hosts.contains(&self.host) {
+            return Err(SecretsError::HostNotDeclared {
+                name: name.to_owned(),
+                host: self.host.clone(),
             });
         }
-        places.push((secret.host.clone(), place, secret, name));
+        let undeclared = self.paths.iter().find(|path| {
+            let url = format!("https://{}{path}", self.host);
+            !outbound.iter().any(|prefix| covers(prefix, &url))
+        });
+        match undeclared {
+            Some(path) => Err(SecretsError::PathNotDeclared {
+                name: name.to_owned(),
+                host: self.host.clone(),
+                path: path.clone(),
+            }),
+            None => Ok(()),
+        }
     }
-    Ok(())
+
+    /// Whether `self` and `other` would be attached in the same place of one request: the
+    /// same host and place, on a path both cover.
+    fn shares_place(&self, other: &Self) -> bool {
+        let overlap = self.paths.iter().any(|p| {
+            other
+                .paths
+                .iter()
+                .any(|o| path_covers(p, o) || path_covers(o, p))
+        });
+        self.host == other.host && same_place(self.placement(), other.placement()) && overlap
+    }
+}
+
+/// Whether two placements name the same header (whatever its format) or the same body field.
+fn same_place(a: Option<SecretPlacement<'_>>, b: Option<SecretPlacement<'_>>) -> bool {
+    match (a, b) {
+        (
+            Some(SecretPlacement::Header { name: a, .. }),
+            Some(SecretPlacement::Header { name: b, .. }),
+        ) => a == b,
+        (Some(SecretPlacement::BodyField(a)), Some(SecretPlacement::BodyField(b))) => a == b,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_binding_reads_as_a_person_would_say_it() {
-        let openai = BundleSecret::header(
-            "api.openai.com",
-            &["/v1/"],
-            "authorization",
-            Some("Bearer {}"),
-        );
-        assert_eq!(
-            openai.describe("OPENAI_API_KEY"),
-            "sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/"
-        );
-        assert_eq!(
-            BundleSecret::header("api.acme.com", &["/"], "x-api-key", None).describe("K"),
-            "sends K as the X-Api-Key header to api.acme.com, any path"
-        );
-        assert_eq!(
-            BundleSecret::body_field("challenges.cloudflare.com", &["/a", "/b"], "secret")
-                .describe("TURNSTILE_SECRET"),
-            "sends TURNSTILE_SECRET as the body field \"secret\" to challenges.cloudflare.com under /a, /b"
-        );
-    }
-
-    /// A path prefix covers a path on whole segments only.
-    #[test]
-    fn a_path_prefix_covers_whole_segments_only() {
-        for (prefix, path) in [
-            ("/v1/charges", "/v1/charges"),
-            ("/v1/charges", "/v1/charges/ch_1"),
-            ("/v1/", "/v1/customers"),
-            ("/", "/anything/at/all"),
-        ] {
-            assert!(path_covers(prefix, path), "{prefix} {path}");
-        }
-        for (prefix, path) in [
-            ("/v1/charges", "/v1/chargesX"),
-            ("/v1/charges", "/v1/charge"),
-            ("/v1/charges", "/v1"),
-            ("/v1/", "/v1"),
-            ("/v1/charges", "/V1/charges"),
-        ] {
-            assert!(!path_covers(prefix, path), "{prefix} {path}");
-        }
-        assert!(is_secret_path("/"));
-        assert!(is_secret_path("/v1/charges"));
-        for bad in [
-            "",
-            "v1",
-            "/v1?x",
-            "/v1#x",
-            "/v 1",
-            "/v1/../admin",
-            "/%2e%2e",
-        ] {
-            assert!(!is_secret_path(bad), "{bad:?}");
-        }
-    }
-
-    /// Fewer paths on the same host and place is a narrowing; a wider path, another
-    /// place or another host is not.
-    #[test]
-    fn a_binding_narrows_only_to_paths_its_earlier_one_covered() {
-        let before = BundleSecret::header("api.acme.com", &["/v1/"], "x-key", None);
-        let narrower = BundleSecret::header("api.acme.com", &["/v1/charges"], "x-key", None);
-        assert!(narrower.narrows(&before));
-        assert!(before.narrows(&before));
-        assert!(!before.narrows(&narrower));
-        assert!(!BundleSecret::header("api.acme.com", &["/"], "x-key", None).narrows(&before));
-        assert!(!BundleSecret::header("api.acme.com", &["/v1/"], "x-other", None).narrows(&before));
-    }
-
-    #[test]
-    fn a_format_holds_one_slot_and_nothing_else_to_fill() {
-        assert!(is_secret_format("{}"));
-        assert!(is_secret_format("Bearer {}"));
-        assert!(is_secret_format("Token token={}, v=1"));
-        for bad in [
-            "",
-            "Bearer",
-            "{}{}",
-            "{} {",
-            "Bearer {}\r\n",
-            "Bearer {x}",
-            "é{}",
-        ] {
-            assert!(!is_secret_format(bad), "{bad:?}");
-        }
-        assert!(!is_secret_format(&format!(
-            "{}{SECRET_FORMAT_SLOT}",
-            "x".repeat(MAX_SECRET_FORMAT_BYTES - 1)
-        )));
-    }
-
-    #[test]
-    fn a_secret_is_never_bound_to_a_header_the_node_sets_itself() {
-        assert!(is_secret_header("authorization"));
-        assert!(is_secret_header("x-api-key"));
-        for bad in [
-            "",
-            "Authorization",
-            "host",
-            "cookie",
-            "content-type",
-            "content-length",
-            "proxy-authorization",
-            "proxy-anything",
-            "x_api_key",
-            "x-api-key\r",
-        ] {
-            assert!(!is_secret_header(bad), "{bad:?}");
-        }
-    }
-}
+mod tests;

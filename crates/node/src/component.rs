@@ -11,28 +11,34 @@
 //! applies a component's diff to an SDK 0.12 app's state (which no longer runs,
 //! [`crate::app::WASMER_GONE`]) or the other way round.
 //!
-//! Storage (D46): the component's keys are hidden rows of the group's state (sealed,
-//! keyed by an HMAC), and a replica keeps them in memory too,
-//! ordered, as a persistent map ([`Kv`]): a run gets the current version as its
-//! `StateView` (ordered `range` scans), and `apply` writes the next one sharing
-//! everything it does not change, so a run holding the previous one costs a write
-//! O(log n) copied nodes, never a copy of the whole state (B7). The map is rebuilt from the rows on a restart and after a
-//! snapshot install. Host records (`last_id`, `timers`, `install_ts_ms`,
-//! `last_ts_ms`, idempotency, blob records, the usage book) are never keys the app sees (D39).
+//! Storage: the component's keys are hidden rows of the group's state (sealed, keyed by an
+//! HMAC), and a replica keeps them in memory too, ordered, as a persistent map ([`Kv`]): a run
+//! gets the current version as its `StateView` (ordered `range` scans), and `apply` writes the
+//! next one sharing everything it does not change, so a run holding the previous one costs a
+//! write O(log n) copied nodes, never a copy of the whole state. The map is rebuilt from the
+//! rows on a restart and after a snapshot install. Host records (`last_id`, `timers`,
+//! `install_ts_ms`, `last_ts_ms`, idempotency, blob records, the usage book) are never keys the
+//! app sees ([Storage](https://calimero-network.github.io/core/protocol/execution/#storage)).
 //!
-//! Usage (Q20): every logged `init`, call and tick carries what its run cost
-//! ([`RunUsage`]), measured by the leader. A replica adds the entry's figures to the
+//! Usage: every logged `init`, call and tick carries what its run cost
+//! ([`RunUsage`]), measured by the leader, and so does each action attempt's end
+//! (`componentActionEnd`) and the entry that records a call or tick that timed out
+//! (`componentUnloggedRun`). A replica adds the entry's figures to the
 //! app's usage book ([`ComponentHead::usage`], a [`UsageBook`], per UTC day of the entry's timestamp)
 //! as it applies the entry and never measures anything itself, so every replica holds
 //! the same totals, wall-clock time included.
 
 pub mod action;
 pub mod blobs;
+pub mod budget;
+mod holds;
 mod pipelines;
 mod proofs;
+pub mod run_scope;
 mod runs;
 pub mod search;
 mod step_cache;
+pub mod tables;
 pub mod xcall;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -52,23 +58,30 @@ use crate::idempotency;
 use crate::node::Node;
 use crate::types::{AppId, Audience, Caller, EventRecord};
 
+pub use calimero_control_plane::secrets::{
+    run_secret_values, InstanceSecret, InstanceSecrets, SecretValue, MAX_SECRET_VALUE_BYTES,
+    SECRET_VALUE_SIZE,
+};
 pub use pipelines::{
     run_id, CostCap, FanOut, PipelineCancelEntry, PipelineRun, PipelineStartEntry, PipelineState,
-    StepDecisionEntry, StepRun, StepState, StepStatus, StepVerdict, COST_CAP,
-    FINISHED_PIPELINE_RUNS_KEPT, INPUT_NOT_HELD, MAX_ACTIVE_PIPELINE_RUNS, MAX_STEP_RESULTS_BYTES,
-    MAX_STEP_RESULT_BYTES, MAX_STEP_RUNS, NO_ROOM, TOO_MANY_PIPELINE_RUNS,
+    Retention, StepDecisionEntry, StepRun, StepState, StepStatus, StepVerdict, Units, UsageCap,
+    BUDGET_EXHAUSTED, COST_CAP, DEFAULT_RESULT_DAYS, FINISHED_PIPELINE_RUNS_KEPT, INPUT_NOT_HELD,
+    INPUT_RETRY_WINDOW_MS, KEY_TAKEN, MAX_ACTIVE_PIPELINE_RUNS, MAX_STEP_RESULTS_BYTES,
+    MAX_STEP_RESULT_BYTES, MAX_STEP_RUNS, NO_ROOM, RESULT_DAYS_RANGE, SWEEP_EVERY_MS,
+    TOO_MANY_PIPELINE_RUNS,
 };
 pub use runs::{
     Attempt, AttemptEntry, ComputeStart, FailedReason, Final, FinalEntry, FinalOutcome,
-    PipelineLink, RunCaps, RunInputRef, RunRecord, RunState, DEADLINE_GRACE, FINISHED_RUNS_KEPT,
-    MAX_ATTEMPTS,
+    PipelineLink, RunCaps, RunInputRef, RunOrigins, RunRecord, RunState, DEADLINE_GRACE,
+    FINISHED_RUNS_KEPT, MAX_ATTEMPTS,
 };
 pub use step_cache::{
     cache_key, CacheEntry, CachedRun, CACHE_EXPIRY_STEP, CACHE_TTL_MS, MAX_CACHED_PER_DECISION,
     MAX_CACHE_ENTRIES,
 };
 
-/// An event a run emitted, with its audience (R9).
+/// An event a run emitted, with its audience, judged when the event goes out
+/// ([Events](https://calimero-network.github.io/core/protocol/reads/#events)).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EventOut {
     pub kind: String,
@@ -93,39 +106,50 @@ pub struct Outcome {
     // No app log: the run's log lines (`env::log`, stdout, stderr) may hold user data, so the
     // entry keeps none, and apply never read them. An entry an earlier release logged carries a
     // `logs` key, which is ignored on read (`a_runs_log_lines_never_reach_its_entry`).
-    /// The xcalls the run sent (D25); empty unless `Ok`.
+    /// The xcalls the run sent; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub xcalls: Vec<XcallOut>,
-    /// The actions the run started (D17); empty unless `Ok`.
+    /// The actions the run started; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<ActionOut>,
-    /// The run's outbound requests and what came back (D76), kept whatever the status:
+    /// The run's outbound requests and what came back, kept whatever the status:
     /// the entry is their record, so followers and replays never fetch again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub http: Vec<HttpRecord>,
     /// The files the run finished: their marks only, the ciphertext never enters the log.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileMark>,
-    /// What the run cost, as the leader measured it (Q20). Absent in an entry
-    /// written before: nothing.
+    /// What the run cost, as the leader measured it; an entry that carries none cost
+    /// nothing.
     #[serde(default)]
     pub usage: RunUsage,
-    /// The compute outputs the run published as plain blobs: marks only, the plaintext never
-    /// enters the log; empty unless `Ok`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub published: Vec<PublishedMark>,
+    /// The parts a view answered as a stream (a file's id and byte range); never logged.
+    #[serde(skip)]
+    pub stream: Vec<(String, Option<(u64, u64)>)>,
     /// The compute runs the run started; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compute_starts: Vec<ComputeStart>,
     /// The active runs the run asked to cancel; empty unless `Ok`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compute_cancels: Vec<String>,
+    /// Whether an xcall past a full outbox goes to the dead letters alone, the messages
+    /// queued before it staying queued; the leader sets it for a run that sent any. An entry
+    /// without it skips every queued message
+    /// ([Outbox](https://calimero-network.github.io/core/protocol/xcall/#outbox)).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_queue: bool,
+    /// The most linear memory the engine granted the run, in bytes, for this node's memory
+    /// meter ([`crate::usage`]); `None` for a run the engine never ran (a fault before it
+    /// started). Never in the entry: only the node that ran it bills it.
+    #[serde(skip)]
+    pub peak_memory: Option<u64>,
 }
 
-/// One outbound request of a logged run and its response (D76), as the entry records it:
+/// One outbound request of a logged run and its response, as the entry records it:
 /// the request as the app made it (secret placeholders, never secrets), the response as
 /// the outbound gate handed it back (secrets redacted); bodies cut to
-/// `calimero_app_host::MAX_RECORDED_BODY_BYTES`, with their full lengths.
+/// `calimero_app_host::MAX_RECORDED_BODY_BYTES`, with their full lengths
+/// ([Outbound HTTP from component calls](https://calimero-network.github.io/core/protocol/execution/#outbound-http-from-component-calls)).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpRecord {
@@ -170,7 +194,7 @@ impl From<host::HttpExchange> for HttpRecord {
     }
 }
 
-/// What a run finished of a file, as the log carries it (ciphertext lives outside the log, by
+/// What a run finished of a file, as the log carries it (its bytes live outside the log, by
 /// `id`); applying it records the file as a blob of the app.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -179,12 +203,33 @@ pub struct FileMark {
     pub id: String,
     /// Plaintext bytes.
     pub size: u64,
-    /// SHA-256 of the plaintext.
+    /// SHA-256 of the content.
     pub sha256: Bytes,
-    /// The data key, wrapped under the app's file key.
-    pub wrapped_key: Bytes,
-    /// Hex SHA-256 of each segment of the ciphertext, in order; at least one.
+    /// Hex SHA-256 of each segment, in order; at least one.
     pub segments: Vec<String>,
+    /// The pipeline run the file goes with; only a path that judged it may take it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// The content type it was made or uploaded with; absent for none. A file the app holds
+    /// already keeps its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+}
+
+/// The byte body of a call: its file's mark and the account that sent it. The entry that
+/// carries it records the file and charges its bytes; a call that did not end `Ok` carries none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallBody {
+    pub mark: FileMark,
+    pub uploader: String,
+    /// For a delivered ref: the apps its bytes came from, the sending app among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    /// For a body or ref the app held already when the entry was built: it only updates the
+    /// record's sources and is charged nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub known: bool,
 }
 
 impl FileMark {
@@ -211,40 +256,31 @@ impl FileMark {
     /// A well-formed mark of one segment `[n; 32]`, with its real id.
     pub(crate) fn fixture(n: u8, size: u64) -> Self {
         Self {
+            content_type: None,
             id: hex::encode(Self::fixture_id(n)),
             size,
             sha256: Bytes(vec![n + 1; 32]),
-            wrapped_key: Bytes(vec![2; 60]),
             segments: vec![hex::encode([n; 32])],
+            scope: None,
         }
     }
 }
 
-/// A compute output a run published: applying it records the plain blob, after checking that
-/// `source` is a done run's output of this app and `id` and `size` are its plaintext's.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PublishedMark {
-    /// Hex id of the sealed output.
-    pub source: String,
-    /// Hex SHA-256 of the plaintext: the plain blob's id.
-    pub id: String,
-    pub size: u64,
-}
-
-/// What one logged run cost (Q20), measured by the leader and stored in its entry;
+/// What one logged run cost, measured by the leader and stored in its entry;
 /// a follower adds these figures up and never measures them again. `fuel`,
 /// `wall_ms` and `writes` are the run's whatever its status (`writes` is the host
 /// core's count of `put`s and `delete`s); `bytes_written` (keys and values of the
 /// diff) and `events` are what the entry commits, so nothing unless it is `Ok`.
-/// A run that timed out is not logged, so it is not counted (charging it is #4736).
+/// A call or tick that timed out is not logged as a call; its leader logs what it used after it (`ComponentCmd::UnloggedRun`), as an action attempt's end
+/// carries its own (`ComponentCmd::ActionEnd::usage`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunUsage {
     pub fuel: u64,
-    /// Wall-clock milliseconds on the leader, for information only (D76: the quota
-    /// counts fuel): not deterministic, so never compared between replicas, only
-    /// carried.
+    /// The run's thread CPU time on the leader, in milliseconds (wall time off Unix;
+    /// `usage::measure`), for information only (quotas count fuel, never time): not
+    /// deterministic, so never compared between replicas, only carried. Named `wall_ms`
+    /// in stored entries, so the name stays.
     pub wall_ms: u64,
     pub writes: u32,
     pub bytes_written: u64,
@@ -252,7 +288,8 @@ pub struct RunUsage {
 }
 
 /// One UTC day of an app's usage: the sum of the [`RunUsage`] of the entries
-/// stamped that day, and how many runs (`init`, calls, ticks) they were.
+/// stamped that day, and how many runs (`init`, calls, ticks, action attempts, and calls and
+/// ticks that timed out) they were.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DayUsage {
@@ -315,7 +352,7 @@ pub fn utc_date(day: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// The name a trap kind has on the wire (the spec's names).
+/// The name a trap kind has on the wire, which clients match on.
 #[must_use]
 pub fn trap_name(kind: host::TrapKind) -> &'static str {
     match kind {
@@ -349,7 +386,7 @@ impl Outcome {
         let measured = out.usage;
         let http = out.http.into_iter().map(HttpRecord::from).collect();
         let files = out.new_files;
-        let published = out.published;
+        let stream = out.stream;
         let (starts, cancels) = (out.compute_starts, out.compute_cancels);
         let mut outcome = match out.status {
             host::Status::Ok => Self::ok(out.result, out.diff, out.events, out.xcalls, out.actions),
@@ -366,9 +403,9 @@ impl Outcome {
         outcome.http = http;
         if outcome.status == Status::Ok {
             outcome.files = files.into_iter().map(FileMark::from).collect();
-            outcome.published = published.into_iter().map(PublishedMark::from).collect();
             outcome.compute_starts = starts.into_iter().map(ComputeStart::from).collect();
             outcome.compute_cancels = cancels;
+            outcome.stream = stream.into_iter().map(|p| (p.id, p.range)).collect();
         }
         outcome.usage = RunUsage {
             fuel: measured.fuel,
@@ -381,11 +418,15 @@ impl Outcome {
                 .sum(),
             events: u32::try_from(outcome.events.len()).unwrap_or(u32::MAX),
         };
+        // 0: the engine never instantiated the module (not prepared, or its initial memory
+        // refused), which bills the declared memory as a run it never started.
+        outcome.peak_memory = (measured.peak_memory > 0).then_some(measured.peak_memory);
         outcome
     }
 
-    /// `self` replaced by a `HostDenied` trap (an entry too large for the log, D50):
-    /// nothing of it applies, but the run's cost stays on the entry.
+    /// `self` replaced by a `HostDenied` trap (an entry over the log's 1 MiB cap): nothing
+    /// of it applies, but the run's cost stays on the entry
+    /// ([Node limits](https://calimero-network.github.io/core/protocol/limits/#node-limits)).
     #[must_use]
     pub fn denied(&self, detail: &str) -> Self {
         Self {
@@ -394,6 +435,7 @@ impl Outcome {
                 events: 0,
                 ..self.usage
             },
+            peak_memory: self.peak_memory,
             ..Self::trap(host::TrapKind::HostDenied, detail)
         }
     }
@@ -421,7 +463,7 @@ impl Outcome {
             out.push(EventOut {
                 kind: e.name,
                 data,
-                audience: e.audience.into(),
+                audience: crate::types::audience_of(e.audience),
             });
         }
         let mut sent = Vec::with_capacity(xcalls.len());
@@ -435,10 +477,12 @@ impl Outcome {
                 args
             };
             sent.push(XcallOut {
+                refs: x.refs,
                 app: x.app,
                 method: x.method,
                 args,
                 on_behalf_of: None,
+                budget: None,
             });
         }
         let mut started = Vec::with_capacity(actions.len());
@@ -474,14 +518,23 @@ impl Outcome {
             actions: started,
             http: Vec::new(),
             files: Vec::new(),
-            published: Vec::new(),
+            stream: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
+            keep_queue: false,
+            peak_memory: None,
         }
     }
 
+    /// Whether the run hit its wall-clock deadline: the app's own doing, so what it used is
+    /// charged (`ComponentCmd::UnloggedRun`), unlike a run the node could not serve.
+    #[must_use]
+    pub fn timed_out(&self) -> bool {
+        self.status == Status::Trap && self.error["kind"] == trap_name(host::TrapKind::Timeout)
+    }
+
     /// Whether the run hit its wall-clock deadline or the node could not serve it (no
-    /// instance, memory or file bytes): never logged, the idempotency key not spent (D23).
+    /// instance, memory or file bytes): never logged, the idempotency key not spent.
     #[must_use]
     pub fn is_retryable(&self) -> bool {
         self.status == Status::Trap
@@ -491,24 +544,15 @@ impl Outcome {
     }
 }
 
-impl From<host::PublishedFile> for PublishedMark {
-    fn from(file: host::PublishedFile) -> Self {
-        Self {
-            source: file.source,
-            id: file.id,
-            size: file.size,
-        }
-    }
-}
-
 impl From<host::NewFile> for FileMark {
     fn from(file: host::NewFile) -> Self {
         Self {
             id: file.id,
             size: file.size,
             sha256: Bytes(file.sha256),
-            wrapped_key: Bytes(file.wrapped_key),
             segments: file.segments.iter().map(|s| hex::encode(s.hash)).collect(),
+            scope: None,
+            content_type: file.content_type,
         }
     }
 }
@@ -525,22 +569,78 @@ pub struct CallEntry {
     /// The passkey assertion that approved this call, for confirm methods.
     #[serde(default)]
     pub consent: Option<Value>,
-    /// The entry timestamp the run saw (D16, D19).
+    /// The entry timestamp the run saw as its clock, never earlier than the previous entry's
+    /// ([Time and randomness](https://calimero-network.github.io/core/protocol/execution/#time-and-randomness)).
     pub ts_ms: u64,
     /// The index of the app's last entry when the leader ran it
     /// (`AppState::last_index`); `apply` refuses it on any other state.
     pub base_index: u64,
     /// The leader's term and per-term execution counter the run's unique ids
-    /// were made from (D52).
+    /// (`<term>.<seq>.<n>`) were made from.
     pub id_term: u64,
     pub id_seq: u64,
     pub outcome: Outcome,
-    /// A delivered xcall (D25): which message of which source app it is.
+    /// A delivered xcall: which message of which source app it is, which the target's
+    /// per-source watermark deduplicates
+    /// ([Deduplication](https://calimero-network.github.io/core/protocol/xcall/#deduplication)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xcall: Option<XcallFrom>,
+    /// The digest of the app's state the leader ran it on (`calimero_log::StateTx::digest`,
+    /// hex), as it is built ahead of the entries before it: `apply` refuses it (`conflict`) on a state of any other digest, so a call is never
+    /// applied on a state it did not run on, whatever happened to the entries before it.
+    /// ([Write path](https://calimero-network.github.io/core/protocol/write-path/))
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_digest: Option<String>,
+    /// The call's byte body when the app did not hold it yet and the run ended `Ok`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<CallBody>,
+    /// The refs an xcall delivered that the app did not hold yet, when the run ended `Ok`: each
+    /// is recorded as the app's own and charged, naming the sending app as its uploader.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub received: Vec<CallBody>,
+    /// The SHA-256 of the byte body the call came with, hex, whatever came of it: its idempotency
+    /// record keeps it, so a spent key answers only the body it was spent on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_hash: Option<String>,
+    /// The files the call's run opened for a caller outside the organization, which `apply` logs
+    /// as one egress row with the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egressed: Option<Egressed>,
+    /// The apps the files its run opened were received from, when it opened any and its answer
+    /// carries app data: the idempotency record keeps them, so a replay is judged on the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened: Option<Vec<String>>,
+    /// The leader read the key's retention class past its `page:` prefix: set only once the
+    /// cluster version brings `Feature::PageKeyRetention`, so every replica classes the key alike.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub page_key: bool,
+    /// The entry was written under the logged version that brings `Feature::CallEgressRows`, so
+    /// its record says what the run opened; an unset mark is an entry from before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub judged: bool,
 }
 
-/// A timer tick as recorded in the log (D34).
+/// The files a call opened, as its egress row keeps them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Egressed {
+    /// The first [`blobs::MAX_EGRESS_ROW_REFS`] distinct files, hex.
+    pub refs: Vec<String>,
+    pub ref_count: u64,
+    pub bytes: u64,
+}
+
+/// Whether an egress or export row naming `refs` (distinct hex file ids) for `by` is kept.
+pub(crate) fn stream_row_fits(refs: &[String], by: &str) -> bool {
+    let distinct: BTreeSet<_> = refs.iter().collect();
+    !refs.is_empty()
+        && distinct.len() == refs.len()
+        && refs.iter().all(|r| parse_hex32(r).is_some())
+        && by.len() <= blobs::MAX_EGRESS_BY_BYTES
+}
+
+/// A timer tick as recorded in the log
+/// ([Timers](https://calimero-network.github.io/core/protocol/execution/#timers)).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TickEntry {
@@ -551,39 +651,81 @@ pub struct TickEntry {
     /// The timer's last applied slot when the leader ran the tick.
     #[serde(default)]
     pub previous_ms: Option<u64>,
-    /// The entry timestamp (app clock, D16), at or after the slot.
+    /// The entry timestamp (the app's clock, which never goes backwards), at or after the slot.
     pub ts_ms: u64,
     pub base_index: u64,
-    /// The ids the tick ran with (D52), as for a call.
+    /// The ids the tick ran with, as for a call.
     pub id_term: u64,
     pub id_seq: u64,
     pub outcome: Outcome,
 }
 
-/// The entry format this release writes, and the newest it reads ([`entry_format`]).
-/// Format 1 is every entry logged so far, which carries no marker. A change to what an entry
-/// holds that a replica on the release before cannot apply as the leader meant it (a field it
-/// would ignore, a meaning that changes) raises it; the release that raises it keeps applying
-/// format 1, and writes the new format only once every replica of the group reads it.
+/// The entry format this release writes, and the only one it reads ([`entry_format`]): a
+/// one-byte marker, then the command as CBOR (`crate::stored::entry`), adjacently tagged
+/// (`{ "op", "args" }`, its name first) so it decodes in one pass. 1.0.0 started the numbering
+/// again: the release candidates wrote JSON (`{` first) and markers 2 and 3, never a 1, and
+/// every one of those stops the group, as any format this release does not read does. A
+/// change to what an entry holds that a replica on the release before cannot apply as the
+/// leader meant it raises it, as a gated rollout or a declared cutover
+/// ([Format versions](https://calimero-network.github.io/core/protocol/storage/#format-versions)).
 pub const ENTRY_FORMAT: u32 = 1;
+// The marker is one byte: a CBOR unsigned integer below 24.
+const _: () = assert!(ENTRY_FORMAT < 24);
 
-/// The format of a component entry: `{"v":N,` as the start of an entry marks format `N` (the
-/// writer puts the marker first, so a replica reads it without decoding the entry); no marker
-/// is format 1; `None` for a marker that is not a number.
+/// The format of a component entry, read from its first byte without decoding the entry: an
+/// entry starts with its format, a CBOR unsigned integer below 24. `None` for anything else (a
+/// release candidate's JSON entry starts with `{`).
 #[must_use]
 pub fn entry_format(command: &[u8]) -> Option<u32> {
-    let Some(rest) = command.strip_prefix(b"{\"v\":") else {
-        return Some(1);
-    };
-    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
-    std::str::from_utf8(&rest[..digits]).ok()?.parse().ok()
+    match *command.first()? {
+        n @ 0..=23 => Some(u32::from(n)),
+        _ => None,
+    }
+}
+
+/// A component log entry as the bytes it is logged as: the [`ENTRY_FORMAT`] marker, then the
+/// command as CBOR.
+///
+/// Every field of a `ComponentCmd` is a string, an integer, a boolean, a JSON value, bytes,
+/// or a list, option or string- or integer-keyed map of those, none of which holds a NaN (a
+/// JSON value cannot), so it always encodes. The fallback this replaces (`unwrap_or_default`)
+/// would have logged an empty entry that every replica skips as undecodable, losing the
+/// command without a trace.
+#[must_use]
+pub fn encode_entry(cmd: &ComponentCmd) -> Vec<u8> {
+    // SAFETY: guaranteed by the shape stated above.
+    let body = crate::stored::entry(cmd).expect("a component log entry always encodes");
+    let mut out = Vec::with_capacity(1 + body.len());
+    out.push(ENTRY_FORMAT as u8);
+    out.extend_from_slice(&body);
+    out
+}
+
+/// The command of an entry of this release's [`ENTRY_FORMAT`]; `None` for any other entry.
+fn entry_body(command: &[u8]) -> Option<&[u8]> {
+    (entry_format(command) == Some(ENTRY_FORMAT)).then(|| &command[1..])
+}
+
+/// The command a component log entry holds.
+///
+/// # Errors
+/// When it is not an entry of [`ENTRY_FORMAT`], or does not decode.
+pub fn decode_entry(command: &[u8]) -> Result<ComponentCmd, calimero_cbor::Error> {
+    let body = entry_body(command).ok_or_else(|| {
+        calimero_cbor::Error::Custom(format!(
+            "an entry of format {:?}, not {ENTRY_FORMAT}",
+            entry_format(command)
+        ))
+    })?;
+    crate::stored::read(body)
 }
 
 /// A component app's entries. Their `op` names are not a wasmer app's
 /// (`app::AppCmd`), so neither executor's entries decode as the other's. Their format is
-/// [`ENTRY_FORMAT`], which also covers what they carry ([`Outcome`], [`FileMark`]).
+/// [`ENTRY_FORMAT`], which also covers what they carry ([`Outcome`], [`FileMark`]): the name
+/// first, then its fields under `args`, so a replica decodes an entry in one pass.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "camelCase")]
+#[serde(tag = "op", content = "args", rename_all = "camelCase")]
 pub enum ComponentCmd {
     /// The first entry: `init` ran. It also records the executor.
     #[serde(rename = "componentInit")]
@@ -594,21 +736,21 @@ pub enum ComponentCmd {
         compute_bundle: Option<String>,
         base_index: u64,
         ts_ms: u64,
-        /// The ids `init` ran with (D52), as for a call.
+        /// The ids `init` ran with, as for a call.
         id_term: u64,
         id_seq: u64,
         outcome: Box<Outcome>,
     },
     #[serde(rename = "componentCall")]
     Call(Box<CallEntry>),
-    /// A timer tick (D34), run by the leader as `System` for the slot
+    /// A timer tick, run by the leader as `System` for the slot
     /// `scheduled_ms`. Applied only if that slot is later than the timer's last
     /// applied one; then recorded whatever its status (a failed tick counts as
     /// applied). A tick that timed out is never proposed.
     #[serde(rename = "componentTick")]
     Tick(Box<TickEntry>),
-    /// Switch to a new bundle, code only (migrations are rebuilds, D38, not in
-    /// this milestone). The bundle is a component too: an upgrade across
+    /// Switch to a new bundle, code only: an upgrade that names a migration is
+    /// refused (`MigrationsNotSupported`). The bundle is a component too: an upgrade across
     /// executors is refused before it is proposed.
     #[serde(rename = "componentUpgrade")]
     Upgrade {
@@ -618,29 +760,12 @@ pub enum ComponentCmd {
         compute_bundle: Option<String>,
         base_index: u64,
     },
-    /// A blob uploaded for the app (R8; its bytes are in the blob store already): the
-    /// app holds it, idle until a value refers to it ([`blobs`]).
-    #[serde(rename = "componentBlob")]
-    Blob {
-        /// Its SHA-256, hex.
-        id: String,
-        size: u64,
-        mime: String,
-        /// The entry timestamp (D16): its idle time starts here.
-        ts_ms: u64,
-    },
-    /// The app's owner deleted a blob: the app no longer holds it, whatever refers to it.
-    #[serde(rename = "componentBlobForget")]
-    BlobForget { id: String },
-    /// The app's owner revoked the download grants of a published blob.
-    #[serde(rename = "componentBlobRevoke")]
-    BlobRevoke { id: String },
     /// An uploaded file (its ciphertext is on the replicas already): the app holds it, idle
-    /// until a value refers to it ([`blobs`]). The node's own command, built by the upload route.
+    /// until a value refers to it ([`blobs`]). The node's own command, built when a call's body is kept.
     #[serde(rename = "componentFile")]
     File {
         mark: FileMark,
-        /// The entry timestamp (D16): its idle time starts here.
+        /// The entry timestamp: its idle time starts here.
         ts_ms: u64,
         /// The request's idempotency key: a retry of a committed command replays its answer.
         #[serde(default)]
@@ -648,6 +773,42 @@ pub enum ComponentCmd {
         /// The authenticated account that uploaded it.
         #[serde(default)]
         uploader: Option<String>,
+    },
+    /// The owner or an admin turned the app's bytes egress on or off, with a passkey: the node's
+    /// own command, built by the API after judging who may.
+    #[serde(rename = "componentBytesEgress")]
+    BytesEgress {
+        on: bool,
+        /// `account:<id>` of the person.
+        by: String,
+        /// The app's `egress_epoch` when the switch was set.
+        #[serde(default)]
+        epoch: u64,
+        ts_ms: u64,
+    },
+    /// A stream started to a caller outside the owner and the organization's members: the
+    /// node's own command, built by the stream's route.
+    #[serde(rename = "componentEgressed")]
+    Egressed {
+        refs: Vec<String>,
+        by: String,
+        bytes: u64,
+        ts_ms: u64,
+    },
+    /// An owner or a member exported files of the app: the node's own command, built by the
+    /// export's route.
+    #[serde(rename = "componentExported")]
+    Exported {
+        refs: Vec<String>,
+        /// How many files left, of which `refs` names the first.
+        #[serde(default)]
+        ref_count: u64,
+        /// Set for the whole app's export, which names its state first.
+        #[serde(default)]
+        whole: bool,
+        by: String,
+        bytes: u64,
+        ts_ms: u64,
     },
     /// Applies as nothing: committed through the leader to settle which earlier entries stand.
     /// The app's owner set its own value of a secret its release declares (`PUT
@@ -663,7 +824,8 @@ pub enum ComponentCmd {
     SecretClear { name: String },
     #[serde(rename = "componentBarrier")]
     Barrier,
-    /// An action's attempt timed out (`retry`, D22), or the action ended: done, or failed
+    /// An action's attempt timed out (`retry`: it runs again after a backoff), or the action
+    /// ended: done, or failed
     /// with `failed`'s reason.
     #[serde(rename = "componentActionEnd")]
     ActionEnd {
@@ -673,9 +835,27 @@ pub enum ComponentCmd {
         #[serde(default)]
         retry: bool,
         ts_ms: u64,
+        /// The attempt that ended (`ActionRecord::attempts` when it started): an end of an
+        /// attempt the action is past (another leader logged it first) applies as nothing.
+        /// Absent in an entry an earlier release logged, which applied whichever came.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt: Option<u32>,
+        /// What the attempt cost, measured by the leader that ran it: applied, it goes into
+        /// the usage book as one run. Absent where the attempt never ran (its method is
+        /// gone), where the node could not serve it (`Unavailable`), and in an entry an
+        /// earlier release logged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<RunUsage>,
     },
-    /// The leader finished with the outbox's head message (D25, D29): delivered, or
-    /// dead-lettered with `dead`'s reason.
+    /// A call or tick the leader ran that hit its wall-clock deadline: not logged as a call, so nothing of it applies, but what it used goes into the usage book
+    /// as one run, so the developer's daily fuel cap counts it
+    /// ([#4736](https://github.com/calimero-network/core/issues/4736)). Logged after the run,
+    /// by the leader that ran it.
+    #[serde(rename = "componentUnloggedRun")]
+    UnloggedRun { ts_ms: u64, usage: RunUsage },
+    /// The leader finished with the outbox's head message: delivered, or
+    /// dead-lettered with `dead`'s reason
+    /// ([Retries and dead letters](https://calimero-network.github.io/core/protocol/xcall/#retries-and-dead-letters)).
     #[serde(rename = "componentXcallDone")]
     XcallDone {
         seq: u64,
@@ -695,6 +875,15 @@ pub enum ComponentCmd {
     /// they leave the queue.
     #[serde(rename = "componentBlobsCollected")]
     BlobsCollected { ids: Vec<String> },
+    /// The leader's timer: releases what the
+    /// [file retention rules](https://calimero-network.github.io/core/protocol/compute-actions/#file-retention)
+    /// say is due at `ts_ms`, so an app nothing else writes to still expires its files.
+    #[serde(rename = "componentSweep")]
+    Sweep { ts_ms: u64 },
+    /// An app manager set how many days a pipeline run's final outputs are held after it ends
+    /// (`PUT /apps/{app}/pipeline-settings`); the next sweep releases by it.
+    #[serde(rename = "componentResultDays")]
+    ResultDays { days: u32 },
     /// The leader assigned a run to a job node. Applies to an active run whatever else was
     /// logged since (see [`AttemptEntry`]).
     #[serde(rename = "computeAttempt")]
@@ -719,11 +908,12 @@ impl ComponentCmd {
     #[must_use]
     pub fn is_init(command: &[u8]) -> bool {
         #[derive(Deserialize)]
-        struct Op<'a> {
-            #[serde(borrow)]
-            op: &'a str,
+        struct Op {
+            op: String,
         }
-        serde_json::from_slice::<Op<'_>>(command).is_ok_and(|o| o.op == "componentInit")
+        entry_body(command)
+            .and_then(|b| crate::stored::read::<Op>(b).ok())
+            .is_some_and(|o| o.op == "componentInit")
     }
 
     /// Whether `command` is any component entry: before the group's state names an
@@ -732,24 +922,13 @@ impl ComponentCmd {
     #[must_use]
     pub fn is_component(command: &[u8]) -> bool {
         #[derive(Deserialize)]
-        struct Op<'a> {
-            #[serde(borrow)]
-            op: &'a str,
+        struct Op {
+            op: String,
         }
-        serde_json::from_slice::<Op<'_>>(command).is_ok_and(|o| o.op.starts_with("component"))
+        entry_body(command)
+            .and_then(|b| crate::stored::read::<Op>(b).ok())
+            .is_some_and(|o| o.op.starts_with("component"))
     }
-}
-
-/// A component log entry as the bytes it is logged as.
-///
-/// Every field of a `ComponentCmd` is a string, an integer, a boolean, a JSON value, bytes,
-/// or a list, option or string- or integer-keyed map of those, which serde_json always
-/// writes. The fallback this replaces (`unwrap_or_default`) would have logged an empty
-/// entry that every replica skips as undecodable, losing the command without a trace.
-#[must_use]
-pub fn entry_json(cmd: &ComponentCmd) -> Vec<u8> {
-    // SAFETY: guaranteed by the shape stated above.
-    serde_json::to_vec(cmd).expect("a component log entry always serializes")
 }
 
 /// What `apply` answers for a component's entry.
@@ -764,7 +943,7 @@ pub struct Applied {
     /// The entry was built on a state that was no longer current; nothing changed.
     #[serde(default)]
     pub conflict: bool,
-    /// The run is retryable (wall clock or node unavailable): nothing was logged (D23); answered
+    /// The run is retryable (wall clock or node unavailable): nothing was logged; answered
     /// `503 TIMEOUT`.
     #[serde(default)]
     pub timeout: bool,
@@ -798,15 +977,54 @@ impl Applied {
     }
 }
 
-/// A component call's idempotency record: its answer, and when it expires (D74).
+/// A component call's idempotency record: its answer, and when it expires (24 hours of
+/// entry time for a caller's key, 10 minutes for a `node:` key;
+/// [Idempotency](https://calimero-network.github.io/core/protocol/write-path/#idempotency)).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IdemRecord {
     applied: Applied,
     expires_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body_hash: Option<String>,
+    /// The call the key was spent on ([`call_hash`]): a retry answers the recorded answer only
+    /// for the same method and arguments. Absent on a node command's record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    call_hash: Option<String>,
+    /// The apps the files the call's run opened came from, and whether its entry carried their
+    /// egress row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opened: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    logged: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    judged: bool,
 }
 
-/// Where a component's idempotency records live (D74's rule, `crate::idempotency`).
+/// What an idempotency key was spent on: the answer, the byte body's hash, the call's
+/// ([`call_hash`]) and the apps its run's files came from.
+#[derive(Clone, Debug)]
+pub struct Spent {
+    pub applied: Applied,
+    pub body_hash: Option<String>,
+    pub call_hash: Option<String>,
+    pub opened: Option<Vec<String>>,
+    pub logged: bool,
+    pub judged: bool,
+}
+
+/// The hash a call's idempotency record keeps of its method and arguments (as the guest takes
+/// them, `crate::node::args_bytes`), hex: a key spent on one call answers no other.
+#[must_use]
+pub fn call_hash(method: &str, args: &Value) -> String {
+    let mut bytes = Vec::with_capacity(method.len() + 1);
+    bytes.extend_from_slice(method.as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(&crate::node::args_bytes(args));
+    hex::encode(calimero_identity::sha256(&bytes))
+}
+
+/// Where a component's idempotency records live (kept and expired by `crate::idempotency`).
 const IDEM_ROWS: idempotency::Rows = idempotency::Rows {
     tag: rows::CIDEM,
     ring: rows::corder,
@@ -814,14 +1032,14 @@ const IDEM_ROWS: idempotency::Rows = idempotency::Rows {
 
 /// `(expires_ms, index)` of a stored component record.
 fn stamps(raw: &[u8]) -> Option<(u64, u64)> {
-    serde_json::from_slice::<IdemRecord>(raw)
+    crate::stored::read::<IdemRecord>(raw)
         .ok()
         .map(|r| (r.expires_ms, r.applied.index))
 }
 
 /// An app's stored keys and values, shared between the machine and the runs reading it.
 ///
-/// A persistent ordered map (B7): a clone is O(1) and shares every node, and a
+/// A persistent ordered map: a clone is O(1) and shares every node, and a
 /// write to a version a run still reads copies only the path to the key it
 /// changes, O(log n), never the whole state. Iterated and ranged in key order,
 /// as a `BTreeMap` is.
@@ -886,16 +1104,21 @@ const fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
-/// A component's host records (D39), kept in the group's `Head`, so a snapshot
-/// carries them like every other row.
+const fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+/// A component's host records, outside the keys the app sees, kept in the group's `Head`,
+/// so a snapshot carries them like every other row.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComponentHead {
-    /// The newest entry timestamp applied (D16): the next entry is stamped
-    /// after it, and views see it (D19).
+    /// The newest entry timestamp applied: the next entry is stamped after it, and
+    /// views see it
+    /// ([Time and randomness](https://calimero-network.github.io/core/protocol/execution/#time-and-randomness)).
     #[serde(default)]
     pub last_ts_ms: u64,
-    /// The timestamp (D16) of the newest entry that wrote the app's data: a
+    /// The timestamp of the newest entry that wrote the app's data: a
     /// call that applied with a diff or files, or an uploaded blob or file
     /// the app took. The leader stamps it into the entry, so every replica
     /// keeps the same one. Zero before the first write, and in a state
@@ -903,7 +1126,7 @@ pub struct ComponentHead {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub last_write_ms: u64,
     /// The highest `(id_term, id_seq)` any logged run carried, conflicted ones
-    /// included (D52, Ruling 29): a node leading the same term again after a
+    /// included: a node leading the same term again after a
     /// restart continues after it instead of reusing an id.
     #[serde(default)]
     pub last_id: (u64, u64),
@@ -914,21 +1137,21 @@ pub struct ComponentHead {
     /// Zero for a group never restored, and left out then.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub id_term_base: u64,
-    /// The timestamp of the applied `init` entry: timer slots are aligned to it (D34).
+    /// The timestamp of the applied `init` entry: timer slots are aligned to it.
     #[serde(default)]
     pub install_ts_ms: u64,
     /// The compute component of the release the group's bundle ships in, set with `bundle` by
     /// the same entry, so the pair never mixes releases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute_bundle: Option<String>,
-    /// Each timer's last applied slot (D34).
+    /// Each timer's last applied slot: a tick for it or an earlier one changes nothing.
     #[serde(default)]
     pub timers: BTreeMap<String, u64>,
     /// The idempotency keys of each class (caller, `node:`) in the order they were
-    /// recorded (D74).
+    /// recorded.
     #[serde(default)]
     pub idempotency: [idempotency::Ring; 2],
-    /// Blobs the app forgot (idle past their time, R8) whose bytes the leader has yet to
+    /// Blobs the app forgot (idle past their time) whose bytes the leader has yet to
     /// collect, hex; at most [`MAX_COLLECT_QUEUE`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collect: Vec<String>,
@@ -939,7 +1162,7 @@ pub struct ComponentHead {
     /// The xcall outbox, dead letters and the watermarks of the apps that send here.
     #[serde(default)]
     pub xcall: XcallHead,
-    /// The actions started and not ended (D17).
+    /// The actions started and not ended.
     #[serde(default)]
     pub actions: ActionsHead,
     /// The ids of the runs that are queued or running (at most `MAX_ACTIVE_RUNS`).
@@ -954,12 +1177,19 @@ pub struct ComponentHead {
     /// The last finished pipeline runs, oldest first; their records are kept until they leave it.
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub finished_pipelines: VecDeque<String>,
-    /// Keys of the pipeline step cache, oldest first.
-    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
-    pub step_cache: VecDeque<String>,
-    /// The app's usage book (Q20): the summed [`RunUsage`] of its applied `init`,
-    /// calls and ticks, per UTC day of their entry timestamps ([`utc_day`]).
-    /// Outside the app's keyspace (D39); a snapshot carries it with the rest of the
+    /// The age the next step cache entry written or used takes (`step_cache::CacheEntry::seq`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_seq: u64,
+    /// The timestamp of the last applied `componentSweep`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub last_sweep_ms: u64,
+    /// Days a pipeline run's final outputs are held after it ends; 0 is [`DEFAULT_RESULT_DAYS`].
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub result_days: u32,
+    /// The app's usage book: the summed [`RunUsage`] of its applied `init`,
+    /// calls, ticks, action attempts and calls and ticks that timed out, per UTC day of their
+    /// entry timestamps ([`utc_day`]).
+    /// Outside the app's keyspace; a snapshot carries it with the rest of the
     /// head.
     #[serde(default, skip_serializing_if = "UsageBook::is_empty")]
     pub usage: UsageBook,
@@ -1023,10 +1253,12 @@ impl ComponentHead {
 pub struct ComponentState {
     pub head: ComponentHead,
     /// The app's data, stored keys (generation prefix included). Shared with
-    /// running calls and views as their `StateView` (D46).
+    /// running calls and views as their `StateView`.
     pub kv: Kv,
-    /// The blobs the app holds (R8), host records.
+    /// The blobs the app holds, host records.
     pub blobs: BlobTable,
+    /// The node's own records of the app, tables over the group's rows.
+    pub tables: tables::AppTables,
 }
 
 impl ComponentState {
@@ -1076,11 +1308,17 @@ pub struct TickApplied {
     pub applied: Applied,
 }
 
-fn idem_key(caller: &Caller, key: &str) -> String {
+/// Where `caller`'s key `key` is recorded: each credential has keys of its own, so an API key
+/// never reads (or spends) a key its account's session or another of its keys spent, and a
+/// visitor never one another visitor or link spent.
+pub(crate) fn idem_key(caller: &Caller, key: &str) -> String {
     match caller {
         Caller::App { app } => format!("app:{app}|{key}"),
         Caller::System => format!("system|{key}"),
-        _ => format!("{}|{key}", caller.account().unwrap_or("public")),
+        Caller::Account { account } => format!("account:{account}|{key}"),
+        Caller::ApiKey { key: id, account } => format!("apikey:{account}:{id}|{key}"),
+        Caller::Visitor { link, key: visitor } => format!("visitor:{link}:{visitor}|{key}"),
+        Caller::Public => format!("public|{key}"),
     }
 }
 
@@ -1098,23 +1336,46 @@ impl AppMachine {
     /// A component's previous answer for this idempotency key, if still remembered.
     #[must_use]
     pub fn component_replay(&self, caller: &Caller, key: &str) -> Option<Applied> {
-        let raw = self
-            .state
-            .kv
-            .group()?
-            .get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())?;
-        serde_json::from_slice::<IdemRecord>(&raw)
-            .ok()
-            .map(|r| r.applied)
+        self.component_record(caller, key).map(|r| r.applied)
     }
 
-    /// The state a component's run reads (D46): the current version, shared.
+    /// What `key` was spent on, if it was. A `page:` key with no record finds the same caller's
+    /// unjudged record under the bare key: a call sent before the class applied wrote it there.
+    pub fn component_record(&self, caller: &Caller, key: &str) -> Option<Spent> {
+        let group = self.state.kv.group()?;
+        let read = |key: &str| {
+            let raw = group.get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())?;
+            crate::stored::read::<IdemRecord>(&raw).ok()
+        };
+        let record = read(key).or_else(|| {
+            let bare = key.strip_prefix(idempotency::PAGE_KEY_PREFIX)?;
+            read(bare).filter(|r| !r.judged)
+        })?;
+        Some(Spent {
+            applied: record.applied,
+            body_hash: record.body_hash,
+            call_hash: record.call_hash,
+            opened: record.opened,
+            logged: record.logged,
+            judged: record.judged,
+        })
+    }
+
+    /// When the record of `key` expires, if it is kept.
+    #[must_use]
+    pub fn component_expiry(&self, caller: &Caller, key: &str) -> Option<u64> {
+        let raw =
+            (self.state.kv.group()?).get_hidden(rows::CIDEM, idem_key(caller, key).as_bytes())?;
+        stamps(&raw).map(|(expires_ms, _)| expires_ms)
+    }
+
+    /// The state a component's run reads: the current version, shared.
     #[must_use]
     pub fn view(&self) -> Arc<dyn host::StateView> {
         Arc::new(self.state.component.kv.clone())
     }
 
-    /// The blobs a component's run sees (R8): the current records, shared.
+    /// The blobs a component's run sees: the current records, shared.
     #[must_use]
     pub fn blob_view(&self) -> blobs::Blobs {
         Arc::clone(&self.state.component.blobs.records)
@@ -1123,15 +1384,19 @@ impl AppMachine {
     /// Pending action `id`, if it has not ended.
     #[must_use]
     pub fn action_record(&self, id: &str) -> Option<ActionRecord> {
-        let raw = self
-            .state
-            .kv
-            .group()?
-            .get_hidden(rows::CACT, &action::action_key(id))?;
-        serde_json::from_slice(&raw).ok()
+        self.state.component.tables.actions().get(id)
     }
 
-    /// The pending actions (D17), by id.
+    /// Days a pipeline run's final outputs are held after it ends.
+    #[must_use]
+    pub fn result_days(&self) -> u32 {
+        match self.state.component.head.result_days {
+            0 => DEFAULT_RESULT_DAYS,
+            days => days,
+        }
+    }
+
+    /// The pending actions, by id.
     #[must_use]
     pub fn pending_actions(&self) -> Vec<ActionRecord> {
         self.state
@@ -1144,7 +1409,8 @@ impl AppMachine {
             .collect()
     }
 
-    /// An action failed for good (D22): an `ActionFailed` event to whoever started it.
+    /// An action failed for good (it is not tried again): an `ActionFailed` event to whoever
+    /// started it.
     fn action_failed(
         &mut self,
         tx: &mut StateTx<'_>,
@@ -1176,24 +1442,17 @@ impl AppMachine {
     /// The outbox's message `seq`, if it is still there.
     #[must_use]
     pub fn outgoing(&self, seq: u64) -> Option<xcall::Outgoing> {
-        let raw = self
-            .state
-            .kv
-            .group()?
-            .get_hidden(rows::COUT, &xcall::outbox_key(seq))?;
-        serde_json::from_slice(&raw).ok()
+        self.state.component.tables.outbox().get(&seq)
     }
 
-    /// The app's dead letters, oldest first (D29).
+    /// The app's dead letters, oldest first.
     #[must_use]
     pub fn dead_letters(&self) -> Vec<xcall::DeadLetter> {
-        let h = &self.state.component.head.xcall;
-        let Some(group) = self.state.kv.group() else {
-            return Vec::new();
-        };
-        (h.dead_first..h.dead_next)
-            .filter_map(|n| group.get_hidden(rows::CDEAD, &xcall::dead_key(n)))
-            .filter_map(|raw| serde_json::from_slice(&raw).ok())
+        self.state
+            .component
+            .tables
+            .dead_letters()
+            .values()
             .collect()
     }
 
@@ -1201,9 +1460,9 @@ impl AppMachine {
     /// waiting in its outbox and its dead letters, oldest first.
     #[must_use]
     pub fn xcalls_report(&self) -> Value {
-        json!({
-            "pending": self.state.component.head.xcall.pending(),
-            "deadLetters": self.dead_letters(),
+        json!(XcallsReport {
+            pending: self.state.component.head.xcall.pending(),
+            dead_letters: self.dead_letters(),
         })
     }
 
@@ -1218,17 +1477,6 @@ impl AppMachine {
             .is_some_and(|last| *last >= slot)
     }
 
-    /// Whether every published mark names a done run's output the app holds, with that output's
-    /// own plaintext hash and size: judged on the records, so no leader can publish more.
-    fn publishes_only_outputs(&self, marks: &[PublishedMark]) -> bool {
-        let blobs = &self.state.component.blobs;
-        marks.len() <= host::MAX_PUBLISHED_PER_RUN
-            && marks.iter().all(|m| {
-                let ids = (parse_hex32(&m.source), parse_hex32(&m.id));
-                matches!(ids, (Some(source), Some(id)) if blobs.is_output_of(&source, &id, m.size))
-            })
-    }
-
     fn apply_component_outcome(
         &mut self,
         tx: &mut StateTx<'_>,
@@ -1236,33 +1484,36 @@ impl AppMachine {
         base_index: u64,
         ts_ms: u64,
         outcome: &Outcome,
-        starter: &Caller,
+        (starter, body, received, taint): (&Caller, Option<&CallBody>, &[CallBody], &[String]),
     ) -> Applied {
         let caller = starter.account();
         if base_index != self.state.last_index {
             return Applied::conflict(index, "conflict: retry");
         }
-        if outcome.status == Status::Ok && !self.publishes_only_outputs(&outcome.published) {
-            return host_answer(index, false, host::NOT_A_RUN_OUTPUT);
+        if outcome.status == Status::Ok && self.refers_to_scoped(&outcome.diff) {
+            return host_answer(index, false, run_scope::REFERS_TO_SCOPED);
         }
         let mut touched = Vec::new();
         let c = &mut self.state.component;
         c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
         if outcome.status == Status::Ok {
-            // Files and published blobs first, so the references this entry's diff stores to
-            // them are counted.
+            // Files first, so the references this entry's diff stores to them are counted.
             for mark in &outcome.files {
-                c.blobs.add_file(tx, mark, ts_ms);
+                c.blobs.add_file(tx, mark, ts_ms, taint);
             }
-            for mark in &outcome.published {
-                if let Some(id) = parse_hex32(&mark.id) {
-                    c.blobs.add_published(tx, id, mark.size, ts_ms);
-                }
+            if let Some(held) = body {
+                let by = Some(held.uploader.clone());
+                c.blobs.add_uploaded(tx, &held.mark, ts_ms, by);
+            }
+            for held in received {
+                let by = held.uploader.clone();
+                c.blobs
+                    .add_received(tx, &held.mark, ts_ms, by, &held.sources);
             }
             if !outcome.diff.is_empty() {
-                // References to blobs move with the values that hold them (R8).
+                // References to blobs move with the values that hold them.
                 let mut deltas = BTreeMap::new();
-                // Copies only the paths a run's view still shares (B7).
+                // Copies only the paths a run's view still shares.
                 let kv = &mut c.kv;
                 for w in &outcome.diff {
                     // Search catches up from the records an entry touched.
@@ -1284,23 +1535,31 @@ impl AppMachine {
                 }
                 deltas.retain(|_, d| *d != 0);
                 c.blobs.count(tx, &deltas, ts_ms);
+                if self.changes_tx.receiver_count() > 0 {
+                    // Sent with the entry's other changes once it applied (`AppMachine::apply`).
+                    self.changed_keys
+                        .extend(outcome.diff.iter().map(|w| w.key.0.clone()));
+                }
             }
             self.apply_run_changes(tx, ts_ms, starter, outcome);
             self.note_touched(index, touched);
             if !outcome.xcalls.is_empty() {
-                self.state
-                    .component
-                    .head
-                    .xcall
-                    .send(tx, &outcome.xcalls, ts_ms);
+                let c = &mut self.state.component;
+                c.head.xcall.send(
+                    tx,
+                    &c.tables,
+                    &outcome.xcalls,
+                    outcome.keep_queue,
+                    (ts_ms, &self.app_id),
+                    &mut c.blobs,
+                );
             }
             if !outcome.actions.is_empty() {
-                let refused =
-                    self.state
-                        .component
-                        .head
-                        .actions
-                        .start(tx, &outcome.actions, starter, ts_ms);
+                let c = &mut self.state.component;
+                let refused = c
+                    .head
+                    .actions
+                    .start(&c.tables, &outcome.actions, starter, ts_ms);
                 for a in refused {
                     self.action_failed(
                         tx,
@@ -1341,24 +1600,31 @@ impl AppMachine {
         }
     }
 
-    /// Remember a call's answer under its idempotency key until its class's time
-    /// (D74) is past its entry's timestamp.
+    /// Remember a call's answer under its idempotency key until its class's retention
+    /// (24 hours for a caller's key, 10 minutes for a `node:` key) is past its entry's
+    /// timestamp ([Idempotency](https://calimero-network.github.io/core/protocol/write-path/#idempotency)).
     fn remember_component(
         &mut self,
         tx: &mut StateTx<'_>,
         ts_ms: u64,
         caller: &Caller,
         key: &str,
-        applied: &Applied,
+        (applied, body_hash, call_hash): (&Applied, Option<String>, Option<String>),
+        (opened, logged, page_key, judged): (Option<&[String]>, bool, bool, bool),
     ) {
         let id = idem_key(caller, key);
-        // The class (and so the TTL) is the call's key's prefix (D74, spec v0.26).
-        let class = idempotency::class_of(key);
+        // The class (and so the TTL) is the call's key's prefix.
+        let class = idempotency::class_of(key, page_key);
         let record = IdemRecord {
             applied: applied.clone(),
             expires_ms: ts_ms.saturating_add(idempotency::ttl_ms(class)),
+            body_hash,
+            call_hash,
+            opened: opened.map(<[String]>::to_vec),
+            logged,
+            judged,
         };
-        match serde_json::to_vec(&record) {
+        match crate::stored::row(&record) {
             Ok(v) => idempotency::record(
                 tx,
                 &IDEM_ROWS,
@@ -1371,8 +1637,8 @@ impl AppMachine {
         }
     }
 
-    /// Forget what D74 lets go, against the earlier of the newest applied entry's
-    /// timestamp and this entry's own (`idempotency::expiry_now`).
+    /// Forget the records past their class's retention, judged against the earlier of the
+    /// newest applied entry's timestamp and this entry's own (`idempotency::expiry_now`).
     fn expire_component(&mut self, tx: &mut StateTx<'_>, entry_ts_ms: Option<u64>) {
         let now = idempotency::expiry_now(self.state.component.head.last_ts_ms, entry_ts_ms);
         idempotency::expire(
@@ -1392,7 +1658,7 @@ impl AppMachine {
 
     /// A tick for a slot at or before the timer's last applied one changes
     /// nothing (two leaders around a failover proposed it); any other is applied
-    /// like a call and its slot recorded, whatever its status (D34).
+    /// like a call and its slot recorded, whatever its status.
     fn apply_tick(&mut self, tx: &mut StateTx<'_>, index: u64, tick: &TickEntry) -> Applied {
         if self.tick_applied(&tick.timer, tick.scheduled_ms) {
             return Applied::conflict(index, "slot already applied");
@@ -1403,7 +1669,7 @@ impl AppMachine {
             tick.base_index,
             tick.ts_ms,
             &tick.outcome,
-            &Caller::System,
+            (&Caller::System, None, &[], &[]),
         );
         if !a.conflict {
             self.state
@@ -1443,8 +1709,50 @@ impl AppMachine {
     ) {
         let known = key.is_some_and(|k| replay_in(tx, &Caller::System, k).is_some());
         if let (Some(key), false) = (key, known) {
-            self.remember_component(tx, ts_ms, &Caller::System, key, applied);
+            self.remember_component(
+                tx,
+                ts_ms,
+                &Caller::System,
+                key,
+                (applied, None, None),
+                (None, false, false, false),
+            );
         }
+    }
+
+    /// `componentEgressed` or, with `exported`, `componentExported`: one row of the egress log
+    /// or the export log, as long as it names distinct files.
+    fn apply_stream_log(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        index: u64,
+        exported: bool,
+        (counted, whole): (u64, bool),
+        (refs, by, bytes, ts_ms): (Vec<String>, String, u64, u64),
+    ) -> Applied {
+        let c = &mut self.state.component;
+        c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
+        let fits = stream_row_fits(&refs, &by);
+        if fits {
+            let ref_count = counted.max(refs.len() as u64);
+            let row = blobs::EgressRow {
+                seq: 0,
+                refs: refs.into_iter().take(blobs::MAX_EGRESS_ROW_REFS).collect(),
+                ref_count,
+                whole,
+                by,
+                bytes,
+                at_ms: ts_ms,
+                count: 1,
+            };
+            if exported {
+                c.blobs.log_export(tx, row);
+            } else {
+                c.blobs.log_egress(tx, row);
+            }
+        }
+        let what = if exported { "export" } else { "egress" };
+        host_answer(index, fits, &format!("not an {what} of files"))
     }
 
     /// Apply one entry of a component app. An entry that is not a component's
@@ -1458,7 +1766,7 @@ impl AppMachine {
         // An entry a later release wrote in a newer format is not applied in part: it answers
         // as a malformed one does (the same on every replica of this release), and says why.
         match entry_format(command) {
-            Some(format) if format <= ENTRY_FORMAT => {}
+            Some(ENTRY_FORMAT) => {}
             format => {
                 // Applied as a no-op, it would leave this replica on a state the
                 // replicas that read it no longer have: the group stops instead.
@@ -1472,15 +1780,17 @@ impl AppMachine {
                 tx.fail(format_args!(
                     "app entry {index} is in format {format:?}, which this release does not read"
                 ));
-                let detail = format.map_or_else(
-                    || "entry format marker is not a number".to_owned(),
-                    |f| {
-                        format!(
-                            "entry format {f}, which a later release wrote; this release \
-                             reads entry formats up to {ENTRY_FORMAT}"
-                        )
-                    },
-                );
+                let detail = match format {
+                    None => "entry format marker is not a number".to_owned(),
+                    Some(f) if f > ENTRY_FORMAT => format!(
+                        "entry format {f}, which a later release wrote; this release reads \
+                         entry format {ENTRY_FORMAT}"
+                    ),
+                    Some(f) => format!(
+                        "entry format {f}, from a release before 1.0.0's hard cutover; this \
+                         release reads entry format {ENTRY_FORMAT}"
+                    ),
+                };
                 return crate::app::applied_bytes(
                     index,
                     &Applied {
@@ -1495,7 +1805,9 @@ impl AppMachine {
                 );
             }
         }
-        let cmd = serde_json::from_slice::<ComponentCmd>(command);
+        // The state this entry applies on, before it writes anything.
+        let digest_before = tx.digest();
+        let cmd = decode_entry(command);
         let entry_ts_ms = match &cmd {
             Ok(ComponentCmd::Init { ts_ms, .. }) => Some(*ts_ms),
             Ok(ComponentCmd::Call(call)) => Some(call.ts_ms),
@@ -1505,17 +1817,20 @@ impl AppMachine {
             Ok(ComponentCmd::PipelineStep(step)) => Some(step.ts_ms),
             Ok(ComponentCmd::PipelineCancel(cancel)) => Some(cancel.ts_ms),
             Ok(
-                ComponentCmd::Blob { ts_ms, .. }
-                | ComponentCmd::File { ts_ms, .. }
+                ComponentCmd::File { ts_ms, .. }
+                | ComponentCmd::BytesEgress { ts_ms, .. }
+                | ComponentCmd::Egressed { ts_ms, .. }
+                | ComponentCmd::Exported { ts_ms, .. }
+                | ComponentCmd::Sweep { ts_ms }
                 | ComponentCmd::XcallDone { ts_ms, .. }
-                | ComponentCmd::ActionEnd { ts_ms, .. },
+                | ComponentCmd::ActionEnd { ts_ms, .. }
+                | ComponentCmd::UnloggedRun { ts_ms, .. },
             ) => Some(*ts_ms),
             Ok(
                 ComponentCmd::Upgrade { .. }
-                | ComponentCmd::BlobForget { .. }
-                | ComponentCmd::BlobRevoke { .. }
                 | ComponentCmd::SecretSet { .. }
                 | ComponentCmd::SecretClear { .. }
+                | ComponentCmd::ResultDays { .. }
                 | ComponentCmd::BlobsCollected { .. }
                 | ComponentCmd::ComputeAttempt(_)
                 | ComponentCmd::Barrier
@@ -1559,7 +1874,7 @@ impl AppMachine {
                         base_index,
                         ts_ms,
                         &outcome,
-                        &Caller::System,
+                        (&Caller::System, None, &[], &[]),
                     );
                     if a.conflict {
                         self.state.bundle = before;
@@ -1591,7 +1906,7 @@ impl AppMachine {
                     base_index,
                     0,
                     &Outcome::default(),
-                    &Caller::System,
+                    (&Caller::System, None, &[], &[]),
                 );
                 if !a.conflict {
                     // Taken before `init` applied: the entry names the executor.
@@ -1602,14 +1917,22 @@ impl AppMachine {
                 a
             }
             Ok(ComponentCmd::Call(call)) => {
-                let a = self.apply_component_outcome(
-                    tx,
-                    index,
-                    call.base_index,
-                    call.ts_ms,
-                    &call.outcome,
-                    &call.caller,
-                );
+                let built_elsewhere = call
+                    .base_digest
+                    .as_ref()
+                    .is_some_and(|d| *d != hex::encode(digest_before));
+                let a = if built_elsewhere {
+                    Applied::conflict(index, "conflict: retry")
+                } else {
+                    self.apply_component_outcome(
+                        tx,
+                        index,
+                        call.base_index,
+                        call.ts_ms,
+                        &call.outcome,
+                        (&call.caller, call.body.as_ref(), &call.received, &[]),
+                    )
+                };
                 if !a.conflict {
                     self.state
                         .component
@@ -1622,30 +1945,33 @@ impl AppMachine {
                     self.state.component.head.note_write(call.ts_ms);
                 }
                 if let (Some(key), false) = (&call.idempotency_key, a.conflict) {
-                    self.remember_component(tx, call.ts_ms, &call.caller, key, &a);
+                    let spent = (
+                        &a,
+                        call.body_hash.clone(),
+                        Some(call_hash(&call.method, &call.args)),
+                    );
+                    let opened = (
+                        call.opened.as_deref(),
+                        call.egressed.is_some(),
+                        call.page_key,
+                        call.judged,
+                    );
+                    self.remember_component(tx, call.ts_ms, &call.caller, key, spent, opened);
                 }
-                // Whatever its status, a delivered xcall was answered (D29).
+                if let (Some(e), false) = (&call.egressed, a.conflict) {
+                    let by = crate::api::named(&call.caller);
+                    let row = (e.refs.clone(), by, e.bytes, call.ts_ms);
+                    let logged = self.apply_stream_log(tx, index, false, (e.ref_count, false), row);
+                    debug_assert!(logged.status == Status::Ok, "the leader checked the row");
+                }
+                // Whatever its status, a delivered xcall was answered: an app error or a trap
+                // is a final answer, never retried.
                 if let (Some(from), false) = (&call.xcall, a.conflict) {
                     self.state.component.head.xcall.delivered(from);
                 }
                 a
             }
             Ok(ComponentCmd::Tick(tick)) => self.apply_tick(tx, index, &tick),
-            Ok(ComponentCmd::Blob {
-                id,
-                size,
-                mime,
-                ts_ms,
-            }) => {
-                let c = &mut self.state.component;
-                c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                let held =
-                    parse_hex32(&id).is_some_and(|raw| c.blobs.upload(tx, raw, size, &mime, ts_ms));
-                if held {
-                    c.head.note_write(ts_ms);
-                }
-                host_answer(index, held, "the app holds too many blobs")
-            }
             Ok(ComponentCmd::File {
                 mark,
                 ts_ms,
@@ -1654,8 +1980,7 @@ impl AppMachine {
             }) => {
                 let c = &mut self.state.component;
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                let raw = parse_hex32(&mark.id).filter(|id| !c.blobs.records.contains_key(id));
-                let a = if raw.is_some() {
+                let a = if parse_hex32(&mark.id).is_some() {
                     c.blobs.add_uploaded(tx, &mark, ts_ms, uploader);
                     c.head.note_write(ts_ms);
                     Applied {
@@ -1668,6 +1993,45 @@ impl AppMachine {
                 self.remember_command(tx, ts_ms, key.as_deref(), &a);
                 a
             }
+            Ok(ComponentCmd::BytesEgress {
+                on,
+                by,
+                epoch,
+                ts_ms,
+            }) => {
+                let c = &mut self.state.component;
+                c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
+                c.blobs.set_egress(
+                    tx,
+                    blobs::EgressSwitch {
+                        on,
+                        by,
+                        at_ms: ts_ms,
+                        epoch,
+                    },
+                );
+                host_answer(index, true, "")
+            }
+            Ok(ComponentCmd::Egressed {
+                refs,
+                by,
+                bytes,
+                ts_ms,
+            }) => self.apply_stream_log(tx, index, false, (0, false), (refs, by, bytes, ts_ms)),
+            Ok(ComponentCmd::Exported {
+                refs,
+                ref_count,
+                whole,
+                by,
+                bytes,
+                ts_ms,
+            }) => self.apply_stream_log(
+                tx,
+                index,
+                true,
+                (ref_count, whole),
+                (refs, by, bytes, ts_ms),
+            ),
             Ok(ComponentCmd::Barrier) => host_answer(index, true, ""),
             Ok(ComponentCmd::Restored { .. }) => {
                 let head = &mut self.state.component.head;
@@ -1675,21 +2039,13 @@ impl AppMachine {
                 host_answer(index, true, "")
             }
             Ok(ComponentCmd::ComputeAttempt(attempt)) => {
-                self.apply_compute_attempt(tx, index, &attempt)
+                self.apply_compute_attempt(index, &attempt)
             }
             Ok(ComponentCmd::ComputeFinal(done)) => self.apply_compute_final(tx, index, &done),
             Ok(ComponentCmd::PipelineStart(start)) => self.apply_pipeline_start(tx, index, &start),
             Ok(ComponentCmd::PipelineStep(step)) => self.apply_pipeline_step(tx, index, &step),
             Ok(ComponentCmd::PipelineCancel(cancel)) => {
                 self.apply_pipeline_cancel(tx, index, &cancel)
-            }
-            Ok(ComponentCmd::BlobForget { id }) => {
-                let c = &mut self.state.component;
-                let forgotten = parse_hex32(&id).and_then(|raw| c.blobs.forget_blob(tx, &raw));
-                if let Some(size) = forgotten.filter(|size| *size > 0) {
-                    c.queue_collect(id, Some(size));
-                }
-                host_answer(index, forgotten.is_some(), "no such blob in this app")
             }
             Ok(ComponentCmd::SecretSet { name, secret }) => {
                 let mut all = instance_secrets_in(tx);
@@ -1707,42 +2063,75 @@ impl AppMachine {
                 put_instance_secrets(tx, &all);
                 host_answer(index, had, "no value of that secret here")
             }
-            Ok(ComponentCmd::BlobRevoke { id }) => {
-                let c = &mut self.state.component;
-                let revoked = parse_hex32(&id)
-                    .ok_or("no such published blob")
-                    .and_then(|raw| c.blobs.revoke(tx, &raw));
-                host_answer(index, revoked.is_ok(), revoked.err().unwrap_or_default())
-            }
             Ok(ComponentCmd::ActionEnd {
                 id,
                 failed,
                 retry,
                 ts_ms,
+                attempt,
+                usage,
             }) => {
                 let c = &mut self.state.component;
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                match action_in(tx, &id) {
-                    None => host_answer(index, false, "no such pending action"),
+                // Each attempt ends once, so its usage counts once, whichever leaders ran it.
+                let ended = match c.tables.actions().get(&id) {
+                    None => Err("no such pending action"),
+                    Some(record) if attempt.is_some_and(|a| a != record.attempts) => {
+                        Err("that attempt ended already")
+                    }
                     Some(record) if retry => {
-                        self.state.component.head.actions.retried(tx, record);
-                        host_answer(index, true, "")
+                        let c = &mut self.state.component;
+                        c.head.actions.retried(&c.tables, record);
+                        Ok(())
                     }
                     Some(record) => {
-                        let _was = self.state.component.head.actions.ended(tx, &id);
+                        let c = &mut self.state.component;
+                        let _was = c.head.actions.ended(&c.tables, &id);
                         if let Some(why) = &failed {
                             self.action_failed(tx, index, &record.caller, &id, &record.method, why);
                         }
+                        Ok(())
+                    }
+                };
+                match ended {
+                    Ok(()) => {
+                        if let Some(usage) = &usage {
+                            self.state.component.head.usage.note(ts_ms, usage);
+                        }
                         host_answer(index, true, "")
                     }
+                    Err(why) => host_answer(index, false, why),
                 }
             }
+            Ok(ComponentCmd::UnloggedRun { ts_ms, usage }) => {
+                let head = &mut self.state.component.head;
+                head.last_ts_ms = head.last_ts_ms.max(ts_ms);
+                head.usage.note(ts_ms, &usage);
+                host_answer(index, true, "")
+            }
             Ok(ComponentCmd::XcallDone { seq, dead, ts_ms }) => {
-                let head = outgoing_in(tx, seq);
                 let c = &mut self.state.component;
+                let head = c.tables.outbox().get(&seq);
                 c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
-                let done = c.head.xcall.done(tx, head, seq, dead.as_deref(), ts_ms);
+                let done = c
+                    .head
+                    .xcall
+                    .done(&c.tables, head, seq, dead.as_deref(), ts_ms);
                 host_answer(index, done, "not the outbox's head")
+            }
+            Ok(ComponentCmd::Sweep { ts_ms }) => {
+                let head = &mut self.state.component.head;
+                head.last_ts_ms = head.last_ts_ms.max(ts_ms);
+                head.last_sweep_ms = head.last_sweep_ms.max(ts_ms);
+                self.sweep_pipelines(tx, ts_ms);
+                host_answer(index, true, "")
+            }
+            Ok(ComponentCmd::ResultDays { days }) => {
+                let ok = RESULT_DAYS_RANGE.contains(&days);
+                if ok {
+                    self.state.component.head.result_days = days;
+                }
+                host_answer(index, ok, "days outside the range")
             }
             Ok(ComponentCmd::BlobsCollected { ids }) => {
                 let head = &mut self.state.component.head;
@@ -1761,11 +2150,11 @@ impl AppMachine {
                 // every entry within what each replica applies, so one this replica cannot
                 // decode was written by a later release. Skipped, it would leave this replica
                 // on a state the others no longer have: the group stops on it instead.
-                // The log names the error, never its words: serde_json quotes the entry
-                // (a call's arguments), and this line, and the group's stop reason built
+                // The log names the error, never its words: a decoder's words can quote the
+                // entry (a call's arguments), and this line, and the group's stop reason built
                 // from `fail`, reach the operator.
                 let n = crate::metrics::undecodable_entry(crate::metrics::LogKind::App);
-                let named = crate::log_safe::serde(&e);
+                let named = crate::log_safe::cbor(&e);
                 error!(index, error_kind = %named, undecodable = n,
                     "an app entry this node cannot decode: the group stops here; run a release that reads it");
                 tx.fail(format_args!("app entry {index} does not decode: {named}"));
@@ -1809,28 +2198,16 @@ fn decode_in<T: serde::de::DeserializeOwned>(
     family: u8,
     raw: &[u8],
 ) -> Option<T> {
-    match serde_json::from_slice(raw) {
+    match crate::stored::read(raw) {
         Ok(v) => Some(v),
         Err(e) => {
             tx.fail(format_args!(
                 "a row of family {family} does not decode: {}",
-                crate::log_safe::serde(&e)
+                crate::log_safe::cbor(&e)
             ));
             None
         }
     }
-}
-
-/// The outbox's message `seq` as `tx` leaves it.
-fn outgoing_in(tx: &StateTx<'_>, seq: u64) -> Option<xcall::Outgoing> {
-    let raw = tx.get_hidden(rows::COUT, &xcall::outbox_key(seq))?;
-    decode_in(tx, rows::COUT, &raw)
-}
-
-/// Pending action `id` as `tx` leaves it.
-fn action_in(tx: &StateTx<'_>, id: &str) -> Option<ActionRecord> {
-    let raw = tx.get_hidden(rows::CACT, &action::action_key(id))?;
-    decode_in(tx, rows::CACT, &raw)
 }
 
 /// The answer remembered for `caller`'s key `key` as `tx` leaves it.
@@ -1845,9 +2222,9 @@ pub(crate) fn parse_hex32(id: &str) -> Option<[u8; 32]> {
     (hex::encode(raw) == id).then_some(raw)
 }
 
-/// A hidden row of `family` read as JSON; none when absent. One that cannot be read
+/// A hidden row of `family` read (`crate::stored::read`); none when absent. One that cannot be read
 /// or decoded fails the batch (see `decode_in`).
-pub(crate) fn get_json<T: serde::de::DeserializeOwned>(
+pub(crate) fn get_row<T: serde::de::DeserializeOwned>(
     tx: &StateTx<'_>,
     family: u8,
     key: &str,
@@ -1855,66 +2232,13 @@ pub(crate) fn get_json<T: serde::de::DeserializeOwned>(
     decode_in(tx, family, &tx.get_hidden(family, key.as_bytes())?)
 }
 
-/// Writes `value` as the JSON hidden row `key` of `family`.
-pub(crate) fn put_json<T: Serialize>(tx: &mut StateTx<'_>, family: u8, key: &str, value: &T) {
-    match serde_json::to_vec(value) {
+/// Writes `value` as the hidden row `key` of `family` (`crate::stored::row`).
+pub(crate) fn put_row<T: Serialize>(tx: &mut StateTx<'_>, family: u8, key: &str, value: &T) {
+    match crate::stored::row(value) {
         Ok(row) => tx.put_hidden(family, key.as_bytes(), &row),
         Err(e) => tx.fail(e),
     }
 }
-
-/// The answer to a host command (an upload, a delete, a collection): `Ok`, or an
-/// `AppError` with `why`.
-/// A secret value. Its `Debug` never shows it.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct SecretValue(pub String);
-
-impl std::fmt::Debug for SecretValue {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SecretValue(…)")
-    }
-}
-
-/// Most bytes of a secret's value: an instance's own, or its deployment's.
-pub const MAX_SECRET_VALUE_BYTES: usize = 4096;
-
-/// Why a value is refused that is not [`SecretValue::fits`].
-pub const SECRET_VALUE_SIZE: &str = "a secret's value is 1 to 4096 bytes";
-
-impl SecretValue {
-    /// The first 16 hex digits of the value's SHA-256: what the routes answer and a
-    /// consent names, to tell values apart without showing one.
-    #[must_use]
-    pub fn fingerprint(&self) -> String {
-        let mut hex = hex::encode(calimero_identity::sha256(self.0.as_bytes()));
-        hex.truncate(16);
-        hex
-    }
-
-    /// Whether it is 1 to [`MAX_SECRET_VALUE_BYTES`] bytes.
-    #[must_use]
-    pub fn fits(&self) -> bool {
-        !self.0.is_empty() && self.0.len() <= MAX_SECRET_VALUE_BYTES
-    }
-}
-
-/// An instance's own value of a declared secret (`rows::CSECRET`): the value, and what
-/// the routes answer of it (never the value).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstanceSecret {
-    pub value: SecretValue,
-    /// The first 16 hex digits of the value's SHA-256, to tell values apart.
-    pub fingerprint: String,
-    /// `account:<id>`.
-    pub set_by: String,
-    /// Unix seconds.
-    pub set_at: u64,
-}
-
-/// The instance's own secrets, by name.
-pub type InstanceSecrets = BTreeMap<String, InstanceSecret>;
 
 /// The values of the secrets a run's release binds, ahead of the operator's: for each name
 /// the release declares, the instance's own value, else the one its deployment's managers
@@ -1926,13 +2250,11 @@ pub fn run_secrets(
     deployment: Option<&InstanceSecrets>,
     declared: &BTreeMap<String, calimero_bundle::BundleSecret>,
 ) -> calimero_outbound::OwnSecrets {
-    let mut out = BTreeMap::new();
-    for (name, s) in own.iter().chain(deployment.into_iter().flatten()) {
-        if declared.contains_key(name) && !out.contains_key(name) {
-            let _first = out.insert(name.clone(), zeroize::Zeroizing::new(s.value.0.clone()));
-        }
-    }
-    calimero_outbound::OwnSecrets(out)
+    let values = run_secret_values(own, deployment, declared)
+        .into_iter()
+        .map(|(name, value)| (name, zeroize::Zeroizing::new(value.0.clone())))
+        .collect();
+    calimero_outbound::OwnSecrets(values)
 }
 
 const SECRETS_ROW: &[u8] = b"all";
@@ -1948,7 +2270,7 @@ fn put_instance_secrets(tx: &mut StateTx<'_>, all: &InstanceSecrets) {
         tx.delete_hidden(rows::CSECRET, SECRETS_ROW);
         return;
     }
-    match serde_json::to_vec(all) {
+    match crate::stored::row(all) {
         Ok(v) => tx.put_hidden(rows::CSECRET, SECRETS_ROW, &v),
         Err(e) => tx.fail(e),
     }
@@ -1962,11 +2284,13 @@ impl AppMachine {
             .kv
             .group()
             .and_then(|g| g.get_hidden(rows::CSECRET, SECRETS_ROW))
-            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .and_then(|raw| crate::stored::read(&raw).ok())
             .unwrap_or_default()
     }
 }
 
+/// The answer to a host command (an upload, a delete, a collection): `Ok`, or an
+/// `AppError` with `why`.
 pub(crate) fn host_answer(index: u64, ok: bool, why: &str) -> Applied {
     Applied {
         index,
@@ -2010,14 +2334,27 @@ impl SysDirectory {
         };
         node.sys(|s| {
             s.apps
+                .records
                 .get(&self.app_id)
                 .map(|a| f(s, a))
                 .unwrap_or_default()
         })
     }
 
+    /// The app's organization, read from the shard that owns it (its tenant
+    /// group once the control plane is sharded), not from this (root) state: the
+    /// app record and its id are root's, but its members and teams live in the
+    /// tenant group, so the caller-standing host functions below must read them
+    /// there (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     fn with_org<R: Default>(&self, f: impl FnOnce(&crate::types::Org) -> R) -> R {
-        self.with(|s, a| s.orgs.get(&a.org).map(f).unwrap_or_default())
+        let Some(node) = self.node.upgrade() else {
+            return R::default();
+        };
+        let Some(org_id) = node.sys(|s| s.apps.records.get(&self.app_id).map(|a| a.org.clone()))
+        else {
+            return R::default();
+        };
+        node.org_of(&org_id).as_ref().map(f).unwrap_or_default()
     }
 }
 
@@ -2051,15 +2388,14 @@ impl host::Directory for SysDirectory {
         self.with_org(|o| o.teams.contains_key(team))
     }
 
-    /// The app's own organization only (D75, spec v0.26): for `account`, at most the
+    /// The app's own organization only: for `account`, at most the
     /// app's org with the account's role in it. A component runs code the platform
     /// doesn't vet, so it never maps its callers' memberships in other tenants.
     fn orgs_of(&self, account: &str) -> Vec<(String, host::OrgRole)> {
-        self.with(|s, a| {
-            s.orgs
-                .get(&a.org)
-                .and_then(|o| o.role(account))
-                .map(|r| vec![(a.org.clone(), host_role(r))])
+        let org_id = self.with(|_, a| a.org.clone());
+        self.with_org(|o| {
+            o.role(account)
+                .map(|r| vec![(org_id.clone(), host_role(r))])
                 .unwrap_or_default()
         })
     }
@@ -2075,6 +2411,7 @@ impl host::Directory for SysDirectory {
     fn unit_of(&self) -> Option<String> {
         self.with(|s, a| {
             s.apps
+                .records
                 .values()
                 .find(|p| p.app_id != a.app_id && p.links.values().any(|l| *l == a.app_id))
                 .map(|p| p.app_id.clone())
@@ -2110,15 +2447,102 @@ pub fn embedded_abi(component: &[u8]) -> Option<Value> {
     None
 }
 
+/// `GET /apps/{app}/xcalls`: messages waiting, and those never delivered.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XcallsReport {
+    pending: u64,
+    dead_letters: Vec<xcall::DeadLetter>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use calimero_collections::encoding::key::KeyPart;
+
+    /// Each credential spends its own keys: a person's session, each API key of the account,
+    /// each visitor of each link and the anonymous caller never share a record.
+    #[test]
+    fn each_credential_has_its_own_idempotency_keys() {
+        let callers = [
+            Caller::Account {
+                account: "a".into(),
+            },
+            Caller::ApiKey {
+                key: "1".into(),
+                account: "a".into(),
+            },
+            Caller::ApiKey {
+                key: "2".into(),
+                account: "a".into(),
+            },
+            Caller::Visitor {
+                link: "l".into(),
+                key: "v".into(),
+            },
+            Caller::Visitor {
+                link: "l".into(),
+                key: "w".into(),
+            },
+            Caller::Visitor {
+                link: "m".into(),
+                key: "v".into(),
+            },
+            Caller::Public,
+            Caller::System,
+            Caller::App { app: "a".into() },
+        ];
+        let keys: std::collections::BTreeSet<_> =
+            callers.iter().map(|c| idem_key(c, "k")).collect();
+        assert_eq!(keys.len(), callers.len(), "{keys:?}");
+    }
+
+    /// A key's record names its call: another method or other arguments hash apart.
+    #[test]
+    fn a_call_hash_names_the_method_and_arguments() {
+        let set = call_hash("set", &serde_json::json!({ "key": "b", "value": "x" }));
+        assert_eq!(
+            set,
+            call_hash("set", &serde_json::json!({ "key": "b", "value": "x" }))
+        );
+        assert_ne!(
+            set,
+            call_hash("set", &serde_json::json!({ "key": "b", "value": "y" }))
+        );
+        assert_ne!(
+            set,
+            call_hash("put", &serde_json::json!({ "key": "b", "value": "x" }))
+        );
+        assert_ne!(
+            call_hash("a", &Value::Null),
+            call_hash("a", &serde_json::json!(""))
+        );
+    }
+
+    /// A command as its log entry, as a `Result` for the tests' `.unwrap()`s.
+    fn enc(cmd: &ComponentCmd) -> Result<Vec<u8>, std::convert::Infallible> {
+        Ok(encode_entry(cmd))
+    }
+
+    /// Any value as an entry of this release's format: an entry no command encodes to (a
+    /// field missing, another type), as another writer or an earlier shape would log it.
+    fn raw_entry<T: Serialize>(v: &T) -> Vec<u8> {
+        let mut out = vec![ENTRY_FORMAT as u8];
+        out.extend_from_slice(&crate::stored::entry(v).unwrap());
+        out
+    }
+
+    /// An entry as a JSON value, to change it.
+    fn entry_value(entry: &[u8]) -> Value {
+        crate::stored::read(&entry[1..]).unwrap()
+    }
 
     mod pipelines;
     mod runs;
+    mod xcall_refs;
     use crate::component::blobs::BLOB_IDLE_MS;
 
-    /// C10: the test harness, which has no log, refuses a run whose entry would be over the
+    /// The test harness, which has no log, refuses a run whose entry would be over the
     /// log's cap by measuring it with `calimero_app_host::entry_bytes`. That must be the
     /// length of the entry this node writes for the same run, for every status and every
     /// part a harness run can produce (keys and values in base64, events with each audience,
@@ -2145,6 +2569,7 @@ mod tests {
             host::HttpExchange::record(&request, &response)
         };
         let ok = host::Outcome {
+            stream: Vec::new(),
             status: host::Status::Ok,
             result: br#"{"id":"7","n":[1,2.5,"\u00e9"]}"#.to_vec(),
             diff: vec![
@@ -2174,11 +2599,13 @@ mod tests {
             .collect(),
             xcalls: vec![
                 host::Xcall {
+                    refs: Vec::new(),
                     app: "other".into(),
                     method: "take".into(),
                     args: br#"{"n":"1"}"#.to_vec(),
                 },
                 host::Xcall {
+                    refs: Vec::new(),
                     app: "other".into(),
                     method: "ping".into(),
                     args: Vec::new(),
@@ -2192,7 +2619,6 @@ mod tests {
             logs: Vec::new(),
             http: vec![exchange(true), exchange(false)],
             new_files: Vec::new(),
-            published: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             usage: host::Usage {
@@ -2201,6 +2627,7 @@ mod tests {
                 writes: 2,
                 peak_memory: 0,
             },
+            read_set: None,
         };
         let failed = |status| host::Outcome {
             status,
@@ -2267,6 +2694,14 @@ mod tests {
         for out in &outcomes {
             for (host_caller, caller) in &callers {
                 let cmd = ComponentCmd::Call(Box::new(CallEntry {
+                    base_digest: None,
+                    body: None,
+                    received: Vec::new(),
+                    body_hash: None,
+                    egressed: None,
+                    opened: None,
+                    page_key: false,
+                    judged: false,
                     method: "addNote".into(),
                     args: serde_json::from_slice(args).expect("json"),
                     caller: caller.clone(),
@@ -2286,7 +2721,7 @@ mod tests {
                 };
                 assert_eq!(
                     calimero_app_host::entry_bytes(of, ids, out),
-                    entry_json(&cmd).len(),
+                    encode_entry(&cmd).len(),
                     "{:?} by {caller:?}",
                     out.status
                 );
@@ -2303,7 +2738,7 @@ mod tests {
             };
             assert_eq!(
                 calimero_app_host::entry_bytes(EntryOf::Init { bundle: &bundle }, ids, out),
-                entry_json(&cmd).len()
+                encode_entry(&cmd).len()
             );
             for previous_ms in [None, Some(1_000)] {
                 let cmd = ComponentCmd::Tick(Box::new(TickEntry {
@@ -2323,7 +2758,7 @@ mod tests {
                 };
                 assert_eq!(
                     calimero_app_host::entry_bytes(of, ids, out),
-                    entry_json(&cmd).len()
+                    encode_entry(&cmd).len()
                 );
             }
         }
@@ -2393,7 +2828,7 @@ mod tests {
         assert!(mark.segment_hashes().is_none());
     }
 
-    /// D76: a logged run's outbound exchange is part of the outcome its entry carries,
+    /// A logged run's outbound exchange is part of the outcome its entry carries,
     /// whatever the status, and reads back from the entry's bytes as it was recorded.
     #[test]
     fn a_runs_outbound_exchange_is_recorded_in_its_entry() {
@@ -2409,6 +2844,7 @@ mod tests {
             body: br#"{"success":true}"#.to_vec(),
         });
         let out = Outcome::from_host(host::Outcome {
+            stream: Vec::new(),
             status: host::Status::AppError {
                 code: "No".into(),
                 message: "{}".into(),
@@ -2421,10 +2857,10 @@ mod tests {
             logs: Vec::new(),
             http: vec![host::HttpExchange::record(&request, &response)],
             new_files: Vec::new(),
-            published: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             usage: host::Usage::default(),
+            read_set: None,
         });
         let entry: Outcome = serde_json::from_slice(&serde_json::to_vec(&out).unwrap()).unwrap();
         assert_eq!(entry.http.len(), 1);
@@ -2441,6 +2877,7 @@ mod tests {
     #[test]
     fn the_outcome_of_a_run_carries_its_new_files_as_marks_and_only_when_ok() {
         let run = |status| host::Outcome {
+            stream: Vec::new(),
             status,
             result: Vec::new(),
             diff: Vec::new(),
@@ -2451,18 +2888,18 @@ mod tests {
             http: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
-            published: Vec::new(),
             new_files: vec![host::NewFile {
+                content_type: None,
                 id: fid(1),
                 size: 5,
                 sha256: vec![1; 32],
-                wrapped_key: vec![2; 60],
                 segments: vec![calimero_app_host::NewSegment {
                     hash: [1; 32],
                     bytes: vec![3; 21],
                 }],
             }],
             usage: host::Usage::default(),
+            read_set: None,
         };
         let ok = Outcome::from_host(run(host::Status::Ok));
         assert_eq!(ok.files, [mark(1)]);
@@ -2482,6 +2919,7 @@ mod tests {
     fn a_runs_log_lines_never_reach_its_entry() {
         const LINE: &str = "user typed: my secret diagnosis";
         let run = |status| host::Outcome {
+            stream: Vec::new(),
             status,
             result: b"null".to_vec(),
             diff: Vec::new(),
@@ -2491,10 +2929,10 @@ mod tests {
             logs: vec![LINE.to_owned()],
             http: Vec::new(),
             new_files: Vec::new(),
-            published: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             usage: host::Usage::default(),
+            read_set: None,
         };
         let statuses = [
             host::Status::Ok,
@@ -2509,7 +2947,15 @@ mod tests {
         ];
         for status in statuses {
             let outcome = Outcome::from_host(run(status));
-            let call = serde_json::to_vec(&ComponentCmd::Call(Box::new(CallEntry {
+            let call = enc(&ComponentCmd::Call(Box::new(CallEntry {
+                base_digest: None,
+                body: None,
+                received: Vec::new(),
+                body_hash: None,
+                egressed: None,
+                opened: None,
+                page_key: false,
+                judged: false,
                 method: "m".into(),
                 args: Value::Null,
                 caller: Caller::Account {
@@ -2525,7 +2971,7 @@ mod tests {
                 xcall: None,
             })))
             .unwrap();
-            let timer = serde_json::to_vec(&ComponentCmd::Tick(Box::new(TickEntry {
+            let timer = enc(&ComponentCmd::Tick(Box::new(TickEntry {
                 timer: "beat".into(),
                 scheduled_ms: 1,
                 previous_ms: None,
@@ -2537,19 +2983,21 @@ mod tests {
             })))
             .unwrap();
             for bytes in [call, timer] {
-                let text = String::from_utf8(bytes).unwrap();
-                assert!(!text.contains(LINE), "{text}");
-                assert!(!text.contains("\"logs\""), "{text}");
+                let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+                assert!(!has(LINE.as_bytes()), "{bytes:02x?}");
+                assert!(!has(b"logs"), "{bytes:02x?}");
             }
         }
-        // An entry an earlier release logged, lines and all, still reads and applies.
-        let old = br#"{"op":"componentCall","method":"m","args":null,
+        // An entry that carries a `logs` field (as entries once did) reads, the field ignored.
+        let old = raw_entry(
+            &json!({"op":"componentCall", "args": { "method":"m","args":null,
             "caller":{"kind":"account","account":"a"},"tsMs":1,"baseIndex":1,"idTerm":1,"idSeq":1,
             "outcome":{"status":"ok","result":null,"error":null,"diff":[],"events":[],
-            "logs":["user typed: my secret diagnosis"]}}"#;
+            "logs":["user typed: my secret diagnosis"]} }}),
+        );
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        assert!(!r.apply(2, old).conflict);
+        assert!(!r.apply(2, &old).conflict);
     }
 
     #[test]
@@ -2584,7 +3032,7 @@ mod tests {
         assert!(!Outcome::default().is_retryable());
     }
 
-    /// Review finding B3: a row an apply read but could not decode read as absent, and
+    /// A row an apply read but could not decode read as absent, and
     /// the batch went on (a pipeline step applied as if its run were unknown, a replayed
     /// call ran again, an idempotency record was dropped). It now fails the batch.
     #[test]
@@ -2592,12 +3040,15 @@ mod tests {
         let rig = Rig::new();
         let state = rig.engine.group_state(5);
         let mut tx = StateTx::new(&state);
-        tx.put_hidden(rows::CRUN, b"run-1", b"not json");
+        let run_key = tables::record_key("runs", &[KeyPart::Str("run-1".into())]);
+        tx.put_hidden(rows::TABLES, &run_key, b"not cbor");
         tx.put_hidden(rows::CIDEM, b"system|k", b"not json");
         tx.commit().unwrap();
 
-        let tx = StateTx::new(&state);
-        assert!(get_json::<RunRecord>(&tx, rows::CRUN, "run-1").is_none());
+        let opened = tables::AppTables::open(state.clone()).unwrap();
+        assert!(opened.runs().get("run-1").is_none());
+        let mut tx = StateTx::new(&state);
+        opened.flush(&mut tx);
         assert!(
             tx.failed(),
             "an undecodable run record reads as an unknown run"
@@ -2611,8 +3062,10 @@ mod tests {
             "an undecodable idempotency record reads as no record"
         );
 
-        let tx = StateTx::new(&state);
-        assert!(get_json::<RunRecord>(&tx, rows::CRUN, "run-2").is_none());
+        let opened = tables::AppTables::open(state.clone()).unwrap();
+        assert!(opened.runs().get("run-2").is_none());
+        let mut tx = StateTx::new(&state);
+        opened.flush(&mut tx);
         assert!(!tx.failed(), "an absent row is no fault");
     }
 
@@ -2689,6 +3142,7 @@ mod tests {
             let mut tx = StateTx::new(&state);
             let out = calimero_log::Machine::apply(&mut self.machine, index, cmd, &mut tx);
             tx.commit().unwrap();
+            calimero_log::Machine::committed(&mut self.machine);
             serde_json::from_slice(&out).unwrap()
         }
 
@@ -2698,7 +3152,11 @@ mod tests {
             let state = self.engine.group_state(5);
             let mut tx = StateTx::new(&state);
             let _out = calimero_log::Machine::apply(&mut self.machine, index, cmd, &mut tx);
-            tx.commit().is_err()
+            let stops = tx.commit().is_err();
+            if !stops {
+                calimero_log::Machine::committed(&mut self.machine);
+            }
+            stops
         }
 
         /// Applies `cmds`, the first at index `first`, as one batch, the way a replica
@@ -2715,12 +3173,13 @@ mod tests {
                 })
                 .collect();
             tx.commit().unwrap();
+            calimero_log::Machine::committed(&mut self.machine);
             out
         }
     }
 
     fn init(base: u64) -> Vec<u8> {
-        serde_json::to_vec(&ComponentCmd::Init {
+        enc(&ComponentCmd::Init {
             bundle: "b".into(),
             compute_bundle: None,
             base_index: base,
@@ -2733,7 +3192,15 @@ mod tests {
     }
 
     fn call(index_base: u64, key: Option<&str>, diff: Vec<Write>) -> Vec<u8> {
-        serde_json::to_vec(&ComponentCmd::Call(Box::new(CallEntry {
+        enc(&ComponentCmd::Call(Box::new(CallEntry {
+            base_digest: None,
+            body: None,
+            received: Vec::new(),
+            body_hash: None,
+            egressed: None,
+            opened: None,
+            page_key: false,
+            judged: false,
             method: "m".into(),
             args: Value::Null,
             caller: Caller::Account {
@@ -2755,7 +3222,7 @@ mod tests {
     }
 
     fn tick(base: u64, slot: u64, status: Status, diff: Vec<Write>) -> Vec<u8> {
-        serde_json::to_vec(&ComponentCmd::Tick(Box::new(TickEntry {
+        enc(&ComponentCmd::Tick(Box::new(TickEntry {
             timer: "beat".into(),
             scheduled_ms: slot,
             previous_ms: None,
@@ -2793,26 +3260,16 @@ mod tests {
 
     /// A stored value that is a `BlobRef` to the blob with id `id`.
     fn blob_ref(id: [u8; 32]) -> Vec<u8> {
-        let mut out = Vec::new();
-        ciborium::into_writer(
-            &ciborium::Value::Tag(
-                calimero_app_host::BLOB_REF_TAG,
-                Box::new(ciborium::Value::Bytes(id.to_vec())),
-            ),
-            &mut out,
-        )
-        .unwrap();
-        out
+        calimero_cbor::to_vec(&calimero_cbor::Value::Tag(
+            calimero_app_host::BLOB_REF_TAG,
+            Box::new(calimero_cbor::Value::Bytes(id.to_vec())),
+        ))
+        .unwrap()
     }
 
     /// A write of a `BlobRef` to file `n`.
     fn store_ref(key: &str, n: u8) -> Write {
         store_blob(key, FileMark::fixture_id(n))
-    }
-
-    /// A write of a `BlobRef` to the plain blob whose id is 32 bytes of `n`.
-    fn store_plain_ref(key: &str, n: u8) -> Write {
-        store_blob(key, [n; 32])
     }
 
     fn store_blob(key: &str, id: [u8; 32]) -> Write {
@@ -2836,13 +3293,13 @@ mod tests {
         files: Vec<FileMark>,
         diff: Vec<Write>,
     ) -> Vec<u8> {
-        let mut cmd: ComponentCmd = serde_json::from_slice(&call(base, None, diff)).unwrap();
+        let mut cmd: ComponentCmd = decode_entry(&call(base, None, diff)).unwrap();
         if let ComponentCmd::Call(c) = &mut cmd {
             c.ts_ms = ts_ms;
             c.outcome.status = status;
             c.outcome.files = files;
         }
-        serde_json::to_vec(&cmd).unwrap()
+        encode_entry(&cmd)
     }
 
     /// The hex of file `n`'s only segment.
@@ -2865,41 +3322,252 @@ mod tests {
         sorted(r.machine.state.component.head.collect.clone())
     }
 
-    /// Every entry logged so far carries no format marker: format 1, applied as before. One a
-    /// later release marks newer is applied as a no-op that names its format, so a replica
-    /// still on this release never applies part of it.
+    /// A `page:` key is classed past its prefix only on an entry the leader marked, so every
+    /// node gives an unmarked one the expiry it always had, whatever it runs.
     #[test]
-    fn an_entry_in_a_later_format_stops_the_group_and_an_unmarked_one_applies() {
-        assert_eq!(entry_format(&init(0)), Some(1));
+    fn a_page_key_is_classed_past_its_prefix_only_on_a_marked_entry() {
+        let who = Caller::Account {
+            account: "a".into(),
+        };
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let unmarked = file_call(1, 1, Status::Ok, vec![mark(1)], vec![]);
-        let newer = [&b"{\"v\":2,"[..], &unmarked[1..]].concat();
-        assert_eq!(entry_format(&newer), Some(2));
+        let (unmarked, marked) = ("page:node:u", "page:node:m");
+        let _u = r.apply(2, &call(1, Some(unmarked), vec![]));
+        let mut entry = entry_value(&call(2, Some(marked), vec![]));
+        entry["args"]["pageKey"] = json!(true);
+        let _m = r.apply(3, &raw_entry(&entry));
+        let expires = |key: &str| r.machine.component_expiry(&who, key).expect("a record");
+        assert_eq!(expires(unmarked), 1 + idempotency::ttl_ms(0));
+        assert_eq!(expires(marked), 1 + idempotency::ttl_ms(1));
+    }
+
+    /// A `page:` key finds its caller's unjudged record under the bare key, as a call sent
+    /// before the class applied wrote it, and no other caller's, nor a judged one.
+    #[test]
+    fn a_page_key_finds_its_callers_record_under_the_bare_key() {
+        let mine = Caller::Account {
+            account: "a".into(),
+        };
+        let other = Caller::Account {
+            account: "b".into(),
+        };
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let judged = CallEntry {
+            judged: true,
+            ..call_entry("j", None, false)
+        };
+        let _j = r.apply(2, &enc(&ComponentCmd::Call(Box::new(judged))).unwrap());
+        let _k = r.apply(3, &call(2, Some("k"), vec![]));
+        let found = |who: &Caller, key: &str| r.machine.component_record(who, key).is_some();
+        assert!(found(&mine, "page:k"));
+        assert!(!found(&other, "page:k"));
+        assert!(!found(&mine, "page:other"));
+        assert!(found(&mine, "j"));
+        assert!(!found(&mine, "page:j"), "a judged record is its own key's");
+    }
+
+    /// A call entry with the fields of the egress row and the retention class.
+    fn call_entry(key: &str, egressed: Option<Egressed>, page_key: bool) -> CallEntry {
+        let ComponentCmd::Call(mut entry) =
+            serde_json::from_value(entry_value(&call(1, Some(key), vec![]))).unwrap()
+        else {
+            unreachable!()
+        };
+        entry.opened = egressed.as_ref().map(|e| e.refs.clone());
+        entry.egressed = egressed;
+        entry.page_key = page_key;
+        *entry
+    }
+
+    /// Replicas applying the same entry keep the same expiry and the same egress row: both
+    /// come from the entry alone, never from the node's own cluster version.
+    #[test]
+    fn replicas_applying_an_entry_keep_its_expiry_and_row() {
+        let who = Caller::Account {
+            account: "a".into(),
+        };
+        let row = Egressed {
+            refs: vec!["ab".repeat(32)],
+            ref_count: 1,
+            bytes: 5,
+        };
+        let entries = [
+            init(0),
+            enc(&ComponentCmd::Call(Box::new(CallEntry {
+                judged: true,
+                ..call_entry("page:node:k", Some(row), true)
+            })))
+            .unwrap(),
+        ];
+        let [mut leader, mut follower] = [Rig::new(), Rig::new()];
+        for rig in [&mut leader, &mut follower] {
+            for (i, e) in entries.iter().enumerate() {
+                let _a = rig.apply(i as u64 + 1, e);
+            }
+        }
+        let seen = |r: &Rig| {
+            (
+                r.machine.component_expiry(&who, "page:node:k"),
+                r.machine.state.component.blobs.egress_log.rows.clone(),
+                r.machine
+                    .component_record(&who, "page:node:k")
+                    .map(|s| (s.opened, s.logged, s.judged)),
+            )
+        };
+        let got = seen(&leader);
+        assert_eq!(got, seen(&follower));
         assert!(
-            r.apply_stops(2, &newer),
-            "applied as a no-op, the replica would go on without what the others applied"
+            got.0.is_some() && got.1.len() == 1 && got.2.is_some(),
+            "{got:?}"
         );
-        assert!(held(&r).is_empty(), "nothing of it applied");
-        assert_eq!(r.machine.state.last_index, 1, "the group stopped before it");
-        let garbled = [&b"{\"v\":\"x\","[..], &unmarked[1..]].concat();
-        assert_eq!(entry_format(&garbled), None);
-        assert!(r.apply_stops(2, &garbled));
-        let ok = file_call(1, 1, Status::Ok, vec![mark(1)], vec![]);
-        assert!(!r.apply(2, &ok).conflict);
+    }
+
+    /// An entry and an idempotency record whose new fields are unset encode to the bytes the
+    /// previous release's definitions give, so a node of it reads and replays them alike.
+    #[test]
+    fn unset_new_fields_leave_the_previous_releases_bytes() {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PrevCall {
+            method: String,
+            args: Value,
+            caller: Caller,
+            idempotency_key: Option<String>,
+            consent: Option<Value>,
+            ts_ms: u64,
+            base_index: u64,
+            id_term: u64,
+            id_seq: u64,
+            outcome: Outcome,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            xcall: Option<XcallFrom>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            base_digest: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            body: Option<CallBody>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            received: Vec<CallBody>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            body_hash: Option<String>,
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PrevRecord {
+            applied: Applied,
+            expires_ms: u64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            body_hash: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            call_hash: Option<String>,
+        }
+        let e = call_entry("k", None, false);
+        let prev = PrevCall {
+            method: e.method.clone(),
+            args: e.args.clone(),
+            caller: e.caller.clone(),
+            idempotency_key: e.idempotency_key.clone(),
+            consent: e.consent.clone(),
+            ts_ms: e.ts_ms,
+            base_index: e.base_index,
+            id_term: e.id_term,
+            id_seq: e.id_seq,
+            outcome: e.outcome.clone(),
+            xcall: None,
+            base_digest: None,
+            body: None,
+            received: Vec::new(),
+            body_hash: None,
+        };
+        assert_eq!(
+            crate::stored::entry(&e).unwrap(),
+            crate::stored::entry(&prev).unwrap()
+        );
+        let applied = Applied::unlogged(3, Outcome::default());
+        let record = IdemRecord {
+            applied: applied.clone(),
+            expires_ms: 9,
+            body_hash: None,
+            call_hash: Some("h".into()),
+            opened: None,
+            logged: false,
+            judged: false,
+        };
+        let prev = PrevRecord {
+            applied,
+            expires_ms: 9,
+            body_hash: None,
+            call_hash: Some("h".into()),
+        };
+        assert_eq!(
+            crate::stored::row(&record).unwrap(),
+            crate::stored::row(&prev).unwrap()
+        );
+    }
+
+    /// This release writes and applies format 1 only. A release candidate's entries (JSON; CBOR
+    /// with fields beside `op` behind marker 2; marker 3), such a body behind this release's
+    /// marker, one a later release marks newer, and one whose first byte is no marker each stop
+    /// the group, so a replica never applies part of one; the next entry of this release's format
+    /// then applies.
+    #[test]
+    fn an_entry_of_another_format_stops_the_group() {
+        assert_eq!(entry_format(&init(0)), Some(ENTRY_FORMAT));
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let current = file_call(1, 1, Status::Ok, vec![mark(1)], vec![]);
+        let json = br#"{"op":"componentBarrier"}"#;
+        // A release candidate's marker 2 (1.0.0-rc.40): CBOR, the command's fields beside `op`.
+        let calimero_cbor::Value::Map(tagged) =
+            calimero_cbor::from_slice::<calimero_cbor::Value>(&current[1..]).unwrap()
+        else {
+            panic!("an entry is a map");
+        };
+        let mut fields = Vec::new();
+        for (k, v) in tagged {
+            match (k.as_text(), v) {
+                (Some("args"), calimero_cbor::Value::Map(args)) => fields.extend(args),
+                (_, v) => fields.push((k, v)),
+            }
+        }
+        let flat = calimero_cbor::to_vec_in_order(&calimero_cbor::Value::Map(fields)).unwrap();
+        let format_2 = [&[2_u8][..], &flat].concat();
+        // The same body behind this release's marker: it does not decode, so it stops too.
+        let mismarked = [&[ENTRY_FORMAT as u8][..], &flat].concat();
+        let rc_3 = [&[3_u8][..], &current[1..]].concat();
+        let newer = [&[ENTRY_FORMAT as u8 + 1][..], &current[1..]].concat();
+        let garbled = [&[0xff][..], &current[1..]].concat();
+        for (entry, format) in [
+            (&json[..], None),
+            (&format_2, Some(2)),
+            (&rc_3, Some(3)),
+            (&mismarked, Some(ENTRY_FORMAT)),
+            (&newer, Some(ENTRY_FORMAT + 1)),
+            (&garbled, None),
+        ] {
+            assert_eq!(entry_format(entry), format);
+            assert!(
+                r.apply_stops(2, entry),
+                "applied as a no-op, the replica would go on without what the others applied"
+            );
+            assert!(held(&r).is_empty(), "nothing of it applied");
+            assert_eq!(r.machine.state.last_index, 1, "the group stopped before it");
+        }
+        assert!(!r.apply(2, &current).conflict);
         assert_eq!(held(&r), [fid(1)]);
     }
 
-    /// Reproduction (B4): an app entry this replica cannot decode (a later
-    /// release's command) was skipped, and the replica went on serving a state
-    /// the others no longer had. Its batch now fails and the group stops there.
+    /// An app entry this replica cannot decode (a later release's command) fails its
+    /// batch and stops the group there: skipping it would leave the replica serving a
+    /// state the others no longer have.
     #[test]
     fn an_entry_this_replica_cannot_decode_stops_the_group() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let later = br#"{"op":"aCommandOfALaterRelease","baseIndex":1}"#;
+        let later =
+            raw_entry(&json!({ "op": "aCommandOfALaterRelease", "args": { "baseIndex": 1 } }));
         assert!(
-            r.apply_stops(2, later),
+            r.apply_stops(2, &later),
             "the batch committed: the replica skipped the entry and goes on"
         );
         assert_eq!(r.machine.state.last_index, 1, "the group stopped before it");
@@ -2907,17 +3575,17 @@ mod tests {
         assert!(!r.apply(2, &ok).conflict);
     }
 
-    /// Reproduction (F6): the error that stops the group quoted the entry it could not
-    /// decode (serde_json's `invalid type: string "…"`), and the node logged it at ERROR
-    /// and again as the group's stop reason, which ship to the operator's log.
+    /// The error that stops the group on an entry it cannot decode never quotes the entry
+    /// (as serde_json's `invalid type: string "…"` does): the node logs it at ERROR and as
+    /// the group's stop reason, both of which ship to the operator's log.
     #[test]
     fn an_entry_that_does_not_decode_is_logged_without_its_contents() {
         const USER: &str = "alice@example.com";
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let mut entry: Value = serde_json::from_slice(&init(1)).unwrap();
-        entry["base_index"] = json!(USER);
-        let entry = serde_json::to_vec(&entry).unwrap();
+        let mut entry = entry_value(&init(1));
+        entry["args"]["base_index"] = json!(USER);
+        let entry = raw_entry(&entry);
         let (committed, log) = crate::log_safe::tests::logged(|| {
             let state = r.engine.group_state(5);
             let mut tx = StateTx::new(&state);
@@ -2929,7 +3597,9 @@ mod tests {
             log.contains("an app entry this node cannot decode"),
             "{log}"
         );
-        assert!(log.contains("a JSON data error"), "{log}");
+        // Decoded in one pass, a field of the wrong type is the codec's error at its byte (the
+        // buffered path of an internally tagged entry reported a data error).
+        assert!(log.contains("a CBOR syntax error at byte"), "{log}");
         assert!(
             !log.contains(USER),
             "the operator's log carries the entry:\n{log}"
@@ -2998,38 +3668,13 @@ mod tests {
     }
 
     fn file_by(n: u8, ts_ms: u64, key: Option<&str>, uploader: Option<&str>) -> Vec<u8> {
-        serde_json::to_vec(&ComponentCmd::File {
+        enc(&ComponentCmd::File {
             mark: mark(n),
             ts_ms,
             key: key.map(str::to_owned),
             uploader: uploader.map(str::to_owned),
         })
         .unwrap()
-    }
-
-    #[test]
-    fn an_uploaded_file_records_who_uploaded_it_and_no_later_upload_replaces_that() {
-        let mut r = Rig::new();
-        let _i = r.apply(1, &init(0));
-        assert_eq!(
-            r.apply(2, &file_by(1, 5, None, Some("bob"))).status,
-            Status::Ok
-        );
-        let who = |r: &Rig, n: u8| r.machine.file_uploader(&FileMark::fixture_id(n));
-        assert_eq!(who(&r, 1), Some("bob".to_owned()));
-        let again = r.apply(3, &file_by(1, 6, None, Some("cy")));
-        assert_eq!(
-            again.status,
-            Status::AppError,
-            "the same id is the same file"
-        );
-        assert_eq!(who(&r, 1), Some("bob".to_owned()));
-        let _a = r.apply(4, &file_by(2, 7, None, None));
-        assert_eq!(who(&r, 2), None);
-        let made = r.apply(5, &file_call(4, 8, Status::Ok, vec![mark(3)], vec![]));
-        assert_eq!(made.status, Status::Ok);
-        assert_eq!(who(&r, 3), None, "a file a call made has no uploader");
-        assert_eq!(who(&r, 9), None, "an unknown id");
     }
 
     #[test]
@@ -3046,11 +3691,11 @@ mod tests {
     }
 
     fn collected(ids: &[String]) -> Vec<u8> {
-        serde_json::to_vec(&ComponentCmd::BlobsCollected { ids: ids.to_vec() }).unwrap()
+        enc(&ComponentCmd::BlobsCollected { ids: ids.to_vec() }).unwrap()
     }
 
     #[test]
-    fn an_uploaded_file_is_held_idle_and_a_second_under_its_id_is_refused() {
+    fn an_uploaded_file_is_held_idle_and_a_second_under_its_id_is_held_again() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
         let up = r.apply(2, &file_cmd(1, 5, Some("node:k")));
@@ -3058,17 +3703,21 @@ mod tests {
         assert_eq!(up.result["mark"]["id"], json!(fid(1)));
         assert_eq!(held(&r), [fid(1)]);
         let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
-        assert!((record.file.is_some(), record.refs, record.idle_since_ms) == (true, 0, 5));
+        assert!((record.refs, record.idle_since_ms) == (0, 5));
         // Its answer is what a retry under the key gets back.
         let kept = r
             .machine
             .component_replay(&Caller::System, "node:k")
             .unwrap();
         assert_eq!(kept.result["mark"]["id"], json!(fid(1)));
+        // The same bytes uploaded again are that file, held idle from the second upload.
         assert_eq!(
             r.apply(3, &file_cmd(1, 6, Some("node:k2"))).status,
-            Status::AppError
+            Status::Ok
         );
+        let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
+        assert!((record.refs, record.idle_since_ms) == (0, 6));
+        assert_eq!(held(&r), [fid(1)]);
     }
 
     #[test]
@@ -3102,7 +3751,7 @@ mod tests {
             3,
             &file_call(2, BLOB_IDLE_MS + 2, Status::Ok, vec![], vec![]),
         );
-        // A plain blob queued for collection is no file's quota.
+        // A queued id that is no file's is no file's quota.
         r.machine.state.component.head.collect.push(fid(9));
         let a = r.apply(4, &collected(&[fid(9)]));
         assert_eq!(a.result["freed"], json!(0));
@@ -3150,7 +3799,7 @@ mod tests {
     }
 
     #[test]
-    fn the_stored_files_count_as_blob_bytes_with_their_tags_and_stay_out_of_the_blob_list() {
+    fn the_stored_files_count_as_blob_bytes() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
         let _a = r.apply(
@@ -3158,8 +3807,7 @@ mod tests {
             &file_call(1, 1, Status::Ok, vec![mark(1), mark(2)], vec![]),
         );
         let stats = r.machine.storage_stats();
-        assert_eq!(stats.blob_bytes, 2 * (5 + 16));
-        assert!(stats.blobs.is_empty());
+        assert_eq!(stats.blob_bytes, 2 * 5);
     }
 
     #[test]
@@ -3172,50 +3820,19 @@ mod tests {
         );
         calimero_log::Machine::restore(&mut r.machine, &[]).unwrap();
         let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
-        let seal = record.file.as_ref().expect("the seal is kept");
+        let seal = &record.file;
         assert_eq!(seal.sha256, mark(1).sha256);
-        assert_eq!(seal.wrapped_key, mark(1).wrapped_key);
         assert_eq!((record.size, record.refs), (5, 1));
-    }
-
-    #[test]
-    fn an_upload_or_an_owner_delete_cannot_touch_a_sealed_file() {
-        let mut r = Rig::new();
-        let _i = r.apply(1, &init(0));
-        let _a = r.apply(2, &file_call(1, 1, Status::Ok, vec![mark(1)], vec![]));
-        let upload = serde_json::to_vec(&ComponentCmd::Blob {
-            id: fid(1),
-            size: 9,
-            mime: "text/plain".into(),
-            ts_ms: 2,
-        })
-        .unwrap();
-        assert_eq!(
-            r.apply(3, &upload).status,
-            Status::AppError,
-            "an upload claimed a file id"
-        );
-        let forget = serde_json::to_vec(&ComponentCmd::BlobForget { id: fid(1) }).unwrap();
-        assert_eq!(
-            r.apply(4, &forget).status,
-            Status::AppError,
-            "an owner delete took a file"
-        );
-        let record = &r.machine.state.component.blobs.records[&FileMark::fixture_id(1)];
-        assert_eq!((record.size, record.mime.as_str()), (5, ""));
-        assert!(record.file.is_some());
     }
 
     /// A call stamped `ts_ms` on `base`, which ended with `status` and `diff`.
     fn call_ending(base: u64, ts_ms: u64, status: Status, diff: Vec<Write>) -> Vec<u8> {
-        let ComponentCmd::Call(mut entry) =
-            serde_json::from_slice(&call(base, None, diff)).unwrap()
-        else {
+        let ComponentCmd::Call(mut entry) = decode_entry(&call(base, None, diff)).unwrap() else {
             panic!("not a call");
         };
         entry.ts_ms = ts_ms;
         entry.outcome.status = status;
-        serde_json::to_vec(&ComponentCmd::Call(entry)).unwrap()
+        enc(&ComponentCmd::Call(entry)).unwrap()
     }
 
     /// The last write is the timestamp of the newest entry that wrote the app's
@@ -3249,14 +3866,8 @@ mod tests {
                 .conflict
         );
         assert_eq!(r.machine.last_write_ms(), Some(100), "none of those wrote");
-        let blob = serde_json::to_vec(&ComponentCmd::Blob {
-            id: fid(9),
-            size: 3,
-            mime: "text/plain".into(),
-            ts_ms: 600,
-        })
-        .unwrap();
-        assert_eq!(r.apply(7, &blob).status, Status::Ok);
+        let upload = file_by(9, 600, None, None);
+        assert_eq!(r.apply(7, &upload).status, Status::Ok);
         assert_eq!(r.machine.last_write_ms(), Some(600), "an upload writes");
 
         let mut again = AppMachine::new("app".into());
@@ -3285,17 +3896,19 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_logged_before_files_existed_still_decodes_and_applies() {
-        let old = br#"{"op":"componentCall","method":"m","args":null,
+    fn an_entry_without_files_decodes_and_applies() {
+        let old = raw_entry(
+            &json!({"op":"componentCall", "args": { "method":"m","args":null,
             "caller":{"kind":"account","account":"a"},"tsMs":1,"baseIndex":1,"idTerm":1,"idSeq":1,
-            "outcome":{"status":"ok","result":null,"error":null,"diff":[],"events":[],"logs":[]}}"#;
-        let ComponentCmd::Call(entry) = serde_json::from_slice(old).unwrap() else {
+            "outcome":{"status":"ok","result":null,"error":null,"diff":[],"events":[]} }}),
+        );
+        let ComponentCmd::Call(entry) = decode_entry(&old).unwrap() else {
             panic!("not a call");
         };
         assert!(entry.outcome.files.is_empty());
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        assert!(!r.apply(2, old).conflict);
+        assert!(!r.apply(2, &old).conflict);
     }
 
     #[test]
@@ -3353,13 +3966,13 @@ mod tests {
     fn the_highest_id_is_kept_even_from_a_conflicted_entry() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let mut cmd: ComponentCmd = serde_json::from_slice(&call(1, None, Vec::new())).unwrap();
+        let mut cmd: ComponentCmd = decode_entry(&call(1, None, Vec::new())).unwrap();
         if let ComponentCmd::Call(c) = &mut cmd {
             c.id_term = 5;
             c.id_seq = 9;
             c.base_index = 7; // not the app's last entry: a conflict
         }
-        assert!(r.apply(2, &serde_json::to_vec(&cmd).unwrap()).conflict);
+        assert!(r.apply(2, &encode_entry(&cmd)).conflict);
         assert_eq!(r.machine.state.component.head.last_id, (5, 9));
         let _a = r.apply(3, &call(2, None, Vec::new()));
         assert_eq!(
@@ -3376,18 +3989,15 @@ mod tests {
     fn a_restored_state_makes_ids_past_its_highest_term() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
-        let mut cmd: ComponentCmd = serde_json::from_slice(&call(1, None, Vec::new())).unwrap();
+        let mut cmd: ComponentCmd = decode_entry(&call(1, None, Vec::new())).unwrap();
         if let ComponentCmd::Call(c) = &mut cmd {
             c.id_term = 5;
             c.id_seq = 9;
         }
-        let _a = r.apply(2, &serde_json::to_vec(&cmd).unwrap());
+        let _a = r.apply(2, &encode_entry(&cmd));
         assert_eq!(r.machine.state.component.head.id_term_base, 0);
-        let restored = serde_json::to_vec(&ComponentCmd::Restored { from_index: 2 }).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&restored).unwrap()["op"],
-            "componentRestored"
-        );
+        let restored = enc(&ComponentCmd::Restored { from_index: 2 }).unwrap();
+        assert_eq!(entry_value(&restored)["op"], "componentRestored");
         let a = r.apply(3, &restored);
         assert_eq!(a.status, Status::Ok);
         assert_eq!(r.machine.state.component.head.id_term_base, 5);
@@ -3409,7 +4019,7 @@ mod tests {
         assert_eq!(r.machine.view().get(b"k"), Some(b"2".to_vec()));
     }
 
-    /// The persistent map answers every read as the `BTreeMap` it replaced (B7):
+    /// The persistent map answers every read as a `BTreeMap` does:
     /// the same values, ranges in the same order both ways, the same empty and
     /// unbounded ends, after the same writes and deletes.
     #[test]
@@ -3455,7 +4065,7 @@ mod tests {
 
     /// A write while a view holds the state costs about what one with no view
     /// does: apply shares the unchanged part of a large state with the view
-    /// instead of copying all of it (B7).
+    /// instead of copying all of it.
     #[test]
     fn a_write_under_a_view_does_not_copy_the_whole_state() {
         const KEYS: usize = 100_000;
@@ -3508,11 +4118,11 @@ mod tests {
     }
 
     fn with_ts(raw: &[u8], ts_ms: u64) -> Vec<u8> {
-        let mut cmd: ComponentCmd = serde_json::from_slice(raw).unwrap();
+        let mut cmd: ComponentCmd = decode_entry(raw).unwrap();
         if let ComponentCmd::Call(c) = &mut cmd {
             c.ts_ms = ts_ms;
         }
-        serde_json::to_vec(&cmd).unwrap()
+        encode_entry(&cmd)
     }
 
     /// A keyed call at `ts_ms` on base `base`, as account `a`.
@@ -3531,7 +4141,7 @@ mod tests {
             .is_some()
     }
 
-    /// D74 on a component: a `node:` key is honoured for 10 minutes of entry time, a
+    /// On a component, a `node:` key is honoured for 10 minutes of entry time, a
     /// caller's own key for 24 hours, judged by the newest applied entry's timestamp
     /// (with the per-class floors at zero).
     #[test]
@@ -3563,8 +4173,8 @@ mod tests {
         assert!(honoured(&r, "x3"));
     }
 
-    /// D74's cap (scaled down here to 3 records through `Limits::cap`; the real one is
-    /// 100,000), spec v0.27: past it `node:` records go first, then the oldest
+    /// The idempotency cap (scaled down here to 3 records through `Limits::cap`; the real
+    /// one is 100,000): past it `node:` records go first, then the oldest
     /// caller record.
     #[test]
     fn the_idempotency_cap_drops_node_keys_first_then_the_oldest() {
@@ -3641,7 +4251,7 @@ mod tests {
         assert!(!honoured(&r, "k0"));
     }
 
-    /// D74 (v0.27): a burst of keyless calls (`node:` keys) past the cap never
+    /// A burst of keyless calls (`node:` keys) past the cap never
     /// evicts a caller's own record, even when the caller class is above its floor:
     /// `node:` records go first (scaled: cap 6, floors 2 caller / 1 node, 4 caller
     /// records, then 20 `node:` keys).
@@ -3674,7 +4284,7 @@ mod tests {
         }
     }
 
-    /// D74 (v0.26): the cap never takes a class below its floor. A burst of keyless
+    /// The idempotency cap never takes a class below its floor. A burst of keyless
     /// calls (`node:` keys) past the cap (scaled to 5, floors to 2 caller / 1 node)
     /// leaves a caller's own record, inside its 24 h, to answer its retry.
     #[test]
@@ -3702,7 +4312,7 @@ mod tests {
         assert!(rings[0].next - rings[0].first >= 1 && rings[1].next - rings[1].first >= 1);
     }
 
-    /// D74 (v0.26): a record expires against the earlier of the newest applied entry's
+    /// A record expires against the earlier of the newest applied entry's
     /// timestamp and the applying entry's own, so one entry stamped 25 h ahead by a
     /// skewed leader can't expire what is written after it.
     #[test]
@@ -3725,7 +4335,7 @@ mod tests {
         assert!(honoured(&r, "later"));
     }
 
-    /// D74 (v0.26): a key's class is decided by its prefix. A caller's own key that
+    /// A key's class is decided by its prefix. A caller's own key that
     /// merely contains `node:` (`sync-node:42`) keeps its 24 hours.
     #[test]
     fn a_callers_key_containing_node_is_kept_24_hours() {
@@ -3802,7 +4412,7 @@ mod tests {
 
     /// An entry with `usage` and `ts_ms` set on its outcome.
     fn with_usage(cmd: &[u8], ts_ms: u64, usage: RunUsage) -> Vec<u8> {
-        let mut cmd: ComponentCmd = serde_json::from_slice(cmd).unwrap();
+        let mut cmd: ComponentCmd = decode_entry(cmd).unwrap();
         match &mut cmd {
             ComponentCmd::Init {
                 outcome, ts_ms: t, ..
@@ -3820,7 +4430,7 @@ mod tests {
             }
             other => panic!("not a run's entry: {other:?}"),
         }
-        serde_json::to_vec(&cmd).unwrap()
+        encode_entry(&cmd)
     }
 
     fn cost(fuel: u64, wall_ms: u64) -> RunUsage {
@@ -3944,9 +4554,12 @@ mod tests {
     #[test]
     fn an_entry_written_before_usage_counts_a_run_of_nothing() {
         let mut r = Rig::new();
-        let mut old: Value = serde_json::from_slice(&init(0)).unwrap();
-        let _gone = old["outcome"].as_object_mut().unwrap().remove("usage");
-        assert!(!r.apply(1, &serde_json::to_vec(&old).unwrap()).conflict);
+        let mut old = entry_value(&init(0));
+        let _gone = old["args"]["outcome"]
+            .as_object_mut()
+            .unwrap()
+            .remove("usage");
+        assert!(!r.apply(1, &raw_entry(&old)).conflict);
         let day = r.machine.state.component.head.usage.on(utc_day(1));
         assert_eq!(
             day,
@@ -3978,7 +4591,7 @@ mod tests {
     #[test]
     fn the_compute_component_changes_with_the_bundle_in_one_entry() {
         let upgrade = |bundle: &str, compute: Option<&str>, base: u64| {
-            serde_json::to_vec(&ComponentCmd::Upgrade {
+            enc(&ComponentCmd::Upgrade {
                 bundle: bundle.into(),
                 compute_bundle: compute.map(str::to_owned),
                 base_index: base,
@@ -3986,7 +4599,7 @@ mod tests {
             .unwrap()
         };
         let mut rig = Rig::new();
-        let init = serde_json::to_vec(&ComponentCmd::Init {
+        let init = enc(&ComponentCmd::Init {
             bundle: "b1".into(),
             compute_bundle: Some("c1".into()),
             base_index: 0,
@@ -4007,8 +4620,8 @@ mod tests {
         let _ = rig.apply(3, &upgrade("b3", Some("c3"), 2));
         assert_eq!(pair(&rig), (Some("b3".into()), Some("c3".into())));
         // An entry logged before the field existed names no compute component.
-        let old = json!({ "op": "componentUpgrade", "bundle": "b4", "base_index": 3 });
-        let _ = rig.apply(4, &serde_json::to_vec(&old).unwrap());
+        let old = json!({ "op": "componentUpgrade", "args": { "bundle": "b4", "base_index": 3 } });
+        let _ = rig.apply(4, &raw_entry(&old));
         assert_eq!(pair(&rig), (Some("b4".into()), None));
     }
 
@@ -4041,16 +4654,16 @@ mod tests {
 
     /// A call by `a` at `base` whose run sent `xcalls` and started `actions`.
     fn sending(base: u64, xcalls: Vec<XcallOut>, actions: Vec<ActionOut>) -> Vec<u8> {
-        let mut cmd: ComponentCmd = serde_json::from_slice(&call(base, None, vec![])).unwrap();
+        let mut cmd: ComponentCmd = decode_entry(&call(base, None, vec![])).unwrap();
         if let ComponentCmd::Call(c) = &mut cmd {
             c.outcome.xcalls = xcalls;
             c.outcome.actions = actions;
         }
-        serde_json::to_vec(&cmd).unwrap()
+        encode_entry(&cmd)
     }
 
     fn host_cmd(cmd: &ComponentCmd) -> Vec<u8> {
-        serde_json::to_vec(cmd).unwrap()
+        encode_entry(cmd)
     }
 
     /// What a replica holds after `cmds` (`init` first, at index 1): its answers, host
@@ -4098,10 +4711,12 @@ mod tests {
     #[test]
     fn a_replica_catching_up_keeps_the_dead_letter_its_leader_wrote() {
         let x = XcallOut {
+            refs: Vec::new(),
             app: "no-such-app".into(),
             method: "setFromApp".into(),
             args: json!({}),
             on_behalf_of: None,
+            budget: None,
         };
         let done = ComponentCmd::XcallDone {
             seq: 0,
@@ -4116,6 +4731,67 @@ mod tests {
         assert_eq!(dead[0]["app"], json!("no-such-app"));
         assert_eq!(dead[0]["method"], json!("setFromApp"));
         assert_eq!(dead[0]["reason"], json!("the target app does not exist"));
+    }
+
+    /// A replica after an outbox filled to `MAX_OUTBOX`, one more xcall, and its head
+    /// delivered; the two sending entries carry `keep_queue`.
+    fn past_a_full_outbox(keep_queue: bool) -> Value {
+        let x = XcallOut {
+            refs: Vec::new(),
+            app: "b".into(),
+            method: "m".into(),
+            args: json!({}),
+            on_behalf_of: None,
+            budget: None,
+        };
+        let full = usize::try_from(xcall::MAX_OUTBOX).unwrap();
+        let send = |base, xcalls| {
+            let mut cmd: ComponentCmd = decode_entry(&sending(base, xcalls, vec![])).unwrap();
+            if let ComponentCmd::Call(c) = &mut cmd {
+                c.outcome.keep_queue = keep_queue;
+            }
+            host_cmd(&cmd)
+        };
+        let delivered = host_cmd(&ComponentCmd::XcallDone {
+            seq: 0,
+            dead: None,
+            ts_ms: 3,
+        });
+        replica_after(
+            &[
+                init(0),
+                send(1, vec![x.clone(); full]),
+                send(2, vec![x]),
+                delivered,
+            ],
+            false,
+        )
+    }
+
+    /// One xcall past a full outbox goes to the dead letters alone: the messages already
+    /// queued stay queued and are still delivered, in order.
+    #[test]
+    fn a_full_outbox_keeps_its_queued_messages() {
+        let r = past_a_full_outbox(true);
+        let head = &r["head"]["xcall"];
+        let dead = r["deadLetters"].as_array().unwrap();
+        assert_eq!(dead.len(), 1, "{dead:?}");
+        assert_eq!(dead[0]["reason"], json!("the outbox is full"));
+        assert_eq!(head["first"], json!(1), "the head is delivered: {head}");
+        assert_eq!(head["next"], json!(xcall::MAX_OUTBOX), "{head}");
+    }
+
+    /// An entry an earlier release logged (no `keepQueue`) replays as it applied then: the
+    /// outbox skipped its queued messages, so a replica replaying it ends where the others
+    /// did.
+    #[test]
+    fn a_full_outbox_entry_logged_before_replays_as_it_applied() {
+        let r = past_a_full_outbox(false);
+        let head = &r["head"]["xcall"];
+        assert_eq!(r["deadLetters"].as_array().unwrap().len(), 1, "{r}");
+        let past = xcall::MAX_OUTBOX + 1;
+        assert_eq!(head["first"], json!(past), "{head}");
+        assert_eq!(head["next"], json!(past), "{head}");
     }
 
     /// An action started, retried twice and failed within one batch ends as it did on
@@ -4133,6 +4809,8 @@ mod tests {
                 failed: failed.map(str::to_owned),
                 retry,
                 ts_ms: 2,
+                attempt: None,
+                usage: None,
             })
         };
         let retried = applies_alike_in_one_batch(&[
@@ -4170,5 +4848,225 @@ mod tests {
             file_cmd(1, 3, Some("k")),
         ]);
         assert_eq!(r["remembered"]["status"], json!("ok"), "{r}");
+    }
+
+    /// An end of action `a1`'s attempt `attempt` that cost `usage`, as a leader logs it.
+    fn action_end(
+        failed: Option<&str>,
+        retry: bool,
+        attempt: Option<u32>,
+        usage: Option<RunUsage>,
+    ) -> Vec<u8> {
+        host_cmd(&ComponentCmd::ActionEnd {
+            id: "a1".into(),
+            failed: failed.map(str::to_owned),
+            retry,
+            ts_ms: 2,
+            attempt,
+            usage,
+        })
+    }
+
+    fn started_action(base: u64) -> Vec<u8> {
+        sending(
+            base,
+            vec![],
+            vec![ActionOut {
+                id: "a1".into(),
+                method: "work".into(),
+                args: json!({}),
+            }],
+        )
+    }
+
+    /// Day 0's usage in a replica's state, as `replica_after` gives it.
+    fn day0(r: &Value) -> DayUsage {
+        serde_json::from_value(r["head"]["usage"]["0"].clone()).unwrap_or_default()
+    }
+
+    /// Day 0 of a replica after only `init` and the call that started `a1`: two runs that
+    /// cost nothing.
+    fn before_the_action() -> DayUsage {
+        let r = replica_after(&[init(0), started_action(1)], false);
+        assert_eq!(
+            day0(&r),
+            DayUsage {
+                runs: 2,
+                ..DayUsage::default()
+            }
+        );
+        day0(&r)
+    }
+
+    /// Each attempt of an action goes into the usage book once, with what its leader
+    /// measured: two attempts that timed out and the one that failed with an app error, so
+    /// three runs and their fuel, alike in a batch. A second leader's end of an attempt
+    /// already ended (a leader change mid-attempt) applies as nothing: no run, no fuel, no
+    /// extra attempt.
+    #[test]
+    fn each_action_attempt_goes_into_the_usage_book_once() {
+        let r = applies_alike_in_one_batch(&[
+            init(0),
+            started_action(1),
+            action_end(None, true, Some(0), Some(cost(5, 1))),
+            // Another leader ran attempt 0 too and logged its end second.
+            action_end(None, true, Some(0), Some(cost(1_000, 1))),
+            action_end(None, true, Some(1), Some(cost(7, 2))),
+            action_end(Some("boom"), false, Some(2), Some(cost(11, 3))),
+            // The action ended: an end of it now changes nothing either.
+            action_end(None, false, Some(2), Some(cost(1_000, 1))),
+        ]);
+        let answers = r["answers"].as_array().unwrap();
+        assert_eq!(answers[3]["status"], json!("appError"), "{r}");
+        assert_eq!(answers[3]["error"], json!("that attempt ended already"));
+        assert_eq!(answers[6]["error"], json!("no such pending action"));
+        assert_eq!(r["pendingActions"], json!([]), "{r}");
+        assert!(r["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == json!("ActionFailed")));
+        assert_eq!(
+            day0(&r),
+            DayUsage {
+                // `init`, the call that started it, and its three attempts.
+                runs: before_the_action().runs + 3,
+                fuel: 5 + 7 + 11,
+                wall_ms: 6,
+                writes: 6,
+                bytes_written: 30,
+                events: 3,
+            },
+            "{r}"
+        );
+    }
+
+    /// An action done on its first attempt is one run; an end with no usage (its method was
+    /// gone, so nothing ran) and an end an earlier release logged (no attempt, no usage)
+    /// count nothing, and the earlier release's end still applies as it did.
+    #[test]
+    fn an_action_end_without_usage_counts_nothing() {
+        let done = replica_after(
+            &[
+                init(0),
+                started_action(1),
+                action_end(None, false, Some(0), Some(cost(9, 4))),
+            ],
+            false,
+        );
+        assert_eq!(day0(&done).runs, before_the_action().runs + 1, "{done}");
+        assert_eq!(day0(&done).fuel, 9, "{done}");
+        let removed = replica_after(
+            &[
+                init(0),
+                started_action(1),
+                action_end(Some("method removed"), false, Some(0), None),
+            ],
+            false,
+        );
+        assert_eq!(removed["pendingActions"], json!([]), "{removed}");
+        assert_eq!(day0(&removed), before_the_action(), "{removed}");
+        let earlier = replica_after(
+            &[
+                init(0),
+                started_action(1),
+                action_end(None, true, None, None),
+                action_end(None, true, None, None),
+            ],
+            false,
+        );
+        assert_eq!(earlier["pendingActions"][0]["attempts"], json!(2));
+        assert_eq!(day0(&earlier), before_the_action(), "{earlier}");
+    }
+
+    /// A call or tick that timed out goes into the book as one run, with the fuel it burned up
+    /// to its deadline, whatever else the app holds; it writes nothing the app sees, and two
+    /// replicas fed the same entries hold the same book.
+    #[test]
+    fn a_timed_out_run_goes_into_the_usage_book() {
+        let timed_out = |fuel| {
+            host_cmd(&ComponentCmd::UnloggedRun {
+                ts_ms: 3,
+                usage: RunUsage {
+                    fuel,
+                    wall_ms: 2_000,
+                    writes: 1,
+                    bytes_written: 0,
+                    events: 0,
+                },
+            })
+        };
+        let cmds = [init(0), timed_out(40), timed_out(60)];
+        let r = applies_alike_in_one_batch(&cmds);
+        assert_eq!(
+            day0(&r),
+            DayUsage {
+                // `init` and the two that timed out.
+                runs: 3,
+                fuel: 100,
+                wall_ms: 4_000,
+                writes: 2,
+                bytes_written: 0,
+                events: 0,
+            },
+            "{r}"
+        );
+        assert!(r["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["status"] == json!("ok")));
+        // Negative control: without them, the book holds `init` alone.
+        let none = replica_after(&cmds[..1], false);
+        assert_eq!(
+            day0(&none),
+            DayUsage {
+                runs: 1,
+                ..DayUsage::default()
+            },
+            "{none}"
+        );
+        // The app's own keys are untouched: a call's diff is the only way in.
+        let mut rig = Rig::new();
+        for (cmd, index) in cmds.iter().zip(1..) {
+            let _a = rig.apply(index, cmd);
+        }
+        assert!(rig.machine.state.component.kv.is_empty());
+        assert_eq!(rig.machine.state.component.head.last_ts_ms, 3);
+    }
+
+    /// Watched views hear of every applied entry, once: a write by its keys, one that wrote
+    /// nothing still moves the clock and index a view reads, and an upgrade changes the code
+    /// every view runs.
+    #[test]
+    fn every_applied_entry_reaches_watched_views_once() {
+        let mut r = Rig::new();
+        let mut rx = r.machine.changes_tx.subscribe();
+        let _ = r.apply(1, &init(0));
+        while rx.try_recv().is_ok() {}
+
+        let _ = r.apply(2, &file_call(1, 50, Status::Ok, Vec::new(), Vec::new()));
+        let c = rx.try_recv().expect("an entry that wrote nothing");
+        assert_eq!(c.index, 2);
+        assert_eq!(c.keys.as_deref(), Some(&[][..]));
+
+        let _ = r.apply(
+            3,
+            &file_call(2, 60, Status::Ok, Vec::new(), vec![w("k", "v")]),
+        );
+        let c = rx.try_recv().expect("a write");
+        assert_eq!(c.index, 3);
+        assert_eq!(c.keys.as_deref(), Some(&[b"k".to_vec()][..]));
+        assert!(rx.try_recv().is_err(), "one change per entry");
+
+        let upgrade = encode_entry(&ComponentCmd::Upgrade {
+            bundle: "b2".into(),
+            compute_bundle: None,
+            base_index: 3,
+        });
+        let _ = r.apply(4, &upgrade);
+        let c = rx.try_recv().expect("an upgrade");
+        assert_eq!(c.index, 4);
+        assert!(c.keys.is_none());
     }
 }

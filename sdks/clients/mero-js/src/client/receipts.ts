@@ -7,9 +7,9 @@
  * job node's quote under the client's policy binds that key, node, cluster and cluster identity.
  */
 
-import { concat, fromHex, hex } from '../crypto/internal.js';
+import { concat, fromHex, hex, verifyStrict } from '../crypto/internal.js';
 import { governanceCanonical, receiptKeyBinding } from '../recovery/backup-files.js';
-import { jcs } from '../package/pack.js';
+import { jcs, type Json } from '../package/pack.js';
 import { verifyQuoteBinding, type AttestationDoc, type NodePolicy } from '../runtime/attestation.js';
 import type { AppsRoutes } from '../generated/methods.js';
 import type { Governance } from './approvals.js';
@@ -70,7 +70,11 @@ export interface JobEvidence {
 }
 
 /** A job node's `purpose=jobs` attestation: the quote binds its transport key, job key, release, cluster, node and cluster identity. */
-export type JobAttestationDoc = AttestationDoc & { jobKey?: string; clusterIdentity?: string };
+/**
+ * A job node's attestation. `scratch` names where it keeps its runs' files (`kms-disk`, `memory` or
+ * `sealed`); when present the quote binds it with `kms` ({@link jobScratchBinding}).
+ */
+export type JobAttestationDoc = AttestationDoc & { jobKey?: string; clusterIdentity?: string; scratch?: string; kms?: Json };
 
 /** A run answered from the step cache: it ran nothing, so it has no proof. */
 export interface CachedRun {
@@ -332,9 +336,12 @@ export async function verifyReceiptSignature(answer: ReceiptAnswer, key: Uint8Ar
 const JOB_REPORT_DOMAIN = 'calimero.compute.report.v1\0';
 const JOB_REPORT_LOG_DOMAIN = 'calimero.compute.report.log.v1\0';
 const JOB_KEY_DOMAIN = 'calimero.tee-attest.job-key.v1';
+const JOB_SCRATCH_DOMAIN = 'calimero.tee-attest.job-scratch.v1';
 const RECEIPT_VERSION_JOBS = 2;
 const JOB_FAIL_REASONS = ['fuel', 'memory', 'trap', 'app-error', 'integrity', 'cancelled'];
 const LEADER_FAIL_REASONS = ['lost', 'refused', 'timeout', 'quota', 'not-granted', 'too-large'];
+/** Leader reasons whose proof may carry the job's signed report of the same reason (a wall-capped attempt). */
+const SIGNED_LEADER_REASONS = ['timeout'];
 const U64_MAX = 2n ** 64n - 1n;
 
 /** One job report's signed fields, in the order {@link reportMessage} writes them (core's `ReportFields`). */
@@ -435,6 +442,16 @@ export async function jobKeyBinding(
   );
 }
 
+/**
+ * What a job-node attestation's quote binds after the nonce when the doc names its `scratch` (core's
+ * `job_scratch_binding`): SHA-256 over the domain, the {@link jobKeyBinding} (`inner`, hex), the
+ * length-prefixed scratch kind and the SHA-256 of `kms`'s RFC 8785 JSON (`{}` when none). Hex.
+ */
+export async function jobScratchBinding(inner: string, scratch: string, kms?: Json): Promise<string> {
+  const kmsDigest = await sha256(utf8(jcs(kms ?? {})));
+  return hex(await sha256(concat(utf8(JOB_SCRATCH_DOMAIN), fromHex(inner, 'binding', 32), prefixed(scratch), kmsDigest)));
+}
+
 /** The reason a job signed for `outcome`: `{ reason }` (`null` when done), or `null` for an end only the leader gives. */
 function signedReason(outcome: string, reported: boolean): { reason: string | null } | null {
   if (outcome === 'done') return { reason: null };
@@ -444,54 +461,14 @@ function signedReason(outcome: string, reported: boolean): { reason: string | nu
   const reason = outcome.slice('failed:'.length);
   if (JOB_FAIL_REASONS.includes(reason)) return { reason };
   if (!LEADER_FAIL_REASONS.includes(reason)) throw bad();
-  return null;
-}
-
-// The Ed25519 group order: an S at or above it is a malleated signature, refused as verify_strict does.
-const L = 2n ** 252n + 27742317777372353535851937790883648493n;
-// The Ed25519 points of order dividing 8, for `verify_strict`'s refusal of a small-order key or R.
-const P = 2n ** 255n - 19n;
-const D = (((P - 121665n) % P) * modPow(121666n, P - 2n)) % P;
-function modPow(base: bigint, exp: bigint): bigint {
-  let result = 1n;
-  base %= P;
-  for (; exp > 0n; exp >>= 1n, base = (base * base) % P) if (exp & 1n) result = (result * base) % P;
-  return result;
-}
-
-function isSmallOrder(encoded: Uint8Array): boolean {
-  let y = 0n;
-  for (let i = 31; i >= 0; i--) y = (y << 8n) | BigInt(encoded[i] & (i === 31 ? 0x7f : 0xff));
-  y %= P;
-  const sign = (encoded[31] >> 7) & 1;
-  const y2 = (y * y) % P;
-  const x2 = (((y2 - 1n + P) % P) * modPow((D * y2 + 1n) % P, P - 2n)) % P;
-  let x = modPow(x2, (P + 3n) / 8n);
-  if ((x * x) % P !== x2) x = (x * modPow(2n, (P - 1n) / 4n)) % P;
-  if ((x * x) % P !== x2) return false;
-  if (Number(x & 1n) !== sign) x = (P - x) % P;
-  let pt: [bigint, bigint] = [x, y];
-  for (let i = 0; i < 3; i++) {
-    const [x1, y1] = pt;
-    const k = (D * x1 * x1 * y1 * y1) % P;
-    pt = [(2n * x1 * y1 * modPow((1n + k) % P, P - 2n)) % P, ((y1 * y1 + x1 * x1) * modPow((1n - k + P) % P, P - 2n)) % P];
-  }
-  return pt[0] === 0n && pt[1] === 1n;
-}
-
-/** Ed25519 as core's `verify_strict` reads it: a non-canonical S and a small-order key or R are refused as well as a bad signature. */
-async function verifyStrict(key: Uint8Array, message: Uint8Array, signature: Uint8Array): Promise<boolean> {
-  let s = 0n;
-  for (let i = 63; i >= 32; i--) s = (s << 8n) | BigInt(signature[i]);
-  if (s >= L || isSmallOrder(key) || isSmallOrder(signature.slice(0, 32))) return false;
-  const publicKey = await crypto.subtle.importKey('raw', buf(key), { name: 'Ed25519' }, false, ['verify']);
-  return crypto.subtle.verify('Ed25519', publicKey, buf(signature), buf(message));
+  return reported && SIGNED_LEADER_REASONS.includes(reason) ? { reason } : null;
 }
 
 /**
  * Checks one step run's proof (core's `check_proof`): it is the run the receipt's run, step and index
  * name, and either the leader ended it (no report, outputs or usage) or its job node signed a report that
- * says exactly what the proof says. Answers the job key and node of a signed one.
+ * says exactly what the proof says (a wall-capped `failed:timeout` may carry its job's signed `timeout`
+ * report). Answers the job key and node of a signed one.
  */
 async function checkProof(receipt: PipelineReceipt, step: string, p: StepRunProof): Promise<{ key: string; node: number } | null> {
   const expected = `${receipt.run}.${step}.${p.index}`;
@@ -596,7 +573,9 @@ async function verifyJobAttestation(receipt: PipelineReceipt, cluster: string, k
     doc.node,
     strictHex(doc.clusterIdentity, 'the cluster identity', 32),
   );
-  await verifyQuoteBinding(doc, nonce, fromHex(binding, 'binding', 32), policy, 'job key');
+  if (doc.scratch != null && typeof doc.scratch !== 'string') throw new Error("its attestation's scratch is not a string");
+  const bound = doc.scratch == null ? binding : await jobScratchBinding(binding, doc.scratch, doc.kms ?? undefined);
+  await verifyQuoteBinding(doc, nonce, fromHex(bound, 'binding', 32), policy, 'job key');
 }
 
 /**

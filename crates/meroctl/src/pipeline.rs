@@ -1,24 +1,30 @@
 //! `meroctl pipeline`: start, read and cancel the pipeline runs of an app instance. A pipeline
-//! is registered by the release the instance runs (`meroctl app pipelines`); its inputs are the
-//! instance's sealed files (`meroctl file upload`).
+//! is registered by the release the instance runs (`meroctl package pipelines`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use calimero_client::pipeline_events::PipelineEvent;
-use calimero_client::receipt::{PipelineReceipt, RunEntry};
 use clap::Subcommand;
 use eyre::{bail, eyre, WrapErr};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 
-use crate::env::Env;
+use crate::env::{to_json, DevPasskey, Env};
 
 const WAIT_POLL: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Subcommand)]
 pub enum PipelineCmd {
+    /// Ship a pipeline file as a release of its package: check it, pack it with the package's
+    /// components into a signed `.mpk` and install it (`app release --pipeline FILE`'s flags).
+    /// Prints the release and the pipelines the cluster registered, each with the modules it pins.
+    Apply {
+        file: PathBuf,
+        #[command(flatten)]
+        release: Box<crate::make::ReleaseArgs>,
+    },
     /// Check a pipeline file and print every problem with its path; exit 1 when it is not valid.
     /// With `--package` and `--version`, check it as that release would install it.
     Validate {
@@ -43,6 +49,13 @@ pub enum PipelineCmd {
         #[arg(long = "count", value_name = "NAME=N")]
         counts: Vec<String>,
     },
+    /// Send a file as an input of a later run of the pipeline `name`; prints `{ id, size, sha256 }`,
+    /// the id `run --input NAME=ID` names. It is held an hour unless a run takes it in.
+    Input {
+        app: String,
+        name: String,
+        file: PathBuf,
+    },
     /// Start a run of the pipeline `name`; prints `{ run }`, or with `--wait` the ended run.
     Run {
         /// The app instance (alias or id).
@@ -54,9 +67,18 @@ pub enum PipelineCmd {
         /// Give a param: `NAME=VALUE` (a number or boolean as such, else text); once per param.
         #[arg(long = "param", value_name = "NAME=VALUE")]
         params: Vec<String>,
-        /// Start no step run that could take the run past this many micro-units.
-        #[arg(long, value_name = "MICRO_UNITS")]
-        max_cost: Option<String>,
+        /// Give the run a budget of fuel: all its jobs together may use this much, each job is
+        /// granted what is left. Needs `--max-wall-ms`.
+        #[arg(long, value_name = "FUEL", requires = "max_wall_ms")]
+        max_fuel: Option<String>,
+        /// Give the run a budget of wall time, in milliseconds summed over its jobs (not the
+        /// clock's). Needs `--max-fuel`.
+        #[arg(long, value_name = "MS", requires = "max_fuel")]
+        max_wall_ms: Option<String>,
+        /// Make a repeat of this command the same run: a CI job passes its job id, say. Without
+        /// one the client still makes a key for its own retries.
+        #[arg(long, value_name = "KEY")]
+        idempotency_key: Option<String>,
         /// Wait until the run is no longer running and print it.
         #[arg(long)]
         wait: bool,
@@ -69,9 +91,18 @@ pub enum PipelineCmd {
         /// Raise a step's limit: `STEP.fuel=N`, `STEP.memoryMib=N` or `STEP.wallSecs=N`; repeatable.
         #[arg(long = "limit", value_name = "STEP.FIELD=N")]
         limits: Vec<String>,
-        /// Start no step run that could take the run past this many micro-units.
-        #[arg(long, value_name = "MICRO_UNITS")]
-        max_cost: Option<String>,
+        /// Give the run a budget of fuel: all its jobs together may use this much, each job is
+        /// granted what is left. Needs `--max-wall-ms`.
+        #[arg(long, value_name = "FUEL", requires = "max_wall_ms")]
+        max_fuel: Option<String>,
+        /// Give the run a budget of wall time, in milliseconds summed over its jobs (not the
+        /// clock's). Needs `--max-fuel`.
+        #[arg(long, value_name = "MS", requires = "max_fuel")]
+        max_wall_ms: Option<String>,
+        /// Make a repeat of this command the same run: a CI job passes its job id, say. Without
+        /// one the client still makes a key for its own retries.
+        #[arg(long, value_name = "KEY")]
+        idempotency_key: Option<String>,
         /// Wait until the new run is no longer running and print it.
         #[arg(long)]
         wait: bool,
@@ -85,8 +116,17 @@ pub enum PipelineCmd {
     Watch { app: String, run: String },
     /// The instance's recent runs, newest first.
     Runs { app: String },
+    /// Show how many days the app keeps its pipeline results, or with `--result-days` set it
+    /// (1 to 90, 7 until set). An app's owner or whoever manages its organization's apps.
+    Settings {
+        app: String,
+        #[arg(long, value_name = "DAYS")]
+        result_days: Option<u32>,
+        #[arg(long)]
+        dev_passkey: Option<PathBuf>,
+    },
     /// The signed receipt of an ended run; with `--verify`, also check its signature under the
-    /// answering node's attested key and every output's hash against the downloaded file.
+    /// answering node's attested key.
     Receipt {
         app: String,
         run: String,
@@ -96,79 +136,9 @@ pub enum PipelineCmd {
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
     },
-    /// Print the module log of one compute run of a step (stdout, stderr and `log` lines) to
-    /// stdout, where an earlier release kept one: a current cluster keeps none.
-    Logs {
-        app: String,
-        run: String,
-        #[arg(long)]
-        step: String,
-        /// The run's place among the step's runs, which is its item's place.
-        #[arg(long, default_value_t = 0)]
-        index: usize,
-    },
-    /// Download the files every step of an ended run made, as `STEP-INDEX.bin` in `--out`.
-    /// Each appears only after every check on it passed.
-    Download {
-        app: String,
-        run: String,
-        #[arg(long, default_value = ".")]
-        out: PathBuf,
-    },
 }
 
-/// The compute run that ran item `index` of `step` of pipeline run `run`.
-fn step_run(view: &Value, step: &str, index: usize) -> eyre::Result<String> {
-    view["steps"][step]["runs"][index]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| eyre!("step {step} has no run {index}"))
-}
-
-/// Exports every output of every step of `run` into `out`; prints what it wrote.
-async fn download_outputs(env: &Env, app: &str, run: &str, out: &Path) -> eyre::Result<Value> {
-    let view = env.client.pipeline_run(app, run).await?;
-    if view["state"] == "running" {
-        bail!("the run is still running");
-    }
-    tokio::fs::create_dir_all(out).await?;
-    let mut written = Vec::new();
-    for (step, state) in view["steps"].as_object().into_iter().flatten() {
-        for (i, output) in state["outputs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            let id = output["id"]
-                .as_str()
-                .ok_or_else(|| eyre!("an output of step {step} has no id"))?;
-            let path = out.join(format!("{step}-{i}.bin"));
-            written.push(crate::file::download(env, app, id, &path).await?);
-        }
-    }
-    Ok(json!({ "files": written }))
-}
-
-/// The `(step, file id, sha256)` of every output the receipt names.
-fn receipt_outputs(receipt: &PipelineReceipt) -> Vec<(&str, &str, &str)> {
-    receipt
-        .steps
-        .iter()
-        .flat_map(|(step, s)| s.runs.iter().map(move |r| (step, r)))
-        .flat_map(|(step, r)| {
-            match r {
-                RunEntry::Ran(p) => p.outputs.as_slice(),
-                RunEntry::Cached(_) => &[],
-            }
-            .iter()
-            .map(move |o| (step.as_str(), o.id.as_str(), o.sha256.as_str()))
-        })
-        .collect()
-}
-
-/// Fetches the receipt; with `verify`, checks the node's signature under its attested key and
-/// each output file against the hash the receipt names.
+/// Fetches the receipt; with `verify`, checks the node's signature under its attested key.
 async fn receipt(
     env: &Env,
     app: &str,
@@ -186,20 +156,8 @@ async fn receipt(
     if !verify {
         return Ok(json);
     }
-    let receipt = env.client.verify_receipt(app, run, &answer).await?;
-    let mut checked = Vec::new();
-    for (step, id, sha256) in receipt_outputs(&receipt) {
-        let done = env
-            .client
-            .export_file_to(app, id, &mut tokio::io::sink())
-            .await?;
-        checked
-            .push(json!({ "step": step, "id": id, "matches": hex::encode(done.sha256) == sha256 }));
-    }
-    if checked.iter().any(|c| c["matches"] != true) {
-        bail!("an output does not match its receipt: {}", json!(checked));
-    }
-    Ok(json!({ "verified": true, "node": answer.node, "outputs": checked }))
+    env.client.verify_receipt(app, run, &answer).await?;
+    Ok(json!({ "verified": true, "node": answer.node }))
 }
 
 fn split(arg: &str) -> eyre::Result<(&str, &str)> {
@@ -288,13 +246,46 @@ async fn watch(env: &Env, app: &str, run: &str) -> eyre::Result<Value> {
     bail!("the stream closed before the run ended; run it again to reconnect")
 }
 
-/// The body of a start: the inputs, the params and the cost cap when one is given.
-fn start_body(inputs: &[String], params: &[String], max_cost: Option<&str>) -> eyre::Result<Value> {
+/// `maxUsage` from the two flags, which clap takes only together.
+fn max_usage(fuel: Option<&str>, wall_ms: Option<&str>) -> Option<Value> {
+    fuel.zip(wall_ms)
+        .map(|(fuel, wall_ms)| json!({ "fuel": fuel, "wallMs": wall_ms }))
+}
+
+/// The body of a start: the inputs, the params and the usage budget when one is given.
+fn start_body(inputs: &[String], params: &[String], usage: Option<Value>) -> eyre::Result<Value> {
     let mut body = json!({ "inputs": parse_inputs(inputs)?, "params": parse_params(params)? });
-    if let Some(max) = max_cost {
-        body["maxCost"] = json!(max);
+    if let Some(usage) = usage {
+        body["maxUsage"] = usage;
     }
     Ok(body)
+}
+
+/// `pipeline apply`: the file is checked on its own before anything is built, so a broken one
+/// costs no build; the install then checks it against the release's modules and pools.
+async fn apply(
+    env: &Env,
+    file: &Path,
+    mut release: crate::make::ReleaseArgs,
+) -> eyre::Result<Value> {
+    let source = tokio::fs::read_to_string(file)
+        .await
+        .wrap_err_with(|| file.display().to_string())?;
+    let checked = env
+        .client
+        .validate_pipeline(json!({ "source": source }))
+        .await?;
+    if checked["ok"] != true {
+        println!("{}", serde_json::to_string_pretty(&checked)?);
+        bail!("the pipeline is not valid");
+    }
+    release.pack.pipelines.push(file.to_owned());
+    let mut shipped = crate::app::release(&release, env).await?;
+    shipped["pipelines"] = env
+        .client
+        .package_pipelines(&release.package()?, &release.version)
+        .await?;
+    Ok(shipped)
 }
 
 /// `--count NAME=N` as `{ NAME: N }`.
@@ -314,6 +305,7 @@ fn parse_counts(args: &[String]) -> eyre::Result<Value> {
 
 pub async fn run(cmd: PipelineCmd, env: &Env) -> eyre::Result<Value> {
     Ok(match cmd {
+        PipelineCmd::Apply { file, release } => apply(env, &file, *release).await?,
         PipelineCmd::Validate {
             file,
             package,
@@ -349,16 +341,34 @@ pub async fn run(cmd: PipelineCmd, env: &Env) -> eyre::Result<Value> {
                 .estimate_pipeline(&env.app(&app).await?, &name, body)
                 .await?
         }
+        PipelineCmd::Input { app, name, file } => {
+            let bytes = tokio::fs::read(&file)
+                .await
+                .wrap_err_with(|| file.display().to_string())?;
+            let app = env.app(&app).await?;
+            to_json(
+                &env.client
+                    .apps()
+                    .pipelines_add_input(&app, &name, bytes)
+                    .await?,
+            )?
+        }
         PipelineCmd::Run {
             app,
             name,
             inputs,
             params,
-            max_cost,
+            max_fuel,
+            max_wall_ms,
+            idempotency_key,
             wait,
         } => {
             let app = env.app(&app).await?;
-            let body = start_body(&inputs, &params, max_cost.as_deref())?;
+            let usage = max_usage(max_fuel.as_deref(), max_wall_ms.as_deref());
+            let mut body = start_body(&inputs, &params, usage)?;
+            if let Some(key) = idempotency_key {
+                body["idempotencyKey"] = json!(key);
+            }
             let started = env
                 .client
                 .start_pipeline_run_with(&app, &name, body)
@@ -372,13 +382,18 @@ pub async fn run(cmd: PipelineCmd, env: &Env) -> eyre::Result<Value> {
             app,
             run,
             limits,
-            max_cost,
+            max_fuel,
+            max_wall_ms,
+            idempotency_key,
             wait,
         } => {
             let app = env.app(&app).await?;
             let mut body = json!({ "limits": parse_limits(&limits)? });
-            if let Some(max) = max_cost {
-                body["maxCost"] = json!(max);
+            if let Some(usage) = max_usage(max_fuel.as_deref(), max_wall_ms.as_deref()) {
+                body["maxUsage"] = usage;
+            }
+            if let Some(key) = idempotency_key {
+                body["idempotencyKey"] = json!(key);
             }
             let started = env.client.retry_pipeline_run(&app, &run, body).await?;
             if !wait {
@@ -395,6 +410,30 @@ pub async fn run(cmd: PipelineCmd, env: &Env) -> eyre::Result<Value> {
                 .await?
         }
         PipelineCmd::Watch { app, run } => watch(env, &env.app(&app).await?, &run).await?,
+        PipelineCmd::Settings {
+            app,
+            result_days: None,
+            ..
+        } => to_json(
+            &env.client
+                .apps()
+                .pipeline_settings(&env.app(&app).await?)
+                .await?,
+        )?,
+        PipelineCmd::Settings {
+            app,
+            result_days: Some(days),
+            dev_passkey,
+        } => {
+            let mut pk = DevPasskey::load(dev_passkey.as_deref())?;
+            let out = env
+                .client
+                .apps()
+                .pipeline_settings_set(&env.app(&app).await?, days.into(), pk.get())
+                .await;
+            pk.save()?;
+            to_json(&out?)?
+        }
         PipelineCmd::Runs { app } => env.client.pipeline_runs(&env.app(&app).await?).await?,
         PipelineCmd::Receipt {
             app,
@@ -402,20 +441,6 @@ pub async fn run(cmd: PipelineCmd, env: &Env) -> eyre::Result<Value> {
             verify,
             out,
         } => receipt(env, &env.app(&app).await?, &run, verify, out.as_deref()).await?,
-        PipelineCmd::Logs {
-            app,
-            run,
-            step,
-            index,
-        } => {
-            let app = env.app(&app).await?;
-            let view = env.client.pipeline_run(&app, &run).await?;
-            crate::run::print_log(env, &app, &step_run(&view, &step, index)?, None).await?;
-            Value::Null
-        }
-        PipelineCmd::Download { app, run, out } => {
-            download_outputs(env, &env.app(&app).await?, &run, &out).await?
-        }
     })
 }
 
@@ -428,14 +453,6 @@ mod tests {
     }
 
     #[test]
-    fn a_step_names_the_compute_run_of_each_item() {
-        let view = json!({ "steps": { "a": { "runs": ["r0", "r1"] } } });
-        assert_eq!(step_run(&view, "a", 1).unwrap(), "r1");
-        assert!(step_run(&view, "a", 2).is_err());
-        assert!(step_run(&view, "b", 0).is_err());
-    }
-
-    #[test]
     fn counts_are_whole_numbers_given_once() {
         assert_eq!(
             parse_counts(&strings(&["docs=10", "imgs=0"])).unwrap(),
@@ -444,50 +461,6 @@ mod tests {
         assert!(parse_counts(&strings(&["docs=ten"])).is_err());
         assert!(parse_counts(&strings(&["docs=1", "docs=2"])).is_err());
         assert!(parse_counts(&strings(&["=3"])).is_err());
-    }
-
-    #[test]
-    fn a_receipts_outputs_are_those_of_the_runs_that_ran() {
-        use calimero_client::receipt::{CachedRun, FileRef, ProofUsage, StepReceipt, StepRunProof};
-        let proof = StepRunProof {
-            run: "r.a.0".into(),
-            step: "a".into(),
-            index: 0,
-            outcome: "done".into(),
-            attempt: 1,
-            node: None,
-            job_key: None,
-            assignment_digest: None,
-            report_sha256: None,
-            signature: None,
-            outputs: vec![FileRef {
-                id: "f1".into(),
-                size: 1,
-                sha256: "h1".into(),
-            }],
-            usage: ProofUsage::default(),
-            job: None,
-        };
-        let step = StepReceipt {
-            status: "succeeded".into(),
-            reason: None,
-            runs: vec![
-                RunEntry::Ran(Box::new(proof)),
-                RunEntry::Cached(CachedRun {
-                    index: 1,
-                    cached: true,
-                    cache_key: "k".into(),
-                }),
-            ],
-        };
-        let receipt: PipelineReceipt = serde_json::from_value(json!({
-            "version": 1, "cluster": "c", "app": "a", "run": "r", "pipeline": "p",
-            "release": "1", "pipelineHash": "h", "modules": {}, "inputs": {}, "params": {},
-            "state": "succeeded", "startTsMs": 1, "endTsMs": 2,
-            "steps": { "a": serde_json::to_value(step).unwrap() },
-        }))
-        .unwrap();
-        assert_eq!(receipt_outputs(&receipt), vec![("a", "f1", "h1")]);
     }
 
     #[test]
@@ -518,11 +491,37 @@ mod tests {
     }
 
     #[test]
-    fn a_cost_cap_is_sent_as_the_decimal_text_given() {
-        let body = start_body(&strings(&["docs=a"]), &[], Some("5000")).unwrap();
-        assert_eq!(body["maxCost"], json!("5000"));
+    fn a_usage_budget_is_sent_as_the_decimal_text_given() {
+        let usage = max_usage(Some("5000"), Some("60000"));
+        let body = start_body(&strings(&["docs=a"]), &[], usage).unwrap();
+        assert_eq!(
+            body["maxUsage"],
+            json!({ "fuel": "5000", "wallMs": "60000" })
+        );
         assert_eq!(body["inputs"], json!({ "docs": ["a"] }));
-        assert!(start_body(&[], &[], None).unwrap().get("maxCost").is_none());
+        assert!(start_body(&[], &[], None)
+            .unwrap()
+            .get("maxUsage")
+            .is_none());
+        assert_eq!(max_usage(Some("1"), None), None);
+    }
+
+    #[test]
+    fn the_fuel_and_wall_budgets_are_given_together() {
+        use clap::Parser as _;
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            cmd: PipelineCmd,
+        }
+        let parse = |extra: &[&str]| {
+            let args = ["pipeline", "run", "app", "p"];
+            Cli::try_parse_from(args.iter().chain(extra))
+        };
+        assert!(parse(&["--max-fuel", "1", "--max-wall-ms", "2"]).is_ok());
+        assert!(parse(&[]).is_ok());
+        assert!(parse(&["--max-fuel", "1"]).is_err());
+        assert!(parse(&["--max-wall-ms", "2"]).is_err());
     }
 
     #[test]

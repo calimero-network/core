@@ -137,16 +137,16 @@ replaces each, are side by side in [Sessions & authority](/protocol/sessions-and
    `default-src 'none'`, `connect-src 'self'`, `frame-ancestors 'none'`,
    `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control:
    no-store`. It reads `GET /consent/{id}/model` and shows it.
-3. **Passkey.** *Approve* posts `POST /consent/{id}/approve`. The node runs the
+3. **Passkey.** The page posts `POST /consent/{id}/approve` once it shows the request, and again before the node's challenge expires, so *Approve* asks the authenticator inside its click: browsers show a passkey prompt only close to the click that asked for it. The node runs the
    very route a signed-in client would run (`/apps/{app}/upgrade`,
    `/orgs/{org}/releases`, `/orgs/{org}/outbound`; `"scope": "account"` is the
-   account's only organization (below cluster version 1.0.0-rc.32 its
-   [personal organization](/protocol/organizations/#personal-organizations); `400 ORG_REQUIRED`
+   account's only organization (`400 ORG_REQUIRED`
    when it is in several, `409 NO_ORGANIZATION` in none),
    since an account approves nothing of its own) with the arguments frozen in the request, so the
    `412 CONFIRM_REQUIRED` challenge commits to exactly what the page showed.
-   The page asks the authenticator for a user-verified assertion and posts it
-   back as `confirm`. The node checks that the passkey is one of the request's
+   On *Approve* the page asks the authenticator for a user-verified assertion and posts it
+   back as `confirm`.
+   A prompt the browser refuses at once without showing it, or a challenge the node no longer holds (`EXPIRED_CHALLENGE`, `UNKNOWN_CHALLENGE`), turns the button into *Confirm with your passkey*, whose click asks again. The node checks that the passkey is one of the request's
    account, checks its authority again, writes the approval with the
    assertion as consent, and marks the request approved. *Decline* posts
    `/consent/{id}/decline`; nothing is approved.
@@ -215,7 +215,10 @@ the sealed `/result`, as `outcome`: `{ "orgId" }` for `createOrg` (with
 `teamId`, see below),
 `{ "token" }` for `createInvite` (the page's own answer, which travels in the
 clear, never carries it), `{ "org" }` for `acceptInvite` (`{ "app", "org" }` for an instance invite), `{ "orgId", "name" }`
-for `renameOrg` and `{ "apps" }` (the apps deleted) for `deleteOrg`; the other
+for `renameOrg`, `{ "apps" }` (the apps deleted) for `deleteOrg`, `{ "link", "token" }`
+for `createPublicLink` (the token is minted on the node and, like an invite's, never
+reaches the page's answer or the redirect) and `{ "app", "link" }` for
+`revokePublicLink`; the other
 kinds' routes answer nothing, and neither does `outcome`. The request is
 held in memory and never logged, so an invite token in an `acceptInvite`
 request, or minted by a `createInvite` one, leaves with it.
@@ -226,9 +229,8 @@ and the same log entry (`CreateOrg { app_team }`): the team `ScopeApps` would
 make for the package (open, the creator its lead, its members able to make
 channels below it), so the frontend runs its channels there at once. The page
 says so (`appTeam { package, name }` in the model), the step-up states it
-(`{ name, appTeam }`), and `outcome` carries the team's `teamId`. On a cluster
-whose version is below 1.0.0-rc.22 (`Feature::OrgAppTeam`), or for a package
-not installed, the organization is made bare, as before.
+(`{ name, appTeam }`), and `outcome` carries the team's `teamId`. For a package
+not installed, the organization is made bare.
 
 `createOrg` also takes `capabilities` (bits): what the organization's members
 can do unless set for them, set in the same `CreateOrg` entry as the creation
@@ -237,9 +239,7 @@ field for whoever joins with the invite (the invite's `capabilities`, which a
 new member holds as their own setting). The page lists them in full in plain
 words ("Members can create apps, invite people and join open teams."), the
 `acceptInvite` page too, and the step-up arguments name `capabilities` only
-when given, so a request without them is consented to as before. Both are
-refused (`409 FEATURE_NOT_ACTIVE`) below cluster version 1.0.0-rc.29
-(`Feature::OrgCapabilities`, `Feature::InviteCapabilities`).
+when given, so a request without them is consented to as before.
 
 #### Moderation and settings
 
@@ -260,6 +260,8 @@ feature gate is new:
 | `setCapabilities` | `POST /orgs/{org}/capabilities` | with `team`: its managers or `MANAGE_MEMBERS` there; without: an admin (`403`); a team the asker sees, a member with a row there (`404`) |
 | `setAllApps` | `POST /orgs/{org}/all-apps` | an admin (`403`); a member (`404`), and a change (`409`) |
 | `setEgress` | `POST /orgs/{org}/egress`, or `POST /apps/{app}/egress` with `app` | an admin (`403`); a member (`404`), the app in the organization (`404`), and a change (`409`). Turning egress back on (`egress: true`) is made only here: the routes refuse it elsewhere `403 CONSENT_PAGE_REQUIRED` |
+| `createPublicLink` | `POST /apps/{app}/public-links` | whoever may change the instance's access (`403`); an instance the session may name (`404`, another package's instance answers nothing more), its organization allowing public links (`403`), the feature active (`409`), and terms the route takes (`400`: `label`, `expiresAt`, `ratePerMinute`), so terms the route would refuse never get a page |
+| `revokePublicLink` | `DELETE /apps/{app}/public-links/{link}` | the link's creator, or whoever may change the instance's access; else `404`, as for a link that does not exist. The page names the link by its label |
 
 Outside the organization every kind answers `404`, and ids longer than
 `MAX_SUBJECT_ID_BYTES` (128) are `400`. The page names people by the name
@@ -285,7 +287,11 @@ Three kinds serve owner-approved updates (`consent_page/updates.rs`):
   where data can go over that whole unit ("Your data stays in Calimero." or
   "This app can send data to: *hosts*."), that updates wait for an approval
   (the policy the instance will follow, the defaults for a new organization),
-  and, for an instance from a deployment, who pays. A frontend asks only for its
+  and, for an instance from a deployment, which deployment offers it (its name,
+  id and owner; the upgrade sheet names it too, since its managers choose the
+  release) and who pays; on the upgrade sheet, once the deployment changed hands
+  since a person last approved an update of the instance, also who now runs it and
+  whom it came from. A frontend asks only for its
   own installed package (`403` otherwise); the release must be installed
   (`409 NOT_INSTALLED`: the sheet installs nothing). Approving runs `POST /apps`'s
   own code behind an unlogged step-up over `account:<a> / __create_instance /
@@ -499,6 +505,8 @@ text only.
 | `setCapabilities` | a member's: `org:<org> / __set_capabilities / { team, account, capabilities }`; a default: `__set_default_capabilities / { capabilities }` or `{ team, capabilities }` |
 | `setAllApps` | `org:<org> / __set_all_apps / { account, allApps }` |
 | `setEgress` | `org:<org> / __set_egress / { app, egress }` (`app: null` for the organization) |
+| `createPublicLink` | `<app> / __create_public_link / { linkKey, label, expiresAt, ratePerMinute }` (logged, as the route's; one approval makes one link) |
+| `revokePublicLink` | `<app> / __revoke_public_link / { linkKey }` (logged, as the route's) |
 
 Before asking for the passkey and again before writing, the page checks that
 what it showed still holds: the app still runs the bundle it ran, the target
@@ -555,7 +563,11 @@ consent: `result=approved` (they approved the withdrawal).
 - **The relying party.** The passkey must be usable on the node's origin: the
   cluster's `--rp-id` must be a registrable suffix of the node's host. The node
   accepts consent-page assertions from its own nodes' origins and the cluster's
-  `--origins`, never from an app's origin.
+  `--origins`, never from an app's origin, and refuses a passkey ceremony run
+  in a frame another site embeds (`crossOrigin`, `topOrigin`). A decision
+  posted to `/approve`, `/decline` or `/open` must name one of the node's
+  origins in `Origin`, or, naming none, come as the browser's own
+  same-origin request (`Sec-Fetch-Site: same-origin`); anything else is `403`.
 - **Requests live in one node's memory.** A restart forgets them; the app asks
   again. The page is on the node that issued the request (its `url`).
 
@@ -604,15 +616,15 @@ What the approval made (`orgId`, the invite's `token`, the `org` joined) is kept
 (`ConsentRequests::decide`, `Outcome`, redacted in `Debug` as `InviteToken` is) and answered as
 `/result`'s `outcome`, never in the page's clear answer.
 A `createOrg` from a package-bound session also makes that package's app team (`Action::CreateOrg {
-app_team }`, `consent_page::org_app_team`: the package installed and `Feature::OrgAppTeam` active,
+app_team }`, `consent_page::org_app_team`: the package installed,
 else a bare organization), in the same `CreateOrg { app_team }` entry: apply runs
 `SystemState::scope_apps` for the package with no instances (`ScopeAsLogged::CURRENT`, standalone,
 nonce `{org}/app-team`, so the team id is the same on every replica) and takes the organization back
 on a refusal; `outcome` gains `teamId`, the model `appTeam`, the step-up `appTeam`.
 `createOrg { capabilities }` sets the org's member default in that same entry (`CreateOrg {
-capabilities }`, after the app team, `Feature::OrgCapabilities`); `createInvite { capabilities }` is
-`Invite::capabilities`, which a new member holds as their own `Org::capabilities` entry
-(`Feature::InviteCapabilities`), refused above the creator's own bits (`Org::may_grant`, in
+capabilities }`, after the app team); `createInvite { capabilities }` is
+`Invite::capabilities`, which a new member holds as their own `Org::capabilities` entry,
+refused above the creator's own bits (`Org::may_grant`, in
 `CreateInvite`'s apply and asked first by the route and the page); the page lists the bits in full
 (`consent_page::capabilities_point`), the step-up names them only when given.
 Moderation and settings (`consent_page/orgs.rs`): `leaveOrg { org }`, `removeMember { org, account
@@ -650,7 +662,14 @@ Consent kinds: `install` (`install_request`: a bound frontend asks for its own i
 only; the release installed already, `409 NOT_INSTALLED`; the unit from `egress::release_unit`;
 `act` runs `api::apps::create_installed` (`POST /apps`'s `create_instance`, `from_frontend` for the
 bound session's visibility) behind an unlogged `account:<a> / __create_instance` step-up; `outcome {
-appId, links }`), `updatePolicy` (`policy_request`; `act` runs `api::set_upgrade_policy`, the
+appId, links }`; `install.privateTo` names the reader's organizations a private release is for;
+installing with no `org`, a private release in exactly one of the person's organizations is created
+there (filled in as `org`), else they choose among its organizations they are in, or, with none of
+those or a public, catalog or earlier release, among all of theirs when several
+(`install.chooseOrg`, each with its own first `point`; `org_choices`), and
+`POST /consent/{id}/approve { org }` takes the choice into the action before the step-up, so the
+passkey signs it (`with_chosen_org`: none `400 ORG_REQUIRED`, not theirs `404`, offered nothing
+`400`; regression `the_install_sheet_offers_the_organizations_a_release_is_for`), `updatePolicy` (`policy_request`; `act` runs `api::set_upgrade_policy`, the
 routes' shared code), and the upgrade sheets' `update` (`update_section`: class, reasons in words,
 destinations, state version, policy, `approval { needed, step: only|first|second }`, `keepByDefault`
 for a red update adding a destination).

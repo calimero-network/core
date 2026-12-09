@@ -8,8 +8,8 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.error import Error
+from ...models.origin_removed import OriginRemoved
 from ...models.origins_remove_body import OriginsRemoveBody
-from ...models.origins_remove_response_200 import OriginsRemoveResponse200
 from typing import cast
 
 
@@ -37,9 +37,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, OriginsRemoveResponse200]]:
+) -> Optional[Union[Error, OriginRemoved]]:
     if response.status_code == 200:
-        response_200 = OriginsRemoveResponse200.from_dict(response.json())
+        response_200 = OriginRemoved.from_dict(response.json())
 
         return response_200
 
@@ -68,6 +68,16 @@ def _parse_response(
 
         return response_412
 
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
+
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
 
@@ -81,7 +91,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, OriginsRemoveResponse200]]:
+) -> Response[Union[Error, OriginRemoved]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -95,7 +105,7 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: OriginsRemoveBody,
-) -> Response[Union[Error, OriginsRemoveResponse200]]:
+) -> Response[Union[Error, OriginRemoved]]:
     """Remove a frontend origin
 
      **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
@@ -111,7 +121,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, OriginsRemoveResponse200]]
+        Response[Union[Error, OriginRemoved]]
     """
 
     kwargs = _get_kwargs(
@@ -131,7 +141,7 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: OriginsRemoveBody,
-) -> Optional[Union[Error, OriginsRemoveResponse200]]:
+) -> Optional[Union[Error, OriginRemoved]]:
     """Remove a frontend origin
 
      **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
@@ -147,7 +157,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, OriginsRemoveResponse200]
+        Union[Error, OriginRemoved]
     """
 
     return sync_detailed(
@@ -162,7 +172,7 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: OriginsRemoveBody,
-) -> Response[Union[Error, OriginsRemoveResponse200]]:
+) -> Response[Union[Error, OriginRemoved]]:
     """Remove a frontend origin
 
      **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
@@ -178,7 +188,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, OriginsRemoveResponse200]]
+        Response[Union[Error, OriginRemoved]]
     """
 
     kwargs = _get_kwargs(
@@ -196,7 +206,7 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: OriginsRemoveBody,
-) -> Optional[Union[Error, OriginsRemoveResponse200]]:
+) -> Optional[Union[Error, OriginRemoved]]:
     """Remove a frontend origin
 
      **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
@@ -212,7 +222,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, OriginsRemoveResponse200]
+        Union[Error, OriginRemoved]
     """
 
     return (

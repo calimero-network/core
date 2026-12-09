@@ -20,7 +20,7 @@ use calimero_node::component::{
 };
 use calimero_node::files::noise_seed;
 use calimero_node::job_wire::{Report, ReportStatus, ReportUsage};
-use calimero_node::node::{ComputeLimits, PeerBlobs, JOB_CONTROL_TIMEOUT, JOB_POLL, SEGMENT_GRACE};
+use calimero_node::node::{ComputeLimits, PeerBlobs, JOB_CONTROL_TIMEOUT, JOB_POLL};
 use calimero_node::types::Caller;
 use calimero_node::{Config, Node};
 use common::{mpk_with, signed_up, typed, wire, Cluster, JobNode, PUBLISHER};
@@ -35,7 +35,6 @@ const INPUT_LEN: usize = 3 * 1024 * 1024 + 512 * 1024; // 3.5 MiB
 const READ_PIECE: usize = 64 * 1024; // what the fixture reads and keys at a time
 const WAIT: Duration = Duration::from_secs(180);
 const PAST_IDLE_MS: i64 = 3_700_000; // past the idle time of an unreferenced blob
-const SESSION_LEN: usize = 17 * 1024 * 1024 + 1000; // more than one upload part
 const UPLOAD_TRIES: usize = 5; // FILES_UNAVAILABLE is retryable on an overloaded runner
 
 struct Rig {
@@ -83,18 +82,16 @@ impl Rig {
             n.node.set_compute_limits(test_limits());
         }
         let (alice, pk) = signed_up(&c, 0, "alice").await;
+        let _org = alice.orgs().create("alice org", None, None).await.unwrap();
         let both = common::components("fixture-compute");
         let compute = both.compute.expect("a compute component");
         let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
         let _installed = alice
             .packages()
-            .upload(mpk_with(
-                "com.test.compute",
-                "1.0.0",
-                &both.app,
-                Some(&compute),
-                &key,
-            ))
+            .upload(
+                mpk_with("com.test.compute", "1.0.0", &both.app, Some(&compute), &key),
+                None,
+            )
             .await
             .unwrap();
         let app = alice
@@ -166,49 +163,46 @@ impl Rig {
 
     /// Waits until the run's record is no longer active, and its result method recorded.
     async fn outcome(&self, run: &str) -> Value {
-        let started = Instant::now();
-        loop {
-            let v = self
-                .alice
-                .apps()
-                .view(
-                    &self.app,
-                    "outcome",
-                    Some(json!({ "run": run })),
-                    Some(ViewsRequestConsistency::Strong),
-                    None,
-                )
-                .await
-                .unwrap();
-            if let Some(text) = v.result.as_str() {
-                return serde_json::from_str(text).unwrap();
-            }
-            assert!(started.elapsed() < WAIT, "run {run} did not end");
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
+        let text =
+            crate::harness::poll::eventually(WAIT, &format!("run {run} did not end"), || async {
+                let v = self
+                    .alice
+                    .apps()
+                    .view(
+                        &self.app,
+                        "outcome",
+                        Some(json!({ "run": run })),
+                        Some(ViewsRequestConsistency::Strong),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                v.result.as_str().map(str::to_owned).ok_or(v.result)
+            })
+            .await;
+        serde_json::from_str(&text).unwrap()
     }
 
-    async fn until(&self, what: &str, mut ready: impl FnMut() -> bool) {
-        let started = Instant::now();
-        while !ready() {
-            assert!(started.elapsed() < WAIT, "{what}");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+    async fn until(&self, what: &str, ready: impl FnMut() -> bool) {
+        crate::harness::poll::until(WAIT, what, ready).await;
     }
 
     /// The leader's metrics once every series in `names` shows: it counts a run's usage after
     /// the final commits and the job node drops the run, so the outcome is visible first.
     async fn metrics_with(&self, names: &[&str]) -> String {
-        let started = Instant::now();
-        loop {
+        crate::harness::poll::eventually(WAIT, &format!("{names:?} in the metrics"), || async {
             let metrics = self.metrics().await;
             if names.iter().all(|n| metrics.contains(n)) {
-                return metrics;
+                return Ok(metrics);
             }
-            let seen: Vec<&str> = metrics.lines().filter(|l| l.contains("compute")).collect();
-            assert!(started.elapsed() < WAIT, "{names:?} not in {seen:#?}");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+            let seen: Vec<String> = metrics
+                .lines()
+                .filter(|l| l.contains("compute"))
+                .map(str::to_owned)
+                .collect();
+            Err(seen)
+        })
+        .await
     }
 
     async fn metrics(&self) -> String {
@@ -226,7 +220,7 @@ impl Rig {
     /// How many runs the job node holds, asked as the leader asks.
     async fn job_running(&self, id: u64) -> usize {
         let leader = self.leader();
-        let app = leader.sys(|s| s.apps[&self.app].clone());
+        let app = leader.sys(|s| s.apps.records[&self.app].clone());
         let peer = leader.attest_job(id, &app).await.unwrap();
         leader.job_load(&peer).await.unwrap().0
     }
@@ -241,9 +235,9 @@ impl Rig {
     }
 
     /// The segments of file `id` as the leader records them, or as a test saw them before the
-    /// record was forgotten; none for a plain blob.
+    /// record was forgotten.
     fn segments(&self, id: &str) -> Vec<String> {
-        let found = self.blob(id).and_then(|r| r.file).map(|f| f.segments);
+        let found = self.blob(id).map(|r| r.file.segments);
         let mut seen = self.seen.lock().unwrap();
         match found {
             Some(segments) => {
@@ -262,7 +256,7 @@ impl Rig {
             .all(|h| node.engine.get_segment(h).unwrap().is_some())
     }
 
-    /// Whether any node stores the plain blob `id` or any segment of the file `id`.
+    /// Whether any node stores a segment of the file `id`.
     fn holds_bytes(&self, id: &str) -> bool {
         let segments = self.segments(id);
         (0..3).any(|i| {
@@ -283,16 +277,6 @@ impl Rig {
             .call(&self.app, "ping", Some(json!({})), None, None)
             .await
             .unwrap();
-    }
-
-    /// Runs the segment sweep on every node once now and once after the grace.
-    fn sweep_past_grace(&self) {
-        let now = Instant::now();
-        for n in self.c.nodes.iter().flatten() {
-            n.node.sweep_segments_at(now);
-            n.node
-                .sweep_segments_at(now + SEGMENT_GRACE + Duration::from_secs(1));
-        }
     }
 
     /// The file bytes the payer of the app is charged for: its organization, made with
@@ -360,13 +344,14 @@ impl Rig {
             ts_ms: 1,
             id_term: 0,
             id_seq: 0,
+            origins: Default::default(),
         }))
     }
 
     /// The system queue holds no slot for the app: every run was released.
     fn slots(&self) -> usize {
         let node = &self.c.nodes[0].as_ref().unwrap().node;
-        node.sys(|s| s.compute.get(&self.app).map_or(0, |r| r.len()))
+        node.sys(|s| s.compute.runs.get(&self.app).map_or(0, |r| r.len()))
     }
 }
 
@@ -400,7 +385,7 @@ async fn a_run_ends_with_its_output_usage_and_one_result() {
     let outcome = rig.outcome(&run).await;
     assert_eq!(outcome["status"], "done", "{outcome}");
     assert_eq!(outcome["attempt"], 1);
-    let seed = noise_seed(&rig.leader().app_file_key(&rig.app), &run);
+    let seed = *noise_seed(&rig.leader().app_file_key(&rig.app), &run);
     let expected = sha256_hex(&expected_output(&plain, seed));
     assert_eq!(outcome["sha256"], json!(expected));
     assert_ne!(outcome["fuel"], "0");
@@ -468,7 +453,7 @@ async fn the_run_restarts_on_the_other_job_node_when_its_node_is_lost() {
     let record = rig.record(&run);
     assert_eq!(record.attempts.len(), 2);
     assert_ne!(record.attempts[1].node, first);
-    let seed = noise_seed(&rig.leader().app_file_key(&rig.app), &run);
+    let seed = *noise_seed(&rig.leader().app_file_key(&rig.app), &run);
     assert_eq!(
         outcome["sha256"],
         json!(sha256_hex(&expected_output(&plain, seed))),
@@ -522,7 +507,7 @@ async fn a_cancel_ends_the_run_and_stops_the_job() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_run_that_breaks_a_cap_fails_with_its_reason_and_registers_nothing() {
     let rig = Rig::start(&[JOB_A]).await;
-    for (method, reason) in [("hog", "memory"), ("burn", "fuel"), ("big", "trap")] {
+    for (method, reason) in [("hog", "memory"), ("burn", "fuel")] {
         let run = rig.begin("startRun", json!({ "method": method })).await;
         let outcome = rig.outcome(&run).await;
         assert_eq!(outcome["status"], "failed", "{method}: {outcome}");
@@ -535,6 +520,17 @@ async fn a_run_that_breaks_a_cap_fails_with_its_reason_and_registers_nothing() {
             "{method}: no attempt is lost"
         );
     }
+}
+
+/// A compute method that returns more than a run may hand back ends failed and registers nothing.
+pub(crate) async fn a_result_over_the_cap_fails_the_run() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let run = rig.begin("startRun", json!({ "method": "big" })).await;
+    let outcome = rig.outcome(&run).await;
+    assert_eq!(outcome["status"], "failed", "{outcome}");
+    assert_eq!(outcome["reason"], "trap");
+    assert_eq!(outcome["outputs"], 0);
+    assert_eq!(rig.record(&run).state, RunState::Failed);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -579,8 +575,12 @@ async fn a_final_not_signed_by_the_assigned_job_node_changes_nothing() {
         ts_ms: 1,
         id_term: 0,
         id_seq: 0,
+        origins: Default::default(),
     }));
-    let (_index, answer) = g.write(serde_json::to_vec(&forged).unwrap()).await.unwrap();
+    let (_index, answer) = g
+        .write(calimero_node::component::encode_entry(&forged))
+        .await
+        .unwrap();
     let answer: Value = serde_json::from_slice(&answer).unwrap();
     assert_eq!(
         answer["error"],
@@ -864,7 +864,7 @@ async fn runs_that_meet_on_a_job_node_all_complete_without_a_lost_attempt() {
 async fn a_slot_whose_run_is_not_active_is_released() {
     let rig = Rig::start(&[JOB_A]).await;
     let leader = rig.leader();
-    let payer = leader.sys(|s| calimero_node::usage::payer(&s.apps[&rig.app]));
+    let payer = leader.sys(|s| calimero_node::usage::payer(&s.apps.records[&rig.app]));
     let _ok = leader
         .sys_write(&calimero_node::system::SystemCmd::AcquireRun {
             app: rig.app.clone(),
@@ -916,7 +916,7 @@ async fn a_staged_output_is_committed_when_its_job_node_vanishes_after_reporting
         .as_ref()
         .unwrap()
         .node
-        .sys(|s| s.app_file_bytes.get(&rig.app).copied().unwrap_or(0));
+        .sys(|s| s.apps.app_file_bytes.get(&rig.app).copied().unwrap_or(0));
     assert_eq!(counted, 2 * INPUT_LEN as u64, "the output is charged once");
 }
 
@@ -985,30 +985,6 @@ async fn the_bytes_of_a_registered_output_survive_every_cleanup() {
     assert!(holds(leader));
 }
 
-/// A little over one segment of plaintext, so the file is two segments.
-const TWO_SEGMENT_LEN: usize = 17 * 1024 * 1024;
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_run_whose_input_lost_a_segment_on_the_leader_refetches_it() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let plain: Vec<u8> = (0..TWO_SEGMENT_LEN).map(|i| (i % 251) as u8).collect();
-    let file = rig.upload(&plain).await;
-    let segments = rig.segments(&file);
-    assert_eq!(segments.len(), 2, "{segments:?}");
-    let leader = rig.c.app_leader(&rig.app).unwrap();
-    let node = &rig.c.nodes[leader].as_ref().unwrap().node;
-    node.engine.delete_segment(&segments[1]).unwrap();
-    assert!(node.engine.get_segment(&segments[1]).unwrap().is_none());
-
-    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
-    let outcome = rig.outcome(&run).await;
-    assert_eq!(outcome["status"], "done", "{outcome}");
-    assert!(
-        node.engine.get_segment(&segments[1]).unwrap().is_some(),
-        "the leader fetched the segment from a replica and kept it"
-    );
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_cancel_ends_the_run_even_when_the_job_node_never_stops() {
     let rig = Rig::start(&[JOB_A]).await;
@@ -1039,7 +1015,10 @@ async fn a_cancel_ends_the_run_even_when_the_job_node_never_stops() {
     // The job node's own report for the attempt comes too late: the first final stands.
     let late = rig.signed_final(&run, 0, ReportStatus::Done);
     let g = rig.leader().hosted(&rig.app).unwrap();
-    let _answer = g.write(serde_json::to_vec(&late).unwrap()).await.unwrap();
+    let _answer = g
+        .write(calimero_node::component::encode_entry(&late))
+        .await
+        .unwrap();
     assert_eq!(rig.record(&run).final_, record.final_);
     let done = rig
         .alice
@@ -1152,45 +1131,6 @@ async fn a_held_report_survives_the_leaders_failing_writes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_forty_mib_output_is_fetched_a_segment_at_a_time_and_a_cut_fetch_resumes() {
-    use calimero_node::files::SEGMENT_BYTES;
-
-    let rig = Rig::start(&[JOB_A]).await;
-    let plain: Vec<u8> = (0..40 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
-    let file = rig.upload(&plain).await;
-    // The first segment arrives, the second request fails once, and the fetch goes on from it.
-    rig.jobs[0].running.cut_outputs_after(1);
-    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
-    let outcome = rig.outcome_within(&run, 150).await;
-    assert_eq!(outcome["status"], "done", "{outcome}");
-    let seed = noise_seed(&rig.leader().app_file_key(&rig.app), &run);
-    assert_eq!(
-        outcome["sha256"],
-        json!(sha256_hex(&expected_output(&plain, seed)))
-    );
-    let served = rig.jobs[0].running.served_output_segments();
-    assert_eq!(served, [(0, 0), (0, 1), (0, 2)], "no segment fetched twice");
-    assert!(rig.jobs[0].running.largest_output_answer() <= SEGMENT_BYTES);
-    assert_eq!(rig.record(&run).attempts.len(), 1, "no attempt was lost");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_hundred_mib_file_is_uploaded_read_by_a_run_and_written_back() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let plain: Vec<u8> = (0..100 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
-    let file = rig.upload(&plain).await;
-    assert_eq!(rig.segments(&file).len(), 7);
-    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
-    let outcome = rig.outcome_within(&run, 300).await;
-    assert_eq!(outcome["status"], "done", "{outcome}");
-    let seed = noise_seed(&rig.leader().app_file_key(&rig.app), &run);
-    assert_eq!(
-        outcome["sha256"],
-        json!(sha256_hex(&expected_output(&plain, seed)))
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_job_node_that_reports_but_never_hands_over_its_outputs_does_not_hold_the_run_open() {
     let rig = Rig::start(&[JOB_A]).await;
     rig.limits(ComputeLimits {
@@ -1244,18 +1184,12 @@ async fn a_slow_failing_output_fetch_does_not_lose_an_attempt_whose_job_node_ans
 }
 
 async fn until_ended(rig: &Rig, run: &str, secs: u64) -> RunRecord {
-    let started = Instant::now();
-    loop {
-        let rec = rig.record(run);
-        if !rec.state.is_active() {
-            return rec;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(secs),
-            "run {run} still active after {secs} s"
-        );
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    crate::harness::poll::found(
+        Duration::from_secs(secs),
+        &format!("run {run} still active after {secs} s"),
+        || Some(rig.record(run)).filter(|rec| !rec.state.is_active()),
+    )
+    .await
 }
 
 fn failed(reason: FailedReason) -> FinalOutcome {
@@ -1528,7 +1462,6 @@ async fn an_output_the_result_method_stores_is_kept_past_the_idle_time_and_a_run
     assert_eq!(outcome["status"], "done", "{outcome}");
     let output = rig.record(&run).final_.unwrap().outputs[0].id.clone();
     let record = rig.blob(&output).expect("the final registered the output");
-    assert!(record.file.is_some(), "a sealed file");
     assert_eq!(record.refs, 1, "the result method stored its reference");
 
     rig.pass_the_idle_time().await;
@@ -1541,14 +1474,14 @@ async fn an_output_the_result_method_stores_is_kept_past_the_idle_time_and_a_run
     // Only a compute run opens a sealed file: a second run takes the output as its input.
     let first = expected_output(
         &plain,
-        noise_seed(&rig.leader().app_file_key(&rig.app), &run),
+        *noise_seed(&rig.leader().app_file_key(&rig.app), &run),
     );
     let again = rig
         .begin("startDigest", json!({ "inputs": [output] }))
         .await;
     let outcome = rig.outcome(&again).await;
     assert_eq!(outcome["status"], "done", "{outcome}");
-    let seed = noise_seed(&rig.leader().app_file_key(&rig.app), &again);
+    let seed = *noise_seed(&rig.leader().app_file_key(&rig.app), &again);
     let expected = sha256_hex(&expected_output(&first, seed));
     assert_eq!(
         outcome["sha256"],
@@ -1562,8 +1495,7 @@ async fn a_result_method_can_start_the_next_run() {
     let rig = Rig::start(&[JOB_A]).await;
     let run = rig.begin("startDigestThen", json!({ "inputs": [] })).await;
     until_ended(&rig, &run, 60).await;
-    let started = Instant::now();
-    let next = loop {
+    let next = crate::harness::poll::eventually(WAIT, "the result method ran", || async {
         let v = rig
             .alice
             .apps()
@@ -1576,12 +1508,9 @@ async fn a_result_method_can_start_the_next_run() {
             )
             .await
             .unwrap();
-        if let Some(text) = v.result.as_str() {
-            break text.to_owned();
-        }
-        assert!(started.elapsed() < WAIT, "the result method did not run");
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    };
+        v.result.as_str().map(str::to_owned).ok_or(v.result)
+    })
+    .await;
     assert!(!next.starts_with("error"), "{next}");
     let record = until_ended(&rig, &next, 60).await;
     assert_eq!(record.state, RunState::Done);
@@ -1650,7 +1579,7 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             base_index: base,
         };
         let _answer = g
-            .write(serde_json::to_vec(&upgrade).unwrap())
+            .write(calimero_node::component::encode_entry(&upgrade))
             .await
             .unwrap();
         let mut outcome = Outcome::default();
@@ -1668,6 +1597,14 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             owner: "o".into(),
         });
         let entry = ComponentCmd::Call(Box::new(CallEntry {
+            base_digest: None,
+            body: None,
+            received: Vec::new(),
+            body_hash: None,
+            egressed: None,
+            opened: None,
+            page_key: false,
+            judged: false,
             method: "ping".into(),
             args: json!({}),
             caller: Caller::System,
@@ -1680,7 +1617,10 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             outcome,
             xcall: None,
         }));
-        let _answer = g.write(serde_json::to_vec(&entry).unwrap()).await.unwrap();
+        let _answer = g
+            .write(calimero_node::component::encode_entry(&entry))
+            .await
+            .unwrap();
         let rec = until_ended(&rig, "old", 30).await;
         assert_eq!(
             rec.final_.unwrap().outcome,
@@ -1692,13 +1632,21 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
     }
 }
 
+/// A run that outlasts its wall clock ends `timeout` on its first attempt, not retried and not
+/// `lost`. Its job node signed that it ran until the cap, and the final carries that report: its
+/// usage is the one charged, with the whole fuel budget (the engine cannot know less of a run its
+/// wall clock stopped).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_run_that_outlasts_its_wall_clock_is_retried_and_ends_lost_not_timed_out() {
+async fn a_run_that_outlasts_its_wall_clock_ends_timed_out_without_a_retry() {
     let rig = Rig::start(&[JOB_A]).await;
     let run = rig.begin("startRun", json!({ "method": "spin" })).await;
     let rec = until_ended(&rig, &run, 120).await;
-    assert_eq!(rec.final_.unwrap().outcome, failed(FailedReason::Lost));
-    assert_eq!(rec.attempts.len(), 3, "every attempt was spent");
+    let end = rec.final_.clone().unwrap();
+    assert_eq!(end.outcome, failed(FailedReason::Timeout));
+    assert!(end.carries_report(), "the job node's signed timeout report");
+    assert_eq!(end.usage.fuel, rec.caps.fuel, "its whole fuel budget");
+    assert!(end.usage.cpu_micros > 0, "{:?}", end.usage);
+    assert_eq!(rec.attempts.len(), 1, "a wall cap is not retried");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -1849,15 +1797,15 @@ impl Rig {
     /// The `queue` of the run in `view` (the single-run or the list view) once it shows one in
     /// `state`.
     async fn queue_in(&self, who: &Client, run: &str, state: &str) -> Value {
-        let started = Instant::now();
-        loop {
+        crate::harness::poll::eventually(WAIT, &format!("a queue in {state}"), || async {
             let shown = who.apps().run(&self.app, run).await.map(wire).unwrap();
             if shown["queue"]["state"] == state {
-                return shown["queue"].clone();
+                Ok(shown["queue"].clone())
+            } else {
+                Err(shown)
             }
-            assert!(started.elapsed() < WAIT, "no queue in {state}: {shown}");
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
+        })
+        .await
     }
 }
 
@@ -1913,794 +1861,9 @@ async fn a_queued_run_says_why_it_waits_and_proceeds_once_its_pool_has_a_job_nod
     assert!(ended["queue"].is_null(), "{ended}");
 }
 
-impl Rig {
-    /// A finished `digest` run over a 100 kB input: its output id and the plaintext it wrote.
-    async fn finished_output(&self) -> (String, Vec<u8>) {
-        let plain = input()[..100_000].to_vec();
-        let file = self.upload(&plain).await;
-        let run = self.begin("startDigest", json!({ "inputs": [file] })).await;
-        let outcome = self.outcome(&run).await;
-        assert_eq!(outcome["status"], "done", "{outcome}");
-        let output = self.record(&run).final_.unwrap().outputs[0].id.clone();
-        let seed = noise_seed(&self.leader().app_file_key(&self.app), &run);
-        (output, expected_output(&plain, seed))
-    }
+impl Rig {}
 
-    async fn publish(&self, id: &str) -> String {
-        let r = self
-            .alice
-            .apps()
-            .call(
-                &self.app,
-                "publish",
-                Some(json!({ "output": id })),
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        r.result.as_str().unwrap().to_owned()
-    }
-
-    async fn grant(&self, id: &str) -> String {
-        let r = self
-            .alice
-            .apps()
-            .call(
-                &self.app,
-                "share",
-                Some(json!({ "id": id, "ttl": 600 })),
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        r.result.as_str().unwrap().to_owned()
-    }
-}
-
-/// A run's output is not downloadable as a blob until it is published, and once published it is the
-/// exact plaintext the run wrote.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_published_output_downloads_as_exactly_the_plaintext_the_run_wrote() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, expected) = rig.finished_output().await;
-    let charged = rig.charged().await;
-
-    let refused = rig
-        .alice
-        .apps()
-        .blob_download(&rig.app, &output, None)
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code(), Some("NOT_SUPPORTED"), "{refused}");
-
-    let blob = rig.publish(&output).await;
-    assert_eq!(blob, sha256_hex(&expected));
-    let record = rig.blob(&blob).expect("the app holds the plain blob");
-    assert!(record.file.is_none() && record.charged && record.refs == 1);
-    assert_eq!(rig.charged().await, charged + expected.len() as u64);
-
-    let grant = rig.grant(&blob).await;
-    let bytes = rig
-        .alice
-        .apps()
-        .blob_download(&rig.app, &blob, Some(&grant))
-        .await
-        .unwrap();
-    assert_eq!(bytes, expected);
-    let again = rig.publish(&output).await;
-    assert_eq!(again, blob, "publishing twice answers the same blob");
-    assert_eq!(rig.charged().await, charged + expected.len() as u64);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_published_blob_downloads_only_through_a_grant_a_logged_call_made() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, expected) = rig.finished_output().await;
-    let blob = rig.publish(&output).await;
-
-    let e = rig
-        .alice
-        .apps()
-        .blob_download(&rig.app, &blob, None)
-        .await
-        .unwrap_err();
-    assert_eq!(
-        e.code(),
-        Some("NOT_FOUND"),
-        "the owner needs a grant too: {e}"
-    );
-    let peeked = rig
-        .alice
-        .apps()
-        .view(
-            &rig.app,
-            "shareView",
-            Some(json!({ "id": blob, "ttl": 600 })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await;
-    assert!(peeked.is_err(), "a view mints no grant for it");
-
-    let grant = rig.grant(&blob).await;
-    let bytes = rig
-        .alice
-        .apps()
-        .blob_download(&rig.app, &blob, Some(&grant))
-        .await;
-    assert_eq!(bytes.unwrap(), expected);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_revoked_grant_is_refused_on_every_replica_and_after_a_leader_change() {
-    let mut rig = Rig::start(&[JOB_A]).await;
-    let (output, expected) = rig.finished_output().await;
-    let blob = rig.publish(&output).await;
-    let old = rig.grant(&blob).await;
-
-    rig.alice.apps().blob_revoke(&rig.app, &blob).await.unwrap();
-    for i in 0..3 {
-        let e = rig
-            .c
-            .client(i)
-            .apps()
-            .blob_download(&rig.app, &blob, Some(&old))
-            .await
-            .unwrap_err();
-        assert_eq!(e.code(), Some("NOT_FOUND"), "node {i}: {e}");
-    }
-    let fresh = rig.grant(&blob).await;
-    let bytes = rig
-        .alice
-        .apps()
-        .blob_download(&rig.app, &blob, Some(&fresh))
-        .await;
-    assert_eq!(bytes.unwrap(), expected);
-
-    let was = rig.c.app_leader(&rig.app).unwrap();
-    rig.c.stop(was).await;
-    rig.until("another node leads", || {
-        rig.c.app_leader(&rig.app).is_some()
-    })
-    .await;
-    let new = rig.c.client(usize::from(was == 0));
-    let e = new
-        .apps()
-        .blob_download(&rig.app, &blob, Some(&old))
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
-    let bytes = new
-        .apps()
-        .blob_download(&rig.app, &blob, Some(&fresh))
-        .await;
-    assert_eq!(bytes.unwrap(), expected);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_revoked_grant_stays_revoked_after_the_blob_is_deleted_and_published_again() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, expected) = rig.finished_output().await;
-    let blob = rig.publish(&output).await;
-    let revoked = rig.grant(&blob).await;
-    rig.alice.apps().blob_revoke(&rig.app, &blob).await.unwrap();
-    let live = rig.grant(&blob).await;
-
-    rig.alice.apps().blob_delete(&rig.app, &blob).await.unwrap();
-    assert_eq!(rig.publish(&output).await, blob);
-    for (name, old) in [("revoked", &revoked), ("deleted", &live)] {
-        let e = rig
-            .alice
-            .apps()
-            .blob_download(&rig.app, &blob, Some(old))
-            .await
-            .unwrap_err();
-        assert_eq!(e.code(), Some("NOT_FOUND"), "{name} grant: {e}");
-    }
-    let fresh = rig.grant(&blob).await;
-    let bytes = rig
-        .alice
-        .apps()
-        .blob_download(&rig.app, &blob, Some(&fresh))
-        .await;
-    assert_eq!(bytes.unwrap(), expected);
-}
-
-impl Rig {
-    /// Deletes a published blob and waits for its queued collection to be logged, so a later
-    /// publish of the same bytes meets no collection but the one a test starts.
-    async fn delete_and_settle(&self, blob: &str) {
-        self.alice
-            .apps()
-            .blob_delete(&self.app, blob)
-            .await
-            .unwrap();
-        self.until("the collection of the deleted blob is logged", || {
-            self.leader()
-                .hosted(&self.app)
-                .unwrap()
-                .read_local(|m, _| m.state.component.head.collect.is_empty())
-        })
-        .await;
-    }
-
-    async fn assert_downloads_after_publishing_again(&self, blob: &str, expected: &[u8]) {
-        let fresh = self.grant(blob).await;
-        let bytes = self
-            .alice
-            .apps()
-            .blob_download(&self.app, blob, Some(&fresh))
-            .await;
-        assert_eq!(bytes.unwrap(), expected);
-    }
-}
-
-fn raw_id(id: &str) -> [u8; 32] {
-    <[u8; 32]>::try_from(hex::decode(id).unwrap()).unwrap()
-}
-
-/// A logged entry pins the ids it stores until it commits: a blob collection that runs between a
-/// publish's push and its commit must not delete the bytes the entry is about to register.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_collection_between_a_publishes_push_and_its_commit_leaves_the_bytes() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, expected) = rig.finished_output().await;
-    let blob = rig.publish(&output).await;
-    rig.delete_and_settle(&blob).await;
-
-    let (reached, resume) = rig.leader().hold_next_file_push();
-    let collect = async {
-        reached.notified().await;
-        rig.leader().collect_blob(&raw_id(&blob)).await;
-        resume.notify_one();
-    };
-    let (again, ()) = tokio::join!(rig.publish(&output), collect);
-    assert_eq!(again, blob);
-    rig.assert_downloads_after_publishing_again(&blob, &expected)
-        .await;
-}
-
-/// A peer asked to delete a blob's bytes while a publish of the same content is between its push and
-/// its commit keeps them: the leader's pin counts as in use.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_peer_asked_to_delete_between_a_publishes_push_and_its_commit_keeps_the_bytes() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, _expected) = rig.finished_output().await;
-    let blob = rig.publish(&output).await;
-    rig.delete_and_settle(&blob).await;
-
-    let leader = rig.c.app_leader(&rig.app).unwrap();
-    let (reached, resume) = rig.leader().hold_next_file_push();
-    let ask = async {
-        reached.notified().await;
-        for i in (0..3).filter(|i| *i != leader) {
-            let _refused = rig
-                .leader()
-                .peer_post(
-                    &rig.c.urls[i],
-                    "internal/blob/delete",
-                    &json!({ "hash": blob }),
-                )
-                .await;
-        }
-        resume.notify_one();
-    };
-    let (again, ()) = tokio::join!(rig.publish(&output), ask);
-    assert_eq!(again, blob);
-    for i in 0..3 {
-        let node = &rig.c.nodes[i].as_ref().unwrap().node;
-        assert!(
-            node.engine.get_blob(&blob).unwrap().is_some(),
-            "node {i} lost the bytes"
-        );
-    }
-}
-
-/// A peer's delete that finished its checks before a publish stored the same bytes gives up when the
-/// put lands (`BlobGuards::put`), so the published blob still downloads.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_peers_delete_that_checked_before_a_publish_stored_its_bytes_keeps_them() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, expected) = rig.finished_output().await;
-    let blob = rig.publish(&output).await;
-    rig.delete_and_settle(&blob).await;
-
-    let leader = rig.c.app_leader(&rig.app).unwrap();
-    let peer = (0..3).find(|i| *i != leader).unwrap();
-    let (reached, resume) = rig.c.nodes[peer]
-        .as_ref()
-        .unwrap()
-        .node
-        .hold_next_deletion();
-    let body = json!({ "hash": blob });
-    let ask = rig
-        .leader()
-        .peer_post(&rig.c.urls[peer], "internal/blob/delete", &body);
-    let publish_again = async {
-        reached.notified().await;
-        let again = rig.publish(&output).await;
-        resume.notify_one();
-        again
-    };
-    let (_answer, again) = tokio::join!(ask, publish_again);
-    assert_eq!(again, blob);
-    let node = &rig.c.nodes[peer].as_ref().unwrap().node;
-    assert!(
-        node.engine.get_blob(&blob).unwrap().is_some(),
-        "the peer lost the bytes a publish stored after its check"
-    );
-    rig.assert_downloads_after_publishing_again(&blob, &expected)
-        .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn the_owner_takes_a_published_blob_down_and_its_charge_is_released() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, _expected) = rig.finished_output().await;
-    let charged = rig.charged().await;
-    let blob = rig.publish(&output).await;
-    let grant = rig.grant(&blob).await;
-    assert!(rig.charged().await > charged);
-
-    rig.alice.apps().blob_delete(&rig.app, &blob).await.unwrap();
-    assert!(rig.blob(&blob).is_none());
-    let e = rig
-        .alice
-        .apps()
-        .blob_download(&rig.app, &blob, Some(&grant))
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("NOT_FOUND"), "{e}");
-    rig.until("the bytes are collected and the quota released", || {
-        let now = tokio::runtime::Handle::current();
-        !rig.holds_bytes(&blob)
-            && tokio::task::block_in_place(|| now.block_on(rig.charged())) == charged
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_publish_apply_refuses_keeps_no_charge_and_no_bytes() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, expected) = rig.finished_output().await;
-    let charged = rig.charged().await;
-    let blob = sha256_hex(&expected);
-
-    rig.leader().forge_next_publish();
-    let e = rig
-        .alice
-        .apps()
-        .call(
-            &rig.app,
-            "publish",
-            Some(json!({ "output": output })),
-            None,
-            None,
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("APP_ERROR"), "{e:?}");
-    assert!(rig.blob(&blob).is_none());
-    rig.until("the bytes are discarded and the charge refunded", || {
-        let now = tokio::runtime::Handle::current();
-        !rig.holds_bytes(&blob)
-            && tokio::task::block_in_place(|| now.block_on(rig.charged())) == charged
-    })
-    .await;
-}
-
-/// Only an output of this app's done runs publishes: an uploaded file, an unknown id or another app's
-/// output is refused.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn only_an_output_of_this_apps_done_runs_publishes() {
-    let rig = Rig::start(&[JOB_A]).await;
-    let (output, _expected) = rig.finished_output().await;
-    let uploaded = rig.upload(&input()[..1000]).await;
-    let other = rig
-        .alice
-        .apps()
-        .create(typed(
-            json!({ "name": "compute2", "package": "com.test.compute", "version": "1.0.0" }),
-        ))
-        .await
-        .map(|a| a.app_id)
-        .unwrap();
-    for (what, app, id) in [
-        ("an uploaded file", rig.app.as_str(), uploaded.as_str()),
-        ("an unknown id", rig.app.as_str(), &"ab".repeat(32)),
-        ("another app's output", other.as_str(), output.as_str()),
-    ] {
-        let e = rig
-            .alice
-            .apps()
-            .call(app, "publish", Some(json!({ "output": id })), None, None)
-            .await
-            .unwrap_err();
-        assert!(
-            format!("{e:?}").contains("NOT_A_RUN_OUTPUT"),
-            "{what}: {e:?}"
-        );
-    }
-    assert!(rig.blob(&uploaded).is_some_and(|r| r.file.is_some()));
-    let e = rig
-        .alice
-        .apps()
-        .blob_download(&rig.app, &uploaded, None)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("NOT_SUPPORTED"), "{e}");
-}
-
-/// A published output stays downloadable through its grant after the app's leader stops and another
-/// node leads.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_published_blob_survives_a_leader_change() {
-    let mut rig = Rig::start(&[JOB_A]).await;
-    let (output, expected) = rig.finished_output().await;
-    let blob = rig.publish(&output).await;
-    let grant = rig.grant(&blob).await;
-    let old = rig.c.app_leader(&rig.app).unwrap();
-    rig.c.stop(old).await;
-    let client = usize::from(old == 0);
-    rig.until("another node leads", || {
-        rig.c.app_leader(&rig.app).is_some()
-    })
-    .await;
-    let new = rig.c.client(client);
-    let bytes = new
-        .apps()
-        .blob_download(&rig.app, &blob, Some(&grant))
-        .await
-        .unwrap();
-    assert_eq!(bytes, expected);
-}
-
-/// What is stored and then recorded: a plain upload, a run's output published, a sealed file
-/// sent as one request, or one sent through an upload session.
-#[derive(Clone, Copy, Debug)]
-enum Kind {
-    Plain,
-    Published,
-    File,
-    Session,
-}
-
-/// The node a request goes through.
-#[derive(Clone, Copy, Debug)]
-enum Via {
-    Leader,
-    Follower,
-}
-
-/// One case of the store-and-delete matrix: a rig, a client on each node, and the blob.
-struct Case<'a> {
-    rig: &'a Rig,
-    kind: Kind,
-    clients: Vec<Client>,
-    leader: usize,
-    follower: usize,
-    /// A run's finished output to publish; unused for a plain upload.
-    output: String,
-    /// The bytes of a plain blob, a published output, or a sealed file's plaintext.
-    expected: Vec<u8>,
-}
-
-impl Case<'_> {
-    fn node(&self, via: Via) -> usize {
-        match via {
-            Via::Leader => self.leader,
-            Via::Follower => self.follower,
-        }
-    }
-
-    fn node_ref(&self, i: usize) -> &Node {
-        &self.rig.c.nodes[i].as_ref().unwrap().node
-    }
-
-    /// Stores the blob through node `i` and records it; returns its id.
-    async fn put(&self, i: usize) -> String {
-        match self.kind {
-            Kind::Plain => {
-                let up = self.clients[i]
-                    .apps()
-                    .blob_upload(&self.rig.app, self.expected.clone(), None)
-                    .await
-                    .map(wire)
-                    .unwrap();
-                up["id"].as_str().unwrap().to_owned()
-            }
-            Kind::File | Kind::Session => {
-                let up = self.clients[i]
-                    .upload_bytes(&self.rig.app, self.expected.clone())
-                    .await
-                    .unwrap();
-                up["id"].as_str().unwrap().to_owned()
-            }
-            Kind::Published => {
-                let r = self.clients[i]
-                    .apps()
-                    .call(
-                        &self.rig.app,
-                        "publish",
-                        Some(json!({ "output": self.output })),
-                        None,
-                        None,
-                    )
-                    .await
-                    .unwrap();
-                r.result.as_str().unwrap().to_owned()
-            }
-        }
-    }
-
-    /// The node whose next push of bytes a test holds: the receiving node for a plain upload,
-    /// the leader for a publish (its entry stores the bytes).
-    fn pushing_node(&self, up: usize) -> usize {
-        match self.kind {
-            Kind::Plain | Kind::File | Kind::Session => up,
-            Kind::Published => self.leader,
-        }
-    }
-
-    /// The owner's delete through node `i`, then until the leader's queue of collections is empty.
-    async fn delete(&self, i: usize, id: &str) {
-        self.clients[i]
-            .apps()
-            .blob_delete(&self.rig.app, id)
-            .await
-            .unwrap();
-        self.rig
-            .until("the collection of the deleted blob is logged", || {
-                self.rig
-                    .leader()
-                    .hosted(&self.rig.app)
-                    .unwrap()
-                    .read_local(|m, _| m.state.component.head.collect.is_empty())
-            })
-            .await;
-    }
-
-    fn nodes_with_bytes(&self, id: &str) -> usize {
-        (0..self.clients.len())
-            .filter(|i| self.node_ref(*i).engine.get_blob(id).unwrap().is_some())
-            .count()
-    }
-
-    async fn assert_downloads_from_a_majority(&self, id: &str) {
-        let bytes = match self.kind {
-            Kind::Plain => self.clients[self.leader]
-                .apps()
-                .blob_download(&self.rig.app, id, None)
-                .await
-                .unwrap(),
-            Kind::File | Kind::Session => unreachable!("files are read by runs"),
-            Kind::Published => {
-                let grant = self.rig.grant(id).await;
-                self.rig
-                    .alice
-                    .apps()
-                    .blob_download(&self.rig.app, id, Some(&grant))
-                    .await
-                    .unwrap()
-            }
-        };
-        assert_eq!(bytes, self.expected, "the download differs");
-        let held = self.nodes_with_bytes(id);
-        assert!(held * 2 > self.clients.len(), "bytes on {held} nodes only");
-    }
-
-    /// A collection on node `del` runs while a store through node `up` has pushed its bytes and
-    /// not committed.
-    async fn collect_during_store(&self, up: usize, del: usize, id: &str) {
-        let (reached, resume) = self.node_ref(self.pushing_node(up)).hold_next_file_push();
-        let collect = async {
-            reached.notified().await;
-            self.node_ref(del).collect_blob(&raw_id(id)).await;
-            resume.notify_one();
-        };
-        let (again, ()) = tokio::join!(self.put(up), collect);
-        assert_eq!(again, id, "the id changed");
-    }
-
-    /// A store through node `up` runs while a collection on node `del` is between its check
-    /// and its delete.
-    async fn store_during_collect(&self, up: usize, del: usize, id: &str) {
-        let (reached, resume) = self.node_ref(del).hold_next_deletion();
-        let raw = raw_id(id);
-        let collect = self.node_ref(del).collect_blob(&raw);
-        let store = async {
-            reached.notified().await;
-            let again = self.put(up).await;
-            resume.notify_one();
-            again
-        };
-        let ((), again) = tokio::join!(collect, store);
-        assert_eq!(again, id, "the id changed");
-    }
-
-    /// A run reads file `id` and writes an output of the plaintext XOR its stream; the segments
-    /// of the file are on a majority of the nodes.
-    async fn assert_file_reads_from_a_majority(&self, id: &str) {
-        let segments = self.rig.segments(id);
-        let want = if matches!(self.kind, Kind::Session) {
-            2
-        } else {
-            1
-        };
-        assert!(segments.len() >= want, "{} segments", segments.len());
-        let held = (0..self.clients.len())
-            .filter(|i| self.rig.holds_segments(*i, &segments))
-            .count();
-        assert!(
-            held * 2 > self.clients.len(),
-            "segments on {held} nodes only"
-        );
-        let run = self
-            .rig
-            .begin("startUnkept", json!({ "inputs": [id] }))
-            .await;
-        let ended = until_ended(self.rig, &run, 120).await;
-        assert_eq!(ended.state, RunState::Done, "the run did not read the file");
-        let seed = noise_seed(&self.rig.leader().app_file_key(&self.rig.app), &run);
-        let output = ended.final_.unwrap().outputs[0].sha256.0.clone();
-        assert_eq!(
-            hex::encode(output),
-            sha256_hex(&expected_output(&self.expected, seed)),
-            "the run read other bytes"
-        );
-    }
-
-    /// Passes the idle time with an entry logged through node `i`, which forgets the file.
-    async fn forget_unreferenced(&self, i: usize, id: &str) {
-        self.rig.c.advance_all(PAST_IDLE_MS);
-        self.clients[i]
-            .apps()
-            .call(&self.rig.app, "ping", Some(json!({})), None, None)
-            .await
-            .unwrap();
-        self.rig
-            .until("the app forgets the file", || self.rig.blob(id).is_none())
-            .await;
-    }
-
-    /// Files have no delete and no plain-blob id: one is forgotten after its idle time and its
-    /// segments, which no new upload shares, go with the sweep after its grace.
-    async fn run_file(&self, up: usize, del: usize, baseline: u64) {
-        let id = self.put(up).await;
-        self.assert_file_reads_from_a_majority(&id).await;
-        let old = self.rig.segments(&id);
-
-        self.rig.sweep_past_grace();
-        self.assert_file_reads_from_a_majority(&id).await;
-
-        self.forget_unreferenced(del, &id).await;
-        self.rig
-            .until("the segments are gone on every node", || {
-                self.rig.sweep_past_grace();
-                !self.rig.holds_bytes(&id)
-            })
-            .await;
-
-        let again = self.put(up).await;
-        assert_ne!(again, id, "a file got an id it had before");
-        let fresh = self.rig.segments(&again);
-        assert!(
-            fresh.iter().all(|h| !old.contains(h)),
-            "an upload shares segments with an earlier one"
-        );
-        self.assert_file_reads_from_a_majority(&again).await;
-        self.forget_unreferenced(del, &again).await;
-        self.rig
-            .until("the segments are gone on every node", || {
-                self.rig.sweep_past_grace();
-                !self.rig.holds_bytes(&again)
-            })
-            .await;
-        let started = Instant::now();
-        while self.rig.charged().await != baseline {
-            assert!(started.elapsed() < WAIT, "the quota charge is not released");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }
-
-    async fn run(&self, up: Via, del: Via, baseline: u64) {
-        let (up, del) = (self.node(up), self.node(del));
-        if matches!(self.kind, Kind::File | Kind::Session) {
-            return self.run_file(up, del, baseline).await;
-        }
-        let id = self.put(up).await;
-        self.assert_downloads_from_a_majority(&id).await;
-
-        self.delete(del, &id).await;
-        self.collect_during_store(up, del, &id).await;
-        self.assert_downloads_from_a_majority(&id).await;
-
-        self.delete(del, &id).await;
-        self.store_during_collect(up, del, &id).await;
-        self.assert_downloads_from_a_majority(&id).await;
-
-        self.delete(del, &id).await;
-        self.rig
-            .until("the bytes are gone on every node", || {
-                self.nodes_with_bytes(&id) == 0
-            })
-            .await;
-        let started = Instant::now();
-        while self.rig.charged().await != baseline {
-            assert!(started.elapsed() < WAIT, "the quota charge is not released");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }
-}
-
-// The store-and-delete matrix, one test per case: a case starts a cluster of its own, so
-// nextest runs them in parallel. Each name says the kind stored, the node the store goes
-// through (`up`) and the node the delete goes through (`del`).
-macro_rules! blob_matrix {
-    ($($name:ident: $kind:ident, $up:ident, $del:ident;)*) => {$(
-        #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-        async fn $name() {
-            blob_stored_again_after_a_delete(Kind::$kind, Via::$up, Via::$del).await;
-        }
-    )*};
-}
-
-blob_matrix! {
-    a_blob_stored_again_after_a_delete_survives_up_leader_del_leader: Plain, Leader, Leader;
-    a_blob_stored_again_after_a_delete_survives_up_leader_del_follower: Plain, Leader, Follower;
-    a_blob_stored_again_after_a_delete_survives_up_follower_del_leader: Plain, Follower, Leader;
-    a_blob_stored_again_after_a_delete_survives_up_follower_del_follower: Plain, Follower, Follower;
-    a_published_output_stored_again_after_a_delete_survives_up_leader_del_leader: Published, Leader, Leader;
-    a_published_output_stored_again_after_a_delete_survives_up_leader_del_follower: Published, Leader, Follower;
-    a_published_output_stored_again_after_a_delete_survives_up_follower_del_leader: Published, Follower, Leader;
-    a_published_output_stored_again_after_a_delete_survives_up_follower_del_follower: Published, Follower, Follower;
-    a_file_stored_again_after_a_delete_survives_up_leader_del_leader: File, Leader, Leader;
-    a_file_stored_again_after_a_delete_survives_up_leader_del_follower: File, Leader, Follower;
-    a_file_stored_again_after_a_delete_survives_up_follower_del_leader: File, Follower, Leader;
-    a_file_stored_again_after_a_delete_survives_up_follower_del_follower: File, Follower, Follower;
-    a_session_file_stored_again_after_a_delete_survives_up_leader_del_leader: Session, Leader, Leader;
-    a_session_file_stored_again_after_a_delete_survives_up_leader_del_follower: Session, Leader, Follower;
-    a_session_file_stored_again_after_a_delete_survives_up_follower_del_leader: Session, Follower, Leader;
-    a_session_file_stored_again_after_a_delete_survives_up_follower_del_follower: Session, Follower, Follower;
-}
-
-/// Stores a blob of `kind` through the leader or a follower (`up`), deletes it through either
-/// (`del`), and stores it again: the bytes survive, whichever nodes each step went through.
-async fn blob_stored_again_after_a_delete(kind: Kind, up: Via, del: Via) {
-    let label = format!("kind={kind:?} up={up:?} del={del:?}");
-    let jobs: &[u64] = match kind {
-        Kind::Plain => &[],
-        Kind::Published | Kind::File | Kind::Session => &[JOB_A],
-    };
-    let mut rig = Rig::start(jobs).await;
-    let (output, expected) = match kind {
-        Kind::Plain => (String::new(), format!("plain {label}").into_bytes()),
-        Kind::Published => rig.finished_output().await,
-        Kind::File => (String::new(), input()),
-        Kind::Session => (String::new(), vec![7; SESSION_LEN]),
-    };
-    let baseline = rig.charged().await;
-    let leader = rig.c.app_leader(&rig.app).unwrap();
-    let follower = (0..3).find(|i| *i != leader).unwrap();
-    let mut clients = Vec::new();
-    for i in 0..3 {
-        let client = rig.c.client(i);
-        client.sign_in(&mut rig.pk).await.unwrap();
-        clients.push(client);
-    }
-    let case = Case {
-        rig: &rig,
-        kind,
-        clients,
-        leader,
-        follower,
-        output,
-        expected,
-    };
-    case.run(up, del, baseline).await;
-}
+impl Rig {}
 
 impl Rig {
     /// A run of the argument-less compute method `method`, ended.
@@ -2709,24 +1872,16 @@ impl Rig {
         let outcome = self.outcome(&run).await;
         (run, outcome)
     }
-
-    /// The logs of `run` as the owner lists them.
-    async fn logs(&self, run: &str) -> Vec<Value> {
-        let listed = self.alice.apps().run_logs(&self.app, run).await.unwrap();
-        let listed = serde_json::to_value(listed).unwrap();
-        listed["logs"].as_array().unwrap().clone()
-    }
 }
 
 /// An app's log lines may hold user data, which neither Calimero nor the operator may see: a
-/// run, done or failed, keeps no log, and the deprecated route answers an empty list.
+/// run, done or failed, keeps no log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_compute_run_keeps_no_log() {
     let rig = Rig::start(&[JOB_A]).await;
     for (method, status) in [("chatter", "done"), ("failLoudly", "failed")] {
         let (run, outcome) = rig.ended(method).await;
         assert_eq!(outcome["status"], status, "{method}: {outcome}");
-        assert!(rig.logs(&run).await.is_empty(), "{method}");
         assert!(rig.record(&run).log.is_none(), "{method}");
         let shown =
             serde_json::to_value(rig.alice.apps().run(&rig.app, &run).await.unwrap()).unwrap();
@@ -2747,16 +1902,375 @@ async fn a_report_naming_a_log_does_not_hold_up() {
     let record = rig.record(&run);
     assert_eq!(record.attempts.len(), 3, "each attempt was lost");
     assert!(record.log.is_none());
-    assert!(rig.logs(&run).await.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_stranger_cannot_list_a_run_s_logs() {
+async fn a_stranger_sees_no_logs_field_on_a_run() {
     let rig = Rig::start_with(&[JOB_A], json!({ "grants": [{ "kind": "anyone" }] })).await;
     let (run, _) = rig.ended("chatter").await;
     let (bob, _pk) = signed_up(&rig.c, 1, "bob").await;
-    let e = bob.apps().run_logs(&rig.app, &run).await.unwrap_err();
-    assert_eq!(e.code(), Some("FORBIDDEN"), "{e}");
     let shown = serde_json::to_value(bob.apps().run(&rig.app, &run).await.unwrap()).unwrap();
     assert!(shown.get("logs").is_none(), "{shown}");
+}
+
+/// What the compute meters of every live node show for the app, summed as a scraper sums them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Billed {
+    usage: ReportUsage,
+    calls: u64,
+    unaccounted: u64,
+}
+
+impl Billed {
+    fn of(usage: ReportUsage, calls: u64, unaccounted: u64) -> Self {
+        Self {
+            usage,
+            calls,
+            unaccounted,
+        }
+    }
+}
+
+/// The value of `name`'s series in `metrics` with `extra` among its labels, as an integer.
+fn counter(metrics: &str, name: &str, extra: &str, scale: f64) -> u64 {
+    metrics
+        .lines()
+        .find(|l| l.starts_with(&format!("{name}{{")) && l.contains(extra))
+        .and_then(|l| l.rsplit(' ').next())
+        .and_then(|v| v.parse::<f64>().ok())
+        .map_or(0, |v| (v * scale).round() as u64)
+}
+
+impl Rig {
+    /// The compute usage, compute calls and unaccounted attempts every live node bills.
+    async fn billed(&self) -> Billed {
+        let mut billed = Billed::default();
+        for i in (0..self.c.nodes.len()).filter(|i| self.c.nodes[*i].is_some()) {
+            let ops = self.c.client(i);
+            ops.use_api_key("ops-secret").await;
+            let m = ops.ops().metrics().await.unwrap();
+            let usage = &mut billed.usage;
+            usage.cpu_micros += counter(&m, "calimero_app_compute_cpu_seconds_total", "", 1e6);
+            usage.gib_micros += counter(&m, "calimero_app_compute_gib_seconds_total", "", 1e6);
+            usage.fuel += counter(&m, "calimero_app_compute_fuel_total", "", 1.0);
+            billed.calls += counter(&m, "calimero_app_calls_total", "kind=\"compute\"", 1.0);
+            billed.unaccounted += counter(
+                &m,
+                "calimero_app_compute_unaccounted_attempts_total",
+                "",
+                1.0,
+            );
+        }
+        billed
+    }
+
+    /// Waits until the nodes bill `expected`, then checks that nothing more is billed after.
+    async fn billed_exactly(&self, expected: Billed) {
+        crate::harness::poll::eventually(WAIT, &format!("billed {expected:?}"), || async {
+            let billed = self.billed().await;
+            if billed == expected {
+                Ok(())
+            } else {
+                Err(billed)
+            }
+        })
+        .await;
+        // No signal says every node's settling is done, so a bounded window shows no later count.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(self.billed().await, expected, "billed once");
+    }
+
+    /// What the job nodes signed they used for `run`, every attempt summed, and how many reports.
+    fn signed(&self, run: &str) -> (ReportUsage, usize) {
+        let mut sum = ReportUsage::default();
+        let mut reports = 0;
+        for (_, usage) in self.jobs.iter().flat_map(|j| j.running.signed_usage(run)) {
+            sum.cpu_micros += usage.cpu_micros;
+            sum.gib_micros += usage.gib_micros;
+            sum.fuel += usage.fuel;
+            reports += 1;
+        }
+        (sum, reports)
+    }
+
+    async fn set_file_quota(&self, bytes: u64) {
+        let ops = self.c.client(0);
+        ops.use_api_key("ops-secret").await;
+        let _ok = ops
+            .ops()
+            .quotas_set(
+                typed(json!({ "maxFileBytesPerOrg": bytes })),
+                Some(&common::operator_sign),
+            )
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_done_run_is_billed_once_what_its_job_node_signed() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&input()).await;
+    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
+    let outcome = rig.outcome(&run).await;
+    assert_eq!(outcome["status"], "done", "{outcome}");
+    let (signed, reports) = rig.signed(&run);
+    assert_eq!(reports, 1);
+    assert_ne!(signed.fuel, 0);
+    assert_eq!(rig.record(&run).final_.unwrap().usage, signed);
+    rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_that_breaks_a_cap_is_billed_what_its_job_node_signed() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let run = rig.begin("startRun", json!({ "method": "burn" })).await;
+    let outcome = rig.outcome(&run).await;
+    assert_eq!(outcome["reason"], "fuel", "{outcome}");
+    let (signed, _) = rig.signed(&run);
+    assert_ne!(signed.fuel, 0);
+    assert_eq!(rig.record(&run).final_.unwrap().usage, signed);
+    rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_cancelled_run_is_billed_what_its_job_node_signed_when_it_stopped() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let run = rig.begin("startRun", json!({ "method": "spin" })).await;
+    rig.until("the run runs", || !rig.record(&run).attempts.is_empty())
+        .await;
+    let _ok = rig
+        .alice
+        .apps()
+        .call(&rig.app, "cancel", Some(json!({ "run": run })), None, None)
+        .await
+        .unwrap();
+    let outcome = rig.outcome(&run).await;
+    assert_eq!(outcome["status"], "cancelled", "{outcome}");
+    let (signed, _) = rig.signed(&run);
+    assert_ne!(signed.fuel, 0);
+    rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+}
+
+/// A force-cancel has no report to bill: the attempt is counted as unaccounted, not as nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_cancel_with_no_report_bills_nothing_and_counts_its_attempt_unaccounted() {
+    let rig = Rig::start(&[JOB_A]).await;
+    rig.limits(ComputeLimits {
+        cancel_deadline: Duration::from_secs(3),
+        ..test_limits()
+    });
+    let run = rig.begin("startRun", json!({ "method": "spin" })).await;
+    rig.until("the run runs", || !rig.record(&run).attempts.is_empty())
+        .await;
+    rig.jobs[0].running.answer_running_always();
+    let _ok = rig
+        .alice
+        .apps()
+        .call(&rig.app, "cancel", Some(json!({ "run": run })), None, None)
+        .await
+        .unwrap();
+    let rec = until_ended(&rig, &run, 60).await;
+    assert_eq!(rec.final_.unwrap().outcome, FinalOutcome::Cancelled);
+    rig.billed_exactly(Billed::of(ReportUsage::default(), 0, 1))
+        .await;
+}
+
+/// The job node reported, but its outputs could never reach the replicas: the run ends by
+/// timeout with a final of no usage, and the report the leader held is what is billed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_timed_out_run_is_billed_the_report_its_leader_held() {
+    let rig = Rig::start(&[JOB_A]).await;
+    rig.limits(ComputeLimits {
+        deadline_grace: Duration::from_secs(1),
+        outage_credit: Duration::from_secs(3),
+        ..test_limits()
+    });
+    let file = rig.upload(&input()).await;
+    let leader = rig.c.app_leader(&rig.app).unwrap();
+    for i in (0..3).filter(|i| *i != leader) {
+        let node = &rig.c.nodes[i].as_ref().unwrap().node;
+        node.set_peer_blobs(PeerBlobs::Refuse);
+    }
+    let run = rig
+        .begin("startDigestBrief", json!({ "inputs": [file] }))
+        .await;
+    let rec = until_ended(&rig, &run, 60).await;
+    let end = rec.final_.unwrap();
+    assert_eq!(end.outcome, failed(FailedReason::Timeout));
+    assert_eq!(end.usage, ReportUsage::default(), "a leader's final");
+    let (signed, reports) = rig.signed(&run);
+    assert_eq!(reports, 1);
+    assert_ne!(signed.fuel, 0);
+    rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lost_job_nodes_attempt_is_counted_unaccounted_and_the_next_is_billed() {
+    let mut rig = Rig::start(&[JOB_A, JOB_B]).await;
+    rig.limits(ComputeLimits {
+        lost_after: Duration::from_secs(3),
+        ..test_limits()
+    });
+    let file = rig.upload(&input()).await;
+    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
+    rig.until("an attempt is assigned", || {
+        !rig.record(&run).attempts.is_empty()
+    })
+    .await;
+    let first = rig.record(&run).attempts[0].node;
+    let at = rig.jobs.iter().position(|j| j.id == first).unwrap();
+    rig.jobs.remove(at).running.stop().await;
+    let outcome = rig.outcome(&run).await;
+    assert_eq!(outcome["status"], "done", "{outcome}");
+    assert_eq!(rig.record(&run).attempts.len(), 2);
+    let (signed, _) = rig.signed(&run);
+    assert_eq!(rig.record(&run).final_.unwrap().usage, signed);
+    rig.billed_exactly(Billed::of(signed, 1, 1)).await;
+}
+
+/// A report that does not hold up loses its attempt and is its job node's failure, not the
+/// payer's cost: no attempt is billed, each counts as unaccounted, and no compute call is counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn reports_that_do_not_hold_up_are_not_billed_and_count_as_unaccounted() {
+    let rig = Rig::start(&[JOB_A]).await;
+    rig.jobs[0].running.name_logs();
+    let run = rig.begin("startRun", json!({ "method": "chatter" })).await;
+    let outcome = rig.outcome_within(&run, 120).await;
+    assert_eq!(outcome["reason"], "lost", "{outcome}");
+    assert_eq!(
+        rig.record(&run).final_.unwrap().usage,
+        ReportUsage::default()
+    );
+    let (signed, reports) = rig.signed(&run);
+    assert_eq!(reports, 3, "one report per attempt");
+    assert_ne!(signed.fuel, 0, "the job nodes did sign usage");
+    rig.billed_exactly(Billed::of(ReportUsage::default(), 0, 3))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_over_the_file_quota_is_billed_what_its_job_node_signed() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&input()).await;
+    let charged = rig.charged().await;
+    rig.set_file_quota(charged + INPUT_LEN as u64 / 2).await;
+    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
+    let outcome = rig.outcome(&run).await;
+    assert_eq!(outcome["reason"], "quota", "{outcome}");
+    assert_eq!(
+        rig.record(&run).final_.unwrap().usage,
+        ReportUsage::default()
+    );
+    let (signed, reports) = rig.signed(&run);
+    assert_eq!(reports, 1);
+    assert_ne!(signed.fuel, 0);
+    rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+}
+
+/// The leader's finals conflict while it holds the report, then it goes away: the next leader
+/// ends the run, and the nodes together bill the report once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_run_whose_leader_changed_before_its_final_landed_is_billed_once() {
+    let mut rig = Rig::start(&[JOB_A]).await;
+    let file = rig.upload(&input()).await;
+    for n in rig.c.nodes.iter().flatten() {
+        n.node.conflict_finals(true);
+    }
+    let run = rig.begin("startDigest", json!({ "inputs": [file] })).await;
+    let old = rig.c.app_leader(&rig.app).unwrap();
+    let leader = rig.leader();
+    rig.until("the final conflicted after its report was held", || {
+        leader.conflicts.load(std::sync::atomic::Ordering::Relaxed) > 0
+    })
+    .await;
+    rig.c.stop(old).await;
+    for n in rig.c.nodes.iter().flatten() {
+        n.node.conflict_finals(false);
+    }
+    let ended = |rig: &Rig| {
+        rig.c.nodes.iter().flatten().find_map(|n| {
+            n.node
+                .hosted(&rig.app)?
+                .read_local(|m, _| m.run_record(&run))
+                .filter(|r| !r.state.is_active())
+        })
+    };
+    let rec = crate::harness::poll::found(WAIT, "a new leader ends the run", || ended(&rig)).await;
+    assert_eq!(rec.final_.as_ref().unwrap().outcome, FinalOutcome::Done);
+    let (signed, reports) = rig.signed(&run);
+    assert_eq!(reports, 1);
+    assert_eq!(rec.final_.unwrap().usage, signed);
+    rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+}
+
+/// An attempt that runs until its wall cap ends the run `timeout`, not retried, and is billed
+/// what its job node signed it used, once: one attempt, one signed report, one compute call,
+/// nothing unaccounted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_attempt_that_hits_its_wall_cap_ends_the_run_and_is_billed_what_its_job_node_signed() {
+    let rig = Rig::start(&[JOB_A]).await;
+    let run = rig.begin("startRun", json!({ "method": "spin" })).await;
+    let rec = until_ended(&rig, &run, 120).await;
+    assert_eq!(
+        rec.final_.as_ref().unwrap().outcome,
+        failed(FailedReason::Timeout)
+    );
+    let (signed, reports) = rig.signed(&run);
+    assert_eq!(rec.attempts.len(), 1, "a wall cap is not retried");
+    assert_eq!(reports, 1, "one signed report");
+    assert_eq!(
+        signed.fuel, rec.caps.fuel,
+        "stopped by time: its whole fuel"
+    );
+    assert_ne!(signed.cpu_micros, 0);
+    assert_eq!(
+        rec.final_.unwrap().usage,
+        signed,
+        "the final states what is billed"
+    );
+    rig.billed_exactly(Billed::of(signed, 1, 0)).await;
+}
+
+/// The final ending a wall-capped attempt `timeout` loses its answer and the job node then goes
+/// quiet: the leader proposes `timeout` again, never another attempt on another job node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_wall_capped_attempt_whose_final_was_lost_is_not_retried_when_its_job_node_goes_quiet() {
+    let mut rig = Rig::start(&[JOB_A, JOB_B]).await;
+    rig.limits(ComputeLimits {
+        lost_after: Duration::from_secs(3),
+        ..test_limits()
+    });
+    for n in rig.c.nodes.iter().flatten() {
+        n.node.conflict_finals(true);
+    }
+    let run = rig.begin("startRun", json!({ "method": "spin" })).await;
+    let leader = rig.leader();
+    crate::harness::poll::eventually(
+        Duration::from_secs(120),
+        "the timeout final conflicted",
+        || async {
+            match leader.conflicts.load(std::sync::atomic::Ordering::Relaxed) {
+                0 => Err(()),
+                _ => Ok(()),
+            }
+        },
+    )
+    .await;
+    let first = rig.record(&run).attempts[0].node;
+    let at = rig.jobs.iter().position(|j| j.id == first).unwrap();
+    rig.jobs.remove(at).running.stop().await;
+    // Well past the lost clock, and within the deadline grace that would end it `timeout` anyway.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(
+        rig.record(&run).attempts.len(),
+        1,
+        "no attempt after a wall cap"
+    );
+    for n in rig.c.nodes.iter().flatten() {
+        n.node.conflict_finals(false);
+    }
+    let rec = until_ended(&rig, &run, 60).await;
+    assert_eq!(rec.final_.unwrap().outcome, failed(FailedReason::Timeout));
+    assert_eq!(rec.attempts.len(), 1, "a wall cap is not retried");
 }

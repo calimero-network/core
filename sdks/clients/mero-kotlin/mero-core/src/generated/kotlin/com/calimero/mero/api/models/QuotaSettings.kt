@@ -40,7 +40,19 @@ import kotlinx.serialization.Contextual
  * @param maxFileBytesPerOrg 
  * @param maxConcurrentRunsPerOrg 
  * @param computeFuelPerOrg 
- * @param maxFuelPerDeveloperPerDay an unsigned 64-bit integer as a decimal string (D20)
+ * @param maxFuelPerDeveloperPerDay an unsigned 64-bit integer as a decimal string, exact past 2^53
+ * @param maxTeamsPerOrg 
+ * @param maxMetadataBytesPerOrg 
+ * @param maxMetadataBytesPerAccount 
+ * @param maxBodiesPerAccount 
+ * @param maxViewStreamsPerNode 
+ * @param maxViewStreamsPerAccount 
+ * @param maxViewStreamsPerApp 
+ * @param maxAnonymousViewStreamsPerApp 
+ * @param maxAnonymousViewStreamsPerNode 
+ * @param maxEgressStartsPerMinute 
+ * @param maxExportStreamsPerNode 
+ * @param maxRefExportStreamsPerNode 
  * @param orgs 
  */
 @Serializable
@@ -71,9 +83,45 @@ data class QuotaSettings (
     @SerialName(value = "computeFuelPerOrg")
     val computeFuelPerOrg: kotlin.Long,
 
-    /* an unsigned 64-bit integer as a decimal string (D20) */
+    /* an unsigned 64-bit integer as a decimal string, exact past 2^53 */
     @SerialName(value = "maxFuelPerDeveloperPerDay")
     val maxFuelPerDeveloperPerDay: kotlin.String,
+
+    @SerialName(value = "maxTeamsPerOrg")
+    val maxTeamsPerOrg: kotlin.Long,
+
+    @SerialName(value = "maxMetadataBytesPerOrg")
+    val maxMetadataBytesPerOrg: kotlin.Long,
+
+    @SerialName(value = "maxMetadataBytesPerAccount")
+    val maxMetadataBytesPerAccount: kotlin.Long,
+
+    @SerialName(value = "maxBodiesPerAccount")
+    val maxBodiesPerAccount: kotlin.Long,
+
+    @SerialName(value = "maxViewStreamsPerNode")
+    val maxViewStreamsPerNode: kotlin.Long,
+
+    @SerialName(value = "maxViewStreamsPerAccount")
+    val maxViewStreamsPerAccount: kotlin.Long,
+
+    @SerialName(value = "maxViewStreamsPerApp")
+    val maxViewStreamsPerApp: kotlin.Long,
+
+    @SerialName(value = "maxAnonymousViewStreamsPerApp")
+    val maxAnonymousViewStreamsPerApp: kotlin.Long,
+
+    @SerialName(value = "maxAnonymousViewStreamsPerNode")
+    val maxAnonymousViewStreamsPerNode: kotlin.Long,
+
+    @SerialName(value = "maxEgressStartsPerMinute")
+    val maxEgressStartsPerMinute: kotlin.Long,
+
+    @SerialName(value = "maxExportStreamsPerNode")
+    val maxExportStreamsPerNode: kotlin.Long,
+
+    @SerialName(value = "maxRefExportStreamsPerNode")
+    val maxRefExportStreamsPerNode: kotlin.Long,
 
     @Contextual @SerialName(value = "orgs")
     val orgs: kotlin.collections.Map<kotlin.String, OrgQuotas>

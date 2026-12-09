@@ -8,6 +8,10 @@
 //! [Architecture](https://calimero-network.github.io/core/contribute/architecture/).
 //! Crate guide: [`crates/node/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/node/AGENTS.md).
 
+// openraft 0.10's futures nest deeper than the default limit lets rustc lay out the
+// handlers that await a group's Raft core (`api::account_proof::prove`).
+#![recursion_limit = "256"]
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +19,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+pub mod action_streams;
 pub mod api;
 pub mod app;
 pub mod app_host;
@@ -26,6 +31,7 @@ pub mod component;
 pub mod consent_page;
 mod egress;
 pub mod error;
+pub mod event_streams;
 pub mod files;
 pub mod idempotency;
 pub mod inspect;
@@ -41,20 +47,30 @@ pub mod origins;
 pub mod packages;
 pub mod placement;
 pub mod presence;
-pub mod proof;
 pub mod recovery_disk;
 pub mod report;
 pub mod rollback;
 pub mod runtime;
+pub mod secret_use;
 pub mod signing_key;
 pub mod system;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod types;
 pub mod usage;
+pub mod watch;
 
+pub use calimero_control_plane::{proof, stored};
 pub use job_node::{run_job, JobConfig, RunningJob, RUNS_PER_JOB_NODE};
 pub use node::{Config, Node};
+
+// The control plane judges compute runs by the app host's own bounds, which it holds a copy
+// of so that it does not build the host.
+const _: () = assert!(
+    calimero_control_plane::limits::MAX_COMPUTE_FUEL == calimero_app_host::MAX_COMPUTE_FUEL
+);
+const _: () =
+    assert!(calimero_control_plane::limits::MAX_ACTIVE_RUNS == calimero_app_host::MAX_ACTIVE_RUNS);
 
 /// The core release this build is: `[workspace.metadata.workspaces].version`
 /// (`build.rs`). Not `CARGO_PKG_VERSION`, which is the workspace placeholder
@@ -159,6 +175,12 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         &axum::middleware::from_fn_with_state(Arc::clone(&node), consent_page::layer),
         app,
     );
+    // Public views, in the clear and outside CORS: anyone reads one, a browser's `<img>`
+    // included ([Public views](https://calimero-network.github.io/core/protocol/blobs/#public-views)).
+    let app = tower::Layer::layer(
+        &axum::middleware::from_fn_with_state(Arc::clone(&node), api::public_views::layer),
+        app,
+    );
     // App frontends on their own origins, before anything of the node's.
     let app = tower::Layer::layer(
         &axum::middleware::from_fn_with_state(Arc::clone(&node), app_host::layer),
@@ -207,6 +229,12 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         shutdown.clone(),
     )));
 
+    // The interval quote `/attestation?form=interval` answers with.
+    drop(tokio::spawn(attest::refresh_interval_quotes(
+        Arc::downgrade(&node),
+        shutdown.clone(),
+    )));
+
     // Keep hosted groups in line with the system state.
     let weak = Arc::downgrade(&node);
     let stop = shutdown.clone();
@@ -245,7 +273,7 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         }
     }));
 
-    // Timer ticks (D34) of the component apps this node leads.
+    // Timer ticks of the component apps this node leads.
     let weak = Arc::downgrade(&node);
     let stop = shutdown.clone();
     drop(tokio::spawn(async move {
@@ -278,7 +306,7 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         }
     }));
 
-    // What the peers' replicas used today, for the fuel cap (D76, D78), every
+    // What the peers' replicas used today, for the fuel cap, every
     // `USAGE_REFRESH` while a cap is set: the cap never asks a peer during a call.
     let weak = Arc::downgrade(&node);
     let stop = shutdown.clone();
@@ -321,6 +349,20 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         }
     }));
 
+    // What this node's runs spent with the operator's limited secrets, into the system log.
+    let weak = Arc::downgrade(&node);
+    let stop = shutdown.clone();
+    drop(tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = tokio::time::sleep(secret_use::FLUSH_EVERY) => {}
+            }
+            let Some(node) = weak.upgrade() else { return };
+            node.flush_secret_use().await;
+        }
+    }));
+
     // State and blob bytes of the hosted apps, for `calimero_app_*_bytes`.
     let weak = Arc::downgrade(&node);
     let stop = shutdown.clone();
@@ -338,7 +380,7 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
         }
     }));
 
-    // Every node deletes the segments no app lists.
+    // Every node deletes the segments no app lists, then fetches the ones its apps list and it misses.
     let (weak, stop) = (Arc::downgrade(&node), shutdown.clone());
     drop(tokio::spawn(async move {
         loop {
@@ -350,6 +392,8 @@ pub async fn run(config: Config) -> eyre::Result<Running> {
             if let Err(e) = tokio::task::spawn_blocking(move || node.sweep_segments()).await {
                 warn!(error = %e, "segment sweep failed");
             }
+            let Some(node) = weak.upgrade() else { return };
+            node.repair_segments_until(&stop).await;
         }
     }));
 

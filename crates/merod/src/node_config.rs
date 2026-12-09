@@ -122,6 +122,66 @@ pub struct NodeArgs {
     #[arg(long, env = "MEROD_JOB_SLOTS")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_slots: Option<usize>,
+    /// How many milliseconds an access check may reuse a recent system
+    /// read-index round instead of running its own [default: 0]. Zero keeps a
+    /// round per newly-arrived request, so a revocation takes effect at once. A
+    /// non-zero value is the maximum a revocation may lag on a replica that has
+    /// not yet applied it; set it only to a bound your governance accepts.
+    #[arg(long, env = "MEROD_SYS_READ_LEASE_MS")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sys_read_lease_ms: Option<u64>,
+    /// Whether an app's leader serves strong reads from a read lease instead of a majority
+    /// round per read: `on`, `off`, or `auto` (on only where the clock source is `tsc`)
+    /// [default: auto].
+    #[arg(long, env = "MEROD_APP_READ_LEASE", value_parser = ["auto", "on", "off"])]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_read_lease: Option<String>,
+    /// How many applied entries a group's log grows between snapshots
+    /// [default: 1000]: the fixed cadence, or with a size-aware one
+    /// (`--snapshot-scale-bytes`) the cadence of a state within one scale unit.
+    #[arg(long, env = "MEROD_SNAPSHOT_EVERY", value_parser = clap::value_parser!(u64).range(1..))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot_every: Option<u64>,
+    /// Make each group's snapshot cadence size-aware: the state size in bytes
+    /// one snapshot interval covers [default: 16777216, 16 MiB]. A group
+    /// snapshots every `snapshot_every * clamp(state_bytes / this, 1, 64)`
+    /// applied entries, so a large app re-seals its whole state less often
+    /// (less write amplification) at the cost of a longer log between
+    /// snapshots. 0: off, every group snapshots every `snapshot_every` entries
+    /// whatever its size.
+    #[arg(long, env = "MEROD_SNAPSHOT_SCALE_BYTES")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot_scale_bytes: Option<u64>,
+    /// The node database's block cache, in MiB [default: 128]: one cache every group the
+    /// node holds reads through (they share one database). `calimero_db_block_cache_bytes`
+    /// shows its use.
+    #[arg(long, env = "MEROD_BLOCK_CACHE_MIB", value_parser = clap::value_parser!(u64).range(1..))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_cache_mib: Option<u64>,
+    /// The most the node database's memtables hold, every group's together, before they
+    /// flush, in MiB [default: 256]. `calimero_db_memtable_bytes` shows their use.
+    #[arg(long, env = "MEROD_WRITE_BUFFER_MIB", value_parser = clap::value_parser!(u64).range(1..))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write_buffer_mib: Option<u64>,
+    /// Accounts this node creates per minute [default: 30], a minute's worth at once; past
+    /// it a sign-up is refused `429 RATE_LIMITED` with `Retry-After`. Account creation is a
+    /// replicated system write, so each node bounds its rate; invited sign-ups count.
+    #[arg(long, env = "MEROD_SIGN_UPS_PER_MINUTE", value_parser = clap::value_parser!(u32).range(1..))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_ups_per_minute: Option<u32>,
+    /// Anonymous sealed handshakes (new client sessions) this node answers per
+    /// second [default: 100], twice that at once; past it a handshake is refused
+    /// `503 busy` with `Retry-After`, which clients wait out. Raise it for a
+    /// cluster many people reach at once.
+    #[arg(long, env = "MEROD_SEALED_HANDSHAKES_PER_SECOND", value_parser = clap::value_parser!(u32).range(1..))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sealed_handshakes_per_second: Option<u32>,
+    /// Client requests this node serves at once [default: 512]; past it a request
+    /// is answered `503 UNAVAILABLE` at once, which clients retry, rather than
+    /// queued. 0: no bound. The cluster's own traffic is never refused.
+    #[arg(long, env = "MEROD_MAX_INFLIGHT_REQUESTS")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_inflight_requests: Option<usize>,
     /// The passkey (WebAuthn) relying party id [default: localhost]. It must
     /// be a registrable suffix of every host that runs a passkey ceremony:
     /// each `--origins` host and `--apps-domain` must equal it or be a
@@ -306,7 +366,6 @@ impl NodeArgs {
             ("--storage-key-file", self.storage_key_file.is_some()),
             ("--kms-url", self.kms_url.is_some()),
             ("--kms-identity", self.kms_identity.is_some()),
-            ("--kms-disk-evidence", self.kms_disk_evidence.is_some()),
             ("--ops-token", self.ops_token.is_some()),
             ("--ops-token-sha256", self.ops_token_sha256.is_some()),
             ("--metrics-listen", self.metrics_listen.is_some()),
@@ -395,6 +454,17 @@ impl NodeArgs {
             job_node: self.job_node.or(base.job_node),
             cluster_identity: self.cluster_identity.or(base.cluster_identity),
             job_slots: self.job_slots.or(base.job_slots),
+            sys_read_lease_ms: self.sys_read_lease_ms.or(base.sys_read_lease_ms),
+            app_read_lease: self.app_read_lease.or(base.app_read_lease),
+            snapshot_every: self.snapshot_every.or(base.snapshot_every),
+            snapshot_scale_bytes: self.snapshot_scale_bytes.or(base.snapshot_scale_bytes),
+            block_cache_mib: self.block_cache_mib.or(base.block_cache_mib),
+            write_buffer_mib: self.write_buffer_mib.or(base.write_buffer_mib),
+            sign_ups_per_minute: self.sign_ups_per_minute.or(base.sign_ups_per_minute),
+            sealed_handshakes_per_second: self
+                .sealed_handshakes_per_second
+                .or(base.sealed_handshakes_per_second),
+            max_inflight_requests: self.max_inflight_requests.or(base.max_inflight_requests),
             storage_key: self.storage_key.or(base.storage_key),
             rp_id: self.rp_id.or(base.rp_id),
             origins: list(self.origins, base.origins),
@@ -430,6 +500,40 @@ impl NodeArgs {
             settings: self.settings.or(base.settings),
             outbound: self.outbound.or(base.outbound),
         }
+    }
+}
+
+/// The Raft settings `--snapshot-every` and `--snapshot-scale-bytes` give
+/// (`merod run` and `merod local` alike): each left out keeps
+/// [`calimero_log::Config::default`]'s, and a scale of 0 turns the size-aware
+/// cadence off.
+pub fn raft_config(
+    snapshot_every: Option<u64>,
+    snapshot_scale_bytes: Option<u64>,
+) -> calimero_log::Config {
+    let base = calimero_log::Config::default();
+    calimero_log::Config {
+        snapshot_every: snapshot_every.unwrap_or(base.snapshot_every),
+        snapshot_scale_bytes: match snapshot_scale_bytes {
+            Some(0) => None,
+            Some(scale) => Some(scale),
+            None => base.snapshot_scale_bytes,
+        },
+        ..base
+    }
+}
+
+/// The memory the node's database may use (`--block-cache-mib`, `--write-buffer-mib`): each
+/// left out keeps [`calimero_log::store::MemoryBudget::default`]'s.
+pub fn memory_budget(
+    block_cache_mib: Option<u64>,
+    write_buffer_mib: Option<u64>,
+) -> calimero_log::store::MemoryBudget {
+    let base = calimero_log::store::MemoryBudget::default();
+    let bytes = |mib: u64| usize::try_from(mib.saturating_mul(1024 * 1024)).unwrap_or(usize::MAX);
+    calimero_log::store::MemoryBudget {
+        block_cache_bytes: block_cache_mib.map_or(base.block_cache_bytes, bytes),
+        write_buffer_bytes: write_buffer_mib.map_or(base.write_buffer_bytes, bytes),
     }
 }
 
@@ -512,8 +616,36 @@ fn is_ip(host: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Left out, the snapshot schedule is the log's default (size-aware); a
+    /// scale of 0 is the fixed cadence, and each flag sets its own half.
+    #[test]
+    fn the_snapshot_flags_shape_the_raft_config() {
+        let default = raft_config(None, None);
+        assert_eq!(default.snapshot_every, 1000);
+        assert_eq!(
+            default.snapshot_scale_bytes,
+            Some(calimero_log::DEFAULT_SNAPSHOT_SCALE_BYTES)
+        );
+        let off = raft_config(Some(5000), Some(0));
+        assert_eq!(off.snapshot_every, 5000);
+        assert_eq!(off.snapshot_scale_bytes, None);
+        assert_eq!(
+            raft_config(None, Some(4096)).snapshot_scale_bytes,
+            Some(4096)
+        );
+    }
+
     fn strings(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_memory_flags_size_the_database_caches() {
+        let default = memory_budget(None, None);
+        assert_eq!(default, calimero_log::store::MemoryBudget::default());
+        let set = memory_budget(Some(64), Some(32));
+        assert_eq!(set.block_cache_bytes, 64 * 1024 * 1024);
+        assert_eq!(set.write_buffer_bytes, 32 * 1024 * 1024);
     }
 
     #[test]

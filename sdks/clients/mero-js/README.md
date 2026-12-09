@@ -21,7 +21,6 @@ What you can do with it:
 - Sign up and sign in with passkeys, use API keys, and ask for passkey consent on sensitive calls.
 - Install packages, create app instances, and call and view their methods.
 - Follow an app's events and presence as streams.
-- Upload and download sealed files and blobs.
 - Manage organizations, teams, invites, deployments and every other route of the node, through methods generated from core's OpenAPI document.
 - Build and sign a compute-only pipeline package (`.mpk`).
 
@@ -83,8 +82,8 @@ environment.
 
 `CalimeroClient.connect({ cluster, policy })` is the recommended way to reach a
 Calimero Cloud cluster. It reads the cluster's nodes from the public node
-directory (`DEFAULT_DIRECTORY`, `https://manager.cloud.calimero.network/api/directory`;
-`directory` names another), puts those in `zone` first when you give one, and
+directory (`DEFAULT_DIRECTORY`, `https://manager.cloud.calimero.network/api/directory`,
+or staging's on a page staging serves; `directory` names another), puts those in `zone` first when you give one, and
 orders each group at random, weighted by the directory's weight. A cluster the
 directory does not know, or one with no usable node, throws `DirectoryError`.
 
@@ -110,6 +109,17 @@ between `baseUrl` and `nodes` the same way, and never reads a directory.
 `environment: 'staging'` reads the staging Calimero Cloud's directory instead
 (`CLOUD_ENVIRONMENTS`).
 
+A page on a Calimero Cloud's apps domain uses that Cloud's servers by default:
+on staging (`*.apps.relay.staging.cloud.calimero.network`) the directory, the
+release mirror and the collateral mirror are staging's
+(`CLOUD_ENVIRONMENTS.staging.directory` and `.cloudUrl`,
+`https://staging.cloud.calimero.network`); on any other host, and in Node,
+production's. Only the page's hostname picks the Cloud, never anything a
+server answers, so a production page cannot be made to use staging's. An
+explicit `directory`, `environment`, `releaseSource` or `collateralSource`
+always wins. The mirrors are only a transport (everything they serve is
+signature-checked), so this changes where the client reads, not what it trusts.
+
 A frontend that one build ships to several places (served by staging, shared
 and dedicated clusters from its `.mpk`, and hosted on Vercel for previews) uses
 `CalimeroClient.connectHere({ policy, fallback })`. On a page a cluster serves,
@@ -129,16 +139,22 @@ and its quote must still be that profile's signed image.
 ## Confidential KV
 
 A service reaches a Confidential KV store from its environment
-(`CALIMERO_CLUSTER`, `CALIMERO_API_KEY`, `CALIMERO_KV_STORE`, `CALIMERO_MIN_RELEASE`):
+(`CALIMERO_CLUSTER`, `CALIMERO_API_KEY`, `CALIMERO_KV_STORE`, `CALIMERO_MIN_RELEASE`;
+on staging also `CALIMERO_ENVIRONMENT=staging`, which uses staging's directory,
+mirrors and image profiles):
 
 ```ts
+import { kv } from '@calimero-network/confidential-kv';
 import { Calimero } from '@calimero-network/mero-js';
 
-const kv = (await Calimero.fromEnv()).kv();
-await kv.set({ bucket: 'default', key: 'flags/beta', value: JSON.stringify({ enabled: true }) });
+const store = kv(await Calimero.fromEnv());
+await store.set({ bucket: 'default', key: 'flags/beta', value: JSON.stringify({ enabled: true }) });
 ```
 
-`kv()` is a `KvClient` generated from the store's ABI. Every variable is in the
+The KV client now ships as `@calimero-network/confidential-kv`.
+`Calimero.fromEnv().kv()` still works but is deprecated: it warns once per process and will be removed in a later release.
+
+The client is generated from the store's ABI. Every variable is in the
 [Confidential KV guide](https://calimero-network.github.io/core/clients/mero-js/guides/confidential-kv/).
 
 ## What the client checks
@@ -147,8 +163,8 @@ Before it sends anything to a node, as core's Rust client does (`Measurements::R
 
 1. The node names the mero-tee release it runs. A release below `minReleaseVersion` is refused before anything is fetched.
 2. The release's `published-mrtds.json` is fetched and its Sigstore signature is checked against the mero-tee node release workflow.
-   By default it comes from the `cloud.calimero.network` mirror; `releaseSource: 'github'` reads the GitHub release instead (Node only: GitHub sends no CORS headers).
-3. The quote is checked against Intel's collateral with `@phala/dcap-qvl`: the signature chain and the TCB status. The collateral comes from the cloud's mirror (`DEFAULT_COLLATERAL_MIRROR`), which browsers can read; it only carries Intel-signed items. `collateralSource: 'intel'` asks Intel's PCS (no CORS: not in browsers), `fetchCollateral` replaces the fetch, and `maxCollateralAgeDays` refuses collateral Intel issued longer ago. Collateral whose TCB evaluation data is below `DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER` (20, core's floor) is refused; `minTcbEvaluationDataNumber` raises it, never lowers it.
+   By default it comes from the `cloud.calimero.network` mirror (staging's on a page staging serves); `releaseSource: 'github'` reads the GitHub release instead (Node only: GitHub sends no CORS headers).
+3. The quote is checked against Intel's collateral with `@phala/dcap-qvl`: the signature chain and the TCB status. The collateral comes from the cloud's mirror (`DEFAULT_COLLATERAL_MIRROR`, staging's on a page staging serves), which browsers can read; it only carries Intel-signed items. `collateralSource: 'intel'` asks Intel's PCS (no CORS: not in browsers), `fetchCollateral` replaces the fetch, and `maxCollateralAgeDays` refuses collateral Intel issued longer ago. Collateral whose TCB evaluation data is below `DEFAULT_MIN_TCB_EVALUATION_DATA_NUMBER` (20, core's floor) is refused; `minTcbEvaluationDataNumber` raises it, never lowers it.
 4. A debug TD is refused.
 5. The registers must be the release's `locked-read-only` image (or `release.profile`, or the node's own profile when `release.profiles` lists it); a debug profile is trusted only with `allowDebugProfile`.
 6. The quote's report data binds the client's nonce and the transport key the sealed channel opens to.
@@ -164,10 +180,10 @@ Every route of the node is a generated method, in a group per area
 flows and streams a single route cannot be:
 
 - **Credentials**: `signUp(passkey, name, { invite?, origin?, signal? })`, `signIn(passkey, { origin?, signal? })`, `refresh`, `signOut`, `signOutEverywhere`, `useSession`, `useApiKey`, `addPasskey(newPasskey, approver)`.
-- **Account recovery** (core #4844): signed out, `startAccountRecovery(code, passkey)` and, 72 hours later, `finishAccountRecovery(passkey, accountId?)`. The code itself is `client.auth.recoveryCreate({}, { confirm })`.
+- **Account recovery**: signed out, `startAccountRecovery(code, passkey)` and, 72 hours later, `finishAccountRecovery(passkey, accountId?)`. The code itself is `client.auth.recoveryCreate({}, { confirm })`.
 - **Organization recovery**: `startRecovery(org, seed)` (the seed signs here and never leaves the process); `newRecoverySeed`, `recoveryPublicKey`.
-- **Files**: `uploadFile(app, data)` (a large file goes up in parts), `exportFile(app, id)` and `exportFileTo(app, id, sink)` (the plaintext, checked against its id, size and hash).
-- **Blobs**: `downloadBlob(app, id)`, `downloadBlobGranted(app, id, grant)` (bytes; `client.apps.blobDownload` answers a `Blob` with its type).
+- **Byte-body calls**: `callWithBody(app, method, args, data, { idempotencyKey?, signal? })` (a `Blob`, `Uint8Array` or `ArrayBuffer` of up to 16 MiB as the body; `args` travel in a header, a `503` is sent again under one key).
+- **Streamed views**: `viewStream(app, method, args, { minIndex?, signal? })` yields a view's byte parts as each one checks out (a whole segment against its hash, the whole against the closing SHA-256) and returns `{ size, sha256 }`; a failed check is a `StreamError`.
 - **Streams**: `events(app, from?, signal?)`, `presenceStream(app, signal?)`.
 - **Updates** (`client.updates`): `get(app)` (the update available, green or red, with a one-line `summary` for a banner), `openSheet(app)` (the node's update sheet in a pop-up opened as the call starts), `approve(app, { version?, unit? })` (the first of two approvals of a red update, for an unbound session), `manage()` (the node's updates page across the apps the person approves), `install(subject)` (the install sheet) and `policy.get(target)` / `policy.set(target, policy)` (the change on the node's page). `updateBanner(view)`, `updateSheetConsent`, `updatePolicyConsent`, `updatesPageConsent` and `installConsent` build the same requests. See core's [Show updates in your app](https://calimero-network.github.io/core/build/guides/updates/).
 - **Approvals from an app**: `pendingApprovals(org?)`, `appsReportAll(org)`, then `openConsentPage(request, …)` to send the user to the node's consent page, and `waitForConsent(requestId)`; back on `returnTo`, `resumeConsent()` reads the decision on the request this page started from the node (never from the URL) and refuses a return for another request, one still pending, or one a newer request replaced (`CONSENT_REPLACED`: an account has one undecided request per node). Besides releases, upgrades and outbound hosts, `createOrgConsent`, `createInviteConsent` and `acceptInviteConsent` ask for a new organization, an invite or joining with one, and `leaveOrgConsent`, `removeMemberConsent`, `setMemberRoleConsent`, `setMemberTeamsConsent`, `removeMemberTeamsConsent`, `revokeInviteConsent`, `renameOrgConsent`, `deleteOrgConsent`, `setCapabilitiesConsent` and `setAllAppsConsent` for managing one; the result's `outcome` (`{ orgId }`, `{ token }`, `{ org }`, a rename's `{ orgId, name }`, a deletion's `{ apps }`) is typed by `kind`. Show the answer's `code` to the user before sending them to `url` (`openConsentPage`'s `confirm` hook); they should see the same code on the page (`confirmationCode(requestId)` checks it). See [Ask your users to approve node images and app upgrades](https://calimero-network.github.io/core/clients/mero-js/guides/user-approvals/).
@@ -209,7 +225,6 @@ const { token } = await client.orgs.inviteCreate(               // a step-up (41
   { org: orgId, role: 'member' },
   { confirm: passkeyConfirm(passkey) },
 );
-await client.apps.blobUpload({ app, body: bytes, contentType: 'image/png' });
 ```
 
 - **Groups**: `client.apps`, `client.auth`, `client.orgs`, `client.packages`,
@@ -253,7 +268,7 @@ interface Transport {
   events(path: string, options?: { query?; signal? }): AsyncGenerator<NodeEvent>;
 }
 // RequestOptions: { query?, body? (JSON) | bytes? + contentType?, passkey? (answers a 412),
-//                   userVerification?, retry?: true | 'once' (D70), signal?, promptSignal? }
+//                   userVerification?, retry?: true | 'once', signal?, promptSignal? }
 ```
 
 `NodeTransport` implements it, and `exchange(method, path, options)` answers a
@@ -300,11 +315,6 @@ callable (`(await client.packages.list()).packages`).
 | `revokeApiKey(keyId, passkey)` | `client.auth.apikeyRevoke({ key: keyId }, { confirm: passkeyConfirm(passkey) })` |
 | `createApiKey(options, passkey)` | `client.auth.apikeyCreate({ ...options }, { confirm: passkeyConfirm(passkey) })` |
 | `uploadBundle(wasm)` | `(await client.packages.bundlePut({ body: wasm, contentType: 'application/wasm' })).hash` |
-| `uploadBlob(app, data, contentType)` | `client.apps.blobUpload({ app, body: data, contentType })` |
-| `blobContent(app, id, options)` | `client.apps.blobDownload({ app, id, grant })` (a `Blob`: `arrayBuffer()` and `type`) |
-| `listBlobs(app)` | `(await client.apps.blobList({ app })).blobs` |
-| `blobInfo(app, id)` | `client.apps.blobInfo({ app, id })` |
-| `deleteBlob(app, id)` | `client.apps.blobDelete({ app, id })` |
 | `uploadPackage(mpk)` | `client.packages.upload({ body: mpk, contentType: 'application/octet-stream' })` |
 | `installPackage(pkg, version)` | `client.packages.install({ package: pkg, version })` |
 | `packages()` | `(await client.packages.list()).packages` |

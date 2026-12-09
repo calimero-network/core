@@ -4,8 +4,7 @@ The app is built as two components (`app.wasm` and `compute.wasm`) and installed
 package that carries both. Scenarios: happy path, a job node killed mid-run, restart determinism,
 cancel, the three caps, an output the result method does not store, the quota, the job
 nodes' logs showing only the compute component, and compute-redact end to end (an admin's
-policy, a member's CSV, a job node killed mid-run, the published output downloaded through a grant the admin can
-revoke). Forged finals, per-run key isolation and
+policy, a member's CSV as a call body, a job node killed mid-run, its output parts exported). Forged finals, per-run key isolation and
 the collection of unreferenced files after `BLOB_IDLE_MS` (an hour of entry time, which only an
 in-process clock can pass) are proved by in-process tests that are run and quoted. Binaries from
 `RV2_BIN_DIR` (default target/release); the compute fixture is built by that `meroctl app build`
@@ -48,11 +47,11 @@ VERSION = "1.0.0"
 JOBS = (4, 5)
 SMALL_MIB = 5
 VIEW_BYTES = 100_000  # a small input, so the scenarios that only need a result stay quick
-BIG_MIB = 40  # long enough to kill the job node mid-run
+BIG_MIB = 16  # one call body, the most a file can arrive as; long enough to kill the job node mid-run
 WAIT = 180
 REDACT_PACKAGE = "com.calimero.compute-redact"
-REDACT_ROWS = 150_000  # about 38 MB: a part runs for seconds, long enough to kill its job node
-REDACT_PER_PART = 60_000  # three parts, so the pseudonyms must agree across parts
+REDACT_ROWS = 60_000  # about 15 MB, under one call body; a part runs for seconds, long enough to kill its job node
+REDACT_PER_PART = 20_000  # three parts, so the pseudonyms must agree across parts
 REDACT_SEED = 20260413  # the fake people are the same on every run
 REDACT_SALT = "pepper"
 REDACT_COLUMNS = {"name": "pseudonym", "email": "mask", "phone": "mask", "card": "mask", "ssn": "drop", "note": "scan"}
@@ -66,7 +65,7 @@ KILL_AFTER = 0.4  # seconds a part runs before its job node is killed
 CANCEL_DEADLINE = 20  # the leader's wait for a job node to report a cancel
 SETTLE = 12  # poll rounds after a resume, in seconds
 UPLOAD_TRIES = 5  # FILES_UNAVAILABLE is retryable on an overloaded runner
-PART_BYTES = 16 << 20  # the most one upload request carries
+PART_BYTES = 16 << 20  # the most one call body carries
 OPERATOR_SEED = "09" * 32  # the node tests' operator key (harness OPERATOR_SEED, [9; 32])
 OPERATOR_PUBLIC = "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618"  # its verify key
 IN_PROCESS = [
@@ -162,23 +161,19 @@ def cargo_tests():
 
 
 def upload(cl, key, app, mib=0, length=0, data=None):
-    """A sealed file of `data`, else of `mib` MiB (or `length` bytes): its blob id and plaintext SHA-256, as the answer gives them.
-    One request up to one part, else an upload session of parts."""
+    """A file of `data`, else of `mib` MiB (or `length` bytes), made by the app's `putBody` method: its id and plaintext SHA-256."""
     piece = bytes((i * 7 + 3) % 251 for i in range(1 << 20))
     data = data if data is not None else piece * mib if mib else piece[:length]
-    base = cl.url(1) + f"apps/{app}/files"
-    auth = {"authorization": f"Bearer {key}"}
-    if len(data) <= PART_BYTES:
-        answer = _send(lambda: _raw("POST", base, data, auth))
-    else:
-        u = http("POST", base + "/uploads", {"size": len(data)}, headers=auth)
-        parts = f"{base}/uploads/{u['uploadId']}"
-        step = u["partBytes"]
-        for k in range(u["parts"]):
-            _send(lambda: _raw("PUT", f"{parts}/parts/{k}", data[k * step:(k + 1) * step], auth))
-        answer = _send(lambda: http("POST", parts + "/complete", {}, headers=auth, timeout=60))
-    assert answer["sha256"] == hashlib.sha256(data).hexdigest(), answer
-    return answer["id"], answer["sha256"]
+    assert len(data) <= PART_BYTES, "a call body is at most one part"
+    answer = _send(lambda: call_with_body(cl, key, app, "dropBody", {}, data))
+    return answer["result"], hashlib.sha256(data).hexdigest()
+
+
+def call_with_body(cl, key, app, method, args, data):
+    """`method` of `app` called with `data` as its byte body; the call's answer."""
+    auth = {"authorization": f"Bearer {key}", "idempotency-key": f"e2e-{random.getrandbits(64):016x}",
+            "x-calimero-args": base64.urlsafe_b64encode(json.dumps(args).encode()).rstrip(b"=").decode()}
+    return _raw("POST", cl.url(1) + f"apps/{app}/methods/{method}", data, auth)
 
 
 def _raw(method, url, data, auth):
@@ -197,12 +192,12 @@ def _raw(method, url, data, auth):
 
 
 def _send(request):
-    """`request()`, sent again while the node answers `503 FILES_UNAVAILABLE` (a resent part or `complete` replays)."""
+    """`request()`, sent again while the node answers `503 BYTES_UNAVAILABLE` (the same key replays)."""
     for tries in range(1, UPLOAD_TRIES + 1):
         try:
             return request()
         except HttpError as e:
-            unavailable = e.status == 503 and isinstance(e.body, dict) and e.body.get("error") == "FILES_UNAVAILABLE"
+            unavailable = e.status == 503 and isinstance(e.body, dict) and e.body.get("error") == "BYTES_UNAVAILABLE"
             if not unavailable or tries == UPLOAD_TRIES:
                 raise RuntimeError(f"upload refused: {e.status} {str(e.body)[:300]!r}") from None
             time.sleep(1)
@@ -229,9 +224,6 @@ class Rig:
 
     def output_ids(self, run):
         return [o["id"] for o in (self.record(run).get("final") or {}).get("outputs", [])]
-
-    def info(self, blob):
-        return http("GET", self.cl.url(1) + f"apps/{self.app}/files/{blob}", headers=self.client.h)
 
     def until_final(self, run, timeout=WAIT):
         return self.until(f"run {run} final", lambda: self.record(run)["state"] in ("done", "failed", "cancelled"), timeout)
@@ -310,8 +302,8 @@ def unkept_output(cl, rig, in_process):
     rig.until_final(run)
     rec = rig.record(run)
     out = rig.output_ids(run)
-    info = rig.info(out[0]) if out else {}
-    check("8 unkept output is registered, then left to R8", rec["state"] == "done" and len(out) == 1
+    info = ((rec.get("final") or {}).get("outputs") or [{}])[0]
+    check("8 unkept output is registered, then left to the blob lifecycle", rec["state"] == "done" and len(out) == 1
           and info.get("size") == VIEW_BYTES and rig.done() == before_done + 1,
           f"startUnkept on input {file8[:12]}, results {before_done}",
           f"state {rec['state']}, output {out[0][:12] if out else None} registered (size {info.get('size')}), "
@@ -330,14 +322,16 @@ def unkept_output(cl, rig, in_process):
 def quota(cl, rig):
     say("\n== 9 quota: an output that would pass the organization's file quota")
     key = rig.client.h["authorization"][7:]
-    used = sum(http("GET", cl.url(1) + "auth/usage", headers=rig.client.h)["fileBytes"].values())
-    cap = used + (SMALL_MIB + 1 << 20)
-    cl.operate("set-quotas", json.dumps({"maxFileBytesPerOrg": cap}))
+    # The usage is read after the upload: a file is named by its bytes, so an input of bytes the
+    # app already holds is that file, charged nothing new. The headroom left is below the output.
     file9, _ = upload(cl, key, rig.app, SMALL_MIB)
+    used = sum(http("GET", cl.url(1) + "auth/usage", headers=rig.client.h)["fileBytes"].values())
+    cap = used + (1 << 20)
+    cl.operate("set-quotas", json.dumps({"maxFileBytesPerOrg": cap}))
     run = rig.start("startDigest", {"inputs": [file9]})
     out = rig.outcome(run)
     check("9 quota", out["status"] == "failed" and out["reason"] == "quota" and out["outputs"] == 0,
-          f"{used} bytes charged, quota {cap}, input uploaded, digest started",
+          f"input uploaded, {used} bytes charged, quota {cap}, digest started",
           f"status {out['status']} reason {out['reason']} outputs {out['outputs']}")
     cl.operate("set-quotas", json.dumps({"maxFileBytesPerOrg": ORG_QUOTA}))
 
@@ -401,15 +395,7 @@ def local_part(wd, compute, csv_path, policy, start, rows):
     run = subprocess.run([str(BIN / "meroctl"), "local", "compute", "run", str(compute), "--method", "redact", "--args", f"@{args}",
                           "--input", str(csv_path), "--out", str(out)], capture_output=True, text=True, check=True)
     result = json.loads(base64.b64decode(re.search(r"result \(base64\): (\S+)", run.stdout).group(1)))
-    return (out / "output-0").read_bytes(), int(result["cells"])  # a decimal string (D20)
-
-
-def download(cl, app, blob, grant=None, key=None):
-    """A published blob through its grant, with no session; `key` signs in instead, as any caller."""
-    url = cl.url(1) + f"apps/{app}/blobs/{blob}" + (f"?grant={urllib.parse.quote(grant)}" if grant else "")
-    req = urllib.request.Request(url, headers={"authorization": f"Bearer {key}"} if key else {})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        return r.read()
+    return (out / "output-0").read_bytes(), int(result["cells"])  # a decimal string: exact past 2^53
 
 
 def status_of(call):
@@ -443,7 +429,7 @@ def pseudonym(salt, value):
 
 
 def redact_job(cl):
-    say("\n== 11 compute-redact: an admin's policy, a member's CSV, a job node killed mid-run, a shared output")
+    say("\n== 11 compute-redact: an admin's policy, a member's CSV, a job node killed mid-run, its exported output")
     wd = cl.workdir
     for j in JOBS:
         if cl.procs.get(j) is None:
@@ -471,12 +457,11 @@ def redact_job(cl):
     admin_client.call(1, "setPolicy", {"policy": policy})
 
     data = people_csv(REDACT_SEED, REDACT_ROWS)
+    assert len(data) <= PART_BYTES, "the CSV is sent as one call body"
     csv_path = wd / "people.csv"
     csv_path.write_bytes(data)
-    file, _ = upload(cl, member_key, app, data=data)
-    not_theirs = refused_with("NotYourFile", lambda: other_client.call(1, "submit", {"file": file}))
-    submit = member_client.call(1, "submit", {"file": file, "rowsPerPart": REDACT_PER_PART})
-    job = submit["result"]
+    no_body = refused_with("NoBody", lambda: member_client.call(1, "submit", {"rowsPerPart": REDACT_PER_PART}))
+    job = call_with_body(cl, member_key, app, "submit", {"rowsPerPart": REDACT_PER_PART}, data)["result"]
     killed_run, killed_node = killed_mid_run(cl, member_client, app)
     view = None
     deadline = time.time() + WAIT
@@ -492,26 +477,24 @@ def redact_job(cl):
     check("11a job done after its job node was killed mid-run",
           view["status"] == "done" and rec["state"] == "done" and len(attempts) >= 2 and attempts[-1] != killed_node
           and int(view["totalRows"]) == REDACT_ROWS and int(view["rowsDone"]) == REDACT_ROWS and parts == 3
-          and refused and not_theirs,
+          and refused and no_body,
           f"{REDACT_ROWS} rows in {len(data)} bytes, parts of {REDACT_PER_PART}; admin set the policy, a member "
-          f"was refused it: {refused}; another member was refused the uploader's file: {not_theirs}; "
+          f"was refused it: {refused}; a call without the CSV body was refused: {no_body}; "
           f"job node {killed_node} killed {KILL_AFTER}s into run {killed_run[:12]}",
           f"job {view['status']}, {view['rowsDone']}/{view['totalRows']} rows in {parts} parts; the killed run "
           f"{rec['state']} after attempts on nodes {attempts}")
 
-    shared = member_client.call(1, "share", {"job": job})["result"]
-    blobs = [p["published"] for p in shared["parts"]]
-    texts, grants = [], []
-    for i, blob in enumerate(blobs):
-        grant = member_client.call(1, "link", {"job": job, "part": i, "ttlSecs": 600})["result"]
-        grants.append(grant)
-        texts.append(download(cl, app, blob, grant))
+    texts = []
+    for i, part in enumerate(view["parts"]):
+        target = wd / f"redacted-{i}.csv"
+        cl.cli(1, "app", "export", app, "--ref", part["output"], "-o", str(target))
+        texts.append(target.read_bytes())
     refs = []
     for i in range(parts):
         start = i * REDACT_PER_PART
         refs.append(local_part(wd, compute_wasm, csv_path, policy, start, min(REDACT_PER_PART, REDACT_ROWS - start)))
     identical = [text == ref[0] for text, ref in zip(texts, refs)]
-    check("11b published parts equal meroctl local compute run's output, retried part included", all(identical) and parts == len(refs),
+    check("11b exported parts equal meroctl local compute run's output, retried part included", all(identical) and parts == len(refs),
           f"each part rerun locally with meroctl local compute run; part of the killed run among {parts}",
           f"parts byte-identical to the local runs: {identical}; sizes {[len(t) for t in texts]}")
 
@@ -530,17 +513,6 @@ def redact_job(cl):
           f"{len(originals)} source rows, {len(tokens)} distinct names, columns {REDACT_COLUMNS}",
           f"patterns left: {leaks or 'none'}; {len(rows)} rows out, {len(tokens)} pseudonyms each the HMAC of its name; "
           f"cells redacted {view['cellsRedacted']} (local runs {cells})")
-
-    plain = status_of(lambda: download(cl, app, blobs[0], key=member_key))
-    revoke = f"apps/{app}/blobs/{blobs[0]}/revoke"
-    http("POST", cl.url(1) + revoke, {}, headers=admin_client.h)
-    stale = status_of(lambda: download(cl, app, blobs[0], grants[0]))
-    fresh = member_client.call(1, "link", {"job": job, "part": 0, "ttlSecs": 600})["result"]
-    again = download(cl, app, blobs[0], fresh) == texts[0]
-    check("11d a published part downloads only through a grant, which the admin can revoke",
-          plain == 404 and stale == 404 and again,
-          "a signed-in member's plain download, then the admin revokes part 0 and its old grant is used",
-          f"plain download {plain}, revoked grant {stale}, a new grant gives the same bytes: {again}")
 
 
 def main():
@@ -595,7 +567,12 @@ def scenarios(cl, rig, in_process):
     out1 = rig.outcome(run)
     rec = rig.record(run)
     say(f"  run record: {json.dumps(rec)[:600]}")
-    series = rig.compute_series()
+    # Every node settles what it owes the meter on its next round of run driving after the final
+    # applies, so the series can trail the outcome by a poll.
+    try:
+        series = rig.until("compute series", rig.compute_series, timeout=30)
+    except TimeoutError:
+        series = []
     for line in series:
         say(f"  series: {line}")
     check("1 happy path", out1["status"] == "done" and out1.get("sha256") and out1["outputs"] == 1
@@ -653,8 +630,10 @@ def scenarios(cl, rig, in_process):
           f"status {out4['status']} fuel {out4['fuel']} load {cl.job_load(node4)}")
 
     say("\n== 5 caps")
-    # A wall clock that ran out is a lost attempt: spin is retried and ends lost after MAX_ATTEMPTS.
-    for method, reason, attempts in (("spin", "lost", 3), ("hog", "memory", None), ("burn", "fuel", None)):
+    # A wall clock that ran out ends the run timeout on its first attempt, charged what its job node
+    # signed and never retried: CA25 in
+    # https://calimero-network.github.io/core/protocol/compute-actions/#decisions
+    for method, reason, attempts in (("spin", "timeout", 1), ("hog", "memory", None), ("burn", "fuel", None)):
         r = rig.start("startRun", {"method": method})
         o = rig.outcome(r)
         made = len(rig.record(r).get("attempts") or [])

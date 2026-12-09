@@ -69,7 +69,7 @@ async fn a_backup_waiting_for_the_disk_leaves_the_async_worker_free() {
     eprintln!("the worker ticked {during} times in {WATCH:?} while the backup waited");
 
     testing::heal_backup_files(&dir);
-    let written = backup.await.unwrap().unwrap();
+    let written = backup.await.unwrap().unwrap().written;
     ticking.store(false, Ordering::Relaxed);
     ticker.await.unwrap();
 

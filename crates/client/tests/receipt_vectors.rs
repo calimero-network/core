@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use calimero_client::attest::{
-    job_key_binding, receipt_key_binding, verify_job_key, verify_receipt_key, AttestationDoc,
-    Governance, Policy, Release, MOCK_QUOTE_HEADER,
+    job_key_binding, job_scratch_binding, receipt_key_binding, verify_job_key, verify_receipt_key,
+    AttestationDoc, Governance, KmsKeys, Policy, Release, MOCK_QUOTE_HEADER,
 };
 use calimero_client::receipt::{
     receipt_message, report_message, verify_job_reports, verify_pipeline_receipt, JobOutput,
@@ -97,6 +97,8 @@ fn receipt_doc(binding: [u8; 32]) -> AttestationDoc {
         kms: None,
         job_key: None,
         cluster_identity: None,
+        interval: None,
+        scratch: None,
     }
 }
 
@@ -364,6 +366,67 @@ fn job_binding_vectors() -> Vec<Value> {
         .collect()
 }
 
+/// What a jobs quote binds when the job node names where it keeps its runs' files: each scratch
+/// kind, with no KMS record, one key's and both keys' (mero-js's `jobScratchBinding`).
+fn job_scratch_vectors() -> Vec<Value> {
+    let inner = job_key_binding(
+        &[0x31; 32],
+        &public(0x41),
+        RELEASE,
+        CLUSTER,
+        4,
+        Some(&[0x21; 32]),
+    );
+    let evidence = |host: &str| {
+        json!({
+            "kmsHost": host,
+            "release": "2.1.0",
+            "profile": "locked-read-only",
+            "mrtd": "aa".repeat(48),
+            "rtmr0": "b0".repeat(48),
+            "rtmr1": "b1".repeat(48),
+            "rtmr2": "b2".repeat(48),
+            "rtmr3": "00".repeat(48),
+            "tcbStatus": "UpToDate",
+            "quoteSha256": "cc".repeat(32),
+            "verifiedAt": 1_796_000_000_u64,
+            "mock": true,
+        })
+    };
+    let cases = [
+        ("memory", None),
+        (
+            "sealed",
+            Some(json!({ "storage": evidence("kms.example:8443") })),
+        ),
+        (
+            "kms-disk",
+            Some(
+                json!({ "storage": evidence("kms.example:8443"), "disk": evidence("kms-b.example") }),
+            ),
+        ),
+    ];
+    cases
+        .into_iter()
+        .map(|(scratch, kms)| {
+            let keys: Option<KmsKeys> = kms.clone().map(|k| serde_json::from_value(k).unwrap());
+            if let (Some(keys), Some(kms)) = (&keys, &kms) {
+                assert_eq!(
+                    &serde_json::to_value(keys).unwrap(),
+                    kms,
+                    "the record round-trips"
+                );
+            }
+            json!({
+                "inner": hx(inner),
+                "scratch": scratch,
+                "kms": kms,
+                "binding": hx(job_scratch_binding(&inner, scratch, keys.as_ref())),
+            })
+        })
+        .collect()
+}
+
 fn job_doc(job: [u8; 32], identity: [u8; 32], node: u64) -> AttestationDoc {
     let transport = [0x31; 32];
     let binding = job_key_binding(&transport, &job, RELEASE, CLUSTER, node, Some(&identity));
@@ -381,6 +444,8 @@ fn job_doc(job: [u8; 32], identity: [u8; 32], node: u64) -> AttestationDoc {
         kms: None,
         job_key: Some(hx(job)),
         cluster_identity: Some(hx(identity)),
+        interval: None,
+        scratch: None,
     }
 }
 
@@ -407,6 +472,21 @@ fn job_receipt() -> Value {
     };
     let message = report.message_bytes();
     let signature = key(job_seed).sign(&message);
+    // An attempt that ran to its wall cap: the leader's `timeout` carries its signed report.
+    let spin = Report {
+        assignment: digest("spin.assignment"),
+        app: "app-1",
+        run: "run-1.spin.0",
+        attempt: 1,
+        reason: Some("timeout"),
+        message: "",
+        result_sha256: digest(""),
+        outputs: Vec::new(),
+        usage: [2_000_000, 125_000, 4_000_000_000],
+        log: None,
+    };
+    let spin_message = spin.message_bytes();
+    let spin_signature = key(job_seed).sign(&spin_message);
     let file = |o: &JobOutput| json!({"id": o.id, "size": o.size, "sha256": o.sha256});
     let doc = job_doc(job_key, identity, node);
     json!({
@@ -417,7 +497,10 @@ fn job_receipt() -> Value {
         "pipeline": "etl",
         "release": "1.0.0",
         "pipelineHash": hx([0xcd; 32]),
-        "modules": {"load": hx([0xef; 32]), "merge": hx([0xee; 32]), "self": hx([0x12; 32])},
+        "modules": {
+            "load": hx([0xef; 32]), "merge": hx([0xee; 32]), "self": hx([0x12; 32]),
+            "spin": hx([0xed; 32]),
+        },
         "inputs": {"data": [{"id": hx([1; 32]), "size": 7, "sha256": hx([2; 32])}]},
         "params": {},
         "state": "failed",
@@ -447,6 +530,18 @@ fn job_receipt() -> Value {
                     "outcome": "failed:lost", "attempt": 1, "node": 5, "jobKey": hx(public(0x42)),
                     "outputs": [],
                     "usage": {"cpuMicros": "0", "gibMicros": "0", "fuel": "0"}
+                }
+            ]},
+            "spin": {"status": "failed", "reason": "timeout", "runs": [
+                {
+                    "run": "run-1.spin.0", "step": "spin", "index": 0,
+                    "outcome": "failed:timeout", "attempt": 1, "node": node,
+                    "jobKey": hx(job_key), "assignmentDigest": hx(spin.assignment),
+                    "reportSha256": hx(Sha256::digest(&spin_message)),
+                    "signature": hx(spin_signature.to_bytes()),
+                    "outputs": [],
+                    "usage": {"cpuMicros": "2000000", "gibMicros": "125000", "fuel": "4000000000"},
+                    "job": {"resultSha256": hx(spin.result_sha256), "segments": []}
                 }
             ]}
         },
@@ -520,6 +615,7 @@ async fn build() -> Value {
         "bigNumberAnswerText": big_text,
         "reportMessages": reports,
         "jobKeyBindings": job_binding_vectors(),
+        "jobScratchBindings": job_scratch_vectors(),
         "jobReceipt": {
             "clusterIdentity": hx([0x21; 32]),
             "jobNonce": hx(JOB_NONCE),

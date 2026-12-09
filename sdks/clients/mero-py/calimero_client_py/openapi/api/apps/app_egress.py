@@ -7,7 +7,7 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
-from ...models.app_egress_response_200 import AppEgressResponse200
+from ...models.egress_view import EgressView
 from ...models.error import Error
 from typing import cast
 
@@ -28,11 +28,16 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[AppEgressResponse200, Error]]:
+) -> Optional[Union[EgressView, Error]]:
     if response.status_code == 200:
-        response_200 = AppEgressResponse200.from_dict(response.json())
+        response_200 = EgressView.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
 
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
@@ -57,7 +62,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[AppEgressResponse200, Error]]:
+) -> Response[Union[EgressView, Error]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -70,7 +75,7 @@ def sync_detailed(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[AppEgressResponse200, Error]]:
+) -> Response[Union[EgressView, Error]]:
     """Where an app's unit may send data
 
      For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination
@@ -82,7 +87,8 @@ def sync_detailed(
     own destinations. A development bundle declares none. `egress`: `off` while its organization
     (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are
     absent while it is on), when none of the destinations is reached and `summary` says the app cannot
-    send data outside the cluster.
+    send data outside the cluster, naming the origins its page can still connect to
+    (`frontend.connect`), which the switch does not cover.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -94,7 +100,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppEgressResponse200, Error]]
+        Response[Union[EgressView, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -112,7 +118,7 @@ def sync(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[AppEgressResponse200, Error]]:
+) -> Optional[Union[EgressView, Error]]:
     """Where an app's unit may send data
 
      For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination
@@ -124,7 +130,8 @@ def sync(
     own destinations. A development bundle declares none. `egress`: `off` while its organization
     (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are
     absent while it is on), when none of the destinations is reached and `summary` says the app cannot
-    send data outside the cluster.
+    send data outside the cluster, naming the origins its page can still connect to
+    (`frontend.connect`), which the switch does not cover.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -136,7 +143,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppEgressResponse200, Error]
+        Union[EgressView, Error]
     """
 
     return sync_detailed(
@@ -149,7 +156,7 @@ async def asyncio_detailed(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Response[Union[AppEgressResponse200, Error]]:
+) -> Response[Union[EgressView, Error]]:
     """Where an app's unit may send data
 
      For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination
@@ -161,7 +168,8 @@ async def asyncio_detailed(
     own destinations. A development bundle declares none. `egress`: `off` while its organization
     (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are
     absent while it is on), when none of the destinations is reached and `summary` says the app cannot
-    send data outside the cluster.
+    send data outside the cluster, naming the origins its page can still connect to
+    (`frontend.connect`), which the switch does not cover.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -173,7 +181,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppEgressResponse200, Error]]
+        Response[Union[EgressView, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -189,7 +197,7 @@ async def asyncio(
     app: str,
     *,
     client: AuthenticatedClient,
-) -> Optional[Union[AppEgressResponse200, Error]]:
+) -> Optional[Union[EgressView, Error]]:
     """Where an app's unit may send data
 
      For whoever may read the app (`GET /apps/{app}`'s rule). `destinations`: every destination
@@ -201,7 +209,8 @@ async def asyncio(
     own destinations. A development bundle declares none. `egress`: `off` while its organization
     (`offBy: organization`) or the instance (`instance`) turned egress off (`offBy` and `summary` are
     absent while it is on), when none of the destinations is reached and `summary` says the app cannot
-    send data outside the cluster.
+    send data outside the cluster, naming the origins its page can still connect to
+    (`frontend.connect`), which the switch does not cover.
 
     **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
 
@@ -213,7 +222,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppEgressResponse200, Error]
+        Union[EgressView, Error]
     """
 
     return (

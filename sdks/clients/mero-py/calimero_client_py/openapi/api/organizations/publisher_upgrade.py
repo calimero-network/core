@@ -70,6 +70,16 @@ def _parse_response(
 
         return response_412
 
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
+
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
 
@@ -103,9 +113,7 @@ def sync_detailed(
 
      An upgrade run, by an owner or admin of the publisher organization, over the apps that run the
     package in the organizations they are an owner or admin of (the publisher's own included), never
-    another organization's: those are upgraded by their own owner and admins. On a cluster still below
-    1.0.0-rc.32, as before: by the publisher's `MANAGE_APPLICATION` holders, over every instance its
-    publisher upgrades.
+    another organization's: those are upgraded by their own owner and admins.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -114,7 +122,8 @@ def sync_detailed(
     Args:
         org (str):
         package (str):
-        body (PublisherUpgradeBody):
+        body (PublisherUpgradeBody): The request body of `POST
+            /orgs/{org}/packages/{package}/upgrade`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -148,9 +157,7 @@ def sync(
 
      An upgrade run, by an owner or admin of the publisher organization, over the apps that run the
     package in the organizations they are an owner or admin of (the publisher's own included), never
-    another organization's: those are upgraded by their own owner and admins. On a cluster still below
-    1.0.0-rc.32, as before: by the publisher's `MANAGE_APPLICATION` holders, over every instance its
-    publisher upgrades.
+    another organization's: those are upgraded by their own owner and admins.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -159,7 +166,8 @@ def sync(
     Args:
         org (str):
         package (str):
-        body (PublisherUpgradeBody):
+        body (PublisherUpgradeBody): The request body of `POST
+            /orgs/{org}/packages/{package}/upgrade`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -188,9 +196,7 @@ async def asyncio_detailed(
 
      An upgrade run, by an owner or admin of the publisher organization, over the apps that run the
     package in the organizations they are an owner or admin of (the publisher's own included), never
-    another organization's: those are upgraded by their own owner and admins. On a cluster still below
-    1.0.0-rc.32, as before: by the publisher's `MANAGE_APPLICATION` holders, over every instance its
-    publisher upgrades.
+    another organization's: those are upgraded by their own owner and admins.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -199,7 +205,8 @@ async def asyncio_detailed(
     Args:
         org (str):
         package (str):
-        body (PublisherUpgradeBody):
+        body (PublisherUpgradeBody): The request body of `POST
+            /orgs/{org}/packages/{package}/upgrade`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -231,9 +238,7 @@ async def asyncio(
 
      An upgrade run, by an owner or admin of the publisher organization, over the apps that run the
     package in the organizations they are an owner or admin of (the publisher's own included), never
-    another organization's: those are upgraded by their own owner and admins. On a cluster still below
-    1.0.0-rc.32, as before: by the publisher's `MANAGE_APPLICATION` holders, over every instance its
-    publisher upgrades.
+    another organization's: those are upgraded by their own owner and admins.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -242,7 +247,8 @@ async def asyncio(
     Args:
         org (str):
         package (str):
-        body (PublisherUpgradeBody):
+        body (PublisherUpgradeBody): The request body of `POST
+            /orgs/{org}/packages/{package}/upgrade`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

@@ -1,0 +1,22 @@
+# Clippy reads this file instead of the root clippy.toml, so it repeats the root's
+# settings: a test may unwrap (CODING_STANDARDS.md, "Errors and panics").
+allow-unwrap-in-tests = true
+
+# Every replica applies the same entries to the same state and must reach the same
+# state and answer: what an entry does may depend on the entry and the state only.
+# So this crate reads no clock, no environment and no randomness, and keeps no map
+# whose iteration order is random (crates/control-plane/AGENTS.md, "Determinism").
+# A use outside apply (a test's timer, the routing cache) says why with an `#[allow]`.
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "apply reads time from the entry (its `at`, `now`), never the clock" },
+    { path = "std::time::Instant::now", reason = "apply reads time from the entry, never the clock" },
+    { path = "std::env::var", reason = "apply depends on the entry and the state only" },
+    { path = "std::env::var_os", reason = "apply depends on the entry and the state only" },
+    { path = "std::env::vars", reason = "apply depends on the entry and the state only" },
+    { path = "std::thread::sleep", reason = "apply never waits" },
+    { path = "ring::rand::SystemRandom::new", reason = "apply draws no random numbers: replicas would differ" },
+]
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "its iteration order differs between replicas: use BTreeMap or the collections' tables" },
+    { path = "std::collections::HashSet", reason = "its iteration order differs between replicas: use BTreeSet or the collections' tables" },
+]

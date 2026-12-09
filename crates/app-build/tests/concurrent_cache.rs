@@ -1,14 +1,18 @@
-//! Concurrent first builds across processes (Ruling 46): nextest runs each test in its own
+//! Concurrent first builds across processes: nextest runs each test in its own
 //! process, so on a cold cache many processes build the same guest at once. They must build
 //! once and all succeed.
 
 #![cfg(unix)]
+
+mod common;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
 use calimero_app_build::build_component_cached;
+
+use common::guest;
 
 const CHILD_CACHE: &str = "APP_BUILD_TEST_CHILD_CACHE";
 const PROCESSES: usize = 6;
@@ -18,7 +22,7 @@ const PROCESSES: usize = 6;
 /// invocation.
 #[test]
 fn concurrent_processes_on_a_cold_cache_build_once() {
-    let guest = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/guests/echo");
+    let guest = guest("echo");
     if let Ok(cache) = std::env::var(CHILD_CACHE) {
         let component = build_component_cached(&guest, &[], Path::new(&cache))
             .unwrap_or_else(|e| panic!("child build: {e}"));

@@ -27,13 +27,13 @@ releases = ["testing", "dep:calimero-bundle", "dep:semver"]
 [dependencies]
 base64.workspace = true
 calimero-app-wit.workspace = true
+calimero-cbor.workspace = true
+calimero-collections.workspace = true
 calimero-sdk-macros.workspace = true
-ciborium.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 serde_path_to_error.workspace = true
 sha2.workspace = true
-thiserror.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 hex.workspace = true

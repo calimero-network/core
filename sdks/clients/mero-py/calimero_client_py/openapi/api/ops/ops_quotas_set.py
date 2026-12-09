@@ -60,6 +60,16 @@ def _parse_response(
 
         return response_409
 
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
+
     if response.status_code == 428:
         response_428 = Error.from_dict(response.json())
 
@@ -103,9 +113,9 @@ def sync_detailed(
     Args:
         body (QuotaChanges): The limits `POST /ops/quotas` changes, each optional: without `org`,
             the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal
-            string); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string,
-            `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400
-            UNKNOWN_QUOTA`.
+            string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one
+            payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null`
+            clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -147,9 +157,9 @@ def sync(
     Args:
         body (QuotaChanges): The limits `POST /ops/quotas` changes, each optional: without `org`,
             the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal
-            string); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string,
-            `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400
-            UNKNOWN_QUOTA`.
+            string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one
+            payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null`
+            clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -186,9 +196,9 @@ async def asyncio_detailed(
     Args:
         body (QuotaChanges): The limits `POST /ops/quotas` changes, each optional: without `org`,
             the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal
-            string); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string,
-            `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400
-            UNKNOWN_QUOTA`.
+            string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one
+            payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null`
+            clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -228,9 +238,9 @@ async def asyncio(
     Args:
         body (QuotaChanges): The limits `POST /ops/quotas` changes, each optional: without `org`,
             the cluster's (those `GET /ops/quotas` answers, `maxFuelPerDeveloperPerDay` a decimal
-            string); with `org`, one payer's (`maxConcurrentRuns`, `computeFuel` a decimal string,
-            `maxFileBytes`; `null` clears one). `orgs` is ignored. Any other property is refused `400
-            UNKNOWN_QUOTA`.
+            string; a byte cap out of range is refused `400 BAD_REQUEST` naming it); with `org`, one
+            payer's (`maxConcurrentRuns`, `computeFuel` a decimal string, `maxFileBytes`; `null`
+            clears one). `orgs` is ignored. Any other property is refused `400 UNKNOWN_QUOTA`.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

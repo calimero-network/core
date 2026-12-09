@@ -258,7 +258,7 @@ def test_passkey_times_and_sessions_listed_and_ended_one_at_a_time(cluster):
         if e.args[1] != 404 or code(e) == "NOT_FOUND":
             raise
         assert mine.get("addedAt") is None, me
-        pytest.skip("the node has no session list or passkey times (core #4894)")
+        pytest.skip("the node has no session list or passkey times")
     assert isinstance(mine["addedAt"], int), me
     assert mine["lastSignInAt"] >= mine["addedAt"], me
 
@@ -299,11 +299,11 @@ def test_admins_see_their_members_lockout_risk(cluster):
     try:
         members = alice.json.orgs.members(org=org, detail="security")["members"]
     except CloudError as e:
-        # A node before core #4902: no `GET /orgs/{org}/members` (a bare
+        # A node without it: no `GET /orgs/{org}/members` (a bare
         # `404`, or `405` beside the existing POST).
         if e.args[1] not in (404, 405) or code(e) == "NOT_FOUND":
             raise
-        pytest.skip("the node has no member security listing (core #4902)")
+        pytest.skip("the node has no member security listing")
     assert len(members) == 2, members
     b = next(m for m in members if m["account"] == bob_id)
     assert (b["role"], b["passkeys"], b["recoveryCode"], b["sessions"]) == (
@@ -343,10 +343,10 @@ def test_activity_lists_sign_ins_and_approvals(cluster):
     try:
         listed = laptop.json.auth.activity_list()["activity"]
     except CloudError as e:
-        # A node before core #4901: no `/auth/activity` (a bare `404`).
+        # A node without it: no `/auth/activity` (a bare `404`).
         if e.args[1] != 404 or code(e) == "NOT_FOUND":
             raise
-        pytest.skip("the node has no activity list (core #4901)")
+        pytest.skip("the node has no activity list")
     assert [(a["kind"], a["passkey"], a["app"]) for a in listed] == [
         ("signIn", me["passkeyId"], None)
     ], listed
@@ -370,20 +370,11 @@ def test_activity_lists_sign_ins_and_approvals(cluster):
     assert len(bobs) == 1 and bobs[0]["passkey"] != me["passkeyId"], bobs
 
 
-def test_blobs_presence_transfer_and_upgrade_runs_have_typed_calls(cluster, wasm):
+def test_presence_transfer_and_upgrade_runs_have_typed_calls(cluster, wasm):
     alice, pk = person(cluster, 0, "alice-typed")
     bob, _ = person(cluster, 1, "bob-typed")
     bundle = alice.json.packages.bundle_put(body=wasm)["hash"]
     app = alice.json.apps.create(name="typed", bundle=bundle)["appId"]
-
-    up = alice.json.apps.blob_upload(app=app, body=b"hello " * 100)
-    listed = alice.json.apps.blob_list(app=app)
-    assert any(b["id"] == up["id"] for b in listed["blobs"]), listed
-    assert alice.json.apps.blob_info(app=app, id=up["id"])["size"] == 600
-    alice.json.apps.blob_delete(app=app, id=up["id"])
-    with pytest.raises(CloudError) as e:
-        alice.json.apps.blob_info(app=app, id=up["id"])
-    assert code(e.value) == "NOT_FOUND"
 
     alice.json.apps.presence_publish(app=app, seq=1, state=(b"typing").hex())
     seen = alice.json.apps.presence_get(app=app)
@@ -643,7 +634,7 @@ def mpk(package: str, version: str, wasm: bytes) -> bytes:
 
 @pytest.fixture(scope="module")
 def origins(cluster):
-    """Skip on a node without per-package origins (before core #4846): an
+    """Skip on a node without per-package origins (an older node): an
     unknown route there is a bare `404`, an unknown package here
     `NOT_FOUND`."""
     probe, _ = person(cluster, 0, "origins-probe")
@@ -651,7 +642,7 @@ def origins(cluster):
         probe.json.packages.origins_list(package="com.test.none")
     except CloudError as e:
         if code(e) != "NOT_FOUND":
-            pytest.skip("the node has no per-package origins (core #4846)")
+            pytest.skip("the node has no per-package origins")
 
 
 def test_a_packages_manager_registers_and_removes_its_web_origin(
@@ -733,7 +724,7 @@ def test_a_packages_manager_registers_and_removes_its_web_origin(
 
 
 def test_an_admin_closes_and_opens_one_app_team(cluster, wasm):
-    # core #4903: a package's own `join` (and `keep`) in POST /orgs/{org}/app-teams.
+    # A package's own `join` (and `keep`) in POST /orgs/{org}/app-teams.
     alice, pk = person(cluster, 0, "alice-appteams")
     package = "com.test.appteams"
     alice.json.packages.upload(body=mpk(package, "1.0.0", wasm))

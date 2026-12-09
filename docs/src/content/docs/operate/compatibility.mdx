@@ -26,21 +26,21 @@ which version it is, and how a change that cannot keep it is declared.
 
 | Surface | Version now | Where it is declared | Who reads it |
 | --- | --- | --- | --- |
-| Node release (`merod`, `meroctl`, the SDK) | `1.0.0-rc.37` | `[workspace.metadata.workspaces] version` in `Cargo.toml` | mdma (`release_compat`), the attestation (`--min-release`), a bundle's `minRuntimeVersion` |
-| App world (WIT) | `calimero:app@0.5.7` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@0.5.z` with `z` up to the world's links; anything else is refused at install |
+| Node release (`merod`, `meroctl`, the SDK) | `1.0.0-rc.44` | `[workspace.metadata.workspaces] version` in `Cargo.toml` | mdma (`release_compat`), the attestation (`--min-release`), a bundle's `minRuntimeVersion` |
+| App world (WIT) | `calimero:app@1.0.1` | `crates/app-wit/wit/calimero-app.wit` | The engine: a component importing `calimero:app/*@1.0.z` with `z` up to the world's links; anything else is refused at install |
 | App ABI | `abiVersion` 1 | the SDK's `ABI_VERSION` (`crates/sdk-macros`), the host's `SUPPORTED_ABI_VERSIONS` (`crates/app-host`) | The host, when it loads a component's ABI |
 | App package (`.mpk`) | manifest `version` `1.0`, `minRuntimeVersion` | the bundle's `manifest.json` (`crates/bundle`) | The node at install: it refuses a package whose `minRuntimeVersion` is above its release |
 | Node API | none in the path | the routes of `crates/node/src/api.rs` and `api/`; deprecations in `crates/node/api-deprecations.toml` | mero-js, calimero-client-py, `meroctl`, app frontends |
 | Sealed channel and attestation | the envelope's version | `crates/sealed`, `crates/client/src/attest.rs` (mirrored by mero-js) | Every client and every peer |
 | Peer protocol | the node release | `/internal/*` and a job node's `/job/*` routes, Raft RPCs | The other nodes of a cluster, on this release or the one before |
-| Stored formats | store 2, snapshot 2 (1 written unless a row spans frames), app entry 1, sealed files v1 | `calimero_log::STORE_FORMAT`, `SNAPSHOT_FORMAT`, `component::ENTRY_FORMAT`, the file domain strings ([Storage schema](/protocol/storage/)) | The node that opens a data directory, installs a snapshot or applies an entry |
+| Stored formats | store 1, snapshot 1, app entry 1, app files' segment list v2 (`calimero.file.segments.v2`) | `calimero_log::STORE_FORMAT`, `SNAPSHOT_FORMAT`, `component::ENTRY_FORMAT`, the file domain strings ([Storage schema](/protocol/storage/)) | The node that opens a data directory, installs a snapshot or applies an entry |
 | Clients | mero-js `35.x`, calimero-client-py | their own repositories | Developers; `e2e.yml`'s `clients` job runs both against every PR's `merod` |
 | Operator tooling | mdma | `shared/mdma_common/release_compat.py` (`CUTOVERS`, `FEATURES`) | mdma, which refuses a rollout across a cutover |
 
 ## Guarantees
 
 **Apps.** A component built with release `x`'s SDK (its WIT and ABI) installs
-and runs on every later node release with the same WIT minor (`0.5.*` today)
+and runs on every later node release with the same WIT minor (`1.0.*` today)
 and an ABI version the host still supports. A WIT minor bump or a dropped ABI
 version is a hard cutover, deprecated at least **3 releases** before it ships
 (proposal). CI runs the previous release's own app bundle on every PR.
@@ -76,6 +76,83 @@ is a bug, and the CI checks below fail it.
 ## What is deprecated or cut over now
 
 `crates/node/api-deprecations.toml` deprecates nothing now.
+
+**1.0.0: a hard cutover from every release candidate.** Every stored format
+starts again at 1 under a new marker: the store's sealed node row is
+`store-format` (the release candidates' was `format`), a snapshot or backup
+file's first line is `CALIMERO-SNAPSHOT-V1-1`, an app entry's first byte is
+format 1, and the WIT world is `calimero:app@1.0.0`. No 1.0.0-rc.N store,
+snapshot, backup, log entry or app component is read: a node refuses such a
+store as from a release before 1.0.0 and does not start, refuses such a
+snapshot by its first line, and stops a group on such an entry. Clusters are
+recreated on 1.0.0, not rolled (`.github/upgrade-from`, mdma's `CUTOVERS`), and
+apps are rebuilt with its SDK. The release candidates' cutovers below are kept
+as history.
+
+**1.0.0-rc.41: openraft 0.10.** `calimero-log` moves from openraft 0.9 to 0.10
+([#5691](https://github.com/calimero-network/core/pull/5691)): the Raft messages
+(append answers, snapshot pieces) change shape, so an rc.40 node and an rc.41 node
+share no group, and a rollout from rc.40 cannot move an app onto the new nodes. The
+stored vote and snapshot record change shape too, and the store format is 5: a node
+does not start on an rc.40 data directory. A cluster on rc.40 is recreated on
+1.0.0-rc.41, not rolled (`.github/upgrade-from`, mdma's `CUTOVERS`). Clients
+change nothing.
+
+**1.0.0-rc.41: files are stored as their bytes.** An app's files have no key of
+their own ([#5688](https://github.com/calimero-network/core/pull/5688),
+[Files](/protocol/blobs/#files-of-component-apps)). It rides the cutover above
+and adds no epoch of its own:
+
+- **Data.** rc.41 reads no rc.40 data, so every file an rc.41 node holds was
+  written as its bytes: there is no file in the earlier sealed format to read or
+  migrate.
+- **Apps.** Nothing changes: a file id stays opaque, and `calimero:app/files`
+  is as it was.
+- **Clients.** A client before rc.41 checks an export against the
+  hashes of sealed segments, which no rc.41 node can answer, so it cannot
+  export from one: clients move to their rc.41 release (calimero-client and
+  meroctl, mero-js, mero-py, mero-kotlin, mero-swift) with the cluster.
+- **Job nodes.** A job node runs on any image: on its mero-kms data disk where
+  the image opens one, else with its run files sealed under a key in its memory
+  ([The job node](/protocol/compute-actions/#the-job-node)). The peer route
+  `GET /job/runs/{app}/{run}/{attempt}/outputs/{i}/key` is gone, which no
+  rc.41 leader asks.
+
+**1.0.0-rc.41: bytes enter and leave an app only through byte bodies, streamed and public views, and exports.**
+Uploads, plain blobs and export grants are gone ([Blobs](/protocol/blobs/)).
+It rides the cutover above, so a cluster on rc.40 is recreated:
+
+- **Data.** rc.41 reads no rc.40 data, so no plain blob, upload session or export grant exists to read or migrate.
+- **Apps.** The WIT world moves to `calimero:app@1.0.0` (`[[cutover]] wit`): `blobs`, `runs.uploader`, `runs.publish` and `runs.grant-export` are gone, and an app built on an earlier minor of the world is refused at install.
+  A release whose manifest declares `files.grants` is refused with `REMOVED_DECLARATION`.
+  Apps rebuild against the SDK: `BlobRef::info`, `BlobRef::grant`, `files::uploader`, `files::grant_export` and `compute::publish` are gone, and `files::info` answers a file's size, hash and content type.
+- **Clients.** The routes under `/apps/{app}/blobs` and `/apps/{app}/files`, the pipeline-run export route and the `storage` answer's `blobs` field are gone (`[[cutover]]` entries); clients send a file as a call's byte body and take it out with an export.
+  `meroctl blob ...` and `meroctl file ...` are gone.
+- **Pipelines.** Pipelines read their inputs through the removed routes, so these do not work:
+  - starting a run over files;
+  - a package that is only pipelines;
+  - downloading or verifying a run's outputs (`meroctl cloud compute pipeline download`, `receipt --verify` checks the signature only).
+
+**1.0.0-rc.40: the system group is sharded.** The control plane is a root group
+(the fleet, packages, accounts and their passkeys, the organization directory),
+one tenant group per organization (its members, teams, invites, apps and
+org-scoped governance) and four session groups (sessions, by session id), all
+on the system voters ([design note](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md)).
+The single-group path is gone: an earlier release's system log and snapshots hold
+every organization's state on one group, which this release does not split, and
+its nodes cannot apply the new groups' commands. A cluster on an earlier release
+is recreated on 1.0.0-rc.40, not rolled (`.github/upgrade-from`, mdma's
+`CUTOVERS`). Clients change nothing: routes and answers are as before, and a
+refresh token's new shape (`rt_s<shard>.…`) is opaque to them.
+
+**What is lost.** Nothing an earlier release stored is carried over: its system state
+(accounts and passkeys, organizations, their members, teams, invites and apps,
+sessions, approvals) and its apps' data stay on the old cluster. The store format is 3
+([Format versions](/protocol/storage/#format-versions)): a node does not start on an
+earlier release's data directory, and a cluster founded again from backups refuses a
+system backup an earlier release wrote (one that holds an organization no tenant group
+holds), rather than serve organizations whose every write would fail. People sign up
+again on the new cluster and apps are created there anew.
 
 **1.0.0-rc.37: a release's secrets are credential bindings (#5352).** A release's
 manifest binds each secret to one host, path prefixes there and one header or
@@ -141,7 +218,7 @@ A hard cutover is declared in the PR that ships it, before the release:
    `Hard cutover: <what breaks and for whom>`.
 2. The PR title has `!` (`feat(node)!: ...`), so the release's generated notes
    list it as breaking, and the body says what operators must do (for example:
-   clusters holding sealed files are recreated).
+   clusters holding app files are recreated).
 3. An API, WIT or ABI removal gets a `[[cutover]]` entry in
    `crates/node/api-deprecations.toml` (`route`, `field`, `wit` or `abi`, with
    `pr` and `why`).
@@ -155,12 +232,17 @@ A stored or replicated shape (a row, a log entry, a snapshot frame, a sealed
 file record) changes by raising its version and keeping a reader for the old
 one, in the same PR:
 
-- the store: raise `STORE_FORMAT` and append the migration step to
-  `calimero_log::format::MIGRATIONS`; snapshots carry rows, so raise
-  `SNAPSHOT_FORMAT` too;
-- an app's log entry: raise `ENTRY_FORMAT`, keep decoding format 1 (no
-  marker), and write the new format only once every replica of the group
-  reads it;
+- the store: raise `STORE_FORMAT` and keep a reader for the format before
+  (a step in `calimero_log::format` that brings its rows forward); snapshots
+  carry rows, so raise `SNAPSHOT_FORMAT` too;
+- an app's log entry: raise `ENTRY_FORMAT`, keep decoding the format before
+  (format 1, the first since 1.0.0), and write the new format only once every
+  replica of the group reads it. A field added to an entry is the exception when a `Feature`
+  gates it (`system::cluster_version::FEATURES`): no leader writes it below
+  the cluster version that brings it, which the system leader raises only once
+  every node reads it, so no replica meets it unread, and an entry without it
+  applies as before. That gate does what the format raise would; a field no gate covers
+  raises the format;
 - a test opens data in the old shape: a data directory, a row or an entry
   written as the previous release wrote it (`crates/node/tests/it/upgrade_replay.rs`).
 
@@ -172,7 +254,7 @@ test>`. A shape with no reader is a hard cutover.
 | Check | Where | What fails it |
 | --- | --- | --- |
 | Format markers | the node, at start and at apply | A store, snapshot or app entry of a later format: refused by its version, never misread |
-| `Compatibility` | `ci-checks.yml` (part of the required `Rust` check), `scripts/check-api-compat.py` | A route or JSON field removed without a deprecation past its `remove_after` or a `[[cutover]]`; the WIT changed without a version bump, or a non-additive WIT change without a cutover; an ABI version dropped |
+| `Compatibility` | `ci-checks.yml` (part of the required `Rust` check), `scripts/check-api-compat.py` | A route or JSON field removed without a deprecation past its `remove_after` or a `[[cutover]]`; the WIT changed without a version bump, or a non-additive WIT change without a cutover (going back to the WIT of the release `Cargo.toml` names, which withdraws what no release shipped, passes); an ABI version dropped |
 | `Rust tests (2/4)`: "Apps of the previous release, on this tree's node" | `ci-checks.yml` (part of `Rust`) | The last published release's `kv-store-test-fixture.mpk` failing to install, run or upgrade to this tree's build on this tree's node (`crates/node/tests/previous-release/kv-store.json`) |
 | `Compatibility door` | `pr-description.yml`, `scripts/check-compat-door.py` | `Door: one-way` with neither `Reader:` nor `Hard cutover:` (and `!` in the title); a format version moved with no door stated |
 | `Upgrade path` | `ci-checks.yml` (required through `Rust`), `crates/node/tests/fault/upgrade_path.py` | A cluster started on the release in `.github/upgrade-from`, written to, rolled onto this tree's `merod` as mdma rolls a Cloud cluster, then read back: anything lost fails it; a `hard-cutover:` line there reports the cutover instead of running |

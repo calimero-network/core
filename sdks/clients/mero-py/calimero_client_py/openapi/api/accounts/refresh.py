@@ -40,10 +40,25 @@ def _parse_response(
 
         return response_200
 
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
+
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
 
         return response_401
+
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
 
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
@@ -77,10 +92,16 @@ def sync_detailed(
     client: Union[AuthenticatedClient, Client],
     body: RefreshBody,
 ) -> Response[Union[Error, Session]]:
-    """Refresh a session
+    r"""Refresh a session
 
      A new session and the refresh token to use next (the same one until it is an hour old). A reused,
-    superseded token ends the sessions it opened.
+    superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`:
+    `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over
+    `\"calimero.refresh-holder.v1\0\" ‖ b64url(SHA-256(refreshToken)) ‖ \"\0\" ‖ at ‖ \"\0\"`, `at`
+    being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401
+    BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a
+    holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is
+    refused the same way and ends nothing.
 
     **Who:** anyone.
 
@@ -111,10 +132,16 @@ def sync(
     client: Union[AuthenticatedClient, Client],
     body: RefreshBody,
 ) -> Optional[Union[Error, Session]]:
-    """Refresh a session
+    r"""Refresh a session
 
      A new session and the refresh token to use next (the same one until it is an hour old). A reused,
-    superseded token ends the sessions it opened.
+    superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`:
+    `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over
+    `\"calimero.refresh-holder.v1\0\" ‖ b64url(SHA-256(refreshToken)) ‖ \"\0\" ‖ at ‖ \"\0\"`, `at`
+    being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401
+    BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a
+    holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is
+    refused the same way and ends nothing.
 
     **Who:** anyone.
 
@@ -140,10 +167,16 @@ async def asyncio_detailed(
     client: Union[AuthenticatedClient, Client],
     body: RefreshBody,
 ) -> Response[Union[Error, Session]]:
-    """Refresh a session
+    r"""Refresh a session
 
      A new session and the refresh token to use next (the same one until it is an hour old). A reused,
-    superseded token ends the sessions it opened.
+    superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`:
+    `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over
+    `\"calimero.refresh-holder.v1\0\" ‖ b64url(SHA-256(refreshToken)) ‖ \"\0\" ‖ at ‖ \"\0\"`, `at`
+    being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401
+    BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a
+    holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is
+    refused the same way and ends nothing.
 
     **Who:** anyone.
 
@@ -172,10 +205,16 @@ async def asyncio(
     client: Union[AuthenticatedClient, Client],
     body: RefreshBody,
 ) -> Optional[Union[Error, Session]]:
-    """Refresh a session
+    r"""Refresh a session
 
      A new session and the refresh token to use next (the same one until it is an hour old). A reused,
-    superseded token ends the sessions it opened.
+    superseded token ends the sessions it opened. A token bound to a holder key needs `holderProof`:
+    `signature` (base64url, the 64-byte `r ‖ s` of ECDSA P-256 with SHA-256) by that key over
+    `\"calimero.refresh-holder.v1\0\" ‖ b64url(SHA-256(refreshToken)) ‖ \"\0\" ‖ at ‖ \"\0\"`, `at`
+    being Unix seconds within 120 of the node's clock; `401 HOLDER_PROOF_REQUIRED` without it, `401
+    BAD_HOLDER_PROOF` when it does not verify. Neither spends the token. A superseded token bound to a
+    holder key ends its sessions only with that key's `holderProof` for it, so a copy without one is
+    refused the same way and ends nothing.
 
     **Who:** anyone.
 

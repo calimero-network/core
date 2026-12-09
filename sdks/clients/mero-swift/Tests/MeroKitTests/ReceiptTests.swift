@@ -8,7 +8,7 @@ import XCTest
 /// Pipeline receipts as core's `calimero-client` checks them, over core's own
 /// vectors (`Fixtures/receipts/receipt-vectors.json`, a copy of core's
 /// `crates/client/tests/fixtures/receipt-vectors.json` that
-/// `scripts/refresh-receipt-vectors.sh` makes). Port of mero-js
+/// `scripts/refresh-vectors.sh` makes). Port of mero-js
 /// `client/receipts.test.ts`.
 final class ReceiptTests: XCTestCase {
     private var v: JSONValue = .null

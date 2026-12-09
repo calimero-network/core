@@ -58,7 +58,7 @@ pub struct Tally {
     pub note: Option<String>,
 }
 
-/// One reading, its 64-bit integers in their D20 form: decimal strings in JSON, exact past
+/// One reading, its 64-bit integers as decimal strings in JSON, exact past
 /// 2^53.
 #[derive(serde::Serialize, serde::Deserialize, AbiType)]
 #[serde(rename_all = "camelCase")]
@@ -70,7 +70,7 @@ pub struct Reading {
 }
 
 /// Readings nested in another plain serde type: each one's shape is checked through its
-/// `AbiType` (D20).
+/// `AbiType`.
 #[derive(serde::Serialize, serde::Deserialize, AbiType)]
 pub struct Meter {
     pub readings: Vec<Reading>,
@@ -131,6 +131,21 @@ impl Rooms {
     #[app::view]
     pub fn title(&self, key: String) -> app::Result<Option<String>> {
         Ok(self.titles.get(&key)?)
+    }
+
+    /// Whether the call carried a byte body.
+    #[app::accepts_body]
+    pub fn has_body(&mut self) -> app::Result<bool> {
+        Ok(calimero_sdk::files::body().is_some())
+    }
+
+    /// Answers anyone with the room's file as a stream.
+    #[app::view]
+    #[app::public_view]
+    #[app::answers_stream]
+    pub fn room_file(&self, room_id: String) -> app::Result<()> {
+        let _ = room_id;
+        Ok(())
     }
 
     /// Books `room_id` at `start`; `Taken` when the slot is held.
@@ -302,18 +317,19 @@ impl Rooms {
         Ok(writer.finish()?)
     }
 
-    /// Who uploaded the file `id`.
+    /// The app's tag of `data`.
     #[app::view]
-    pub fn uploader_of(&self, id: BlobRef) -> app::Result<Option<String>> {
-        Ok(files::uploader(&id))
+    pub fn mac_sign(&self, data: Vec<u8>) -> app::Result<Vec<u8>> {
+        env::sign(&data)
     }
 
-    /// Publishes the compute output `id` as a plain blob.
-    pub fn publish_output(&mut self, id: BlobRef) -> app::Result<BlobRef> {
-        compute::publish(&id)
+    /// Whether `tag` is the app's tag of `data`.
+    #[app::view]
+    pub fn mac_verify(&self, data: Vec<u8>, tag: Vec<u8>) -> app::Result<bool> {
+        env::verify(&data, &tag)
     }
 
-    /// Bytes in the file `id`, read to the end: only a compute run may, so a view traps.
+    /// Bytes in the file `id`, read to the end.
     #[app::view]
     pub fn file_len(&self, id: BlobRef) -> app::Result<u64> {
         let mut bytes = Vec::new();
@@ -385,7 +401,7 @@ impl Rooms {
         })
     }
 
-    /// A timer without `allow(system)`: `every` implies it (Ruling 26).
+    /// A timer without `allow(system)`: `every` implies it.
     #[app::every("30s")]
     pub fn heartbeat(&mut self) -> app::Result<()> {
         Ok(())

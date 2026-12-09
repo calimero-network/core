@@ -1,5 +1,5 @@
 """
-Upgrade keys (core #4852, core 1.0.0-rc.10): an API key made with a passkey
+Upgrade keys (core 1.0.0-rc.10): an API key made with a passkey
 that upgrades one app to signed releases of its package, so CI deploys
 without a passkey, and is refused everything else (`403 UPGRADE_KEY_ONLY`).
 
@@ -18,7 +18,7 @@ from test_cloud_v2 import KV_STORE_WASM, Cluster, code, person
 from test_cloud_v2 import pytestmark as needs_merod
 from test_cloud_v2_api import mpk
 
-# core: crates/node/src/proof.rs, `API_KEY_DOMAIN`.
+# core: crates/control-plane/src/proof.rs, `API_KEY_DOMAIN`.
 API_KEY_DOMAIN = b"calimero.api-key.v1\0"
 
 

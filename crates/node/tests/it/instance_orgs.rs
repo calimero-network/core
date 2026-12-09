@@ -1,5 +1,4 @@
-//! Where an instance goes (`POST /apps`), from cluster version 1.0.0-rc.32
-//! (`Feature::OrdinaryOrgs`): a sign-up makes no organization, and a release's
+//! Where an instance goes (`POST /apps`): a sign-up makes no organization, and a release's
 //! signed `instanceOrg` decides: `standalone` makes an organization with every
 //! instance, `org` goes into one its creator is in, `either` (the default) into
 //! the one named, the creator's only one, or a new one when they have none.
@@ -62,11 +61,15 @@ fn release(package: &str, mode: Option<calimero_bundle::InstanceOrg>) -> Vec<u8>
         upgrades: None,
         instance_org: mode,
         guests: None,
+        lineage: None,
         outbound: Vec::new(),
         secrets: None,
         uses: None,
         services: None,
         pipelines: Vec::new(),
+        files: None,
+        bytes: None,
+        recipes: Vec::new(),
         signature: None,
     };
     let mut manifest = serde_json::to_value(&manifest).unwrap();
@@ -132,6 +135,51 @@ async fn new_org(owner: &Client, name: &str) -> String {
         .unwrap()["orgId"])
 }
 
+/// An organization's tenant group is formed and then seeded with its own record
+/// and a projection of its members' passkeys — the identity the tenant group
+/// verifies its members' consent against, from its log alone, once commands
+/// route to it. (Tenant-sharding backbone; the groups are hosted but nothing
+/// routes to them yet.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_orgs_tenant_group_is_seeded_with_its_record_and_members() {
+    let c = Cluster::start(3).await;
+    let (alice, _a) = signed_up(&c, 0, "alice").await;
+    let org = new_org(&alice, "Acme").await;
+
+    // The owner's account id, read from the root directory.
+    let owner = c.nodes[0]
+        .as_ref()
+        .unwrap()
+        .node
+        .sys(|st| st.orgs.records[&org].members.keys().next().cloned())
+        .expect("the new org has an owner");
+
+    // The tenant group forms and seeds in the background (reconcile). Wait for a
+    // node hosting it to hold the org record and the owner's projected passkey.
+    let mut done = false;
+    for _ in 0..200 {
+        done = c
+            .nodes
+            .iter()
+            .flatten()
+            .any(|r| r.node.tenant_seed(&org, &owner) == Some((true, true)));
+        if done {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let states: Vec<_> = c
+        .nodes
+        .iter()
+        .flatten()
+        .map(|r| r.node.tenant_seed(&org, &owner))
+        .collect();
+    assert!(
+        done,
+        "the org's tenant group should hold its record and the owner's passkey; per-node tenant_seed(org, owner) = {states:?}"
+    );
+}
+
 /// A sign-up makes no organization; each mode places an instance as its
 /// release declares, for a creator in none, one or several organizations,
 /// naming one or not, or asking for a new one.
@@ -145,17 +193,22 @@ async fn an_instance_goes_where_its_release_says() {
         orgs(&zed).await.is_empty(),
         "a sign-up makes no organization"
     );
-    for who in [&zed, &yan] {
-        for (package, mode) in [
-            (STANDALONE, Some(InstanceOrg::Standalone)),
-            (IN_ORG, Some(InstanceOrg::Org)),
-            (EITHER, None),
-        ] {
-            let _ok = who.packages().upload(release(package, mode)).await.unwrap();
-        }
+    // The operator's catalog: an account's install is for an organization it is in.
+    let ops = c.client(0);
+    ops.use_api_key("ops-secret").await;
+    for (package, mode) in [
+        (STANDALONE, Some(InstanceOrg::Standalone)),
+        (IN_ORG, Some(InstanceOrg::Org)),
+        (EITHER, None),
+    ] {
+        let _ok = ops
+            .ops()
+            .package_upload(release(package, mode))
+            .await
+            .unwrap();
     }
     let recorded = c.nodes[0].as_ref().unwrap().node.sys(|s| {
-        [STANDALONE, IN_ORG, EITHER].map(|p| s.packages[p].versions["1.0.0"].instance_org)
+        [STANDALONE, IN_ORG, EITHER].map(|p| s.packages.records[p].versions["1.0.0"].instance_org)
     });
     assert_eq!(
         recorded,
@@ -191,7 +244,12 @@ async fn an_instance_goes_where_its_release_says() {
     assert!(orgs(&zed).await.is_empty(), "no refusal made one");
     let home = create(&zed, EITHER, "Notes", json!({})).await.unwrap();
     assert_eq!(orgs(&zed).await, std::slice::from_ref(&home));
-    let org = zed.orgs().get(&home).await.map(wire).unwrap();
+    let org = zed
+        .orgs()
+        .get(&home, None, None, None)
+        .await
+        .map(wire)
+        .unwrap();
     assert_eq!(org["name"], "Notes", "named after the instance: {org}");
     assert_eq!(
         org["members"][&s(&zed.auth().me().await.map(wire).unwrap()["accountId"])],
@@ -207,7 +265,11 @@ async fn an_instance_goes_where_its_release_says() {
         .unwrap();
     assert_ne!(own, home);
     assert_eq!(
-        zed.orgs().get(&own).await.map(wire).unwrap()["name"],
+        zed.orgs()
+            .get(&own, None, None, None)
+            .await
+            .map(wire)
+            .unwrap()["name"],
         "Board",
         "the instance's name made to fit"
     );
@@ -230,7 +292,11 @@ async fn an_instance_goes_where_its_release_says() {
         .await
         .unwrap();
     assert_eq!(
-        zed.orgs().get(&fresh).await.map(wire).unwrap()["name"],
+        zed.orgs()
+            .get(&fresh, None, None, None)
+            .await
+            .map(wire)
+            .unwrap()["name"],
         "Fresh"
     );
     let named = create(
@@ -242,7 +308,11 @@ async fn an_instance_goes_where_its_release_says() {
     .await
     .unwrap();
     assert_eq!(
-        zed.orgs().get(&named).await.map(wire).unwrap()["name"],
+        zed.orgs()
+            .get(&named, None, None, None)
+            .await
+            .map(wire)
+            .unwrap()["name"],
         "Named"
     );
     refused(
@@ -272,10 +342,11 @@ async fn an_instance_goes_where_its_release_says() {
 async fn an_app_is_transferred_only_to_a_member_of_its_organization() {
     let c = Cluster::start(3).await;
     let (alice, _a) = signed_up(&c, 0, "alice").await;
+    let _org = alice.orgs().create("alice org", None, None).await.unwrap();
     let (bob, _b) = signed_up(&c, 1, "bob").await;
     let _ok = alice
         .packages()
-        .upload(release(EITHER, None))
+        .upload(release(EITHER, None), None)
         .await
         .unwrap();
     let app = alice

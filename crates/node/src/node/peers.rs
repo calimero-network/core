@@ -1,0 +1,839 @@
+//! What this node holds about its peers: the sealed channels it opened to them
+//! and the releases their attestations named, the callers it identified, the
+//! session issuers it attested, and the attestations under way.
+//!
+//! Spec: [Peer identity and the inbound gate](https://calimero-network.github.io/core/protocol/networking/#peer-identity-and-the-inbound-gate)
+//!
+//! [`Peers`] owns this state and nothing else: each lock is private, and each
+//! of its operations takes it for one step. Deciding who is a peer, where it
+//! is reached and how it is attested needs the system state and the node's
+//! configuration, so those are [`Node`] methods, below: the channels and
+//! requests to peers (`peer_post`, `peer_raw`, `peer_stream`), the
+//! identification of callers (`identify_peer`) and the session issuers
+//! (`session_issuer`, `warm_issuers`).
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use calimero_log::{GroupId, NodeId};
+use calimero_sealed::client::SealedTransport;
+use eyre::WrapErr as _;
+use futures_util::StreamExt;
+use serde::Serialize;
+use serde_json::Value;
+use tracing::{debug, warn};
+use url::Url;
+
+use super::{Node, FORWARD_TIMEOUT};
+use crate::attest::HttpAttestor;
+use crate::error::ApiError;
+use crate::system::normalize_addr;
+use crate::types::NodeRole;
+
+/// A peer that called identified, as this node verified it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerIdentity {
+    pub node: NodeId,
+    /// The release its attestation named.
+    pub release: Option<String>,
+}
+
+/// A node that signs sessions, as this node attested it: its receipt key and
+/// release, from one quote ([`super::Node::session_issuer`]).
+#[derive(Clone, Debug)]
+pub struct Issuer {
+    pub key: [u8; 32],
+    pub release: Option<String>,
+    /// When it was attested (Unix seconds).
+    pub at: u64,
+}
+
+/// Work that runs to the end in a task of its own, whoever still waits on it.
+pub(super) type Detached<T> =
+    futures_util::future::Shared<futures_util::future::BoxFuture<'static, T>>;
+
+/// A caller's proven transport key and the node it claims to be.
+type CallerClaim = ([u8; 32], NodeId);
+
+/// The slot a peer's attestor writes the release it verified into.
+pub(super) type ReleaseSlot = Arc<Mutex<Option<String>>>;
+
+/// Most detached attestations of one kind under way at once (callers being
+/// identified, peer channels being opened); past it the request is refused
+/// and its caller tries again.
+const MAX_DETACHED: usize = 64;
+
+/// Start `work` in a task of its own, unless `map` holds unfinished work under
+/// `key`; either way, the work to wait on. Finished work is dropped from `map`.
+fn detach<K, T>(
+    map: &Mutex<HashMap<K, Detached<T>>>,
+    key: K,
+    work: impl FnOnce() -> futures_util::future::BoxFuture<'static, T>,
+) -> Option<Detached<T>>
+where
+    K: std::hash::Hash + Eq,
+    T: Clone + Send + Sync + 'static,
+{
+    use futures_util::FutureExt as _;
+    let mut map = map.lock().ok()?;
+    map.retain(|_, w| w.peek().is_none());
+    if let Some(w) = map.get(&key) {
+        return Some(w.clone());
+    }
+    if map.len() >= MAX_DETACHED {
+        return None;
+    }
+    let w = work().shared();
+    drop(tokio::spawn(w.clone()));
+    let _prev = map.insert(key, w.clone());
+    Some(w)
+}
+
+/// This node's memory of its peers.
+#[derive(Default)]
+pub(crate) struct Peers {
+    /// The sealed channel to each peer, by address, opened or not.
+    channels: Mutex<HashMap<String, Arc<SealedTransport>>>,
+    /// The release each peer's verified attestation named, by address.
+    releases: Mutex<HashMap<String, ReleaseSlot>>,
+    /// Channels to peers being opened, by address: each in a task of its own
+    /// ([`super::Node::connected`]).
+    opening: Mutex<HashMap<String, Detached<Result<(), String>>>>,
+    /// Peers that called this node identified, by the transport key they
+    /// proved: the node registered at the address that attests that key, and
+    /// the release that attestation named ([`super::Node::identify_peer`]).
+    callers: Mutex<HashMap<[u8; 32], PeerIdentity>>,
+    /// One attestation of a caller at a time.
+    identifying: Arc<tokio::sync::Mutex<()>>,
+    /// Attestations of callers under way, by key and claimed node: each runs
+    /// in a task of its own, so a caller that hangs up does not abort it.
+    identifications: Mutex<HashMap<CallerClaim, Detached<Option<PeerIdentity>>>>,
+    /// The issuers of node-signed sessions this node has attested, by node id
+    /// ([`super::Node::session_issuer`]), every peer's ahead of time
+    /// ([`super::Node::warm_issuers`]).
+    issuers: Mutex<HashMap<NodeId, Issuer>>,
+    /// When a token's verification last attested each issuer
+    /// ([`super::ISSUER_RETRY_SECS`]).
+    issuer_tries: Mutex<HashMap<NodeId, u64>>,
+    /// Registered nodes that did not attest as cluster nodes (logged once each).
+    unattested: Mutex<HashSet<NodeId>>,
+}
+
+impl Peers {
+    /// The channel to the peer at `addr`, made by `make` (given the slot its
+    /// attestor records the peer's release in) the first time it is asked for.
+    pub(super) fn channel(
+        &self,
+        addr: &str,
+        make: impl FnOnce(ReleaseSlot) -> Arc<SealedTransport>,
+    ) -> eyre::Result<Arc<SealedTransport>> {
+        let mut channels = self.channels.lock().map_err(|e| eyre::eyre!("{e}"))?;
+        if let Some(p) = channels.get(addr) {
+            return Ok(Arc::clone(p));
+        }
+        let seen_release = ReleaseSlot::default();
+        if let Ok(mut r) = self.releases.lock() {
+            let _prev = r.insert(addr.to_owned(), Arc::clone(&seen_release));
+        }
+        let t = make(seen_release);
+        let _prev = channels.insert(addr.to_owned(), Arc::clone(&t));
+        Ok(t)
+    }
+
+    /// The release the peer at `addr` last attested with, once its channel attested it.
+    pub(super) fn release_at(&self, addr: &str) -> Option<String> {
+        let slot = self.releases.lock().ok()?.get(addr).cloned()?;
+        let r = slot.lock().ok()?.clone();
+        r
+    }
+
+    /// The opening of the channel to `addr` under way, else `open` started in
+    /// a task of its own. `None`: too many are being opened.
+    pub(super) fn opening(
+        &self,
+        addr: &str,
+        open: impl FnOnce() -> futures_util::future::BoxFuture<'static, Result<(), String>>,
+    ) -> Option<Detached<Result<(), String>>> {
+        detach(&self.opening, addr.to_owned(), open)
+    }
+
+    /// The caller identified under transport key `key`, if it is the node it claims.
+    pub(super) fn cached_caller(&self, key: &[u8; 32], claimed: NodeId) -> Option<PeerIdentity> {
+        self.callers
+            .lock()
+            .ok()?
+            .get(key)
+            .filter(|p| p.node == claimed)
+            .cloned()
+    }
+
+    /// Remember `identity` under `key`, forgetting any other key its node had:
+    /// a restarted node has a new key.
+    pub(super) fn remember_caller(&self, key: [u8; 32], identity: PeerIdentity) {
+        if let Ok(mut callers) = self.callers.lock() {
+            callers.retain(|_, p| p.node != identity.node);
+            let _prev = callers.insert(key, identity);
+        }
+    }
+
+    /// The turn every attestation of a caller waits for: one at a time.
+    pub(super) fn identifying_turn(&self) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(&self.identifying)
+    }
+
+    /// The identification of `key` as `claimed` under way, else `identify`
+    /// started in a task of its own. `None`: too many are under way.
+    pub(super) fn identification(
+        &self,
+        key: [u8; 32],
+        claimed: NodeId,
+        identify: impl FnOnce() -> futures_util::future::BoxFuture<'static, Option<PeerIdentity>>,
+    ) -> Option<Detached<Option<PeerIdentity>>> {
+        detach(&self.identifications, (key, claimed), identify)
+    }
+
+    /// The issuer `id` as this node last attested it.
+    pub(super) fn known_issuer(&self, id: NodeId) -> Option<Issuer> {
+        self.issuers.lock().ok()?.get(&id).cloned()
+    }
+
+    /// Keep `issuer` as what node `id` last attested.
+    pub(super) fn keep_issuer(&self, id: NodeId, issuer: Issuer) {
+        if let Ok(mut issuers) = self.issuers.lock() {
+            let _prev = issuers.insert(id, issuer);
+        }
+    }
+
+    /// Forget node `id`'s issuer: it is no longer a peer.
+    pub(super) fn forget_issuer(&self, id: NodeId) {
+        if let Ok(mut issuers) = self.issuers.lock() {
+            let _gone = issuers.remove(&id);
+        }
+    }
+
+    /// Whether issuer `id` may be attested again at `now` (Unix seconds): its
+    /// last try is at least `every` seconds old. A due try is recorded.
+    pub(super) fn issuer_try_due(&self, id: NodeId, now: u64, every: u64) -> bool {
+        self.issuer_tries.lock().is_ok_and(|mut tries| {
+            let due = tries.get(&id).is_none_or(|at| at + every <= now);
+            if due {
+                let _prev = tries.insert(id, now);
+            }
+            due
+        })
+    }
+
+    /// Keep only the issuers of `peers`, and answer the peers with none held.
+    /// `None`: the issuers could not be read.
+    pub(super) fn issuers_missing(&self, peers: &BTreeSet<NodeId>) -> Option<Vec<NodeId>> {
+        let mut issuers = self.issuers.lock().ok()?;
+        issuers.retain(|id, _| peers.contains(id));
+        Some(
+            peers
+                .iter()
+                .filter(|id| !issuers.contains_key(id))
+                .copied()
+                .collect(),
+        )
+    }
+
+    /// Node `id` attested as a cluster node.
+    pub(super) fn attested(&self, id: NodeId) {
+        if let Ok(mut u) = self.unattested.lock() {
+            let _was = u.remove(&id);
+        }
+    }
+
+    /// Node `id` did not attest as a cluster node; whether that is new since it last did.
+    pub(super) fn first_unattested(&self, id: NodeId) -> bool {
+        self.unattested
+            .lock()
+            .map(|mut u| u.insert(id))
+            .unwrap_or(false)
+    }
+}
+
+/// The header a node names itself with on a peer request. A claim only: the
+/// receiving node believes it once the session's proven key is the one that
+/// node's address attests ([`Node::identify_peer`]).
+pub const PEER_NODE_HEADER: &str = "x-calimero-node";
+
+/// The header a leader answers a forwarded system write (`internal/system`) with: the log index
+/// the command committed at in its shard's group. The forwarding node waits until its own replica
+/// applied it before it answers its client; an answer without it (from a leader of an earlier
+/// release) is answered at once, as before. The JSON body stays the command's output.
+/// Spec: <https://calimero-network.github.io/core/protocol/write-path/#forwarded-system-writes-are-read-where-they-were-asked>
+pub const APPLIED_INDEX_HEADER: &str = "x-calimero-applied-index";
+
+/// The group [`APPLIED_INDEX_HEADER`]'s index is in: the forwarding node waits only when its own
+/// replica of the command's shard is that group (a node that hosts no tenant group yet routes an
+/// organization's command to root).
+pub const APPLIED_GROUP_HEADER: &str = "x-calimero-applied-group";
+
+/// How often a token's verification attests its issuer again (a token under
+/// another key than the one attested: the issuer's data directory was
+/// replaced), or tries one this node holds no key of: at most once per
+/// issuer in this many seconds, so tokens naming an unreachable issuer are
+/// refused at once instead of each waiting on it.
+pub const ISSUER_RETRY_SECS: u64 = 5;
+
+/// How long one attestation of a session issuer may take: a frozen issuer
+/// would otherwise hold it for the HTTP client's 30 s.
+pub const ISSUER_ATTEST_WAIT: Duration = Duration::from_secs(5);
+
+/// Whether a peer's receipt-key quote may be the unbound form a release
+/// before [`crate::attest::RECEIPT_KEY_BOUND_SINCE`] makes (it binds no
+/// cluster or node): only while the logged cluster version is below that
+/// release (or not logged yet), so while a node on an earlier release may
+/// still be in the cluster. Once every node runs it, the system leader logs a
+/// cluster version at or above it, no older node is admitted again, and only
+/// bound quotes count. A version that does not parse is not taken as earlier.
+#[must_use]
+pub fn takes_unbound_receipt_key(cluster_version: Option<&str>) -> bool {
+    cluster_version.is_none_or(|v| {
+        semver::Version::parse(v).is_ok_and(|v| {
+            semver::Version::parse(crate::attest::RECEIPT_KEY_BOUND_SINCE).is_ok_and(|s| v < s)
+        })
+    })
+}
+
+/// At most this many issuers are attested at once ([`Node::warm_issuers`]).
+pub const MAX_CONCURRENT_ISSUER_ATTESTS: usize = 8;
+
+/// How often [`Node::warm_issuers`] runs besides on each system change: a
+/// peer that could not be attested is tried again.
+pub const ISSUER_WARM_EVERY: Duration = Duration::from_secs(2);
+
+impl Node {
+    /// `attestor` for a peer of this cluster: its quote queues apart from
+    /// anyone's (`attest::Lane::Peer`).
+    pub(super) fn peer_attestor(&self, attestor: HttpAttestor) -> crate::attest::PeerAttestor {
+        crate::attest::PeerAttestor {
+            attestor,
+            cluster_key: self.cluster_key,
+            cluster: self.config.cluster.clone(),
+        }
+    }
+
+    /// The key this node proves its identified sealed handshakes to peers with.
+    #[must_use]
+    pub fn sealed_peer_proof(&self) -> calimero_sealed::PeerProofKey {
+        super::sealed_peer_proof(&self.cluster_key, &self.config.cluster)
+    }
+
+    /// The secret peers present on internal routes (inside sealed channels).
+    #[must_use]
+    pub fn cluster_secret(&self) -> &str {
+        &self.cluster_secret
+    }
+
+    /// The address node `id` is reached at, if it is a replica node: the
+    /// directory's, else `--peers`'. A job node has none.
+    #[must_use]
+    pub fn replica_addr(&self, id: NodeId) -> Option<String> {
+        self.sys(|s| match s.fleet.nodes.get(&id) {
+            Some(n) if n.role == NodeRole::Job => None,
+            Some(n) => Some(n.addr.clone()),
+            None => self.config.peers.get(&id).cloned(),
+        })
+    }
+
+    /// Where K_c may be delivered for node `id` (`cluster_key::recipient_addr`):
+    /// the directory's address, else the system group's membership's; this
+    /// node's `--peers` only before genesis.
+    #[must_use]
+    pub fn key_recipient_addr(&self, id: NodeId) -> Option<String> {
+        let member = self.system.member_addr(id);
+        self.sys(|s| crate::cluster_key::recipient_addr(s, member, &self.config.peers, id))
+    }
+
+    /// The address the directory or `--peers` holds for the replica node at
+    /// `addr` (any spelling); a job node's address is refused even if `--peers` lists it.
+    fn replica_addr_of(&self, addr: &str) -> Option<String> {
+        let wanted = normalize_addr(addr);
+        self.sys(|s| {
+            if s.job_nodes().any(|n| normalize_addr(&n.addr) == wanted) {
+                return None;
+            }
+            s.replica_nodes()
+                .map(|n| &n.addr)
+                .chain(self.config.peers.values())
+                .find(|a| normalize_addr(a) == wanted)
+                .cloned()
+        })
+    }
+
+    fn peer(&self, addr: &str) -> eyre::Result<Arc<calimero_sealed::client::SealedTransport>> {
+        let Some(addr) = self.replica_addr_of(addr) else {
+            eyre::bail!("{addr} is not a node of this cluster");
+        };
+        let url: Url = addr.parse()?;
+        self.peers.channel(&addr, |seen_release| {
+            let attestor = self.peer_attestor(HttpAttestor {
+                seen_release,
+                policy: self.config.peer_policy(),
+            });
+            // Identified (Noise IK, with this node's transport key), so the peer
+            // knows which node calls and can judge its release.
+            Arc::new(calimero_sealed::client::SealedTransport::identified_as(
+                url,
+                self.http.clone(),
+                Arc::new(attestor),
+                self.transport.static_key(),
+                self.sealed_peer_proof(),
+            ))
+        })
+    }
+
+    /// The sealed channel to the peer at `addr`, opened first if it is not.
+    /// The opening (attesting the peer, then the handshake) runs in a task of
+    /// its own: attesting a TDX peer takes about a second, Intel's collateral
+    /// included, and openraft drops an RPC after one heartbeat (200 ms). Run
+    /// inside the RPC, every attempt was dropped halfway and the next began
+    /// again, so the channel never opened (eu-shared-2's system group kept no
+    /// leader). Now the attempt outlives the RPC and the next one finds the
+    /// channel open; one opening per peer runs at a time.
+    pub(super) async fn connected(
+        &self,
+        addr: &str,
+    ) -> eyre::Result<Arc<calimero_sealed::client::SealedTransport>> {
+        use futures_util::FutureExt as _;
+        let peer = self.peer(addr)?;
+        if peer.is_open() {
+            return Ok(peer);
+        }
+        let opening = (self.peers)
+            .opening(addr, || {
+                let peer = Arc::clone(&peer);
+                async move { peer.connect().await.map_err(|e| format!("{e:#}")) }.boxed()
+            })
+            .ok_or_else(|| eyre::eyre!("too many peer channels are being opened"))?;
+        opening.await.map_err(|e| eyre::eyre!(e))?;
+        Ok(peer)
+    }
+
+    /// POST JSON to a peer's internal route over its sealed channel.
+    pub async fn peer_post(
+        &self,
+        addr: &str,
+        path: &str,
+        body: &(impl Serialize + ?Sized),
+    ) -> eyre::Result<Value> {
+        self.peer_post_applied(addr, path, body)
+            .await
+            .map(|(v, _applied)| v)
+    }
+
+    /// [`Self::peer_post`] with the group and log index the peer's answer names in
+    /// [`APPLIED_GROUP_HEADER`] and [`APPLIED_INDEX_HEADER`], when it names both.
+    pub(crate) async fn peer_post_applied(
+        &self,
+        addr: &str,
+        path: &str,
+        body: &(impl Serialize + ?Sized),
+    ) -> eyre::Result<(Value, Option<(GroupId, u64)>)> {
+        let (status, applied, v) = self.peer_answer(addr, path, body).await?;
+        if !status.is_success() {
+            let err: ApiError = serde_json::from_value(v.clone())
+                .unwrap_or_else(|_| ApiError::unavailable(&format!("peer answered {status}")));
+            return Err(err.into());
+        }
+        Ok((v, applied))
+    }
+
+    /// [`Self::peer_post`] answering the status and body as the peer sent them, refusals
+    /// included (a body that is not JSON reads as `null`), for a caller that tells a route
+    /// the peer lacks (`404`) from one it refused.
+    pub(crate) async fn peer_post_answer(
+        &self,
+        addr: &str,
+        path: &str,
+        body: &(impl Serialize + ?Sized),
+    ) -> eyre::Result<(reqwest::StatusCode, Value)> {
+        let (status, _applied, v) = self.peer_answer(addr, path, body).await?;
+        Ok((status, v))
+    }
+
+    /// [`Self::peer_post_answer`] with the group and log index the peer named in
+    /// [`APPLIED_GROUP_HEADER`] and [`APPLIED_INDEX_HEADER`], when it named both.
+    async fn peer_answer(
+        &self,
+        addr: &str,
+        path: &str,
+        body: &(impl Serialize + ?Sized),
+    ) -> eyre::Result<(reqwest::StatusCode, Option<(GroupId, u64)>, Value)> {
+        let peer = self.connected(addr).await?;
+        let url = calimero_sealed::client::resolve_path(&addr.parse()?, path)?;
+        let req = self
+            .http
+            .post(url)
+            .header("x-cluster-auth", &self.cluster_secret)
+            .header(PEER_NODE_HEADER, self.config.node_id.to_string())
+            .json(body)
+            .build()?;
+        let resp = peer.execute(req).await?;
+        let status = resp.status();
+        let number = |name: &str| {
+            resp.headers()
+                .get(name)
+                .and_then(|h| h.to_str().ok())
+                .and_then(|h| h.parse::<u64>().ok())
+        };
+        let applied = number(APPLIED_GROUP_HEADER).zip(number(APPLIED_INDEX_HEADER));
+        let v: Value = resp.json().await.unwrap_or(Value::Null);
+        Ok((status, applied, v))
+    }
+
+    /// A client's request passed on to a peer as it came (`api/relay.rs`): its method, path,
+    /// query, `headers` and body, under this node's peer headers, which replace any the client
+    /// sent. The peer's response is answered whatever its status, its body unread, so a stream
+    /// passes through as it arrives.
+    /// An error that wraps [`NotDelivered`] never reached the peer: its sealed channel could not
+    /// be opened, or the connection was refused, so the request did not run there.
+    pub(crate) async fn peer_relay(
+        &self,
+        addr: &str,
+        method: reqwest::Method,
+        path_and_query: &str,
+        headers: reqwest::header::HeaderMap,
+        body: axum::body::Bytes,
+    ) -> eyre::Result<reqwest::Response> {
+        let peer = self.connected(addr).await.wrap_err(NotDelivered)?;
+        let url = calimero_sealed::client::resolve_path(&addr.parse()?, path_and_query)?;
+        let req = (self.http.request(method, url))
+            .headers(headers)
+            .header("x-cluster-auth", &self.cluster_secret)
+            .header(PEER_NODE_HEADER, self.config.node_id.to_string())
+            .body(body)
+            .build()?;
+        peer.execute(req).await.map_err(|e| {
+            if refused(&e) {
+                e.wrap_err(NotDelivered)
+            } else {
+                e
+            }
+        })
+    }
+
+    /// A raw-body request to a peer's internal route; the refusal a peer answers is the error.
+    pub(crate) async fn peer_raw(
+        &self,
+        addr: &str,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<axum::body::Bytes>,
+    ) -> eyre::Result<reqwest::Response> {
+        let peer = self.connected(addr).await?;
+        let url = calimero_sealed::client::resolve_path(&addr.parse()?, path)?;
+        let mut req = (self.http.request(method, url))
+            .header("x-cluster-auth", &self.cluster_secret)
+            .header(PEER_NODE_HEADER, self.config.node_id.to_string());
+        if let Some(body) = body {
+            req = req.body(body);
+        }
+        let resp = peer.execute(req.build()?).await?;
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(resp);
+        }
+        let v: Value = resp.json().await.unwrap_or(Value::Null);
+        let err: ApiError = serde_json::from_value(v)
+            .unwrap_or_else(|_| ApiError::unavailable(&format!("peer answered {status}")));
+        Err(err.into())
+    }
+
+    /// [`Self::peer_post`] for a request a peer should answer quickly: a call or
+    /// read forwarded to an app's leader. A leader that stopped answering (frozen,
+    /// partitioned) is replaced by an election in a few seconds, so the caller
+    /// gives up after [`FORWARD_TIMEOUT`] and retries at the new leader instead of
+    /// waiting out the HTTP timeout. Forwarded calls carry an idempotency key, so
+    /// the retry replays one that did commit.
+    pub async fn peer_forward(&self, addr: &str, path: &str, body: &Value) -> eyre::Result<Value> {
+        tokio::time::timeout(FORWARD_TIMEOUT, self.peer_post(addr, path, body))
+            .await
+            .map_err(|_| eyre::eyre!("{addr} did not answer {path} within {FORWARD_TIMEOUT:?}"))?
+    }
+
+    /// Open a streaming GET to a peer (for events).
+    pub async fn peer_stream(
+        &self,
+        addr: &str,
+        path_and_query: &str,
+    ) -> eyre::Result<reqwest::Response> {
+        let peer = self.peer(addr)?;
+        let base: Url = addr.parse()?;
+        let url = base.join(path_and_query)?;
+        let req = self
+            .http
+            .get(url)
+            .header("x-cluster-auth", &self.cluster_secret)
+            .header(PEER_NODE_HEADER, self.config.node_id.to_string())
+            .build()?;
+        peer.execute(req).await
+    }
+
+    /// Which node holds `key`, the transport key a caller proved on an
+    /// identified session, claiming to be node `claimed`: the node registered
+    /// (or in `--peers`) at an address whose attestation names that key, and
+    /// the release that same attestation names. Attested here, with a fresh
+    /// nonce, at the address the cluster has for `claimed`; cached by key (a
+    /// key lives as long as the process holding it). `None` when the claim
+    /// does not hold: no such node, removed, or another key there.
+    ///
+    /// The attestation runs in a task of its own (`detach`): it takes
+    /// longer than a Raft RPC may (about a second on TDX), and a caller that
+    /// gives up must not abort it, or no RPC from that peer is ever taken.
+    pub async fn identify_peer(&self, key: [u8; 32], claimed: NodeId) -> Option<PeerIdentity> {
+        use futures_util::FutureExt as _;
+        if let Some(p) = self.peers.cached_caller(&key, claimed) {
+            return self.is_peer(p.node).then_some(p);
+        }
+        if !self.is_peer(claimed) {
+            return None;
+        }
+        let addr = self.addr_of(claimed)?;
+        let url: Url = addr.parse().ok()?;
+        // What the task needs, and the node only weakly: a stopping node must
+        // not be kept alive (its store open) by an attestation under way.
+        let (http, policy, turn) = (
+            self.http.clone(),
+            self.config.peer_policy(),
+            self.peers.identifying_turn(),
+        );
+        let (cluster_key, cluster) = (self.cluster_key, self.config.cluster.clone());
+        let node = self.this.lock().ok()?.clone();
+        let identifying = self.peers.identification(key, claimed, || {
+            async move {
+                let _one = turn.lock().await;
+                if let Some(p) = node.upgrade()?.peers.cached_caller(&key, claimed) {
+                    return Some(p);
+                }
+                let release = Arc::new(Mutex::new(None));
+                let attestor = crate::attest::PeerAttestor {
+                    attestor: HttpAttestor {
+                        seen_release: Arc::clone(&release),
+                        policy,
+                    },
+                    cluster_key,
+                    cluster,
+                };
+                let attested =
+                    calimero_sealed::client::Attest::attest_transport_key(&attestor, &http, &url)
+                        .await;
+                let attested = match attested {
+                    Ok(k) => k,
+                    Err(e) => {
+                        warn!(node = claimed, error = %format!("{e:#}"), "could not attest a calling peer");
+                        return None;
+                    }
+                };
+                if attested != key {
+                    warn!(
+                        node = claimed,
+                        "a peer called with a key its node's address does not attest"
+                    );
+                    return None;
+                }
+                let identity = PeerIdentity {
+                    node: claimed,
+                    release: release.lock().ok()?.clone(),
+                };
+                node.upgrade()?
+                    .peers
+                    .remember_caller(key, identity.clone());
+                Some(identity)
+            }
+            .boxed()
+        })?;
+        identifying.await.filter(|p| self.is_peer(p.node))
+    }
+
+    /// Whether `id` is a node of this cluster: registered as a replica node (or
+    /// in `--peers`, if not registered as a job node) and not removed, or still a
+    /// voter or learner of the system group (a node being removed takes part
+    /// until its membership change commits).
+    #[must_use]
+    pub fn is_peer(&self, id: NodeId) -> bool {
+        id != self.config.node_id
+            && (self.sys(|s| !s.fleet.removed_nodes.contains(&id))
+                && self.replica_addr(id).is_some()
+                || self.system.member_addr(id).is_some())
+    }
+
+    /// Where node `id` is reached: its registered address, its `--peers`
+    /// entry, or the address the system group's membership has for it.
+    pub(super) fn addr_of(&self, id: NodeId) -> Option<String> {
+        self.sys(|s| s.fleet.nodes.get(&id).map(|n| n.addr.clone()))
+            .or_else(|| self.config.peers.get(&id).cloned())
+            .or_else(|| self.system.member_addr(id))
+    }
+
+    /// The node that issued a session (`claims.node`), as this node attested
+    /// it: its receipt key and release, from one receipt-key quote fetched at
+    /// the address the cluster has for it (this node itself: its own).
+    /// Answered from what this node attested before ([`Self::warm_issuers`]
+    /// attests every peer ahead of time), so a session outlives its issuer.
+    /// Attested here only when this node holds no key for it, or with
+    /// `refresh` (a token under another key), each at most every
+    /// [`ISSUER_RETRY_SECS`] and within [`ISSUER_ATTEST_WAIT`]; an attestation
+    /// that fails leaves the key held before. `None` for a node that is not
+    /// (or no longer) a peer, and for one never attested.
+    pub async fn session_issuer(&self, id: NodeId, refresh: bool) -> Option<Issuer> {
+        if id == self.config.node_id {
+            return Some(Issuer {
+                key: self.receipt_public(),
+                release: Some(self.own_release()),
+                at: crate::types::now_secs(),
+            });
+        }
+        if !self.is_peer(id) {
+            // Removed: its sessions stop verifying with the removal.
+            self.peers.forget_issuer(id);
+            return None;
+        }
+        let known = self.known_issuer(id);
+        if known.is_some() && !refresh {
+            return known;
+        }
+        let now = crate::types::now_secs();
+        if !self.peers.issuer_try_due(id, now, ISSUER_RETRY_SECS) {
+            return known;
+        }
+        self.attest_issuer(id).await.or(known)
+    }
+
+    /// The issuer `id` as this node last attested it, without reaching it.
+    #[must_use]
+    pub fn known_issuer(&self, id: NodeId) -> Option<Issuer> {
+        self.peers.known_issuer(id)
+    }
+
+    /// Attest peer `id`'s receipt key at the address the cluster has for it,
+    /// within [`ISSUER_ATTEST_WAIT`], under the peer policy, and keep it with
+    /// the release the same quote names. `None` (and the key held before kept)
+    /// when it cannot be attested.
+    async fn attest_issuer(&self, id: NodeId) -> Option<Issuer> {
+        let addr = self.addr_of(id)?;
+        let nonce = calimero_identity::random::<32>();
+        let mut url =
+            calimero_sealed::client::resolve_path(&addr.parse().ok()?, "attestation").ok()?;
+        let _q = url
+            .query_pairs_mut()
+            .append_pair("nonce", &hex::encode(nonce))
+            .append_pair("purpose", "receipts");
+        let attested = tokio::time::timeout(ISSUER_ATTEST_WAIT, async {
+            let doc: crate::attest::AttestationDoc = self
+                .http
+                .get(url)
+                .send()
+                .await
+                .ok()?
+                .error_for_status()
+                .ok()?
+                .json()
+                .await
+                .ok()?;
+            // Bound to this cluster and the node asked for: the address
+            // answers in the clear, so another node's quote is refused.
+            let policy = self.config.peer_policy();
+            let bound =
+                crate::attest::verify_receipt_key(&doc, &nonce, &self.config.cluster, id, &policy)
+                    .await;
+            let logged = self.sys(|s| s.cluster_version.clone());
+            let attested = match bound {
+                Ok(attested) => Ok(attested),
+                // A peer still on an earlier release quotes the unbound form,
+                // taken only while the cluster runs that release too.
+                Err(bound) if takes_unbound_receipt_key(logged.as_deref()) => {
+                    crate::attest::verify_unbound_receipt_key(&doc, &nonce, &policy)
+                        .await
+                        .map_err(|unbound| eyre::eyre!("{bound:#}; unbound: {unbound:#}"))
+                }
+                Err(bound) => Err(bound),
+            };
+            let (key, _governance) = attested
+                .map_err(|e| {
+                    warn!(node = id, error = %format!("{e:#}"), "could not attest a session issuer");
+                })
+                .ok()?;
+            Some((key, doc.release.version))
+        })
+        .await
+        .ok()
+        .flatten();
+        let (key, release) = attested?;
+        let issuer = Issuer {
+            key,
+            release: Some(release),
+            at: crate::types::now_secs(),
+        };
+        self.peers.keep_issuer(id, issuer.clone());
+        Some(issuer)
+    }
+
+    /// Attest every peer's session-signing key this node holds none of yet
+    /// (at most [`MAX_CONCURRENT_ISSUER_ATTESTS`] at once, each within
+    /// [`ISSUER_ATTEST_WAIT`]), and drop the keys of nodes that are no longer
+    /// peers. Run at start and on every system change (`lib.rs`), so a token is
+    /// verified without reaching its issuer, which may be stopped or frozen by
+    /// then.
+    pub async fn warm_issuers(&self) {
+        let candidates: BTreeSet<NodeId> = self
+            .sys(|s| s.fleet.nodes.keys().copied().collect::<BTreeSet<_>>())
+            .into_iter()
+            .chain(self.config.peers.keys().copied())
+            .collect();
+        let peers: BTreeSet<NodeId> = candidates
+            .into_iter()
+            .filter(|id| self.is_peer(*id))
+            .collect();
+        let Some(missing) = self.peers.issuers_missing(&peers) else {
+            return;
+        };
+        futures_util::stream::iter(missing)
+            .for_each_concurrent(MAX_CONCURRENT_ISSUER_ATTESTS, |id| async move {
+                if self.attest_issuer(id).await.is_none() {
+                    debug!(node = id, "session issuer not attested yet");
+                }
+            })
+            .await;
+    }
+}
+
+#[cfg(test)]
+mod unbound_receipt_key_tests {
+    use super::takes_unbound_receipt_key;
+    use crate::attest::RECEIPT_KEY_BOUND_SINCE;
+
+    /// A cluster rolling from the release before takes its nodes' unbound
+    /// quotes; once the cluster version reaches the bound form's release, it
+    /// does not.
+    #[test]
+    fn only_a_cluster_still_on_an_earlier_release_takes_unbound_quotes() {
+        assert!(takes_unbound_receipt_key(Some("1.0.0-rc.18")));
+        assert!(takes_unbound_receipt_key(None));
+        assert!(!takes_unbound_receipt_key(Some(RECEIPT_KEY_BOUND_SINCE)));
+        assert!(!takes_unbound_receipt_key(Some("1.0.0")));
+        assert!(!takes_unbound_receipt_key(Some("garbage")));
+    }
+}
+
+/// Marks a relayed request that never reached the peer ([`Node::peer_relay`]): the request did
+/// not run there, so it may go to another holder without running twice.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NotDelivered;
+
+impl std::fmt::Display for NotDelivered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the peer was not reached")
+    }
+}
+
+/// Whether `e` is a refused connection: the request was never sent.
+fn refused(e: &eyre::Report) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<reqwest::Error>()
+            .is_some_and(reqwest::Error::is_connect)
+    })
+}

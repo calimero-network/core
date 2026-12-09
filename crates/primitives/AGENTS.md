@@ -2,7 +2,10 @@
 
 A leaf crate (no other Calimero crate as a dependency) holding the 32-byte ids
 (`ApplicationId`, `BlobId`, `ContextId`, all over `Hash`), the outbound HTTPS
-wire (`outbound`), the search vocabulary (`search`) and `utils::loggable_url`.
+wire (`outbound`), a cluster's governance and recovery-backup holder as quotes attest and
+the system state records them (`governance`; `calimero-client` re-exports them), the search
+vocabulary (`search`), the size limits a node holds clients to (`limits`) and
+`utils::loggable_url`.
 That is all of it: the context-era modules (identity keys, aliases, CRDT tags,
 WebSocket events, build metadata) were removed once nothing used them.
 
@@ -32,10 +35,11 @@ target depends on the crate):
 | --- | --- | --- |
 | `outbound` | `OutboundMethod`, `OutboundRequest`, `OutboundResponse`, the `MAX_*`/`TIMEOUT_MS`/`SECRET_*` limits, `OutboundRefusal::{NotApproved, AwaitingApproval}`, `OutboundSelection` | `calimero-outbound` (the gate), `calimero-node` (`NodeHttp` encodes a component's request; `OutboundSelection` in `api/approvals.rs`, `api.rs`, `system.rs`, `consent_page.rs`) |
 | `search` | `SearchDoc`, `SearchFieldKind`, `SearchFieldSchema`, `SearchIndexSchema`, `SearchValue`, `SearchMode`, `SearchOrder`, `SearchFilter`, `SearchRequest`, `SearchResponse`, `SearchHit` | `calimero-search` (`index.rs`, its tests), `calimero-node` (`component/search.rs`), `crates/search/bench` |
-| `blobs` | `BlobId` | `calimero-node` (`api.rs`, `api/files.rs`: parse and print a blob id), `calimero-app-downloader` |
-| `application` | `ApplicationId`, `ApplicationSource`, `ApplicationId::for_bundle` | `calimero-app-downloader` (`ApplicationId` in `AppRequest`; `ApplicationSource` only in its unused downloader), `calimero-bundle` tests (`ApplicationId::for_bundle`) |
-| `context` | `ContextId` | `calimero-app-downloader` (`AppRequest::context_id`, always `None` from the node) |
+| `blobs` | `BlobId` | `calimero-node` (`api.rs`, `api/files.rs`: parse and print a blob id) |
+| `application` | `ApplicationId`, `ApplicationSource`, `ApplicationId::for_bundle` | `calimero-bundle` tests (`ApplicationId::for_bundle`) |
+| `context` | `ContextId` | none outside the crate |
 | `utils` | `loggable_url` | `calimero-kms-client`, `calimero-app-downloader` |
+| `limits` | `MAX_ARGS_BYTES`, `MAX_ENTRY_BYTES`, `MAX_BLOB_BYTES`, `MAX_SEALED_BYTES` | `calimero-node` (`MAX_ARGS_BYTES` is this one; a `const` assert in `node.rs` holds the others to `calimero-log`'s, `calimero-sealed`'s and its own), `calimero-client` (re-exports `limits`, pinned by `tests/limits.rs`), `calimero-sdk` (`testing::limits`, the harness's argument cap) |
 | `hash`, `common` | `Hash`, `DIGEST_SIZE` | inside the crate only, under the id newtypes |
 
 ## Live types
@@ -55,7 +59,7 @@ target depends on the crate):
 - **Every 32-byte id renders and parses as 64 hex**, and refuses base58 (`tests/encoding.rs`, a loop over the id types). Hex digits are a subset of base58's alphabet, so a parser taking both would decode some strings to the wrong id instead of failing. A new id type goes into that loop.
 - **`Hash` caches no string**: `Display` encodes on demand, keeping the struct 32 bytes and `Copy`.
 - **`ApplicationId::for_bundle(package, signer_id)`** is `Hash::hash_borsh(&(package, signer_id))` (feature `borsh`): the id is stable across versions of one package and key.
-- **Outbound limits are the wire's** (`MAX_REQUEST_BODY` 64 KiB, `MAX_URL` 2048, `MAX_HEADERS` 8, `MAX_HEADER_BYTES` 1024, `MAX_RESPONSE_BODY` 1 MiB, `TIMEOUT_MS` 10 s); a longer response is refused, never truncated. `OutboundRefusal::word` is stable: the outbound crate writes it (`NOT_APPROVED`, `AWAITING_APPROVAL`) and apps match on it.
+- **Outbound limits are the wire's** (`MAX_REQUEST_BODY` 256 KiB, `MAX_URL` 2048, `MAX_HEADERS` 8, `MAX_HEADER_BYTES` 1024, `MAX_RESPONSE_BODY` 1 MiB, `TIMEOUT_MS` 10 s unless the run gives its own: an action's declared wall clock); a longer response is refused, never truncated. `OutboundRefusal::word` is stable: the outbound crate writes it (`NOT_APPROVED`, `AWAITING_APPROVAL`) and apps match on it.
 - **`loggable_url`** drops userinfo, the query (marked `?[redacted]`) and the fragment: use it for every URL logged at `info` and above.
 
 Part of [crates/](../AGENTS.md).

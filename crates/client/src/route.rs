@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::transport::{api_error, Request, Transport};
+use crate::transport::{api_error, confirmation, Body, Request, Transport};
 use crate::{retry_unavailable, Error, Passkey, Result};
 
 /// The operator's signer: Ed25519 over the bytes a `428
@@ -70,7 +70,7 @@ fn what(req: &Request) -> String {
 /// Send a JSON route and read its answer. `passkey` answers a `412
 /// CONFIRM_REQUIRED`, `operator` a `428 OPERATOR_SIGNATURE_REQUIRED`
 /// ([`Transport::approved`]); a `retry` route without either is sent again
-/// with the same body while the node is unavailable (D70). An approved
+/// with the same body while the node is unavailable. An approved
 /// request is not: its challenge is single-use.
 pub(crate) async fn json<T: DeserializeOwned>(
     t: &Transport,
@@ -137,6 +137,27 @@ pub(crate) async fn bytes_up_to(t: &Transport, req: Request, max: usize) -> Resu
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+/// [`bytes`], answering a `412 CONFIRM_REQUIRED` with `passkey`'s assertion: the same JSON body
+/// again with `confirm`, once. Without a passkey the refusal is returned.
+pub(crate) async fn bytes_confirmed(
+    t: &Transport,
+    mut req: Request,
+    passkey: Option<&mut dyn Passkey>,
+) -> Result<Vec<u8>> {
+    let e = match bytes(t, req.clone()).await {
+        Err(e) => e,
+        done => return done,
+    };
+    let (Some("CONFIRM_REQUIRED"), Some(pk), Body::Json(Value::Object(body))) =
+        (e.code(), passkey, &mut req.body)
+    else {
+        return Err(e);
+    };
+    let confirm = confirmation(e.details().unwrap_or(&Value::Null), pk)?;
+    let _prev = body.insert("confirm".into(), confirm);
+    bytes(t, req).await
 }
 
 /// Send a route that answers text (`/ops/metrics`); a refusal is read as

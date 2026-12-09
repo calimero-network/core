@@ -39,7 +39,7 @@ pub enum AccountCmd {
         #[arg(long)]
         dev_passkey: Option<PathBuf>,
     },
-    /// Approve URL prefixes an application's publisher may call out to from
+    /// Approve URL prefixes a package's publisher may call out to from
     /// the account's own instances.
     Outbound {
         #[arg(long)]
@@ -89,7 +89,7 @@ pub enum DeviceCmd {
 #[derive(Debug, Subcommand)]
 pub enum SessionCmd {
     /// Its live sessions: the device (passkey) each was opened with, the
-    /// application and origin it is bound to, when it opened and was last
+    /// package and origin it is bound to, when it opened and was last
     /// active (to within about an hour), and the current one.
     #[command(alias = "ls")]
     List,
@@ -113,18 +113,27 @@ pub enum ApiKeyCmd {
         contexts: Vec<String>,
         /// Only these methods (`*` for any), comma-separated or repeated;
         /// alone, any instance's.
-        #[arg(long, value_delimiter = ',', value_parser = non_empty_method)]
+        #[arg(long, value_delimiter = ',', value_parser = non_empty_name)]
         methods: Vec<String>,
+        /// A pipeline key: starts, reads and cancels runs of these pipelines of the
+        /// `--instance`s, comma-separated or repeated, and calls only `--methods`.
+        #[arg(
+            long,
+            value_delimiter = ',',
+            value_parser = non_empty_name,
+            requires = "contexts"
+        )]
+        pipelines: Vec<String>,
         #[arg(long)]
         read_only: bool,
         #[arg(long)]
         ttl_secs: Option<u64>,
         /// An upgrade key, for CI: it upgrades this instance to signed
-        /// releases of its application (`instance update --version`) and does
+        /// releases of its package (`instance update --version`) and does
         /// nothing else. Takes no other scope.
-        #[arg(long, conflicts_with_all = ["contexts", "methods", "read_only"])]
+        #[arg(long, conflicts_with_all = ["contexts", "methods", "pipelines", "read_only"])]
         upgrades: Option<String>,
-        /// With `--upgrades`: the application whose releases it may move the
+        /// With `--upgrades`: the package whose releases it may move the
         /// instance to (default: the one it runs).
         #[arg(long, requires = "upgrades")]
         package: Option<String>,
@@ -142,10 +151,10 @@ pub enum ApiKeyCmd {
     },
 }
 
-fn non_empty_method(m: &str) -> Result<String, String> {
-    match m.trim() {
-        "" => Err("a method name is empty".to_owned()),
-        m => Ok(m.to_owned()),
+fn non_empty_name(name: &str) -> Result<String, String> {
+    match name.trim() {
+        "" => Err("a name is empty".to_owned()),
+        name => Ok(name.to_owned()),
     }
 }
 
@@ -198,6 +207,7 @@ pub async fn run(cmd: AccountCmd, env: &Env) -> eyre::Result<Value> {
             label,
             contexts,
             methods,
+            pipelines,
             read_only,
             ttl_secs,
             upgrades,
@@ -219,6 +229,7 @@ pub async fn run(cmd: AccountCmd, env: &Env) -> eyre::Result<Value> {
                 label: Some(label),
                 apps: (!apps.is_empty()).then_some(apps),
                 methods: (!methods.is_empty()).then_some(methods),
+                pipelines: (!pipelines.is_empty()).then_some(pipelines),
                 read_only: Some(read_only),
                 ttl_secs,
                 upgrades,
@@ -289,6 +300,15 @@ mod tests {
     fn an_empty_method_name_is_refused() {
         assert!(methods(&["--methods", "get,,set"]).is_err());
         assert!(methods(&["--methods", ""]).is_err());
+    }
+
+    #[test]
+    fn pipelines_are_named_for_instances_and_never_on_an_upgrade_key() {
+        let create = |args: &[&str]| methods(args).map(|_| ());
+        assert!(create(&["--instance", "docs", "--pipelines", "a,b"]).is_ok());
+        assert!(create(&["--pipelines", "a"]).is_err());
+        assert!(create(&["--instance", "docs", "--pipelines", "a,,b"]).is_err());
+        assert!(create(&["--upgrades", "notes", "--pipelines", "a"]).is_err());
     }
 
     #[test]

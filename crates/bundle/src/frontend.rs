@@ -1,3 +1,9 @@
+//! A release's static web build (`frontend`): the manifest-level rules a node enforces at
+//! install ([`BundleFrontend::validate`]), the per-file size and hash check
+//! ([`verify_frontend_file`]), and the MIME allowlist it is served with ([`mime_type`]).
+//!
+//! The HTML lint for build tools is `html.rs`, behind the `html` feature.
+
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -6,10 +12,18 @@ use thiserror::Error;
 
 use crate::BundleArtifact;
 
-pub const FRONTEND_ROOT: &str = "frontend/"; // every frontend file's archive path starts here
-pub const MAX_FRONTEND_BYTES: u64 = 32 * 1024 * 1024; // sum of every frontend file's declared size
-const HTML_MIME: &str = "text/html; charset=utf-8"; // the one type an entry may have
-const PATH_PUNCTUATION: &str = "._~@+-"; // the only non-alphanumerics a path component may hold
+/// Every frontend file's archive path starts here.
+pub const FRONTEND_ROOT: &str = "frontend/";
+/// The most the frontend files' declared sizes may add up to.
+pub const MAX_FRONTEND_BYTES: u64 = 32 * 1024 * 1024;
+/// The one type an entry may have.
+const HTML_MIME: &str = "text/html; charset=utf-8";
+/// The only non-alphanumerics a path component may hold.
+const PATH_PUNCTUATION: &str = "._~@+-";
+/// The most origins a release's page may name under `connect`.
+pub const MAX_FRONTEND_CONNECT: usize = 16;
+/// The longest `connect` origin, in bytes: `https://`, an optional `*.` and a DNS name.
+pub const MAX_CONNECT_ORIGIN_BYTES: usize = 8 + 2 + 253;
 
 /// The only file types a node serves, by lowercase extension. Anything else is
 /// refused at bundling and install, so nothing is ever served by sniffing.
@@ -43,6 +57,13 @@ const MIME_TYPES: &[(&str, &str)] = &[
 pub struct BundleFrontend {
     pub entry: String,
     pub files: Vec<BundleArtifact>,
+    /// Origins the served page may also connect to (`fetch`, `XMLHttpRequest`,
+    /// WebSockets), added to its `connect-src` for this release only: `https://`
+    /// and a DNS name, its leftmost label optionally `*`, no port or path
+    /// ([`is_connect_origin`]). Signed with the rest and shown before install, as
+    /// `outbound` is; an older node ignores it and serves the page without them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connect: Vec<String>,
 }
 
 /// Why a bundled frontend is refused. `code()` is stable: a bundling tool and the
@@ -85,9 +106,14 @@ pub enum FrontendError {
     EntryNotHtml(String),
     #[error("[FRONTEND_MISSING_FILE] frontend file '{0}' is listed in the manifest but is not in the archive or build output")]
     MissingFile(String),
+    #[error("[FRONTEND_BAD_CONNECT] frontend connect origin '{0}' is not https:// and a DNS name (its leftmost label may be *), without a port, path or uppercase, or it is listed twice")]
+    BadConnect(String),
+    #[error("[FRONTEND_TOO_MANY_CONNECT] frontend connect lists more than {MAX_FRONTEND_CONNECT} origins")]
+    TooManyConnect,
 }
 
 impl FrontendError {
+    /// The stable code, also printed in brackets at the start of the message.
     pub fn code(&self) -> &'static str {
         match self {
             Self::UnsafePath(_) => "FRONTEND_UNSAFE_PATH",
@@ -103,6 +129,8 @@ impl FrontendError {
             Self::InlineScript { .. } => "FRONTEND_INLINE_SCRIPT",
             Self::EntryNotHtml(_) => "FRONTEND_ENTRY_NOT_HTML",
             Self::MissingFile(_) => "FRONTEND_MISSING_FILE",
+            Self::BadConnect(_) => "FRONTEND_BAD_CONNECT",
+            Self::TooManyConnect => "FRONTEND_TOO_MANY_CONNECT",
         }
     }
 }
@@ -133,8 +161,47 @@ impl BundleFrontend {
         if mime_type(&self.entry) != Some(HTML_MIME) {
             return Err(FrontendError::EntryNotHtml(self.entry.clone()));
         }
+        if self.connect.len() > MAX_FRONTEND_CONNECT {
+            return Err(FrontendError::TooManyConnect);
+        }
+        let mut origins = BTreeSet::new();
+        for origin in &self.connect {
+            if !is_connect_origin(origin) || !origins.insert(origin.as_str()) {
+                return Err(FrontendError::BadConnect(origin.clone()));
+            }
+        }
         Ok(())
     }
+}
+
+/// Whether `origin` may be listed under a frontend's `connect`: `https://` and a
+/// lowercase DNS name of at least two labels, each of letters, digits and inner
+/// hyphens, the leftmost optionally `*` (every subdomain, as CSP reads it), the last
+/// not all digits (so no IP address), and nothing else: no port, path, query,
+/// credentials or space. The node writes each
+/// one into the page's `Content-Security-Policy` as is, so nothing that could end
+/// the directive (`;`, `,`, a quote, whitespace) ever reaches the header.
+#[must_use]
+pub fn is_connect_origin(origin: &str) -> bool {
+    let Some(host) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    if origin.len() > MAX_CONNECT_ORIGIN_BYTES {
+        return false;
+    }
+    let host = host.strip_prefix("*.").unwrap_or(host);
+    let labels: Vec<&str> = host.split('.').collect();
+    let top_level = labels.last().copied().unwrap_or_default();
+    labels.len() >= 2
+        && !top_level.bytes().all(|b| b.is_ascii_digit())
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
 }
 
 /// Check one file's bytes against its signed manifest entry, size first; the node calls this at install.
@@ -181,190 +248,4 @@ fn is_canonical_frontend_path(path: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn file(path: &str) -> BundleArtifact {
-        BundleArtifact {
-            path: path.to_owned(),
-            hash: "00".to_owned(),
-            size: 1,
-        }
-    }
-
-    fn frontend(paths: &[&str]) -> BundleFrontend {
-        BundleFrontend {
-            entry: "frontend/index.html".to_owned(),
-            files: std::iter::once("frontend/index.html")
-                .chain(paths.iter().copied())
-                .map(file)
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn refuses_a_path_outside_the_frontend_root_or_not_canonical() {
-        for path in [
-            "app.js",
-            "frontend",
-            "frontend/",
-            "frontend/../manifest.json",
-            "frontend/./app.js",
-            "frontend//app.js",
-            "frontend/a\\b.js",
-            "/frontend/app.js",
-            "./frontend/app.js",
-            "frontend/a\nb.js",
-            "frontend/a%2e%2e/x.js",
-            "frontend/a.html#.js",
-            "frontend/a?b.js",
-            "frontend/a:b.js",
-            "frontend/a b.js",
-            "frontend/caf\u{e9}.js",
-            "frontend/cafe\u{301}.js",
-        ] {
-            let err = frontend(&[path]).validate().unwrap_err();
-            assert_eq!(err.code(), "FRONTEND_UNSAFE_PATH", "{path}");
-        }
-    }
-
-    #[test]
-    fn refuses_a_path_listed_twice_in_any_ascii_case() {
-        for pair in [
-            ["frontend/app.js", "frontend/app.js"],
-            ["frontend/App.js", "frontend/app.js"],
-        ] {
-            let err = frontend(&pair).validate().unwrap_err();
-            assert_eq!(err.code(), "FRONTEND_DUPLICATE_PATH", "{pair:?}");
-        }
-    }
-
-    #[test]
-    fn refuses_an_entry_that_is_not_html() {
-        let mut fe = frontend(&["frontend/app.js"]);
-        fe.entry = "frontend/app.js".to_owned();
-        assert_eq!(fe.validate().unwrap_err().code(), "FRONTEND_ENTRY_NOT_HTML");
-    }
-
-    #[test]
-    fn every_error_displays_its_own_code() {
-        let s = || "x".to_owned();
-        for err in [
-            FrontendError::UnsafePath(s()),
-            FrontendError::DuplicatePath(s()),
-            FrontendError::NoEntry(s()),
-            FrontendError::UnsupportedType(s()),
-            FrontendError::TooLarge,
-            FrontendError::SizeMismatch {
-                path: s(),
-                declared: 1,
-                actual: 2,
-            },
-            FrontendError::HashMismatch(s()),
-            FrontendError::RemoteResource {
-                path: s(),
-                url: s(),
-            },
-            FrontendError::Base(s()),
-            FrontendError::InvalidHtml(s()),
-            FrontendError::EscapingUrl {
-                path: s(),
-                url: s(),
-            },
-            FrontendError::InlineScript {
-                path: s(),
-                what: s(),
-            },
-            FrontendError::EntryNotHtml(s()),
-            FrontendError::MissingFile(s()),
-        ] {
-            assert!(
-                err.to_string().starts_with(&format!("[{}]", err.code())),
-                "{err}"
-            );
-        }
-    }
-
-    #[test]
-    fn refuses_an_entry_that_is_not_a_listed_file() {
-        let mut fe = frontend(&[]);
-        fe.entry = "frontend/missing.html".to_owned();
-        assert_eq!(fe.validate().unwrap_err().code(), "FRONTEND_NO_ENTRY");
-    }
-
-    #[test]
-    fn refuses_a_file_type_the_node_will_not_serve() {
-        for path in ["frontend/app.js.map", "frontend/run.sh", "frontend/LICENSE"] {
-            let err = frontend(&[path]).validate().unwrap_err();
-            assert_eq!(err.code(), "FRONTEND_UNSUPPORTED_TYPE", "{path}");
-        }
-    }
-
-    #[test]
-    fn refuses_files_whose_declared_sizes_exceed_the_cap() {
-        let mut fe = frontend(&["frontend/a.js", "frontend/b.js"]);
-        fe.files[1].size = 16 * 1024 * 1024;
-        fe.files[2].size = 16 * 1024 * 1024;
-        assert_eq!(fe.validate().unwrap_err().code(), "FRONTEND_TOO_LARGE");
-
-        fe.files[2].size = u64::MAX;
-        assert_eq!(fe.validate().unwrap_err().code(), "FRONTEND_TOO_LARGE");
-    }
-
-    #[test]
-    fn mime_types_are_looked_up_case_insensitively() {
-        assert_eq!(
-            mime_type("frontend/INDEX.HTML"),
-            Some("text/html; charset=utf-8")
-        );
-        assert_eq!(
-            mime_type("frontend/a.mjs"),
-            Some("text/javascript; charset=utf-8")
-        );
-        assert_eq!(mime_type("frontend/a.map"), None);
-        assert_eq!(mime_type("frontend/a.webm"), Some("video/webm"));
-        assert_eq!(mime_type("frontend/a.XML"), Some("application/xml"));
-    }
-
-    fn declared(path: &str, bytes: &[u8]) -> BundleArtifact {
-        BundleArtifact {
-            path: path.to_owned(),
-            hash: hex::encode(Sha256::digest(bytes)),
-            size: bytes.len() as u64,
-        }
-    }
-
-    #[test]
-    fn verify_refuses_bytes_that_differ_from_the_manifest() {
-        let mut art = declared("frontend/app.js", b"console.log(1)");
-        verify_frontend_file(&art, b"console.log(1)").unwrap();
-
-        let err = verify_frontend_file(&art, b"console.log(2)").unwrap_err();
-        assert_eq!(err.code(), "FRONTEND_HASH_MISMATCH");
-
-        art.size = 3;
-        let err = verify_frontend_file(&art, b"console.log(1)").unwrap_err();
-        assert_eq!(err.code(), "FRONTEND_SIZE_MISMATCH");
-    }
-
-    #[test]
-    fn accepts_a_well_formed_frontend() {
-        frontend(&[
-            "frontend/assets/app.js",
-            "frontend/style.css",
-            "frontend/clip.webm",
-            "frontend/feed.xml",
-        ])
-        .validate()
-        .unwrap();
-    }
-
-    #[cfg(feature = "html")]
-    #[test]
-    fn install_verification_does_not_read_the_html() {
-        let html = br#"<script src="https://cdn.example/x.js"></script><body onload="x()">"#;
-        verify_frontend_file(&declared("frontend/index.html", html), html).unwrap();
-        let err = crate::check_frontend_html("frontend/index.html", html).unwrap_err();
-        assert_eq!(err.code(), "FRONTEND_REMOTE_RESOURCE");
-    }
-}
+mod tests;

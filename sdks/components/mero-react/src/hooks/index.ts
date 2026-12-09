@@ -2,7 +2,7 @@ export { useMero } from '../context';
 export { NotConnectedError, NoAppError } from './internal';
 export type { MutationOptions, AsyncState, ResourceState } from './internal';
 
-export { useApp, useExecute, useView, useAppAbi } from './app';
+export { useApp, useExecute, useView, useAppAbi, useConnectionState } from './app';
 export type { CallOptions, ViewOptions, UseViewOptions, UseViewResult } from './app';
 
 export { useSubscription, followEvents } from './events';
@@ -36,8 +36,6 @@ export type { CreateInviteInput, InviteRedemption, InviteRedemptionStatus } from
 export { useConsent } from './consent';
 export type { WaitOptions } from './consent';
 
-export { useUploadBlob, useBlobInfo, useBlobUrl, useBlobs, useDeleteBlob } from './blobs';
-export type { BlobHookOptions, UseBlobUrlOptions } from './blobs';
 
 export { useEphemeral, jsonCodec } from './presence';
 export type { Codec, EphemeralEntry, UseEphemeralOptions, UseEphemeralResult } from './presence';

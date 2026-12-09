@@ -13,6 +13,12 @@ T = TypeVar("T", bound="Quotas")
 class Quotas:
     """The per-account limits, and the compute and file limits of each organization (or personal account) that has no
     override. `maxFuelPerDeveloperPerDay` (0: no limit) is a decimal string; the others are JSON numbers.
+    `maxTeamsPerOrg`, `maxMetadataBytesPerOrg` and `maxMetadataBytesPerAccount` bound what an organization, and the
+    organizations an account owns, keep in the system state. `maxBodiesPerAccount`, the `maxViewStreams*` and
+    `maxAnonymousViewStreams*` shares, `maxExportStreamsPerNode`, `maxRefExportStreamsPerNode` (the single-file exports,
+    at most `maxExportStreamsPerNode`) and `maxEgressStartsPerMinute` cap the byte bodies, view streams, export streams
+    and starts of bytes egress a node admits; each is at least 1, a share is at most the node's, and a change applies to
+    the next body or stream (`409 UPGRADE_PENDING` while a node runs an earlier release and a cap is not its default).
 
         Attributes:
             max_apps_per_account (int):
@@ -23,7 +29,19 @@ class Quotas:
             max_file_bytes_per_org (int):
             max_concurrent_runs_per_org (int):
             compute_fuel_per_org (int):
-            max_fuel_per_developer_per_day (str): an unsigned 64-bit integer as a decimal string (D20)
+            max_fuel_per_developer_per_day (str): an unsigned 64-bit integer as a decimal string, exact past 2^53
+            max_teams_per_org (int):
+            max_metadata_bytes_per_org (int):
+            max_metadata_bytes_per_account (int):
+            max_bodies_per_account (int):
+            max_view_streams_per_node (int):
+            max_view_streams_per_account (int):
+            max_view_streams_per_app (int):
+            max_anonymous_view_streams_per_app (int):
+            max_anonymous_view_streams_per_node (int):
+            max_egress_starts_per_minute (int):
+            max_export_streams_per_node (int):
+            max_ref_export_streams_per_node (int):
     """
 
     max_apps_per_account: int
@@ -35,6 +53,18 @@ class Quotas:
     max_concurrent_runs_per_org: int
     compute_fuel_per_org: int
     max_fuel_per_developer_per_day: str
+    max_teams_per_org: int
+    max_metadata_bytes_per_org: int
+    max_metadata_bytes_per_account: int
+    max_bodies_per_account: int
+    max_view_streams_per_node: int
+    max_view_streams_per_account: int
+    max_view_streams_per_app: int
+    max_anonymous_view_streams_per_app: int
+    max_anonymous_view_streams_per_node: int
+    max_egress_starts_per_minute: int
+    max_export_streams_per_node: int
+    max_ref_export_streams_per_node: int
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -56,6 +86,30 @@ class Quotas:
 
         max_fuel_per_developer_per_day = self.max_fuel_per_developer_per_day
 
+        max_teams_per_org = self.max_teams_per_org
+
+        max_metadata_bytes_per_org = self.max_metadata_bytes_per_org
+
+        max_metadata_bytes_per_account = self.max_metadata_bytes_per_account
+
+        max_bodies_per_account = self.max_bodies_per_account
+
+        max_view_streams_per_node = self.max_view_streams_per_node
+
+        max_view_streams_per_account = self.max_view_streams_per_account
+
+        max_view_streams_per_app = self.max_view_streams_per_app
+
+        max_anonymous_view_streams_per_app = self.max_anonymous_view_streams_per_app
+
+        max_anonymous_view_streams_per_node = self.max_anonymous_view_streams_per_node
+
+        max_egress_starts_per_minute = self.max_egress_starts_per_minute
+
+        max_export_streams_per_node = self.max_export_streams_per_node
+
+        max_ref_export_streams_per_node = self.max_ref_export_streams_per_node
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -69,6 +123,18 @@ class Quotas:
                 "maxConcurrentRunsPerOrg": max_concurrent_runs_per_org,
                 "computeFuelPerOrg": compute_fuel_per_org,
                 "maxFuelPerDeveloperPerDay": max_fuel_per_developer_per_day,
+                "maxTeamsPerOrg": max_teams_per_org,
+                "maxMetadataBytesPerOrg": max_metadata_bytes_per_org,
+                "maxMetadataBytesPerAccount": max_metadata_bytes_per_account,
+                "maxBodiesPerAccount": max_bodies_per_account,
+                "maxViewStreamsPerNode": max_view_streams_per_node,
+                "maxViewStreamsPerAccount": max_view_streams_per_account,
+                "maxViewStreamsPerApp": max_view_streams_per_app,
+                "maxAnonymousViewStreamsPerApp": max_anonymous_view_streams_per_app,
+                "maxAnonymousViewStreamsPerNode": max_anonymous_view_streams_per_node,
+                "maxEgressStartsPerMinute": max_egress_starts_per_minute,
+                "maxExportStreamsPerNode": max_export_streams_per_node,
+                "maxRefExportStreamsPerNode": max_ref_export_streams_per_node,
             }
         )
 
@@ -95,6 +161,30 @@ class Quotas:
 
         max_fuel_per_developer_per_day = d.pop("maxFuelPerDeveloperPerDay")
 
+        max_teams_per_org = d.pop("maxTeamsPerOrg")
+
+        max_metadata_bytes_per_org = d.pop("maxMetadataBytesPerOrg")
+
+        max_metadata_bytes_per_account = d.pop("maxMetadataBytesPerAccount")
+
+        max_bodies_per_account = d.pop("maxBodiesPerAccount")
+
+        max_view_streams_per_node = d.pop("maxViewStreamsPerNode")
+
+        max_view_streams_per_account = d.pop("maxViewStreamsPerAccount")
+
+        max_view_streams_per_app = d.pop("maxViewStreamsPerApp")
+
+        max_anonymous_view_streams_per_app = d.pop("maxAnonymousViewStreamsPerApp")
+
+        max_anonymous_view_streams_per_node = d.pop("maxAnonymousViewStreamsPerNode")
+
+        max_egress_starts_per_minute = d.pop("maxEgressStartsPerMinute")
+
+        max_export_streams_per_node = d.pop("maxExportStreamsPerNode")
+
+        max_ref_export_streams_per_node = d.pop("maxRefExportStreamsPerNode")
+
         quotas = cls(
             max_apps_per_account=max_apps_per_account,
             max_bundle_bytes_per_account=max_bundle_bytes_per_account,
@@ -105,6 +195,18 @@ class Quotas:
             max_concurrent_runs_per_org=max_concurrent_runs_per_org,
             compute_fuel_per_org=compute_fuel_per_org,
             max_fuel_per_developer_per_day=max_fuel_per_developer_per_day,
+            max_teams_per_org=max_teams_per_org,
+            max_metadata_bytes_per_org=max_metadata_bytes_per_org,
+            max_metadata_bytes_per_account=max_metadata_bytes_per_account,
+            max_bodies_per_account=max_bodies_per_account,
+            max_view_streams_per_node=max_view_streams_per_node,
+            max_view_streams_per_account=max_view_streams_per_account,
+            max_view_streams_per_app=max_view_streams_per_app,
+            max_anonymous_view_streams_per_app=max_anonymous_view_streams_per_app,
+            max_anonymous_view_streams_per_node=max_anonymous_view_streams_per_node,
+            max_egress_starts_per_minute=max_egress_starts_per_minute,
+            max_export_streams_per_node=max_export_streams_per_node,
+            max_ref_export_streams_per_node=max_ref_export_streams_per_node,
         )
 
         quotas.additional_properties = d

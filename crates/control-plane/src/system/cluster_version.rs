@@ -1,0 +1,645 @@
+//! The cluster version: the newest entry shapes every node of the cluster
+//! applies the same way.
+//!
+//! Old and new nodes replicate one system log through a rolling upgrade. A
+//! node stops a group on an entry it cannot decode, so an entry only a newer
+//! release understands (a new command, or a field on an old one that changes
+//! what it does) must not reach the log while an older node replicates it.
+//! Each such shape is a [`Feature`] with the release that first applies it; a
+//! node refuses to propose a feature above the active version
+//! (`409 FEATURE_NOT_ACTIVE`, [`NotActive`]).
+//!
+//! The active version is the newest version every node supports. Genesis logs
+//! [`GENESIS_CLUSTER_VERSION`] (1.0.0): 1.0.0 was a hard cutover, its clusters
+//! were founded again and no log of a release candidate before it is read, so
+//! every rule up to it is on from the first entry. The system leader then logs
+//! the next one ([`SystemCmd::SetClusterVersion`]) once every registered node
+//! advertises it, and it only moves forward: after it, a node below it is not
+//! admitted to the system group. Above the logged version, until the leader
+//! logs the next one, a proposing node judges by what the nodes advertise now
+//! ([`floor`]). Apply reads only the logged version at the entry's own
+//! position ([`SystemState::cluster_brings`]), so a log replays unchanged.
+
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+
+use serde_json::{json, Value};
+
+use super::{compare_versions, SystemCmd, SystemState, MAX_RELEASE_VERSION_BYTES};
+
+/// An entry shape a node on an earlier release cannot apply as this one does.
+/// A new command, or a new field with new meaning, adds one here with the
+/// release it first ships in ([`Feature::since`]) and names it in
+/// [`SystemCmd::features`]. Every rule of 1.0.0 is on from genesis, so no
+/// feature before it is listed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feature {
+    /// `SetClusterVersion` itself.
+    ClusterVersion,
+    /// Root keeps a system-family group's founding voters (`SystemState::founding`) once it
+    /// is formed (`MarkGroupsFormed`), until its leader records its voters
+    /// (`NoteGroupVoters`), so a group just formed still weighs on its voters when the next
+    /// one is placed. An apply rule, judged at the entry's position
+    /// (`SystemState::cluster_brings`); no command is refused for it.
+    FoundingUntilVoters,
+    /// The operator's monthly ceiling on a secret it grants: `SetOperatorSecret` with
+    /// `limits`, and the nodes' `NoteOperatorSecretUse`
+    /// ([The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)).
+    OperatorSecretLimits,
+    /// `SetManagedPackage`: packages only the operator approves outbound prefixes for.
+    ManagedPackages,
+    /// A grant of an operator's secret to a deployment (`Grantee::Deployment`).
+    DeploymentGrants,
+    /// A call entry's egress row (`CallEntry::egressed`) and the apps its files came from
+    /// (`CallEntry::opened`), kept in the call's idempotency record: an older node applies
+    /// such a call without logging the row.
+    CallEgressRows,
+    /// A page session's idempotency key (`page:`) takes the retention class of the key it wraps,
+    /// for an entry the leader marked (`CallEntry::page_key`): an older node gives it its own.
+    PageKeyRetention,
+    /// A feature of a later release, for the gate's own tests.
+    #[cfg(test)]
+    Later,
+}
+
+/// Every feature, oldest first.
+pub const FEATURES: &[Feature] = &[
+    Feature::ClusterVersion,
+    Feature::FoundingUntilVoters,
+    Feature::OperatorSecretLimits,
+    Feature::ManagedPackages,
+    Feature::DeploymentGrants,
+    Feature::CallEgressRows,
+    Feature::PageKeyRetention,
+];
+
+/// The cluster version genesis logs ([`Feature::ClusterVersion`]'s release):
+/// every node of a 1.0 cluster supports it, so a proposal is judged on a
+/// logged version from the first entry on. A constant, not the founding
+/// node's build, so a genesis replays the same on every release.
+pub const GENESIS_CLUSTER_VERSION: &str = Feature::ClusterVersion.since();
+
+impl Feature {
+    /// The name a refusal gives it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ClusterVersion => "clusterVersion",
+            Self::FoundingUntilVoters => "foundingUntilVoters",
+            Self::OperatorSecretLimits => "operatorSecretLimits",
+            Self::ManagedPackages => "managedPackages",
+            Self::DeploymentGrants => "deploymentGrants",
+            Self::CallEgressRows => "callEgressRows",
+            Self::PageKeyRetention => "pageKeyRetention",
+            #[cfg(test)]
+            Self::Later => "later",
+        }
+    }
+
+    /// The first core release that applies it. The features of a release
+    /// still being made name that coming release.
+    #[must_use]
+    pub const fn since(self) -> &'static str {
+        match self {
+            Self::ClusterVersion
+            | Self::FoundingUntilVoters
+            | Self::OperatorSecretLimits
+            | Self::ManagedPackages
+            | Self::DeploymentGrants => "1.0.0",
+            // Above 1.0.0, which every build before them advertises (`supported`).
+            Self::CallEgressRows | Self::PageKeyRetention => "1.0.1",
+            #[cfg(test)]
+            Self::Later => "1.1.0",
+        }
+    }
+}
+
+/// The newest cluster version this build supports: its release, or the
+/// newest feature it knows if that is newer (a build between releases).
+/// What `/health` advertises as `clusterVersion`.
+#[must_use]
+pub fn supported() -> &'static str {
+    FEATURES
+        .iter()
+        .map(|f| f.since())
+        .chain([crate::RELEASE_VERSION])
+        .max_by(|a, b| compare_versions(a, b))
+        .unwrap_or(crate::RELEASE_VERSION)
+}
+
+/// A refusal: `feature` needs cluster version `needs`, and the cluster is on
+/// `active` (`None`: not every node said which it supports).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotActive {
+    pub feature: Feature,
+    pub needs: &'static str,
+    pub active: Option<String>,
+}
+
+impl NotActive {
+    /// The refusal's message, naming the feature and the version it needs.
+    #[must_use]
+    pub fn message(&self) -> String {
+        let on = self.active.as_deref().map_or_else(
+            || "not every node has said which version it supports".to_owned(),
+            |v| format!("the cluster is on {v}"),
+        );
+        format!(
+            "{} needs cluster version {}, and {on}: every node must run {} or newer first",
+            self.feature.name(),
+            self.needs,
+            self.needs
+        )
+    }
+
+    /// The refusal's details: `{ feature, needs, active }`.
+    #[must_use]
+    pub fn details(&self) -> Value {
+        json!({ "feature": self.feature.name(), "needs": self.needs, "active": self.active })
+    }
+}
+
+/// Whether every feature in `features` is active at `active`.
+///
+/// # Errors
+/// The first that is not.
+pub fn check(active: Option<&str>, features: &[Feature]) -> Result<(), NotActive> {
+    for f in features {
+        let on = active.is_some_and(|a| compare_versions(a, f.since()) != Ordering::Less);
+        if !on {
+            return Err(NotActive {
+                feature: *f,
+                needs: f.since(),
+                active: active.map(str::to_owned),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// What the gate ([`admit`]) decides for a proposal.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Admission {
+    /// The logged version brings every feature: propose it.
+    Admitted,
+    /// Every node supports the features now, but the logged version is below
+    /// them: log this version first (`SetClusterVersion`), then judge again on
+    /// the logged one. Proposed before it, an entry would be in the log while
+    /// the version that keeps older nodes out (`may_join`) is not.
+    LogFirst(String),
+    /// Not every node supports them.
+    Refused(NotActive),
+}
+
+/// The gate every proposal goes through (`Node::require_features`): on the
+/// logged version, or, when every node supports the features already
+/// ([`floor`]), on that version once it is logged. Only `SetClusterVersion`
+/// itself (the entry that logs the floor) is admitted on the floor alone.
+#[must_use]
+pub fn admit(logged: Option<&str>, floor: Option<&str>, features: &[Feature]) -> Admission {
+    if check(logged, features).is_ok() {
+        return Admission::Admitted;
+    }
+    let active = effective(logged, floor);
+    if let Err(refused) = check(active.as_deref(), features) {
+        return Admission::Refused(refused);
+    }
+    match active {
+        Some(v) if features.iter().any(|f| *f != Feature::ClusterVersion) => Admission::LogFirst(v),
+        _ => Admission::Admitted,
+    }
+}
+
+/// The newest version every node supports: the oldest of what each
+/// advertises, or `None` when one could not say (or there are none).
+#[must_use]
+pub fn floor<'a>(advertised: impl IntoIterator<Item = Option<&'a str>>) -> Option<String> {
+    let mut low: Option<&str> = None;
+    for v in advertised {
+        let v = v?;
+        if low.is_none_or(|l| compare_versions(v, l) == Ordering::Less) {
+            low = Some(v);
+        }
+    }
+    low.map(str::to_owned)
+}
+
+/// The version a proposing node judges by: the logged one, or what every
+/// node advertises now if that is newer (the leader logs it next).
+#[must_use]
+pub fn effective(logged: Option<&str>, floor: Option<&str>) -> Option<String> {
+    match (logged, floor) {
+        (Some(l), Some(f)) if compare_versions(f, l) == Ordering::Greater => Some(f.to_owned()),
+        (Some(l), _) => Some(l.to_owned()),
+        (None, f) => f.map(str::to_owned),
+    }
+}
+
+/// What a node advertises in `/health`: `clusterVersion`, or, from a release
+/// before it, the core `release` (both are core releases).
+#[must_use]
+pub fn advertised(health: &Value) -> Option<String> {
+    health["clusterVersion"]
+        .as_str()
+        .or_else(|| health["release"].as_str())
+        .filter(|v| v.len() <= MAX_RELEASE_VERSION_BYTES)
+        .map(str::to_owned)
+}
+
+/// `SetClusterVersion.nodes` on the wire: `[[id, version], ...]`, ids in
+/// order (a map with `u64` keys does not read back inside the tagged
+/// `SystemCmd`).
+pub(super) mod node_versions {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        nodes: &BTreeMap<u64, String>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        nodes.iter().collect::<Vec<_>>().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u64, String>, D::Error> {
+        let pairs = Vec::<(u64, String)>::deserialize(d)?;
+        let len = pairs.len();
+        let nodes: BTreeMap<u64, String> = pairs.into_iter().collect();
+        if nodes.len() != len {
+            return Err(serde::de::Error::custom("a node is named twice"));
+        }
+        Ok(nodes)
+    }
+}
+
+/// Refusals of [`SystemCmd::SetClusterVersion`].
+pub const NOT_FORWARD: &str = "the cluster version only moves forward";
+pub const NOT_EVERY_NODE: &str =
+    "a cluster version names what every registered node supports, and only those nodes";
+pub const ABOVE_A_NODE: &str = "the cluster version is above what a node supports";
+pub const BAD_VERSION: &str = "a cluster version is a semver release";
+
+/// Apply `SetClusterVersion`: `nodes` is what each registered node (and no
+/// other) advertised, and `version` is at most the oldest of them and newer
+/// than the active version. Judged from the entry and the state alone, so
+/// every replica decides the same.
+pub(super) fn apply(
+    state: &mut SystemState,
+    version: String,
+    nodes: &BTreeMap<u64, String>,
+) -> Result<Value, crate::system::Rejection> {
+    if version.len() > MAX_RELEASE_VERSION_BYTES
+        || semver::Version::parse(&version).is_err()
+        || nodes
+            .values()
+            .any(|advertised| advertised.len() > MAX_RELEASE_VERSION_BYTES)
+    {
+        return Err(BAD_VERSION.into());
+    }
+    let registered: Vec<u64> = state
+        .replica_nodes()
+        .map(|node| node.id)
+        .filter(|id| !state.fleet.removed_nodes.contains(id))
+        .collect();
+    if registered.is_empty() || !nodes.keys().copied().eq(registered.iter().copied()) {
+        return Err(NOT_EVERY_NODE.into());
+    }
+    if nodes
+        .values()
+        .any(|advertised| compare_versions(advertised, &version) == Ordering::Less)
+    {
+        return Err(ABOVE_A_NODE.into());
+    }
+    if state
+        .cluster_version
+        .as_deref()
+        .is_some_and(|logged| compare_versions(&version, logged) != Ordering::Greater)
+    {
+        return Err(NOT_FORWARD.into());
+    }
+    *state.cluster_version = Some(version.clone());
+    Ok(json!({ "clusterVersion": version }))
+}
+
+impl SystemCmd {
+    /// The features this entry uses: none for a shape every 1.0 release
+    /// applies alike.
+    #[must_use]
+    pub fn features(&self) -> Vec<Feature> {
+        match self {
+            Self::SetClusterVersion { .. } => vec![Feature::ClusterVersion],
+            Self::SetOperatorSecret { limits, .. } if !limits.is_empty() => {
+                vec![Feature::OperatorSecretLimits]
+            }
+            Self::NoteOperatorSecretUse { .. } => vec![Feature::OperatorSecretLimits],
+            Self::SetManagedPackage { .. } => vec![Feature::ManagedPackages],
+            Self::GrantOperatorSecret {
+                grantee: super::Grantee::Deployment(_),
+                ..
+            }
+            | Self::RevokeOperatorSecret {
+                grantee: super::Grantee::Deployment(_),
+                ..
+            } => vec![Feature::DeploymentGrants],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Whether a node advertising `advertised` may join the system group at the
+/// logged cluster version: one below it (or that does not say) would skip
+/// entries every other node applies. Before any version is logged, every
+/// node may.
+#[must_use]
+pub fn may_join(logged: Option<&str>, advertised: Option<&str>) -> bool {
+    logged.is_none_or(|l| advertised.is_some_and(|a| compare_versions(a, l) != Ordering::Less))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    use super::{
+        admit, advertised, check, effective, floor, may_join, supported, Admission, Feature,
+        ABOVE_A_NODE, FEATURES, GENESIS_CLUSTER_VERSION, NOT_EVERY_NODE, NOT_FORWARD,
+    };
+    use crate::system::{compare_versions, SystemCmd, SystemMachine};
+
+    const V1_0: &str = "1.0.0";
+    const V1_1: &str = "1.1.0";
+    const V1_2: &str = "1.2.0";
+
+    /// A machine with nodes 1..=`nodes` registered.
+    fn registered(nodes: u64) -> SystemMachine {
+        let mut m = SystemMachine::default();
+        for id in 1..=nodes {
+            let _ok = m
+                .run_authorized(SystemCmd::RegisterNode {
+                    node: serde_json::from_value(
+                        json!({ "id": id, "addr": format!("http://n{id}"), "role": "replica" }),
+                    )
+                    .unwrap(),
+                    proof: Value::Null,
+                })
+                .unwrap();
+        }
+        m
+    }
+
+    fn set(version: &str, nodes: &[(u64, &str)]) -> SystemCmd {
+        SystemCmd::SetClusterVersion {
+            version: version.into(),
+            nodes: nodes.iter().map(|(id, v)| (*id, (*v).to_owned())).collect(),
+        }
+    }
+
+    /// A system entry this node cannot decode (a later release's command) fails
+    /// the group's batch, which stops its Raft core on that entry: skipped, the
+    /// node would serve a state the others no longer have (a revoked API key
+    /// still working there).
+    #[test]
+    fn an_entry_this_node_cannot_decode_stops_the_system_group() {
+        let mut m = SystemMachine::default();
+        let before = serde_json::to_value(&m.state).unwrap();
+        let mut tx = crate::system::rows::MemGroup::new(1).tx();
+        let later = br#"{"op":"revokeApiKeyOfALaterRelease", "args": { "keyId":"k" }}"#;
+        let _answer = m.apply_entry(7, later, &mut tx, || 1);
+        assert!(
+            tx.failed(),
+            "the batch goes on: the node skipped the entry and goes on"
+        );
+        assert_eq!(serde_json::to_value(&m.state).unwrap(), before);
+    }
+
+    /// Every entry of 1.0 applies alike on every 1.0 node: only the entry that
+    /// logs the version names a feature.
+    #[test]
+    fn only_set_cluster_version_names_a_feature() {
+        assert_eq!(set(V1_0, &[]).features(), vec![Feature::ClusterVersion]);
+        let remove = SystemCmd::RemoveNode {
+            id: 1,
+            proof: Value::Null,
+        };
+        assert!(remove.features().is_empty());
+    }
+
+    /// A later feature's entry is proposed only after the version that brings it
+    /// is logged: once every node supports it the gate asks to log that version
+    /// first, so a node below it, registered meanwhile, is no longer admitted
+    /// (`may_join`) by the time the entry is in the log.
+    #[test]
+    fn a_feature_is_proposed_only_once_the_version_that_keeps_older_nodes_out_is_logged() {
+        let later = [Feature::Later];
+        assert_eq!(
+            admit(Some(V1_0), Some(V1_1), &later),
+            Admission::LogFirst(V1_1.into())
+        );
+        assert_eq!(admit(Some(V1_1), Some(V1_0), &later), Admission::Admitted);
+        assert!(!may_join(Some(V1_1), Some(V1_0)));
+        assert!(matches!(
+            admit(Some(V1_0), Some(V1_0), &later),
+            Admission::Refused(_)
+        ));
+        assert!(matches!(
+            admit(Some(V1_0), None, &later),
+            Admission::Refused(_)
+        ));
+        let refused = check(Some(V1_0), &later).unwrap_err();
+        assert_eq!(refused.feature, Feature::Later);
+        assert_eq!(refused.needs, V1_1);
+        assert!(refused
+            .message()
+            .contains("later needs cluster version 1.1.0"));
+    }
+
+    /// `SetClusterVersion` is admitted on what the nodes advertise alone: it is
+    /// what logs it.
+    #[test]
+    fn the_cluster_version_itself_is_admitted_on_the_floor() {
+        let raise = [Feature::ClusterVersion];
+        assert_eq!(admit(Some(V1_0), Some(V1_1), &raise), Admission::Admitted);
+        assert_eq!(admit(None, Some(V1_0), &raise), Admission::Admitted);
+        assert!(matches!(
+            admit(None, Some("1.0.0-rc.41"), &raise),
+            Admission::Refused(_)
+        ));
+        assert_eq!(admit(Some(V1_0), Some(V1_0), &[]), Admission::Admitted);
+    }
+
+    /// Genesis logs the version every rule of 1.0 is on from, so the gate judges
+    /// on a logged version from the first entry, and a release candidate's node
+    /// never joins.
+    #[test]
+    fn genesis_logs_the_cluster_version() {
+        assert_eq!(GENESIS_CLUSTER_VERSION, V1_0);
+        let mut m = SystemMachine::default();
+        let _ok = m
+            .run_authorized(SystemCmd::Genesis {
+                governance: calimero_primitives::governance::Governance::default(),
+                release: None,
+                operator_key: None,
+                nodes: Vec::new(),
+            })
+            .unwrap();
+        assert_eq!(m.state.cluster_version.as_deref(), Some(V1_0));
+        assert!(!may_join(
+            m.state.cluster_version.as_deref(),
+            Some("1.0.0-rc.41")
+        ));
+    }
+
+    #[test]
+    fn the_logged_version_moves_forward_only_and_names_every_node() {
+        let mut m = registered(3);
+        // Every registered node, and only those.
+        let two = [(1, V1_1), (2, V1_1)];
+        assert_eq!(
+            m.run_authorized(set(V1_1, &two)),
+            Err(NOT_EVERY_NODE.into())
+        );
+        let four = [(1, V1_1), (2, V1_1), (3, V1_1), (4, V1_1)];
+        assert_eq!(
+            m.run_authorized(set(V1_1, &four)),
+            Err(NOT_EVERY_NODE.into())
+        );
+        // Never above what a node supports.
+        let behind = [(1, V1_1), (2, V1_1), (3, V1_0)];
+        assert_eq!(
+            m.run_authorized(set(V1_1, &behind)),
+            Err(ABOVE_A_NODE.into())
+        );
+        assert!(m.run_authorized(set("not a version", &behind)).is_err());
+        let _ok = m.run_authorized(set(V1_0, &behind)).unwrap();
+        assert_eq!(m.state.cluster_version.as_deref(), Some(V1_0));
+        let all = [(1, V1_1), (2, V1_1), (3, V1_1)];
+        let _ok = m.run_authorized(set(V1_1, &all)).unwrap();
+        // Never back, never the same again.
+        assert_eq!(m.run_authorized(set(V1_1, &all)), Err(NOT_FORWARD.into()));
+        assert_eq!(m.run_authorized(set(V1_0, &all)), Err(NOT_FORWARD.into()));
+        assert_eq!(m.state.cluster_version.as_deref(), Some(V1_1));
+        // A removed node is not named.
+        let _ok = m
+            .run_authorized(SystemCmd::RemoveNode {
+                id: 3,
+                proof: Value::Null,
+            })
+            .unwrap();
+        let _ok = m
+            .run_authorized(set(V1_2, &[(1, V1_2), (2, V1_2)]))
+            .unwrap();
+    }
+
+    /// Reproduction: `SetClusterVersion` was logged as `{"1": ...}` and every
+    /// node refused it ("invalid type: string \"1\", expected u64"), since
+    /// the tagged `SystemCmd` reads map keys back as strings. It must read
+    /// back as the command it was.
+    #[test]
+    fn set_cluster_version_reads_back_from_the_log() {
+        let cmd = set(V1_1, &[(1, V1_1), (2, V1_2)]);
+        let bytes = crate::system::encode_cmd(&cmd).unwrap();
+        let back = crate::system::decode_cmd(&bytes).unwrap();
+        let (
+            SystemCmd::SetClusterVersion { version, nodes },
+            SystemCmd::SetClusterVersion {
+                version: v2,
+                nodes: n2,
+            },
+        ) = (&cmd, &back)
+        else {
+            panic!("{back:?}");
+        };
+        assert_eq!((version, nodes), (v2, n2));
+        let twice = json!({ "op": "setClusterVersion", "args": { "version": V1_1, "nodes": [[1, V1_1], [1, V1_1]] } });
+        assert!(serde_json::from_value::<SystemCmd>(twice).is_err());
+    }
+
+    #[test]
+    fn state_without_a_cluster_version_reads_and_writes_as_before() {
+        let m = SystemMachine::default();
+        let v = serde_json::to_value(&m.state).unwrap();
+        assert!(v.get("clusterVersion").is_none());
+        let back: crate::system::SystemState = serde_json::from_value(v).unwrap();
+        assert!(back.cluster_version.is_none());
+    }
+
+    #[test]
+    fn the_floor_waits_for_every_node() {
+        assert_eq!(
+            floor([Some(V1_1), Some(V1_0), Some(V1_1)]),
+            Some(V1_0.into())
+        );
+        assert_eq!(
+            floor([Some(V1_1), None]),
+            None,
+            "a node that did not answer"
+        );
+        assert_eq!(floor(std::iter::empty()), None);
+        // 1.0.10 is newer than 1.0.9 (numeric order).
+        assert_eq!(floor([Some("1.0.10"), Some("1.0.9")]), Some("1.0.9".into()));
+        assert_eq!(effective(Some(V1_1), Some(V1_0)), Some(V1_1.into()));
+        assert_eq!(effective(Some(V1_0), Some(V1_1)), Some(V1_1.into()));
+        assert_eq!(effective(None, Some(V1_0)), Some(V1_0.into()));
+        assert_eq!(effective(None, None), None);
+        assert!(check(None, &[Feature::ClusterVersion]).is_err());
+        assert!(check(None, &[]).is_ok());
+    }
+
+    #[test]
+    fn a_node_below_the_logged_version_does_not_join() {
+        assert!(may_join(None, None));
+        assert!(may_join(Some(V1_0), Some(V1_1)));
+        assert!(may_join(Some(V1_1), Some(V1_1)));
+        assert!(!may_join(Some(V1_1), Some(V1_0)));
+        assert!(!may_join(Some(V1_1), None));
+    }
+
+    /// A node advertises `clusterVersion`; one that does not, only its core
+    /// `release`, which the gate reads in its place.
+    #[test]
+    fn what_a_node_advertises() {
+        assert_eq!(
+            advertised(&json!({ "release": V1_0, "clusterVersion": V1_1 })),
+            Some(V1_1.into())
+        );
+        assert_eq!(advertised(&json!({ "release": V1_0 })), Some(V1_0.into()));
+        assert_eq!(advertised(&json!({ "waiting": "key" })), None);
+        assert_eq!(advertised(&json!({ "release": "x".repeat(65) })), None);
+    }
+
+    /// A node of the last release candidate advertises 1.0.0 (`supported`): the features after it
+    /// are above that, so such a node holds them back, and a build that has them does not.
+    #[test]
+    fn the_features_after_the_last_release_candidate_need_more_than_it_advertises() {
+        for f in [Feature::CallEgressRows, Feature::PageKeyRetention] {
+            assert!(check(Some(V1_0), &[f]).is_err(), "{f:?}");
+            assert!(check(Some(supported()), &[f]).is_ok(), "{f:?}");
+            assert!(matches!(
+                admit(Some(V1_0), Some(V1_0), &[f]),
+                Admission::Refused(_)
+            ));
+        }
+        assert_eq!(
+            compare_versions(supported(), V1_0),
+            std::cmp::Ordering::Greater
+        );
+    }
+
+    /// This build supports every feature it knows and its own release.
+    #[test]
+    fn this_build_supports_its_features() {
+        for &f in FEATURES {
+            assert!(check(Some(supported()), &[f]).is_ok(), "{f:?}");
+            assert!(semver::Version::parse(f.since()).is_ok(), "{f:?}");
+        }
+        assert_ne!(
+            compare_versions(supported(), crate::RELEASE_VERSION),
+            std::cmp::Ordering::Less
+        );
+        assert_ne!(
+            compare_versions(supported(), GENESIS_CLUSTER_VERSION),
+            std::cmp::Ordering::Less
+        );
+        let names: std::collections::BTreeSet<&str> = FEATURES.iter().map(|f| f.name()).collect();
+        assert_eq!(names.len(), FEATURES.len());
+    }
+}

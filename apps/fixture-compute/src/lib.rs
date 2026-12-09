@@ -19,6 +19,9 @@ pub enum Error {
 /// One read or write call's size.
 const PIECE: usize = 64 * 1024;
 
+/// The bytes the result method of `digestMake` writes.
+pub const MADE: &[u8] = b"made by the result method";
+
 #[app::state(version = 1)]
 pub struct Compute {
     done: Counter,
@@ -30,8 +33,6 @@ pub struct Compute {
     /// What `onThen` got from starting the next run, by the finished run's id: the new run's
     /// id or the error text.
     chained: UnorderedMap<String, String>,
-    /// The plain blobs `publish` made, by id: a reference in state retains one.
-    published: UnorderedMap<String, BlobRef>,
 }
 
 #[app::logic]
@@ -67,6 +68,12 @@ impl Compute {
         digest_inputs()
     }
 
+    /// [`Compute::digest`] whose result method also makes a file of [`MADE`].
+    #[app::compute(fuel = 20_000_000_000, memory_mib = 256, wall_secs = 60, result = "on_make")]
+    pub fn digest_make() -> app::Result<Vec<String>> {
+        digest_inputs()
+    }
+
     /// Copies each input to the output and returns the bytes copied; fails if an input holds
     /// `fail`.
     #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
@@ -82,6 +89,22 @@ impl Compute {
             writer.write_all(&bytes)?;
             total += bytes.len() as u64;
         }
+        writer.finish()?;
+        Ok(total)
+    }
+
+    /// Copies each input to the output and one more byte, so the output is never an input.
+    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    pub fn append() -> app::Result<u64> {
+        let mut writer = calimero_sdk::files::create()?;
+        let mut total = 0u64;
+        for id in compute::inputs() {
+            let mut bytes = Vec::new();
+            calimero_sdk::files::open(&id)?.read_to_end(&mut bytes)?;
+            writer.write_all(&bytes)?;
+            total += bytes.len() as u64;
+        }
+        writer.write_all(b"!")?;
         writer.finish()?;
         Ok(total)
     }
@@ -173,6 +196,59 @@ impl Compute {
         compute::start("digestThen", &(), &inputs)
     }
 
+    /// Starts a `digestMake` run over `inputs`.
+    pub fn start_make(&mut self, inputs: Vec<BlobRef>) -> app::Result<RunId> {
+        compute::start("digestMake", &(), &inputs)
+    }
+
+    /// Starts a `check` run over `inputs`.
+    pub fn start_check(&mut self, inputs: Vec<BlobRef>) -> app::Result<RunId> {
+        compute::start("check", &(), &inputs)
+    }
+
+    /// Starts an `append` run over `inputs`.
+    pub fn start_append(&mut self, inputs: Vec<BlobRef>) -> app::Result<RunId> {
+        compute::start("append", &(), &inputs)
+    }
+
+    /// Keeps the byte body of the call and answers its id; none when the call carried no body.
+    #[app::accepts_body]
+    pub fn put_body(&mut self) -> app::Result<Option<String>> {
+        let Some(id) = calimero_sdk::files::body() else {
+            return Ok(None);
+        };
+        self.kept.insert(&id.to_string(), &id)?;
+        Ok(Some(id.to_string()))
+    }
+
+    /// Keeps the refs another app sent and answers how many.
+    #[app::allow(app = "*")]
+    #[app::accepts_body]
+    pub fn take_bytes(&mut self) -> app::Result<u64> {
+        let refs = calimero_sdk::files::received();
+        for id in &refs {
+            self.kept.insert(&id.to_string(), id)?;
+        }
+        Ok(refs.len() as u64)
+    }
+
+    /// The SHA-256 of the file `id`, read in a view.
+    #[app::view]
+    pub fn read_file(&self, id: BlobRef) -> app::Result<String> {
+        let mut bytes = Vec::new();
+        calimero_sdk::files::open(&id)?.read_to_end(&mut bytes)?;
+        Ok(hex(&Sha256::digest(&bytes)))
+    }
+
+    /// Answers the view with the whole file `id` as a stream.
+    #[app::view]
+    pub fn stream_one(&self, id: BlobRef) -> app::Result<()> {
+        app::stream(&[calimero_sdk::files::StreamPart {
+            file: id,
+            range: None,
+        }])
+    }
+
     /// Starts the argument-less compute method `method` with no input.
     pub fn start_run(&mut self, method: String) -> app::Result<RunId> {
         compute::start(&method, &(), &[])
@@ -202,6 +278,8 @@ impl Compute {
             "status": status,
             "reason": outcome.reason,
             "attempt": outcome.attempt,
+            "result": outcome.result,
+            "output": outcome.outputs.first().map(|o| o.id.id()),
             "sha256": outcome.outputs.first().map(|o| o.sha256.clone()),
             "outputs": outcome.outputs.len(),
             "fuel": outcome.usage.fuel.to_string(),
@@ -209,6 +287,18 @@ impl Compute {
         });
         self.outcomes
             .insert(&outcome.run.to_string(), &text.to_string())?;
+        self.done.add(1)?;
+        Ok(())
+    }
+
+    /// Makes a file of [`MADE`], keeps no output and records that it ran.
+    #[app::compute_result]
+    pub fn on_make(&mut self, outcome: ComputeOutcome) -> app::Result<()> {
+        let mut writer = calimero_sdk::files::create()?;
+        writer.write_all(MADE)?;
+        writer.finish()?;
+        self.outcomes
+            .insert(&outcome.run.to_string(), &"made".to_owned())?;
         self.done.add(1)?;
         Ok(())
     }
@@ -231,22 +321,10 @@ impl Compute {
         Ok(())
     }
 
-    /// Publishes the compute output `output` as a plain blob and keeps its reference.
-    pub fn publish(&mut self, output: BlobRef) -> app::Result<BlobRef> {
-        let blob = compute::publish(&output)?;
-        self.published.insert(&blob.id(), &blob)?;
-        Ok(blob)
-    }
-
-    /// A download grant for the blob `id`, valid for `ttl` seconds.
-    pub fn share(&mut self, id: BlobRef, ttl: u32) -> app::Result<String> {
-        Ok(id.grant(ttl))
-    }
-
-    /// [`Self::share`] in a view, which the host refuses for a published blob.
-    #[app::view]
-    pub fn share_view(&self, id: BlobRef, ttl: u32) -> app::Result<String> {
-        Ok(id.grant(ttl))
+    /// Answers the id of the call's byte body and keeps nothing: the file goes after its hold.
+    #[app::accepts_body]
+    pub fn drop_body(&mut self) -> app::Result<Option<String>> {
+        Ok(calimero_sdk::files::body().map(|blob| blob.id()))
     }
 
     /// Logs an entry that changes nothing else.

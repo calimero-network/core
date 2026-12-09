@@ -60,11 +60,11 @@ pub fn emit(_name: &str, _data: Vec<u8>, _audience: Audience) -> Result<()> {
     denied()
 }
 
-pub fn blob_info(_id: &str) -> Option<crate::BlobInfo> {
+pub fn crypto_sign(_data: &[u8]) -> std::result::Result<Vec<u8>, String> {
     denied()
 }
 
-pub fn blob_grant(_id: &str, _ttl_seconds: u32) -> String {
+pub fn crypto_verify(_data: &[u8], _tag: &[u8]) -> std::result::Result<bool, String> {
     denied()
 }
 
@@ -79,6 +79,15 @@ pub fn search_query(
 }
 
 pub fn xcall(_app: &str, _method: &str, _args: &[u8]) -> std::result::Result<(), String> {
+    denied()
+}
+
+pub fn xcall_with_bytes(
+    _app: &str,
+    _method: &str,
+    _args: &[u8],
+    _refs: &[String],
+) -> std::result::Result<(), String> {
     denied()
 }
 
@@ -97,6 +106,10 @@ pub fn action_key() -> String {
 }
 
 pub fn action_view(_method: &str, _args: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    denied()
+}
+
+pub fn action_usage(_unit: &str, _amount: u64) -> std::result::Result<(), String> {
     denied()
 }
 

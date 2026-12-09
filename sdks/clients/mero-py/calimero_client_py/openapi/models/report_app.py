@@ -38,8 +38,7 @@ class ReportApp:
         Attributes:
             app (str):
             group (int):
-            scope (Union['AppScopeType0', 'AppScopeType1']): The scope whose approvals cover an app: its organization
-                (`personal: true` when it is its owner's personal organization, below cluster version 1.0.0-rc.32 only).
+            scope (Union['AppScopeType0', 'AppScopeType1']): The scope whose approvals cover an app: its organization.
                 `account` is only `GET /auth/apps`' own scope: the apps the account owns, wherever they are.
             bundle (str):
             package (Union['ReportAppPackageType0', None]):

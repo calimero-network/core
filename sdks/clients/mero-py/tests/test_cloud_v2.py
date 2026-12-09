@@ -187,9 +187,18 @@ def test_sign_up_deploy_call_view_confirm(cluster, wasm):
     assert r["index"] > 0
     assert len(r["events"]) == 1
     replay = alice.json.apps.call(
-        app=app, method="set", args={"key": "a", "value": "other"}, idempotency_key="k1"
+        app=app, method="set", args={"key": "a", "value": "1"}, idempotency_key="k1"
     )
     assert replay["index"] == r["index"]
+    # The key spent on other arguments is refused.
+    with pytest.raises(CloudError) as e:
+        alice.json.apps.call(
+            app=app,
+            method="set",
+            args={"key": "a", "value": "other"},
+            idempotency_key="k1",
+        )
+    assert code(e.value) == "IDEMPOTENCY_KEY_REUSED"
 
     assert (
         again.json.apps.view(app=app, method="get", args={"key": "a"})["result"] == "1"
@@ -277,21 +286,6 @@ def test_organizations_gate_apps(cluster, wasm):
     time.sleep(0.3)
     with pytest.raises(CloudError) as e:
         bob.json.apps.call(app=app, method="set", args={"key": "x", "value": "y"})
-    assert code(e.value) == "NOT_FOUND"
-
-
-def test_blobs_belong_to_their_app(cluster, wasm):
-    alice, _pk = person(cluster, 0, "alice-blobs")
-    bundle = alice.json.packages.bundle_put(body=wasm)["hash"]
-    app = alice.json.apps.create(name="files", bundle=bundle)["appId"]
-    other = alice.json.apps.create(name="other", bundle=bundle)["appId"]
-    data = b"%PDF-1.7 " * 500
-    up = alice.json.apps.blob_upload(app=app, body=data)
-    assert up["size"] == len(data)
-    assert alice.json.apps.blob_download(app=app, id=up["blobId"]) == data
-    assert alice.json.apps.blob_download(app=app, id=up["id"]) == data
-    with pytest.raises(CloudError) as e:
-        alice.json.apps.blob_download(app=other, id=up["blobId"])
     assert code(e.value) == "NOT_FOUND"
 
 

@@ -1,75 +1,17 @@
-//! Uploading sealed files: one request for a file of up to one part, else a session of parts.
+//! Calls with a byte body, and the checks a file taken out of the node passes.
 
-use std::io::SeekFrom;
-use std::time::Duration;
-
-use calimero_sealed::file::{file_id, SegmentReader, SEGMENT_BYTES};
-use calimero_sealed::wrap::{export_keypair, unwrap_export, ExportWrap};
-use eyre::WrapErr;
+use calimero_sealed::file::{file_id, ARGS_HEADER, KEY_HEADER};
+use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::Method;
 use serde_json::Value;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-use super::{retry_unavailable, route, Client, Error, Result};
+use super::{route, Client, Error, Result};
 use crate::transport::Request;
-use crate::types::UploadCompleteResponse;
+use crate::types::MethodResult;
 
-/// The largest file sent as one request, and the part size a session is asked for.
-pub const FILE_PART_BYTES: u64 = 16 * 1024 * 1024;
-/// Times a part is sent again after a failed send before the node is asked where the session is.
-const PART_RESENDS: u32 = 1;
-/// Failed sends in a row, with no part accepted between them, before the upload gives up.
-const MAX_FAILURES: u32 = 8;
-/// `PART_OUT_OF_ORDER` answers followed in one session before the upload gives up.
-const MAX_JUMPS: u32 = 16;
-/// Times `complete` is sent again while the node is unavailable.
-const COMPLETE_RETRIES: u32 = 8;
-/// The wait before the first resend, doubling up to `BACKOFF_MAX`.
-const BACKOFF_FIRST: Duration = Duration::from_millis(200);
-const BACKOFF_MAX: Duration = Duration::from_secs(5);
-
-fn backoff(failures: u32) -> Duration {
-    (BACKOFF_FIRST * 2u32.saturating_pow(failures.saturating_sub(1))).min(BACKOFF_MAX)
-}
-
-/// Whether the same request may succeed if sent again: the node answered `503`,
-/// or the connection failed or dropped before an answer came.
-fn is_transient(e: &Error) -> bool {
-    e.is_unavailable()
-        || matches!(e, Error::Transport(r)
-            if r.chain().any(|c| c.downcast_ref::<reqwest::Error>().is_some()))
-}
-
-/// The `next` an answer names, which cannot be past the last part.
-fn next_part(next: u64, parts: u64) -> Result<u64> {
-    if next > parts {
-        return Err(eyre::eyre!("the node answered a bad next: {next} of {parts}").into());
-    }
-    Ok(next)
-}
-
-/// The `next` a refusal's `details` name (`409 PART_OUT_OF_ORDER`).
-fn next_in(details: &Value, parts: u64) -> Option<u64> {
-    details["next"].as_u64().filter(|n| *n <= parts)
-}
-
-/// Part `k` of a file of `size` bytes, read from `file`.
-async fn read_part<R>(file: &mut R, k: u64, part_bytes: u64, size: u64) -> Result<bytes::Bytes>
-where
-    R: AsyncRead + AsyncSeek + Unpin,
-{
-    let start = k * part_bytes;
-    let len = part_bytes.min(size - start);
-    let mut buf = vec![0; usize::try_from(len).map_err(eyre::Report::from)?];
-    let _pos = file
-        .seek(SeekFrom::Start(start))
-        .await
-        .map_err(eyre::Report::from)?;
-    let _read = file
-        .read_exact(&mut buf)
-        .await
-        .wrap_err_with(|| format!("the file ended inside part {k}"))?;
-    Ok(buf.into())
+fn header_value(text: &str) -> Result<HeaderValue> {
+    HeaderValue::from_str(text).map_err(|e| Error::Transport(e.into()))
 }
 
 /// What an export wrote, as proven against the file's mark.
@@ -81,7 +23,7 @@ pub struct ExportedFile {
 }
 
 /// A 32-byte value an export answer names in hex.
-fn hex32(text: &str, what: &str) -> eyre::Result<[u8; 32]> {
+pub(crate) fn hex32(text: &str, what: &str) -> eyre::Result<[u8; 32]> {
     hex::decode(text)
         .ok()
         .and_then(|b| <[u8; 32]>::try_from(b).ok())
@@ -90,11 +32,18 @@ fn hex32(text: &str, what: &str) -> eyre::Result<[u8; 32]> {
 
 /// Whether `segments` is the segment list of the file the caller asked for: it hashes to the id
 /// the node named, which must be the requested one, so a node cannot hand over another file.
-fn names_requested_file(requested: &str, named: &[u8; 32], segments: &[[u8; 32]]) -> bool {
+pub(crate) fn names_requested_file(
+    requested: &str,
+    named: &[u8; 32],
+    segments: &[[u8; 32]],
+) -> bool {
     !segments.is_empty() && file_id(segments) == *named && hex::encode(named) == requested
 }
 
-async fn write_plaintext<W: AsyncWrite + Unpin>(out: &mut W, bytes: &[u8]) -> Result<()> {
+pub(crate) async fn write_plaintext<W: AsyncWrite + Unpin>(
+    out: &mut W,
+    bytes: &[u8],
+) -> Result<()> {
     out.write_all(bytes)
         .await
         .map_err(|e| eyre::Report::new(e).wrap_err("writing the exported file"))?;
@@ -102,540 +51,109 @@ async fn write_plaintext<W: AsyncWrite + Unpin>(out: &mut W, bytes: &[u8]) -> Re
 }
 
 impl Client {
-    /// The plaintext of sealed file `id` (64 hex characters) of component app `app`, in memory.
-    /// Prefer [`Self::export_file_to`] for a file that may be large.
+    /// Calls `method` of app `app` with `bytes` as the request's byte body (at most
+    /// 16 MiB); the node holds them as a file and the method reads its ref.
+    /// `args` travel in the `X-Calimero-Args` header, base64url JSON.
     ///
     /// # Errors
-    /// As [`Self::export_file_to`].
-    pub async fn export_file(&self, app: &str, id: &str) -> Result<Vec<u8>> {
-        let mut plaintext = Vec::new();
-        let _proof = self.export_file_to(app, id, &mut plaintext).await?;
-        Ok(plaintext)
-    }
-
-    /// Writes the plaintext of sealed file `id` (64 hex characters) of component app `app` to `out`,
-    /// one segment at a time. The node answers only ciphertext and the file's data key wrapped to a
-    /// key made here for this call. Each segment is checked against its hash before it is opened,
-    /// and the segment list, size and plaintext hash are checked against the file's mark at the end.
-    /// Until this returns `Ok`, what `out` received is authentic but may be a prefix of the file.
-    ///
-    /// # Errors
-    /// The node's refusal (`403`, `404`, `429 TOO_MANY_EXPORTS`, ...), an answer that does not
-    /// check out, or a failed write to `out`.
-    pub async fn export_file_to<W>(&self, app: &str, id: &str, out: &mut W) -> Result<ExportedFile>
-    where
-        W: AsyncWrite + Unpin,
-    {
-        let (secret, public) = export_keypair();
-        let export = self
-            .apps()
-            .exports_export(app, id, &hex::encode(public))
-            .await?;
-        let segments = export
-            .segments
-            .iter()
-            .map(|h| hex32(h, "segment hash"))
-            .collect::<eyre::Result<Vec<_>>>()?;
-        let named = hex32(&export.id, "file id")?;
-        if !names_requested_file(id, &named, &segments) {
-            return Err(
-                eyre::eyre!("the node answered segments that are not the file {id}").into(),
-            );
-        }
-        let wrap = ExportWrap {
-            app_id: &export.app,
-            file_id: id,
-        };
-        let data_key = unwrap_export(
-            &secret,
-            &hex32(&export.ephemeral, "ephemeral key")?,
-            &wrap,
-            &hex::decode(&export.wrapped)
-                .map_err(|_| eyre::eyre!("the node answered a bad wrapped key"))?,
-        )?;
-        let mut reader = SegmentReader::new(&data_key, segments.clone());
-        let sha256 = hex32(&export.sha256, "sha256")?;
-        for k in 0..segments.len() {
-            let path = format!(
-                "apps/{}/files/{}/segments/{k}",
+    /// The node's refusal (`400 NO_BODY_EXPECTED`, `413`, `503 BYTES_UNAVAILABLE`, ...); a `503` is
+    /// sent again with the same key.
+    pub async fn call_with_body(
+        &self,
+        app: &str,
+        method: &str,
+        args: &Value,
+        idempotency_key: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> Result<MethodResult> {
+        let key = idempotency_key.map_or_else(route::new_key, str::to_owned);
+        let args = calimero_identity::b64url(args.to_string().as_bytes());
+        let req = Request::new(
+            Method::POST,
+            format!(
+                "apps/{}/methods/{}",
                 route::segment(app),
-                route::segment(id)
-            );
-            let req = Request::new(Method::GET, path);
-            let segment = route::bytes_up_to(self.transport(), req, SEGMENT_BYTES).await?;
-            write_plaintext(out, &reader.push(&segment)?).await?;
-        }
-        write_plaintext(out, &reader.finish_expecting(export.size, &sha256)?).await?;
-        Ok(ExportedFile {
-            size: export.size,
-            sha256,
-        })
-    }
-
-    /// Upload a sealed file of `size` bytes for component app `app`; answers `{ blobId, id, size, sha256, index }`.
-    /// Up to `FILE_PART_BYTES` it is one request, else a session of parts, each resent after a `503`.
-    ///
-    /// # Errors
-    /// The node's refusal (`413`, `429` over quota, ...), or a transport failure that outlasted the retries.
-    pub async fn upload_file<R>(&self, app: &str, mut file: R, size: u64) -> Result<Value>
-    where
-        R: AsyncRead + AsyncSeek + Unpin + Send,
-    {
-        if size <= FILE_PART_BYTES {
-            let body = read_part(&mut file, 0, FILE_PART_BYTES, size).await?;
-            return self.upload_once(app, body.to_vec()).await;
-        }
-        let done = match self.upload_session(app, &mut file, size).await {
-            Err(e) if e.code() == Some("UPLOAD_UNKNOWN") => {
-                self.upload_session(app, &mut file, size).await
-            }
-            done => done,
-        }?;
-        route::value(&done)
-    }
-
-    /// The single request: the node mints a new key for each, so one that may have reached it is
-    /// never sent again; only a failed connect is.
-    async fn upload_once(&self, app: &str, body: Vec<u8>) -> Result<Value> {
-        let mut failures = 0;
-        loop {
-            let sent = self.apps().files_upload(app, body.clone()).await;
-            match sent {
-                Err(Error::Transport(e))
-                    if failures < MAX_FAILURES
-                        && e.chain().any(|c| {
-                            c.downcast_ref::<reqwest::Error>()
-                                .is_some_and(reqwest::Error::is_connect)
-                        }) =>
-                {
-                    failures += 1;
-                    tokio::time::sleep(backoff(failures)).await;
-                }
-                done => return route::value(&done?),
-            }
-        }
-    }
-
-    async fn upload_session<R>(
-        &self,
-        app: &str,
-        file: &mut R,
-        size: u64,
-    ) -> Result<UploadCompleteResponse>
-    where
-        R: AsyncRead + AsyncSeek + Unpin,
-    {
-        let begin = retry_unavailable(|| self.apps().upload_begin(app, size)).await?;
-        let id = begin.upload_id.as_str();
-        let part_bytes = begin.part_bytes;
-        if id.is_empty() || part_bytes == 0 || begin.parts != size.div_ceil(part_bytes) {
-            return Err(eyre::eyre!(
-                "the node began an upload it cannot take: {} parts of {part_bytes} bytes",
-                begin.parts
-            )
-            .into());
-        }
-        let done = self.send_parts(app, id, file, size, part_bytes).await;
-        if done
-            .as_ref()
-            .is_err_and(|e| e.code() != Some("UPLOAD_UNKNOWN"))
-        {
-            let _aborted = self.apps().upload_abort(app, id).await;
-        }
-        done
-    }
-
-    async fn send_parts<R>(
-        &self,
-        app: &str,
-        upload: &str,
-        file: &mut R,
-        size: u64,
-        part_bytes: u64,
-    ) -> Result<UploadCompleteResponse>
-    where
-        R: AsyncRead + AsyncSeek + Unpin,
-    {
-        let parts = size.div_ceil(part_bytes);
-        let (mut next, mut failures, mut jumps) = (0, 0, 0);
-        while next < parts {
-            let body = read_part(file, next, part_bytes, size).await?;
-            let sent = self
-                .apps()
-                .upload_part(app, upload, &next.to_string(), body.to_vec())
-                .await;
-            let failed = match sent {
-                Ok(v) => {
-                    next = next_part(v.next, parts)?;
-                    failures = 0;
-                    continue;
-                }
-                Err(e) if e.code() == Some("PART_OUT_OF_ORDER") => {
-                    jumps += 1;
-                    let named = e.details().and_then(|d| next_in(d, parts));
-                    next = named.filter(|_| jumps <= MAX_JUMPS).ok_or(e)?;
-                    continue;
-                }
-                Err(e) if is_transient(&e) => e,
-                Err(e) => return Err(e),
-            };
-            failures += 1;
-            if failures > MAX_FAILURES {
-                return Err(failed);
-            }
-            tokio::time::sleep(backoff(failures)).await;
-            if failures > PART_RESENDS {
-                match self.apps().upload_status(app, upload).await {
-                    Ok(v) => {
-                        let node_next = next_part(v.next, parts)?;
-                        if node_next > next {
-                            failures = 0;
-                        }
-                        next = node_next;
-                    }
-                    Err(e) if is_transient(&e) => {}
-                    Err(e) => return Err(e),
-                }
-            }
-        }
-        self.complete(app, upload).await
-    }
-
-    /// `complete`, sent again while the node is unavailable: a retried one resumes.
-    async fn complete(&self, app: &str, upload: &str) -> Result<UploadCompleteResponse> {
-        let mut failures = 0;
-        loop {
-            match self.apps().upload_complete(app, upload).await {
-                Err(e) if is_transient(&e) && failures < COMPLETE_RETRIES => {
-                    failures += 1;
-                    tokio::time::sleep(backoff(failures)).await;
-                }
-                done => return done,
-            }
-        }
+                route::segment(method)
+            ),
+        )
+        .bytes("application/octet-stream", bytes)
+        .header(HeaderName::from_static(ARGS_HEADER), header_value(&args)?)
+        .header(HeaderName::from_static(KEY_HEADER), header_value(&key)?);
+        route::json(self.transport(), req, None, None, true).await
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Cursor, SeekFrom};
-    use std::net::SocketAddr;
-    use std::pin::Pin;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
-    use std::task::{Context, Poll};
 
     use axum::body::Bytes;
     use axum::extract::State;
-    use axum::http::{Method, StatusCode, Uri};
+    use axum::http::HeaderMap;
     use axum::response::{IntoResponse, Response};
     use axum::routing::any;
-    use axum::{Json, Router};
-    use calimero_sealed::file::{file_id, SegmentWriter, CHUNK_BYTES, SEGMENT_BYTES};
-    use calimero_sealed::wrap::{wrap_export, ExportWrap};
+    use axum::Router;
+    use calimero_sealed::file::stream_wire;
     use calimero_sealed::{intercept, SealedOptions, SealedTransport as Server};
-    use serde_json::{json, Value};
+    use serde_json::json;
     use sha2::{Digest, Sha256};
-    use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
-    use tokio::net::{TcpListener, TcpStream};
-    use tokio::sync::Notify;
+    use tokio::net::TcpListener;
 
-    use super::FILE_PART_BYTES;
-    use super::{names_requested_file, ExportedFile};
-    use crate::{Client, Error, Policy};
+    use super::names_requested_file;
+    use crate::{Client, Policy};
 
-    /// What a scripted fault does to the request it matches, once.
-    enum Reply {
-        /// Answer this status and body instead of handling the request.
-        Say(u16, Value),
-        /// Forget the live session, then handle the request as usual.
-        Forget,
-        /// Cut every connection to the node while the request is open;
-        /// `stored` says whether the node handled the request first.
-        Cut { stored: bool },
-    }
-
-    struct Fault {
-        method: &'static str,
-        /// The request path after `apps/app/files/`; empty is the single-request route.
-        tail: &'static str,
-        reply: Reply,
-    }
-
-    enum Outcome {
-        Say(u16, Value),
-        Bytes(Vec<u8>),
-        Cut,
-    }
-
-    /// The node's side of the files API, as far as the client sees it.
+    /// The node's side: the bytes `views` answers as a stream, or a status and body said once
+    /// (`script`: one for each request, in order); `keys` are the idempotency keys it was sent.
     #[derive(Default)]
-    struct Node {
-        log: Vec<String>,
-        faults: Vec<Fault>,
-        session: Option<String>,
-        begun: u32,
-        size: u64,
-        parts: u64,
-        next: u64,
-        hashes: Vec<Option<[u8; 32]>>,
-        /// Where a new session starts: a node already ahead of the client.
-        begin_next: u64,
-        file: Option<Stored>,
-    }
-
-    /// A file sealed by the real sealer, as the node would hold and answer it.
-    struct Stored {
-        key: [u8; 32],
-        segments: Vec<Vec<u8>>,
-        /// The list the export answer names; tests change it to cut or reorder the file.
-        listed: Vec<[u8; 32]>,
-        size: u64,
-        sha256: [u8; 32],
-    }
-
-    fn seal(data: &[u8]) -> Stored {
-        let mut writer = SegmentWriter::new();
-        let key = *writer.data_key();
-        let mut done = writer.write(data).unwrap();
-        let file = writer.finish().unwrap();
-        done.push(file.last);
-        Stored {
-            key,
-            listed: file.segments,
-            segments: done.into_iter().map(|s| s.bytes).collect(),
-            size: file.size,
-            sha256: file.sha256,
-        }
-    }
-
-    impl Stored {
-        fn export(&self, requested: &str, recipient: [u8; 32]) -> Value {
-            let wrap = ExportWrap {
-                app_id: "app",
-                file_id: requested,
-            };
-            let (ephemeral, wrapped) = wrap_export(&recipient, &wrap, &self.key).unwrap();
-            json!({
-                "id": hex::encode(file_id(&self.listed)),
-                "app": "app",
-                "size": self.size,
-                "sha256": hex::encode(self.sha256),
-                "segments": self.listed.iter().map(hex::encode).collect::<Vec<_>>(),
-                "ephemeral": hex::encode(ephemeral),
-                "wrapped": hex::encode(wrapped),
-            })
-        }
-    }
-
-    impl Node {
-        fn step(&mut self, method: &str, path: &str, body: &[u8]) -> Outcome {
-            let shown = if path.is_empty() { "files" } else { path };
-            self.log.push(format!("{method} {shown}"));
-            let mut cut = false;
-            let hit = self.faults.iter().position(|f| {
-                f.method == method
-                    && if f.tail.is_empty() {
-                        path.is_empty()
-                    } else {
-                        path.ends_with(f.tail)
-                    }
-            });
-            if let Some(i) = hit {
-                match self.faults.remove(i).reply {
-                    Reply::Say(status, v) => return Outcome::Say(status, v),
-                    Reply::Forget => self.session = None,
-                    Reply::Cut { stored } => {
-                        if !stored {
-                            return Outcome::Cut;
-                        }
-                        cut = true;
-                    }
-                }
-            }
-            let out = self.route(method, path, body);
-            if cut {
-                Outcome::Cut
-            } else {
-                out
-            }
-        }
-
-        fn route(&mut self, method: &str, path: &str, body: &[u8]) -> Outcome {
-            let segs: Vec<&str> = path.split('/').collect();
-            match (method, segs.as_slice()) {
-                ("POST", [""]) => Outcome::Say(
-                    200,
-                    json!({
-                        "blobId": "b1",
-                        "id": "f1",
-                        "size": body.len(),
-                        "sha256": hex::encode(Sha256::digest(body)),
-                        "index": 1,
-                    }),
-                ),
-                ("POST", [_, "export"]) => {
-                    let recipient = serde_json::from_slice::<Value>(body).unwrap()["recipient"]
-                        .as_str()
-                        .and_then(|r| hex::decode(r).ok())
-                        .and_then(|r| <[u8; 32]>::try_from(r).ok())
-                        .unwrap();
-                    let id = path.split('/').next().unwrap();
-                    Outcome::Say(200, self.file.as_ref().unwrap().export(id, recipient))
-                }
-                ("GET", [_, "segments", k]) => Outcome::Bytes(
-                    self.file.as_ref().unwrap().segments[k.parse::<usize>().unwrap()].clone(),
-                ),
-                ("POST", ["uploads"]) => {
-                    let size = serde_json::from_slice::<Value>(body).unwrap()["size"]
-                        .as_u64()
-                        .unwrap();
-                    self.begun += 1;
-                    self.session = Some(format!("u{}", self.begun));
-                    self.size = size;
-                    self.parts = size.div_ceil(FILE_PART_BYTES);
-                    self.next = self.begin_next;
-                    self.hashes = vec![None; self.parts as usize];
-                    Outcome::Say(
-                        200,
-                        json!({
-                            "uploadId": self.session,
-                            "partBytes": FILE_PART_BYTES,
-                            "parts": self.parts,
-                            "expiresAt": 0,
-                        }),
-                    )
-                }
-                (_, ["uploads", id, ..]) if self.session.as_deref() != Some(*id) => {
-                    Outcome::Say(404, json!({ "error": "UPLOAD_UNKNOWN", "message": "gone" }))
-                }
-                ("PUT", ["uploads", _, "parts", k]) => self.put_part(k.parse().unwrap(), body),
-                ("GET", ["uploads", _]) => Outcome::Say(
-                    200,
-                    json!({
-                        "uploadId": self.session,
-                        "partBytes": FILE_PART_BYTES,
-                        "parts": self.parts,
-                        "expiresAt": 0,
-                        "size": self.size,
-                        "next": self.next,
-                    }),
-                ),
-                ("POST", ["uploads", _, "complete"]) => {
-                    assert_eq!(self.next, self.parts, "complete before every part");
-                    let mut all = Sha256::new();
-                    for h in self.hashes.iter().flatten() {
-                        all.update(h);
-                    }
-                    Outcome::Say(
-                        200,
-                        json!({ "blobId": "b1", "id": "f1", "size": 0, "sha256": hex::encode(all.finalize()), "index": 7 }),
-                    )
-                }
-                ("DELETE", ["uploads", _]) => {
-                    self.session = None;
-                    Outcome::Say(200, json!({}))
-                }
-                _ => panic!("unexpected request {method} {path}"),
-            }
-        }
-
-        fn put_part(&mut self, k: u64, body: &[u8]) -> Outcome {
-            let hash: [u8; 32] = Sha256::digest(body).into();
-            let ahead = || {
-                Outcome::Say(
-                    409,
-                    json!({
-                        "error": "PART_OUT_OF_ORDER",
-                        "message": "ahead",
-                        "details": { "next": self.next },
-                    }),
-                )
-            };
-            if k > self.next {
-                return ahead();
-            }
-            if k < self.next {
-                return match self.hashes[k as usize] {
-                    Some(old) if old == hash => Outcome::Say(200, json!({ "next": k + 1 })),
-                    Some(_) => {
-                        Outcome::Say(409, json!({ "error": "PART_CONFLICT", "message": "" }))
-                    }
-                    None => ahead(),
-                };
-            }
-            self.hashes[k as usize] = Some(hash);
-            self.next += 1;
-            Outcome::Say(200, json!({ "next": self.next }))
-        }
-    }
-
     struct Mock {
-        node: Mutex<Node>,
-        cut: Notify,
+        stream: Mutex<Vec<u8>>,
+        say: Mutex<Option<(u16, serde_json::Value)>>,
+        script: Mutex<VecDeque<(u16, serde_json::Value)>>,
+        keys: Mutex<Vec<String>>,
     }
 
-    async fn handle(
-        State(mock): State<Arc<Mock>>,
-        method: Method,
-        uri: Uri,
-        body: Bytes,
-    ) -> Response {
-        let path = uri
-            .path()
-            .strip_prefix("/apps/app/files")
-            .unwrap_or_else(|| panic!("unexpected path {}", uri.path()))
-            .trim_start_matches('/')
-            .to_owned();
-        let out = mock
-            .node
-            .lock()
-            .unwrap()
-            .step(method.as_str(), &path, &body);
-        match out {
-            Outcome::Say(status, v) => {
-                (StatusCode::from_u16(status).unwrap(), Json(v)).into_response()
-            }
-            Outcome::Bytes(bytes) => bytes.into_response(),
-            Outcome::Cut => {
-                mock.cut.notify_waiters();
-                std::future::pending().await
-            }
+    async fn handle(State(mock): State<Arc<Mock>>, headers: HeaderMap, _body: Bytes) -> Response {
+        if let Some(key) = headers.get(calimero_sealed::file::KEY_HEADER) {
+            mock.keys
+                .lock()
+                .unwrap()
+                .push(key.to_str().unwrap().to_owned());
         }
-    }
-
-    /// Forwards to `upstream` until the mock asks for the connections to be cut.
-    async fn proxy(listener: TcpListener, upstream: SocketAddr, mock: Arc<Mock>) {
-        loop {
-            let (mut a, _) = listener.accept().await.unwrap();
-            let mock = Arc::clone(&mock);
-            drop(tokio::spawn(async move {
-                let mut b = TcpStream::connect(upstream).await.unwrap();
-                tokio::select! {
-                    _ = tokio::io::copy_bidirectional(&mut a, &mut b) => {}
-                    () = mock.cut.notified() => {}
-                }
-            }));
+        let said = mock.script.lock().unwrap().pop_front();
+        if let Some((status, v)) = said.or_else(|| mock.say.lock().unwrap().take()) {
+            return (
+                axum::http::StatusCode::from_u16(status).unwrap(),
+                axum::Json(v),
+            )
+                .into_response();
         }
+        let bytes = mock.stream.lock().unwrap().clone();
+        (
+            [(
+                axum::http::header::CONTENT_TYPE,
+                calimero_sealed::file::STREAM_CONTENT_TYPE,
+            )],
+            bytes,
+        )
+            .into_response()
     }
 
-    /// A client over the sealed channel to a mock node, through a proxy that can cut it.
+    /// A client over the sealed channel to a mock node.
     async fn rig() -> (Client, Arc<Mock>) {
-        let mock = Arc::new(Mock {
-            node: Mutex::default(),
-            cut: Notify::new(),
-        });
+        let mock = Arc::new(Mock::default());
         let server = Arc::new(Server::generate(&SealedOptions::default()));
         let router = Router::new()
             .route("/{*rest}", any(handle))
-            .layer(axum::extract::DefaultBodyLimit::disable())
             .with_state(Arc::clone(&mock));
         let app = tower::Layer::layer(
             &axum::middleware::from_fn_with_state(Arc::clone(&server), intercept),
             router,
         );
         let node = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let node_addr = node.local_addr().unwrap();
+        let base: url::Url = format!("http://{}/", node.local_addr().unwrap())
+            .parse()
+            .unwrap();
         drop(tokio::spawn(async move {
             axum::serve(
                 node,
@@ -644,11 +162,6 @@ mod tests {
             .await
             .unwrap();
         }));
-        let front = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base: url::Url = format!("http://{}/", front.local_addr().unwrap())
-            .parse()
-            .unwrap();
-        drop(tokio::spawn(proxy(front, node_addr, Arc::clone(&mock))));
         let http = reqwest::Client::new();
         let sealed = Arc::new(calimero_sealed::client::SealedTransport::with_key(
             base.clone(),
@@ -662,439 +175,10 @@ mod tests {
         (client, mock)
     }
 
-    impl Mock {
-        fn fault(&self, method: &'static str, tail: &'static str, reply: Reply) {
-            self.node.lock().unwrap().faults.push(Fault {
-                method,
-                tail,
-                reply,
-            });
-        }
-
-        fn log(&self) -> Vec<String> {
-            self.node.lock().unwrap().log.clone()
-        }
-    }
-
     fn data(len: u64) -> Vec<u8> {
         (0..len).map(|i| (i * 31 % 251) as u8).collect()
     }
 
-    /// What `complete` answers for `data` when every part arrived intact.
-    fn sha_of_parts(data: &[u8]) -> String {
-        let mut all = Sha256::new();
-        for part in data.chunks(FILE_PART_BYTES as usize) {
-            all.update(Sha256::digest(part));
-        }
-        hex::encode(all.finalize())
-    }
-
-    /// Three parts: two whole and a last of one byte.
-    const THREE_PARTS: u64 = 2 * FILE_PART_BYTES + 1;
-
-    fn put(k: u64) -> String {
-        format!("PUT uploads/u1/parts/{k}")
-    }
-
-    const BEGIN: &str = "POST uploads";
-    const COMPLETE: &str = "POST uploads/u1/complete";
-
-    /// A reader that remembers the most it was asked for in one read.
-    struct Counting {
-        inner: Cursor<Vec<u8>>,
-        widest: Arc<AtomicU64>,
-    }
-
-    impl AsyncRead for Counting {
-        fn poll_read(
-            mut self: Pin<&mut Self>,
-            cx: &mut Context<'_>,
-            buf: &mut ReadBuf<'_>,
-        ) -> Poll<std::io::Result<()>> {
-            let _prev = self
-                .widest
-                .fetch_max(buf.remaining() as u64, Ordering::Relaxed);
-            Pin::new(&mut self.inner).poll_read(cx, buf)
-        }
-    }
-
-    impl AsyncSeek for Counting {
-        fn start_seek(mut self: Pin<&mut Self>, position: SeekFrom) -> std::io::Result<()> {
-            Pin::new(&mut self.inner).start_seek(position)
-        }
-
-        fn poll_complete(
-            mut self: Pin<&mut Self>,
-            cx: &mut Context<'_>,
-        ) -> Poll<std::io::Result<u64>> {
-            Pin::new(&mut self.inner).poll_complete(cx)
-        }
-    }
-
-    #[tokio::test]
-    async fn a_small_file_is_one_request() {
-        let (client, mock) = rig().await;
-        let bytes = data(1000);
-        let done = client
-            .upload_file("app", Cursor::new(bytes.clone()), 1000)
-            .await
-            .unwrap();
-        assert_eq!(mock.log(), ["POST files"]);
-        assert_eq!(done["sha256"], hex::encode(Sha256::digest(&bytes)));
-        assert_eq!(done["size"], 1000);
-    }
-
-    #[tokio::test]
-    async fn a_file_of_one_part_is_one_request() {
-        let (client, mock) = rig().await;
-        let bytes = data(FILE_PART_BYTES);
-        let _done = client
-            .upload_file("app", Cursor::new(bytes), FILE_PART_BYTES)
-            .await
-            .unwrap();
-        assert_eq!(mock.log(), ["POST files"]);
-    }
-
-    #[tokio::test]
-    async fn a_large_file_goes_up_in_three_parts_read_one_at_a_time() {
-        let (client, mock) = rig().await;
-        let bytes = data(THREE_PARTS);
-        let widest = Arc::new(AtomicU64::new(0));
-        let reader = Counting {
-            inner: Cursor::new(bytes.clone()),
-            widest: Arc::clone(&widest),
-        };
-        let done = client
-            .upload_file("app", reader, THREE_PARTS)
-            .await
-            .unwrap();
-        assert_eq!(
-            mock.log(),
-            [BEGIN, &put(0), &put(1), &put(2), COMPLETE].map(String::from)
-        );
-        assert_eq!(done["sha256"], sha_of_parts(&bytes));
-        assert_eq!(done["index"], 7);
-        assert!(widest.load(Ordering::Relaxed) <= FILE_PART_BYTES);
-    }
-
-    #[tokio::test]
-    async fn a_connection_dropped_mid_part_resends_the_part() {
-        let (client, mock) = rig().await;
-        mock.fault("PUT", "parts/1", Reply::Cut { stored: false });
-        let bytes = data(THREE_PARTS);
-        let done = client
-            .upload_file("app", Cursor::new(bytes.clone()), THREE_PARTS)
-            .await
-            .unwrap();
-        assert_eq!(
-            mock.log(),
-            [BEGIN, &put(0), &put(1), &put(1), &put(2), COMPLETE].map(String::from)
-        );
-        assert_eq!(done["sha256"], sha_of_parts(&bytes));
-    }
-
-    #[tokio::test]
-    async fn a_part_the_node_kept_but_never_acked_resumes_from_next() {
-        let (client, mock) = rig().await;
-        mock.fault("PUT", "parts/1", Reply::Cut { stored: true });
-        mock.fault("PUT", "parts/1", Reply::Cut { stored: false });
-        let bytes = data(THREE_PARTS);
-        let done = client
-            .upload_file("app", Cursor::new(bytes.clone()), THREE_PARTS)
-            .await
-            .unwrap();
-        assert_eq!(
-            mock.log(),
-            [
-                BEGIN,
-                &put(0),
-                &put(1),
-                &put(1),
-                "GET uploads/u1",
-                &put(2),
-                COMPLETE
-            ]
-            .map(String::from)
-        );
-        assert_eq!(done["sha256"], sha_of_parts(&bytes));
-    }
-
-    #[tokio::test]
-    async fn a_503_on_a_part_resends_it() {
-        let (client, mock) = rig().await;
-        let busy = json!({ "error": "FILES_UNAVAILABLE", "message": "" });
-        mock.fault("PUT", "parts/1", Reply::Say(503, busy));
-        let bytes = data(THREE_PARTS);
-        let done = client
-            .upload_file("app", Cursor::new(bytes.clone()), THREE_PARTS)
-            .await
-            .unwrap();
-        assert_eq!(
-            mock.log(),
-            [BEGIN, &put(0), &put(1), &put(1), &put(2), COMPLETE].map(String::from)
-        );
-        assert_eq!(done["sha256"], sha_of_parts(&bytes));
-    }
-
-    #[tokio::test]
-    async fn part_out_of_order_jumps_to_the_named_next() {
-        let (client, mock) = rig().await;
-        mock.node.lock().unwrap().begin_next = 2;
-        let _done = client
-            .upload_file("app", Cursor::new(data(THREE_PARTS)), THREE_PARTS)
-            .await
-            .unwrap();
-        assert_eq!(
-            mock.log(),
-            [BEGIN, &put(0), &put(2), COMPLETE].map(String::from)
-        );
-    }
-
-    #[tokio::test]
-    async fn an_unknown_session_restarts_once_from_the_beginning() {
-        let (client, mock) = rig().await;
-        mock.fault("PUT", "parts/1", Reply::Forget);
-        let bytes = data(THREE_PARTS);
-        let done = client
-            .upload_file("app", Cursor::new(bytes.clone()), THREE_PARTS)
-            .await
-            .unwrap();
-        let put2 = |k: u64| format!("PUT uploads/u2/parts/{k}");
-        assert_eq!(
-            mock.log(),
-            [
-                BEGIN.to_owned(),
-                put(0),
-                put(1),
-                BEGIN.to_owned(),
-                put2(0),
-                put2(1),
-                put2(2),
-                "POST uploads/u2/complete".to_owned()
-            ]
-        );
-        assert_eq!(done["sha256"], sha_of_parts(&bytes));
-    }
-
-    #[tokio::test]
-    async fn a_second_unknown_session_is_an_error() {
-        let (client, mock) = rig().await;
-        mock.fault("PUT", "parts/0", Reply::Forget);
-        mock.fault("PUT", "parts/0", Reply::Forget);
-        let err = client
-            .upload_file("app", Cursor::new(data(THREE_PARTS)), THREE_PARTS)
-            .await
-            .unwrap_err();
-        assert_eq!(err.code(), Some("UPLOAD_UNKNOWN"));
-        assert_eq!(mock.log().iter().filter(|l| *l == BEGIN).count(), 2);
-    }
-
-    #[tokio::test]
-    async fn complete_is_sent_again_on_503() {
-        let (client, mock) = rig().await;
-        let busy = json!({ "error": "FILES_UNAVAILABLE", "message": "" });
-        mock.fault("POST", "complete", Reply::Say(503, busy.clone()));
-        mock.fault("POST", "complete", Reply::Say(503, busy));
-        let bytes = data(THREE_PARTS);
-        let done = client
-            .upload_file("app", Cursor::new(bytes.clone()), THREE_PARTS)
-            .await
-            .unwrap();
-        assert_eq!(
-            mock.log(),
-            [
-                BEGIN,
-                &put(0),
-                &put(1),
-                &put(2),
-                COMPLETE,
-                COMPLETE,
-                COMPLETE
-            ]
-            .map(String::from)
-        );
-        assert_eq!(done["sha256"], sha_of_parts(&bytes));
-    }
-
-    #[tokio::test]
-    async fn a_413_stops_the_upload() {
-        let (client, mock) = rig().await;
-        let body = json!({ "error": "TOO_LARGE", "message": "over the limit" });
-        mock.fault("POST", "uploads", Reply::Say(413, body));
-        let err = client
-            .upload_file("app", Cursor::new(data(THREE_PARTS)), THREE_PARTS)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, Error::Api { status: 413, .. }), "{err:?}");
-        assert_eq!(err.code(), Some("TOO_LARGE"));
-        assert_eq!(mock.log(), [BEGIN]);
-    }
-
-    #[tokio::test]
-    async fn a_429_stops_the_upload_and_aborts_the_session() {
-        let (client, mock) = rig().await;
-        let body = json!({ "error": "QUOTA_EXCEEDED", "message": "over quota" });
-        mock.fault("PUT", "parts/1", Reply::Say(429, body));
-        let err = client
-            .upload_file("app", Cursor::new(data(THREE_PARTS)), THREE_PARTS)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, Error::Api { status: 429, .. }), "{err:?}");
-        assert_eq!(
-            mock.log(),
-            [BEGIN, &put(0), &put(1), "DELETE uploads/u1"].map(String::from)
-        );
-    }
-
-    #[tokio::test]
-    async fn a_429_on_a_small_file_is_not_sent_again() {
-        let (client, mock) = rig().await;
-        let body = json!({ "error": "QUOTA_EXCEEDED", "message": "over quota" });
-        mock.fault("POST", "", Reply::Say(429, body));
-        let err = client
-            .upload_file("app", Cursor::new(data(10)), 10)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, Error::Api { status: 429, .. }), "{err:?}");
-        assert_eq!(mock.log(), ["POST files"]);
-    }
-
-    #[tokio::test]
-    async fn a_503_on_a_small_file_is_not_sent_again() {
-        let (client, mock) = rig().await;
-        let busy = json!({ "error": "FILES_UNAVAILABLE", "message": "" });
-        mock.fault("POST", "", Reply::Say(503, busy));
-        let err = client
-            .upload_file("app", Cursor::new(data(10)), 10)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, Error::Api { status: 503, .. }), "{err:?}");
-        assert_eq!(mock.log(), ["POST files"]);
-    }
-
-    /// More than one segment: the first is a whole 16 MiB, the second is one byte.
-    const TWO_SEGMENTS: u64 = FILE_PART_BYTES + 1;
-
-    async fn exporting(data: &[u8]) -> (Client, Arc<Mock>, String) {
-        let (client, mock) = rig().await;
-        let stored = seal(data);
-        let id = hex::encode(file_id(&stored.listed));
-        mock.node.lock().unwrap().file = Some(stored);
-        (client, mock, id)
-    }
-
-    fn stored(mock: &Mock, change: impl FnOnce(&mut Stored)) {
-        change(mock.node.lock().unwrap().file.as_mut().unwrap());
-    }
-
-    #[tokio::test]
-    async fn export_streams_every_segment_to_the_writer() {
-        let plain = data(TWO_SEGMENTS);
-        let (client, mock, id) = exporting(&plain).await;
-        let mut out = Vec::new();
-        let done = client.export_file_to("app", &id, &mut out).await.unwrap();
-        assert!(out == plain, "the plaintext, byte for byte");
-        let sha256: [u8; 32] = Sha256::digest(&plain).into();
-        assert_eq!(
-            done,
-            ExportedFile {
-                size: TWO_SEGMENTS,
-                sha256
-            }
-        );
-        assert_eq!(
-            mock.log(),
-            [
-                format!("POST {id}/export"),
-                format!("GET {id}/segments/0"),
-                format!("GET {id}/segments/1")
-            ]
-        );
-        assert!(
-            client.export_file("app", &id).await.unwrap() == plain,
-            "the in-memory wrapper"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_tampered_segment_fails_before_any_of_its_bytes_are_written() {
-        let plain = data(TWO_SEGMENTS);
-        let (client, mock, id) = exporting(&plain).await;
-        stored(&mock, |f| f.segments[1][0] ^= 1);
-        let mut out = Vec::new();
-        client
-            .export_file_to("app", &id, &mut out)
-            .await
-            .unwrap_err();
-        let kept = FILE_PART_BYTES as usize - CHUNK_BYTES; // the opener holds back a possible last chunk
-        assert!(
-            out == plain[..kept],
-            "only the first segment's opened chunks"
-        );
-        stored(&mock, |f| f.segments[0][0] ^= 1);
-        let mut out = Vec::new();
-        client
-            .export_file_to("app", &id, &mut out)
-            .await
-            .unwrap_err();
-        assert!(out.is_empty(), "nothing of a segment that fails its hash");
-    }
-
-    #[tokio::test]
-    async fn a_segment_longer_than_the_bound_is_refused_unread() {
-        let (client, mock, id) = exporting(&data(TWO_SEGMENTS)).await;
-        stored(&mock, |f| f.segments[1] = vec![0; SEGMENT_BYTES + 1]);
-        let mut out = Vec::new();
-        let err = client
-            .export_file_to("app", &id, &mut out)
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("longer than"), "{err}");
-    }
-
-    #[tokio::test]
-    async fn a_wrong_final_hash_fails() {
-        let (client, mock, id) = exporting(&data(TWO_SEGMENTS)).await;
-        stored(&mock, |f| f.sha256[0] ^= 1);
-        let err = client
-            .export_file_to("app", &id, &mut Vec::new())
-            .await
-            .unwrap_err();
-        assert!(
-            err.to_string().contains("not the one that was sealed"),
-            "{err}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_wrong_size_fails() {
-        let (client, mock, id) = exporting(&data(TWO_SEGMENTS)).await;
-        stored(&mock, |f| f.size -= 1);
-        client
-            .export_file_to("app", &id, &mut Vec::new())
-            .await
-            .unwrap_err();
-    }
-
-    #[tokio::test]
-    async fn a_truncated_or_reordered_segment_list_fails() {
-        let (client, mock, id) = exporting(&data(TWO_SEGMENTS)).await;
-        stored(&mock, |f| f.listed.truncate(1));
-        client
-            .export_file_to("app", &id, &mut Vec::new())
-            .await
-            .unwrap_err();
-        let (client, mock, id) = exporting(&data(TWO_SEGMENTS)).await;
-        stored(&mock, |f| f.listed.reverse());
-        let mut out = Vec::new();
-        client
-            .export_file_to("app", &id, &mut out)
-            .await
-            .unwrap_err();
-        assert!(out.is_empty());
-    }
-
-    /// The client trusts no list the node answers: it must hash to the id the caller asked for.
     #[test]
     fn only_the_requested_files_segment_list_is_accepted() {
         let segments = [[1u8; 32], [2u8; 32]];
@@ -1116,5 +200,183 @@ mod tests {
             "an id not asked for"
         );
         assert!(!names_requested_file(&requested, &id, &[]), "no segments");
+    }
+
+    async fn view_stream(
+        mock: &Mock,
+        client: &Client,
+        wire: Vec<u8>,
+    ) -> (crate::Result<crate::StreamedView>, Vec<u8>) {
+        *mock.stream.lock().unwrap() = wire;
+        let mut out = Vec::new();
+        let got = client
+            .view_stream_to("app", "m", &json!({}), None, &mut out)
+            .await;
+        (got, out)
+    }
+
+    #[tokio::test]
+    async fn a_streamed_view_is_written_checked_and_proven() {
+        let (client, mock) = rig().await;
+        let bytes = data(5000);
+        let (got, out) = view_stream(
+            &mock,
+            &client,
+            stream_wire(&[(&bytes, 0, bytes.len() as u64)]),
+        )
+        .await;
+        let done = got.unwrap();
+        assert_eq!((out, done.size), (bytes.clone(), 5000));
+        assert_eq!(done.sha256.as_slice(), Sha256::digest(&bytes).as_slice());
+    }
+
+    #[tokio::test]
+    async fn a_corrupted_segment_and_a_truncated_stream_are_detected_and_nothing_unchecked_is_written(
+    ) {
+        let (client, mock) = rig().await;
+        let wire = stream_wire(&[(&data(5000), 0, 5000)]);
+        let mut corrupt = wire.clone();
+        let at = wire.len() - 32 - 100;
+        corrupt[at] ^= 1;
+        let (got, out) = view_stream(&mock, &client, corrupt).await;
+        assert!(got
+            .unwrap_err()
+            .to_string()
+            .contains("not the one the stream lists"));
+        assert!(out.is_empty());
+        for cut in [10, wire.len() - 33, wire.len() - 1] {
+            let (got, out) = view_stream(&mock, &client, wire[..cut].to_vec()).await;
+            assert!(
+                got.unwrap_err().to_string().contains("before its trailer"),
+                "{cut}"
+            );
+            // A piece is written once checked, so a cut in the trailer leaves the authentic
+            // bytes, with the error that says they may not be all.
+            let checked = if cut == wire.len() - 1 { 5000 } else { 0 };
+            assert_eq!(out.len(), checked, "{cut}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_corrupted_ranged_piece_is_an_error_not_an_ok() {
+        let (client, mock) = rig().await;
+        let bytes = data(5000);
+        let wire = stream_wire(&[(&bytes, 100, 100)]);
+        let (got, out) = view_stream(&mock, &client, wire.clone()).await;
+        assert_eq!((got.unwrap().size, out), (100, bytes[100..200].to_vec()));
+        let mut corrupt = wire.clone();
+        let at = wire.len() - 32 - 50;
+        corrupt[at] ^= 1;
+        let (got, _out) = view_stream(&mock, &client, corrupt).await;
+        assert!(got.unwrap_err().to_string().contains("trailer"));
+    }
+
+    #[tokio::test]
+    async fn a_view_that_answers_a_value_or_is_refused_is_not_a_stream() {
+        let (client, mock) = rig().await;
+        let mut out = Vec::new();
+        for (status, want) in [(200, "a value, not a stream"), (403, "FORBIDDEN")] {
+            *mock.say.lock().unwrap() =
+                Some((status, json!({ "error": "FORBIDDEN", "message": "no" })));
+            let e = client
+                .view_stream_to("app", "m", &json!({}), None, &mut out)
+                .await
+                .unwrap_err();
+            assert!(format!("{e:?}").contains(want), "{e:?}");
+        }
+        assert!(out.is_empty());
+    }
+
+    /// A `429` the node answers with `Retry-After: secs`, as `details` says it too.
+    fn cap(secs: u64) -> (u16, serde_json::Value) {
+        let details = json!({ "retryAfter": secs });
+        (
+            429,
+            json!({ "error": "TOO_MANY_BODIES", "message": "full", "details": details }),
+        )
+    }
+
+    async fn call(client: &Client) -> crate::Result<crate::types::MethodResult> {
+        client
+            .call_with_body("app", "put", &json!({}), None, vec![1, 2, 3])
+            .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_refused_at_a_cap_is_sent_again_with_the_same_key_and_ends_with_the_nodes_answer(
+    ) {
+        let (client, mock) = rig().await;
+        let conflict = (409, json!({ "error": "KEY_BODY_MISMATCH", "message": "m" }));
+        mock.script
+            .lock()
+            .unwrap()
+            .extend([cap(1), cap(1), conflict]);
+        let e = call(&client).await.unwrap_err();
+        assert_eq!(e.code(), Some("KEY_BODY_MISMATCH"), "{e}");
+        let keys = mock.keys.lock().unwrap();
+        assert_eq!(keys.len(), 3);
+        assert!(keys.iter().all(|k| *k == keys[0]), "{keys:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_refused_at_a_cap_for_good_gives_up_with_the_nodes_error() {
+        let (client, mock) = rig().await;
+        mock.script.lock().unwrap().extend((0..9).map(|_| cap(1)));
+        let e = call(&client).await.unwrap_err();
+        assert_eq!(e.code(), Some("TOO_MANY_BODIES"), "{e}");
+        assert_eq!(mock.keys.lock().unwrap().len(), crate::CAP_TRIES as usize);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quota_429_is_not_sent_again() {
+        let (client, mock) = rig().await;
+        let quota = (
+            429,
+            json!({ "error": "TOO_MANY_UNUSED_BODIES", "message": "m" }),
+        );
+        mock.script.lock().unwrap().extend([quota, cap(1)]);
+        let e = call(&client).await.unwrap_err();
+        assert_eq!(e.code(), Some("TOO_MANY_UNUSED_BODIES"), "{e}");
+        assert_eq!(mock.keys.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_refused_at_a_share_is_opened_again_and_written_once() {
+        let (client, mock) = rig().await;
+        let bytes = data(5000);
+        *mock.stream.lock().unwrap() = stream_wire(&[(&bytes, 0, bytes.len() as u64)]);
+        mock.script.lock().unwrap().extend([cap(1), cap(1)]);
+        let mut out = Vec::new();
+        let done = client
+            .view_stream_to("app", "m", &json!({}), None, &mut out)
+            .await
+            .unwrap();
+        assert_eq!((out, done.size), (bytes, 5000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_refused_past_the_bound_or_by_a_quota_is_the_nodes_error() {
+        let (client, mock) = rig().await;
+        let mut out = Vec::new();
+        mock.script.lock().unwrap().extend((0..9).map(|_| cap(1)));
+        let e = client
+            .view_stream_to("app", "m", &json!({}), None, &mut out)
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), Some("TOO_MANY_BODIES"), "{e}");
+        assert_eq!(
+            mock.script.lock().unwrap().len(),
+            9 - crate::CAP_TRIES as usize
+        );
+        mock.script.lock().unwrap().clear();
+        let quota = (429, json!({ "error": "RATE_LIMITED", "message": "m" }));
+        mock.script.lock().unwrap().extend([quota, cap(1)]);
+        let e = client
+            .view_stream_to("app", "m", &json!({}), None, &mut out)
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), Some("RATE_LIMITED"), "{e}");
+        assert_eq!(mock.script.lock().unwrap().len(), 1);
+        assert!(out.is_empty());
     }
 }

@@ -12,7 +12,7 @@
  * - the credential (an API key or a session), and the session's refresh when a
  *   node answers `401` to it;
  * - moving to another node of the cluster on `421 WRONG_NODE`, and failing
- *   over when one stays unavailable to a call or a view (D70 retries);
+ *   over when one stays unavailable to a call or a view (`503` retries);
  * - the `412 CONFIRM_REQUIRED` step-up: the passkey's assertion over the
  *   node's challenge, sent with the same body again;
  * - error mapping (a refusal is a typed {@link CalimeroError}) and
@@ -35,6 +35,7 @@ import {
   errorFrom,
 } from './errors.js';
 import { b64url, type PasskeyProvider, type PasskeyUserVerification } from './passkey.js';
+import type { SessionHolder } from './holder.js';
 import { passkeyConfirm, type ConfirmChallenge } from './passkey.js';
 import type { components } from '../generated/api.js';
 
@@ -58,7 +59,7 @@ export interface NodeEvent {
 }
 
 /**
- * How a call or a view is sent again while the node is unavailable (D70): with
+ * How a call or a view is sent again while the node is unavailable: with
  * the same key, after a backoff that starts at `baseDelayMs` and doubles up to
  * `maxDelayMs`, no jitter, at most `retries` times. The defaults are the Rust
  * client's: 6 retries, 200 ms doubling, at most 2 s (about 9 s in all, past a
@@ -73,11 +74,21 @@ export interface RetryOptions {
   maxDelayMs?: number;
 }
 
+export const THROTTLE_TRIES = 4; // sends of a request a node's concurrency cap (`429` with `Retry-After`) may take
+export const THROTTLE_MAX_WAIT_SECONDS = 30; // the longest `Retry-After` waited out; a longer one is thrown at once
+
 export const DEFAULT_RETRY = { retries: 6, baseDelayMs: 200, maxDelayMs: 2000 } as const;
 
 /** The backoff before retry `retry` (0 for the first): `baseDelayMs` doubling, at most `maxDelayMs`. */
 export function retryDelayMs(retry: number, options: { baseDelayMs: number; maxDelayMs: number }): number {
   return Math.min(options.baseDelayMs * 2 ** retry, options.maxDelayMs);
+}
+
+/** The wait a `Retry-After` header states, in ms, or `undefined` when it is missing, not whole seconds or too long. */
+function throttleWaitMs(header: string | null): number | undefined {
+  if (header === null || !/^\d+$/.test(header)) return undefined;
+  const seconds = Number(header);
+  return seconds <= THROTTLE_MAX_WAIT_SECONDS ? seconds * 1000 : undefined;
 }
 
 /** The HTTP methods the node's routes use. */
@@ -96,6 +107,8 @@ export interface RequestOptions {
   bytes?: Uint8Array;
   /** The raw body's content type. Default `application/wasm`. */
   contentType?: string;
+  /** Headers sent beside the credential and content type. */
+  headers?: Record<string, string>;
   /**
    * Answers a `412 CONFIRM_REQUIRED`: the passkey asserts over the node's
    * challenge and the same JSON body is sent again with `confirm`. Without
@@ -105,13 +118,19 @@ export interface RequestOptions {
   /** The user verification the step-up asks for when the node names none. Default `required`. */
   userVerification?: PasskeyUserVerification;
   /**
-   * D70 retries for a call or a view: `true` sends it again while the node
+   * Retries for a call or a view: `true` sends it again while the node
    * answers `503` or cannot be reached, then fails over to the next node;
    * `'once'` sends it exactly once (a confirmed attempt, whose challenge is
    * single-use). Only for a JSON body that carries its own idempotency key,
    * or a read.
    */
   retry?: boolean | 'once';
+  /**
+   * With `retry`, a `429` that carries a whole-second `Retry-After` of at most
+   * {@link THROTTLE_MAX_WAIT_SECONDS} is sent again after it, up to {@link THROTTLE_TRIES}
+   * sends; any other `429` is the answer.
+   */
+  throttle?: boolean;
   /** Aborts the request (and a stream), and the step-up's passkey prompt. */
   signal?: AbortSignal;
   /** Aborts only the step-up's passkey prompt, not the requests around it. Default `signal`. */
@@ -145,6 +164,145 @@ export interface NodeTransportOptions {
   fetch?: typeof fetch;
   /** How calls and views retry a 503 or a failed connection. */
   retry?: RetryOptions;
+  /**
+   * The device key sessions are bound to ({@link SessionHolder}): each refresh
+   * carries its proof, and a sign-in through the client binds the session to it.
+   * In a browser, {@link browserSessionHolder}.
+   */
+  holder?: SessionHolder;
+  /**
+   * Send an app's calls to its leader, once a node named it ({@link LEADER_HEADER}), when that
+   * answers faster than through the node in use, which forwards them ({@link LeaderRoute}): a
+   * client near the leader skips the forward, one far from it keeps its nearby node. The
+   * leader is attested under `policy` first, as any node is; one that cannot be reached or
+   * answers `421` is forgotten. Views always go to the node in use. Default `false`.
+   */
+  followLeaders?: boolean;
+}
+
+/**
+ * The response header in which a node that relayed a request names the nodes that hold the
+ * organization or app it named, the one that answered first
+ * ([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
+ */
+export const HOLDERS_HEADER = 'x-calimero-holders';
+
+/** Most organizations and apps whose holder a transport remembers; past it, it forgets them all and learns them again. */
+export const MAX_HOLDER_HINTS = 1024;
+
+/**
+ * What a request is about, as `calimero-client`'s `Request::subject` keys it: `org:{org}` for a
+ * route under `orgs/{org}` or a `POST apps` whose body names `org`, `app:{app}` for one under
+ * `apps/{app}`; `undefined` for any other.
+ */
+export function subjectOf(method: string, path: string, body: unknown): string | undefined {
+  const [kind, id] = path.replace(/^\/+/, '').split('?')[0].split('/');
+  if ((kind === 'orgs' || kind === 'apps') && id) return `${kind === 'orgs' ? 'org' : 'app'}:${id}`;
+  if (kind === 'apps' && id === undefined && method === 'POST') {
+    const org = (body as { org?: unknown } | undefined)?.org;
+    return typeof org === 'string' && org !== '' ? `org:${org}` : undefined;
+  }
+  return undefined;
+}
+
+/** Whether a request may be sent again to another node after one failed to answer it: a read, or a call {@link resendable} says may. */
+export function safeToResend(method: string, body: unknown): boolean {
+  return method === 'GET' || method === 'HEAD' || resendable(body);
+}
+
+/** A node's base URL as a hint names it (`http` or `https`, no trailing `/`), or `undefined`. */
+function nodeUrlOf(named: string): string | undefined {
+  try {
+    const parsed = new URL(named);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The response header in which a replica that does not lead an app names the node that
+ * does, on a call it answered (forwarded)
+ * ([Clients are sent to the leader](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-the-leader)).
+ */
+export const LEADER_HEADER = 'x-calimero-leader';
+
+/** Most apps whose leader a transport remembers; past it, it forgets them all and learns them again. */
+export const MAX_LEADER_HINTS = 256;
+
+/** Most methods of one app a transport sends to its leader; past it, it forgets them and learns them again. */
+export const MAX_FOLLOWED_METHODS = 64;
+
+/** Every this many calls of an app, a call goes the way that measured slower, so both measurements stay current. */
+export const PROBE_EVERY = 16;
+
+/** The weight of a call's latency in its way's moving average. */
+const LATENCY_WEIGHT = 0.2;
+
+/**
+ * Where one app's calls go: its leader, or the node in use (which forwards them), whichever
+ * answered faster lately, as `calimero-client`'s `Route` decides.
+ */
+export class LeaderRoute {
+  /** The methods a node answered with {@link LEADER_HEADER}: calls, never views. */
+  readonly methods = new Set<string>();
+  /** Moving averages of a call's latency in ms, through the node in use and to the leader. */
+  hereMs: number | undefined;
+  leaderMs: number | undefined;
+  /** Whether the leader's first call, which opens its channel (attestation, handshake), was left out. */
+  private warm = false;
+  private sent = 0;
+
+  constructor(readonly leader: string) {}
+
+  /**
+   * Whether the next call goes to the leader: until the leader has a measurement, yes; then the
+   * way with the lower average, except every {@link PROBE_EVERY}th call, which takes the other.
+   */
+  toLeader(): boolean {
+    this.sent += 1;
+    const probe = this.sent % PROBE_EVERY === 0;
+    const leaderFaster =
+      this.leaderMs === undefined ? true : this.hereMs === undefined ? false : this.leaderMs < this.hereMs;
+    return leaderFaster !== probe;
+  }
+
+  /** Count a call that took `ms`, to the leader or through the node in use. */
+  record(toLeader: boolean, ms: number): void {
+    if (toLeader && !this.warm) {
+      this.warm = true;
+      return;
+    }
+    const average = toLeader ? this.leaderMs : this.hereMs;
+    const next = average === undefined ? ms : average + LATENCY_WEIGHT * (ms - average);
+    if (toLeader) this.leaderMs = next;
+    else this.hereMs = next;
+  }
+}
+
+/**
+ * The app and method of a call, the requests a leader is worth sending to: `POST
+ * apps/{app}/intents` (the body's `method`) or `apps/{app}/methods/{method}`. `undefined` for
+ * any other, views included: a replica answers a strong view itself after one small round to
+ * the leader, and keeps reads spread across the replicas.
+ */
+export function leaderCall(method: string, path: string, body: unknown): { app: string; method: string } | undefined {
+  if (method !== 'POST') return undefined;
+  const match = /^apps\/([^/?]+)\/(intents|methods\/([^/?]+))$/.exec(path);
+  if (!match) return undefined;
+  const named = match[2] === 'intents' ? (body as { method?: unknown } | undefined)?.method : match[3];
+  return typeof named === 'string' && named !== '' ? { app: match[1], method: named } : undefined;
+}
+
+/**
+ * Whether a call may be sent again to another node after one failed to answer it: it carries
+ * its idempotency key (the node answers a second send from the first one's record), and no
+ * passkey's approval (`confirm`), whose challenge is single-use.
+ */
+export function resendable(body: unknown): boolean {
+  const b = body as { confirm?: unknown; idempotencyKey?: unknown } | undefined;
+  return typeof b?.idempotencyKey === 'string' && b.confirm === undefined;
 }
 
 /** Where a transport whose nodes came from the directory re-reads its node list. */
@@ -232,7 +390,7 @@ export function newIdempotencyKey(): string {
 }
 
 /**
- * `template` (`apps/{app}/blobs/{id}`) with each `{name}` replaced by
+ * `template` (`apps/{app}/export/{ref}`) with each `{name}` replaced by
  * `params[name]`, encoded as one path segment so an id cannot reach another
  * route. A name `params` lacks throws.
  */
@@ -262,7 +420,7 @@ export function queryString(query: RequestOptions['query']): string {
  * repeats by itself: a sign-in or sign-up is started again by its caller (with
  * the passkey), and a refresh moves through the nodes in
  * {@link NodeTransport.refresh}. A node answers them `421 WRONG_NODE` before
- * it spends the challenge or the refresh token (core #4774).
+ * it spends the challenge or the refresh token.
  */
 function ceremony(path: string): boolean {
   return path === 'auth/refresh' || path.startsWith('auth/passkey/') || RECOVERY_CEREMONIES.has(path);
@@ -303,18 +461,28 @@ export class NodeTransport implements Transport {
   private visitor: (() => Promise<string>) | undefined;
   /** The refresh under way, which every request that needs one shares. */
   private refreshing: Promise<CalimeroSession> | undefined;
+  /** The device key sessions are bound to, if any ({@link NodeTransportOptions.holder}). */
+  private holderKey: SessionHolder | undefined;
   /** The backoff between retries, for a caller that retries a request the routes do not. */
   readonly retry: Required<RetryOptions>;
   /** Rejections of the underlying `fetch` itself: the node could not be reached or dropped the connection. */
   private readonly networkFailures = new WeakSet<object>();
   /** The directory the node list came from, if it came from one. */
   private source: DirectorySource | undefined;
+  /** Whether calls may go to the leader a node named ({@link NodeTransportOptions.followLeaders}). */
+  private followLeaders: boolean;
+  /** Each app's leader and where its calls go ({@link LeaderRoute}). */
+  private readonly leaders = new Map<string, LeaderRoute>();
+  /** The node holding each organization or app a relayed answer named, by {@link subjectOf}. */
+  private readonly holders = new Map<string, string>();
 
   constructor(options: NodeTransportOptions) {
     const trim = (url: string) => url.replace(/\/+$/, '');
     this.nodeUrls = [...new Set([options.baseUrl, ...(options.nodes ?? [])].map(trim))];
     this.policy = options.policy;
     this.retry = { ...DEFAULT_RETRY, ...options.retry };
+    this.holderKey = options.holder;
+    this.followLeaders = options.followLeaders ?? false;
     const given = options.fetch ?? ((input, init) => fetch(input, init));
     // `fetch` rejects with a `TypeError` when it gets no answer: the connection
     // was refused, reset or dropped before the response. The sealed fetch passes
@@ -351,6 +519,66 @@ export class NodeTransport implements Transport {
     return [...this.nodeUrls];
   }
 
+  /** Send calls to the leader a node names while that is faster, or stop ({@link NodeTransportOptions.followLeaders}). */
+  useLeaders(follow: boolean): void {
+    this.followLeaders = follow;
+    if (!follow) this.leaders.clear();
+  }
+
+  /** The node holding `subject` (`org:{org}`, `app:{app}`), if a relay named one. */
+  holderOf(subject: string): string | undefined {
+    return this.holders.get(subject);
+  }
+
+  /**
+   * Remember the first holder `response` names for `subject`; one naming the node in use
+   * forgets it. An answer that names none leaves what is known.
+   */
+  private learnHolders(subject: string, response: Response): void {
+    const named = response.headers.get(HOLDERS_HEADER);
+    if (!named) return;
+    const url = named
+      .split(',')
+      .map((u) => nodeUrlOf(u.trim()))
+      .find((u) => u !== undefined);
+    if (url === undefined) return;
+    if (url === this.nodeUrl) {
+      this.holders.delete(subject);
+      return;
+    }
+    if (this.holders.size >= MAX_HOLDER_HINTS && !this.holders.has(subject)) this.holders.clear();
+    this.holders.set(subject, url);
+  }
+
+  /** `app`'s leader and where its calls go, if a node named one. */
+  leaderOf(app: string): LeaderRoute | undefined {
+    return this.leaders.get(app);
+  }
+
+  /**
+   * Remember the leader `response` names for `app` and that `method` is a call worth sending
+   * there; another leader than known starts its measurements again, and one naming the node in
+   * use forgets the app. An answer that names none leaves what is known.
+   */
+  private learnLeader(app: string, method: string, response: Response): void {
+    const named = response.headers.get(LEADER_HEADER);
+    if (!named) return;
+    const url = nodeUrlOf(named);
+    if (url === undefined) return;
+    if (url === this.nodeUrl) {
+      this.leaders.delete(app);
+      return;
+    }
+    if (this.leaders.size >= MAX_LEADER_HINTS && !this.leaders.has(app)) this.leaders.clear();
+    let route = this.leaders.get(app);
+    if (route?.leader !== url) {
+      route = new LeaderRoute(url);
+      this.leaders.set(app, route);
+    }
+    if (route.methods.size >= MAX_FOLLOWED_METHODS && !route.methods.has(method)) route.methods.clear();
+    route.methods.add(method);
+  }
+
   /** Authenticate every request with an API key. */
   useApiKey(key: string): void {
     this.auth = key;
@@ -370,6 +598,16 @@ export class NodeTransport implements Transport {
     this.auth = session.sessionToken;
     this.current = session;
     this.visitor = undefined;
+  }
+
+  /** Bind the sessions signed in from now on to `holder`, and prove it on every refresh ({@link NodeTransportOptions.holder}). */
+  useHolder(holder: SessionHolder | undefined): void {
+    this.holderKey = holder;
+  }
+
+  /** The device key sessions are bound to, if any. */
+  get holder(): SessionHolder | undefined {
+    return this.holderKey;
   }
 
   /** Drop the credential: no request after this carries it. */
@@ -547,7 +785,7 @@ export class NodeTransport implements Transport {
    * answer the response, whatever its status. {@link send} judges it.
    */
   private async once(method: string, path: string, options: RequestOptions): Promise<Response> {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...options.headers };
     const auth = this.visitor ? await this.visitor() : this.auth;
     if (auth) headers.authorization = `Bearer ${auth}`;
     let payload: BodyInit | undefined;
@@ -559,17 +797,67 @@ export class NodeTransport implements Transport {
       payload = JSON.stringify(options.body);
     }
     if (this.source && Date.now() >= this.source.due) this.reread();
-    const url = this.nodeUrl;
-    try {
-      return await this.channel(url)(`${url}/${path}${queryString(options.query)}`, {
-        method,
-        headers,
-        body: payload,
-        signal: options.signal,
-      });
-    } catch (error) {
-      throw sealedError(error);
+    const sendTo = async (url: string) => {
+      try {
+        return await this.channel(url)(`${url}/${path}${queryString(options.query)}`, {
+          method,
+          headers,
+          body: payload,
+          signal: options.signal,
+        });
+      } catch (error) {
+        throw sealedError(error);
+      }
+    };
+    // To a node holding what the request names, once a relay named one; else the node in use.
+    const subject = subjectOf(method, path, options.body);
+    const sendHinted = async () => {
+      if (subject === undefined) return sendTo(this.nodeUrl);
+      const holder = this.holders.get(subject);
+      if (holder !== undefined) {
+        try {
+          const response = await sendTo(holder);
+          if (response.status !== 421) {
+            this.learnHolders(subject, response);
+            return response;
+          }
+          this.holders.delete(subject);
+          if (!safeToResend(method, options.body)) return response;
+        } catch (error) {
+          this.holders.delete(subject);
+          if (!safeToResend(method, options.body) || options.signal?.aborted) throw error;
+        }
+      }
+      const response = await sendTo(this.nodeUrl);
+      this.learnHolders(subject, response);
+      return response;
+    };
+    const call = this.followLeaders ? leaderCall(method, path, options.body) : undefined;
+    if (call === undefined) return sendHinted();
+    const route = this.leaders.get(call.app);
+    if (route?.methods.has(call.method) && route.toLeader()) {
+      // A leader that cannot be reached or refuses (`421`) is forgotten, and the call goes to
+      // the node in use when sending it twice is safe.
+      const started = Date.now();
+      try {
+        const response = await sendTo(route.leader);
+        if (response.status !== 421) {
+          route.record(true, Date.now() - started);
+          this.learnLeader(call.app, call.method, response);
+          return response;
+        }
+        this.leaders.delete(call.app);
+        if (!resendable(options.body)) return response;
+      } catch (error) {
+        this.leaders.delete(call.app);
+        if (!resendable(options.body) || options.signal?.aborted) throw error;
+      }
     }
+    const started = Date.now();
+    const response = await sendHinted();
+    this.learnLeader(call.app, call.method, response);
+    if (response.ok) this.leaders.get(call.app)?.record(false, Date.now() - started);
+    return response;
   }
 
   /**
@@ -644,7 +932,7 @@ export class NodeTransport implements Transport {
   }
 
   /**
-   * {@link read} for a call or a view (D70): while the node answers 503 or
+   * {@link read} for a call or a view: while the node answers 503 or
    * cannot be reached, the same request, with the same idempotency key, is sent
    * again after {@link retryDelayMs} (or the pause the node asked for, if
    * longer), at most `retries` times. Every other answer is final.
@@ -674,6 +962,7 @@ export class NodeTransport implements Transport {
   private async answerRetried(method: string, path: string, options: RequestOptions, once: boolean): Promise<Response> {
     const retries = once ? 0 : this.retry.retries;
     const tried = new Set<string>();
+    let throttled = 0;
     for (;;) {
       let unavailable: UnavailableError | undefined;
       let last: Response | undefined;
@@ -683,6 +972,13 @@ export class NodeTransport implements Transport {
         tried.add(node);
         try {
           const response = await this.answer(method, path, options);
+          if (response.status === 429 && options.throttle) {
+            const wait = throttleWaitMs(response.headers.get('retry-after'));
+            if (wait === undefined || ++throttled >= THROTTLE_TRIES) return response;
+            await new Promise((resolve) => setTimeout(resolve, wait));
+            attempt--; // a throttle wait does not spend a 503 retry
+            continue;
+          }
           if (response.status !== 503) return response;
           last = response;
           unavailable = (await refusal(response.clone())) as UnavailableError;
@@ -706,7 +1002,7 @@ export class NodeTransport implements Transport {
   /**
    * One request to a route, answered whatever its status: the runtime's part
    * (sealing, the session and its refresh, `421 WRONG_NODE`, and with
-   * `options.retry` the D70 retries and failover) and nothing of the route's.
+   * `options.retry` the `503` retries and failover) and nothing of the route's.
    * A refusal is the node's response, for the caller to read; a connection
    * that failed rejects as `fetch` did (with `retry`, as
    * {@link UnavailableError} once the retries ran out). The generated route
@@ -805,11 +1101,16 @@ export class NodeTransport implements Transport {
     if (!current) throw new Error('no session to refresh');
     let session: CalimeroSession | undefined;
     // A node that may not serve the account answers `421 WRONG_NODE` before it
-    // spends the refresh token (core #4774), so the same token goes to the next
+    // spends the refresh token, so the same token goes to the next
     // node (`send` moved there already): once per node, at most.
     for (let tried = 1; session === undefined; tried++) {
       try {
-        session = await this.json<CalimeroSession>('POST', 'auth/refresh', { body: { refreshToken: current.refreshToken } });
+        // A holder's proof goes with every refresh: a token bound to its key
+        // needs it, and the node ignores it for any other.
+        const holderProof = this.holderKey ? await this.holderKey.prove(current.refreshToken) : undefined;
+        session = await this.json<CalimeroSession>('POST', 'auth/refresh', {
+          body: holderProof ? { refreshToken: current.refreshToken, holderProof } : { refreshToken: current.refreshToken },
+        });
       } catch (error) {
         if (!(error instanceof WrongNode) || tried >= this.nodeUrls.length) throw error;
       }
@@ -834,12 +1135,20 @@ export async function directoryTransport(options: {
   fetch?: typeof fetch;
   retry?: RetryOptions;
   random?: () => number;
+  followLeaders?: boolean;
 }): Promise<NodeTransport> {
   const random = options.random ?? Math.random;
   const fetcher = options.fetch ?? ((input, init) => fetch(input, init));
   const listing = await readDirectory(options.directory, options.cluster, fetcher);
   const [baseUrl, ...nodes] = orderNodes(listing.nodes, options.zone, random);
-  const transport = new NodeTransport({ baseUrl, nodes, policy: options.policy, fetch: options.fetch, retry: options.retry });
+  const transport = new NodeTransport({
+    baseUrl,
+    nodes,
+    policy: options.policy,
+    fetch: options.fetch,
+    retry: options.retry,
+    followLeaders: options.followLeaders,
+  });
   transport.useDirectory({
     directory: options.directory,
     cluster: options.cluster,

@@ -10,7 +10,7 @@
 `@calimero-network/mero-react` is the React binding for the Calimero 1.0 client:
 one mero-js `CalimeroClient` in context, and hooks and components on top of it
 (passkey sign-in, sessions, app calls and events, organizations, invites, consent,
-blobs, presence). It re-exports every mero-js export. See [README.md](README.md).
+presence). It re-exports every mero-js export. See [README.md](README.md).
 
 ## Layout
 

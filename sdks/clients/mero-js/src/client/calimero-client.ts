@@ -25,8 +25,9 @@ import {
   type HttpMethod,
 } from '../runtime/transport.js';
 import { type NodePolicy, type NodeVerification } from '../runtime/attestation.js';
-import { CLOUD_ENVIRONMENTS, cloudEnvironment, type CloudEnvironment } from '../runtime/directory.js';
-import { CalimeroError, LoginRequired, NotFound, OriginNotRegistered, UnavailableError, WrongRecoveryCode } from '../runtime/errors.js';
+import { CLOUD_ENVIRONMENTS, cloudEnvironment, defaultCloudEnvironment, type CloudEnvironment } from '../runtime/directory.js';
+import { CalimeroError, FeatureNotActive, LoginRequired, NotFound, OriginNotRegistered, WrongRecoveryCode } from '../runtime/errors.js';
+import type { SessionHolder } from '../runtime/holder.js';
 import { b64url, fromB64url, type PasskeyProvider } from '../runtime/passkey.js';
 import { createRouteClient, type RouteClientOptions } from '../routes/route-client.js';
 import type { MethodOptions } from '../routes/method.js';
@@ -34,9 +35,11 @@ import type { PackageCapabilities } from './package-capabilities.js';
 import { createRoutes, type Routes } from '../generated/methods.js';
 import { passkeyConfirm, type PasskeyConfirmOptions } from '../runtime/passkey.js';
 
-import { exportFile, exportFileTo, type ExportedFile, type FileSink } from './files.js';
+import { callWithBody, type BodyData, type CallBodyOptions, type MethodResult } from './call-body.js';
+import { viewStream, type StreamedView, type ViewStreamOptions } from './view-stream.js';
 import { signRecovery } from './recovery-key.js';
 import { Updates } from './updates.js';
+import { ViewWatches, type WatchHandle, type WatchHost, type WatchViewOptions } from './watches.js';
 import { verifyAppCluster, verifyPipelineReceipt, type AttestedCluster, type PipelineReceipt, type ReceiptAnswer } from './receipts.js';
 import {
   CONSENT_STORAGE_KEY,
@@ -87,13 +90,6 @@ export type { Committed, SignUpRefusal } from '../runtime/errors.js';
 
 export type { CalimeroSession, NodeEvent };
 
-/** The largest file sent as one request, and the part size a session is asked for. */
-export const FILE_PART_BYTES = 16 * 1024 * 1024;
-const PART_RESENDS = 1; // times a part is sent again before the node is asked where the session is
-const MAX_FAILURES = 8; // failed sends in a row, with no part accepted between them, before giving up
-const MAX_JUMPS = 16; // PART_OUT_OF_ORDER answers followed in one session before giving up
-const CALL_RETRIES = 8; // times beginning and completing a session are sent again while the node is unavailable
-
 export type CallResult = ApiAnswer<'intents'>;
 
 export type ViewResult = ApiAnswer<'views'>;
@@ -110,15 +106,6 @@ export type AppInfo = ApiSchema<'AppEntry'>;
  * `client.orgs.upgradeRetry` answer it (core's `UpgradeRun`).
  */
 export type UpgradeRun = ApiSchema<'UpgradeRun'>;
-
-/** One of an app's blobs: `blobId` base58 (what apps print), `id` hex. */
-export type BlobInfo = ApiAnswer<'blob_info'>;
-
-/** A sealed file: `id` and `sha256` hex, `blobId` base58 (what apps print), `index` the log index that recorded it. */
-export type FileInfo = ApiAnswer<'file_info'>;
-
-/** What {@link CalimeroClient.uploadFile} takes; a `Blob` is read part by part, never whole. */
-export type FileData = Blob | Uint8Array | ArrayBuffer;
 
 /** One device present in an app (`publishPresence`); `state` hex, `null` once retracted. */
 export type PresenceEntry = ApiAnswer<'presence_get'>['present'][number];
@@ -233,7 +220,7 @@ function safeHostname(origin: string): string | null {
   }
 }
 
-/** A recovery of an account under way (core #4844, `docs/specs/account-recovery.md`). */
+/** A recovery of an account under way ([Account recovery](https://calimero-network.github.io/core/protocol/identities/#account-recovery)). */
 export interface AccountRecovery {
   accountId: string;
   /** The new passkey the recovery adds when it finishes. */
@@ -320,6 +307,19 @@ export interface CalimeroClientOptions {
   fetch?: typeof fetch;
   /** How calls and views retry a 503 or a failed connection. */
   retry?: RetryOptions;
+  /**
+   * The device key a sign-in binds its session to ({@link SessionHolder}; in a
+   * browser, {@link browserSessionHolder}): every refresh then carries its
+   * proof, so a copied refresh token refreshes nothing, and the node keeps the
+   * token 7 days rather than 30.
+   */
+  holder?: SessionHolder;
+  /**
+   * Send an app's calls to its leader once a node named it, when that answers faster than
+   * through the node in use, which forwards them; the leader is attested under `policy` first.
+   * Views always go to the node in use. Default `false`.
+   */
+  followLeaders?: boolean;
 }
 
 /** How {@link CalimeroClient.connect} reaches a Calimero Cloud cluster by name. */
@@ -333,7 +333,11 @@ export interface CalimeroConnectOptions {
    * ({@link CLOUD_ENVIRONMENTS}), which is {@link DEFAULT_DIRECTORY} for production.
    */
   directory?: string;
-  /** Which Calimero Cloud the cluster is in, when `directory` is not given. Default `production`. */
+  /**
+   * Which Calimero Cloud the cluster is in, when `directory` is not given.
+   * Default: the Cloud whose apps domain the page is on ({@link cloudEnvironment}),
+   * `production` anywhere else (another host, Node).
+   */
   environment?: CloudEnvironment;
   /** Try the nodes in this zone (e.g. `europe-west4-a`) first. */
   zone?: string;
@@ -343,6 +347,10 @@ export interface CalimeroConnectOptions {
   retry?: RetryOptions;
   /** Randomness for the weighted node order, in [0, 1). Defaults to `Math.random`. */
   random?: () => number;
+  /** The device key sessions are bound to ({@link CalimeroClientOptions.holder}). */
+  holder?: SessionHolder;
+  /** Send calls to the app's leader while that is faster ({@link CalimeroClientOptions.followLeaders}). */
+  followLeaders?: boolean;
 }
 
 /**
@@ -374,6 +382,10 @@ export interface ConnectHereOptions {
   retry?: RetryOptions;
   /** Randomness for a directory's weighted node order, in [0, 1). Defaults to `Math.random`. */
   random?: () => number;
+  /** The device key sessions are bound to ({@link CalimeroClientOptions.holder}). */
+  holder?: SessionHolder;
+  /** Send calls to the app's leader while that is faster ({@link CalimeroClientOptions.followLeaders}). */
+  followLeaders?: boolean;
 }
 
 /** The manifest of the frontend at `origin`, or `null` when that origin serves none (or answers anything else). */
@@ -387,25 +399,12 @@ async function servedManifest(origin: string, fetcher: typeof fetch): Promise<Fr
   }
 }
 
-/** Bytes `start` to `end` of `data`, as a view or a slice: a `Blob` is never read whole. */
-async function readSlice(data: FileData, start: number, end: number): Promise<Uint8Array> {
-  if (data instanceof Blob) return new Uint8Array(await data.slice(start, end).arrayBuffer());
-  return data instanceof ArrayBuffer ? new Uint8Array(data, start, end - start) : data.subarray(start, end);
-}
-
-/** The `next` an answer names, which cannot be past the last part. */
-function nextPart(answer: unknown, parts: number): number {
-  const next = (answer as { next?: unknown } | undefined)?.next;
-  if (typeof next === 'number' && Number.isInteger(next) && next >= 0 && next <= parts) return next;
-  throw new Error(`the node answered a bad next: ${JSON.stringify(answer)}`);
-}
-
 export class CalimeroClient {
   /**
    * The runtime every route of this client is sent through
    * (`@calimero-network/mero-js/runtime`): the attested, sealed channel to each
    * node, the credential and its refresh, the `412 CONFIRM_REQUIRED` step-up,
-   * D70 retries and error mapping. A route layer of its own (one generated from
+   * `503` retries and error mapping. A route layer of its own (one generated from
    * the node's OpenAPI document, say) sends through it and shares this
    * client's session.
    */
@@ -449,6 +448,12 @@ export class CalimeroClient {
   readonly updates: Updates;
 
   /**
+   * Live views: every app's watch stream, shared by {@link watchView}; `state(app)` and
+   * `onState(listener)` tell how each stream's connection stands.
+   */
+  readonly watches: ViewWatches;
+
+  /**
    * A client for the Calimero Cloud cluster named `cluster`: its node list read
    * from the public node directory, those in `zone` first, each group in
    * weighted-random order. The directory only picks which nodes to try: each is
@@ -459,8 +464,9 @@ export class CalimeroClient {
    * first request once the directory's `refreshAfterSeconds` has passed.
    */
   static async connect(options: CalimeroConnectOptions, challenges: RouteClientOptions = {}): Promise<CalimeroClient> {
-    const directory = options.directory ?? CLOUD_ENVIRONMENTS[options.environment ?? 'production'].directory;
+    const directory = options.directory ?? CLOUD_ENVIRONMENTS[options.environment ?? defaultCloudEnvironment()].directory;
     const transport = await directoryTransport({ ...options, directory });
+    transport.useHolder(options.holder);
     const client = new CalimeroClient(transport, challenges);
     client.placement = { cluster: options.cluster, deployment: null };
     return client;
@@ -494,7 +500,7 @@ export class CalimeroClient {
     const { retry } = options;
     if (manifest) {
       const [baseUrl, ...nodes] = manifest.api;
-      const client = new CalimeroClient({ baseUrl, nodes, policy: options.policy, fetch: options.fetch, retry }, challenges);
+      const client = new CalimeroClient({ baseUrl, nodes, policy: options.policy, fetch: options.fetch, retry, holder: options.holder, followLeaders: options.followLeaders }, challenges);
       client.placement = { cluster: manifest.cluster, deployment: fromPage ?? manifest.deployment ?? null };
       return client;
     }
@@ -509,12 +515,12 @@ export class CalimeroClient {
       );
     }
     if ('baseUrl' in fallback) {
-      const client = new CalimeroClient({ ...fallback, policy: options.policy, fetch: options.fetch, retry }, challenges);
+      const client = new CalimeroClient({ ...fallback, policy: options.policy, fetch: options.fetch, retry, holder: options.holder, followLeaders: options.followLeaders }, challenges);
       client.placement = { deployment: fromPage };
       return client;
     }
     const client = await CalimeroClient.connect(
-      { ...fallback, policy: options.policy, fetch: options.fetch, retry, random: options.random },
+      { ...fallback, policy: options.policy, fetch: options.fetch, retry, random: options.random, holder: options.holder, followLeaders: options.followLeaders },
       challenges,
     );
     client.placement = { cluster: fallback.cluster, deployment: fromPage };
@@ -556,6 +562,7 @@ export class CalimeroClient {
     this.packages = routes.packages;
     this.deployments = routes.deployments;
     this.updates = new Updates(this);
+    this.watches = new ViewWatches(this as unknown as WatchHost);
   }
 
   /** A generated method's answer, as the type this class has always answered. */
@@ -665,7 +672,12 @@ export class CalimeroClient {
     // passkey with no account. The document says so
     // (`x-calimero-user-verification: preferred`), and the generated method
     // asks the passkey for it.
-    const session = await this.auth.registerFinish({ challengeId: begin.challengeId, registration, ...invite }, this.confirmWith(passkey, { signal }));
+    const finish = (holderKey: string | undefined) =>
+      this.auth.registerFinish(
+        { challengeId: begin.challengeId, registration, ...invite, ...(holderKey === undefined ? {} : { holderKey }) },
+        this.confirmWith(passkey, { signal }),
+      );
+    const session = await this.held(finish);
     this.useSession(session);
     return session;
   }
@@ -683,7 +695,12 @@ export class CalimeroClient {
     const begin = await this.begin<{
       challengeId: string;
       options: { challenge: string; rpId?: string; rp?: { id?: string } };
-    }>(this.auth.loginBegin({ ...origin === undefined ? {} : { origin } }), origin);
+    }>(
+      this.held((holderKey) =>
+        this.auth.loginBegin({ ...(origin === undefined ? {} : { origin }), ...(holderKey === undefined ? {} : { holderKey }) }),
+      ),
+      origin,
+    );
     const rpId = begin.options.rpId ?? begin.options.rp?.id ?? '';
     const challenge = fromB64url(begin.options.challenge);
     const assertion = await (options.signal
@@ -692,6 +709,28 @@ export class CalimeroClient {
     const session = await this.auth.loginFinish({ challengeId: begin.challengeId, assertion });
     this.useSession(session);
     return session;
+  }
+
+  /**
+   * Send a ceremony step with the holder's key ({@link CalimeroClientOptions.holder}),
+   * and without it to a cluster whose nodes do not all take one yet
+   * (`409 FEATURE_NOT_ACTIVE`, refused before anything is spent): that session
+   * is not bound, as on a client with no holder.
+   */
+  private async held<T>(send: (holderKey: string | undefined) => Promise<T>): Promise<T> {
+    const holder = this.transport.holder;
+    if (!holder) return send(undefined);
+    try {
+      return await send(await holder.publicKey());
+    } catch (error) {
+      if (error instanceof FeatureNotActive) return send(undefined);
+      throw error;
+    }
+  }
+
+  /** Bind the sessions signed in from now on to `holder` ({@link CalimeroClientOptions.holder}). */
+  useHolder(holder: SessionHolder | undefined): void {
+    this.transport.useHolder(holder);
   }
 
   /**
@@ -779,7 +818,7 @@ export class CalimeroClient {
 
   // ---------------------------------------------------------------- account recovery
   //
-  // core #4844 (`docs/specs/account-recovery.md`): a recovery code, made with
+  // ([Account recovery](https://calimero-network.github.io/core/protocol/identities/#account-recovery)): a recovery code, made with
   // a passkey and shown once, lets someone who lost every passkey register a
   // new one; it is added, and the account signed in, 72 hours later unless a
   // passkey the account still has cancels it first.
@@ -820,29 +859,6 @@ export class CalimeroClient {
 
   // ---------------------------------------------------------------- apps
 
-  /** One of `app`'s blobs, by id (base58 or hex). */
-  async downloadBlob(app: string, id: string): Promise<Uint8Array> {
-    return new Uint8Array(await (await this.apps.blobDownload({ app, id })).arrayBuffer());
-  }
-
-  private get exportClient() {
-    return { exportsExport: this.apps.exportsExport, request: this.transport.request.bind(this.transport) };
-  }
-
-  /**
-   * Write the plaintext of sealed file `id` of component app `app` to `sink`, checked against its id,
-   * size and hash. On rejection, discard what `sink` received: it is authentic but may be a prefix of
-   * the file. A failed check is an `ExportError`; `signal` aborts the download.
-   */
-  exportFileTo(app: string, id: string, sink: FileSink, signal?: AbortSignal): Promise<ExportedFile> {
-    return exportFileTo(this.exportClient, app, id, sink, signal);
-  }
-
-  /** The plaintext of sealed file `id` of component app `app`, in memory; use {@link exportFileTo} for a large one. */
-  exportFile(app: string, id: string, signal?: AbortSignal): Promise<Uint8Array> {
-    return exportFile(this.exportClient, app, id, signal);
-  }
-
   /** The policy this client attests nodes under; a client without one verifies nothing. */
   private get attestationPolicy(): NodePolicy {
     const policy = this.transport.nodePolicy;
@@ -876,98 +892,6 @@ export class CalimeroClient {
     return verifyPipelineReceipt(this, app, run, answer, this.attestationPolicy);
   }
 
-  /**
-   * Download a component app's blob with a grant one of its runs handed out
-   * (`BlobRef::grant`, up to 24 h). No session needed: the grant is the
-   * permission. A bad or expired grant answers `NotFound`, as a missing blob.
-   */
-  async downloadBlobGranted(app: string, id: string, grant: string): Promise<Uint8Array> {
-    return new Uint8Array(await (await this.apps.blobDownload({ app, id, grant })).arrayBuffer());
-  }
-
-  /**
-   * Upload a sealed file for component app `app`; answers `{ id, blobId, size, sha256, index }`.
-   * Up to {@link FILE_PART_BYTES} it is one request, sent once (the node mints a new
-   * file for each, so one that may have reached it is never repeated); a larger file
-   * is a session of parts, each sent again after a dropped connection or a `503`.
-   * A session the node lost is begun again once; any other failure aborts it.
-   * `413 TOO_LARGE` and `429 QUOTA_EXCEEDED` are the node's refusals.
-   */
-  async uploadFile(app: string, data: FileData): Promise<FileInfo> {
-    const size = data instanceof Blob ? data.size : data.byteLength;
-    if (size <= FILE_PART_BYTES) return this.apps.filesUpload({ app, body: await readSlice(data, 0, size) });
-    try {
-      return await this.uploadSession(app, data, size);
-    } catch (error) {
-      if (!(error instanceof CalimeroError) || error.code !== 'UPLOAD_UNKNOWN') throw error;
-      return this.uploadSession(app, data, size);
-    }
-  }
-
-  /** Begin a session, send its parts and complete it, aborting it if that fails for good. */
-  private async uploadSession(app: string, data: FileData, size: number): Promise<FileInfo> {
-    const begin = await this.untilAvailable(() => this.apps.uploadBegin({ app, size }));
-    const { uploadId: upload, partBytes, parts } = begin;
-    if (!upload || !partBytes || partBytes <= 0 || parts !== Math.ceil(size / partBytes)) {
-      throw new Error(`the node began an upload it cannot take: ${JSON.stringify(begin)}`);
-    }
-    try {
-      await this.sendParts(app, upload, data, size, partBytes, parts);
-      return await this.untilAvailable(() => this.apps.uploadComplete({ app, upload }));
-    } catch (error) {
-      if (!(error instanceof CalimeroError && error.code === 'UPLOAD_UNKNOWN')) await this.apps.uploadAbort({ app, upload }).catch(() => undefined);
-      throw error;
-    }
-  }
-
-  /** Send every part, in order, from wherever the node says the session is. */
-  private async sendParts(app: string, upload: string, data: FileData, size: number, partBytes: number, parts: number): Promise<void> {
-    let [next, failures, jumps] = [0, 0, 0];
-    while (next < parts) {
-      try {
-        const body = await readSlice(data, next * partBytes, Math.min((next + 1) * partBytes, size));
-        next = nextPart(await this.apps.uploadPart({ app, upload, k: String(next), body }), parts);
-        failures = 0;
-        continue;
-      } catch (error) {
-        if (error instanceof CalimeroError && error.code === 'PART_OUT_OF_ORDER') {
-          jumps += 1;
-          if (jumps > MAX_JUMPS) throw error;
-          next = nextPart(error.details, parts);
-          continue;
-        }
-        if (!this.isTransient(error) || ++failures > MAX_FAILURES) throw error;
-        await new Promise((resolve) => setTimeout(resolve, retryDelayMs(failures - 1, this.transport.retry)));
-        if (failures > PART_RESENDS) {
-          try {
-            const at = nextPart(await this.apps.uploadStatus({ app, upload }), parts);
-            if (at > next) failures = 0;
-            next = at;
-          } catch (asked) {
-            if (!this.isTransient(asked)) throw asked;
-          }
-        }
-      }
-    }
-  }
-
-  /** `send` again, after a backoff, while the node is unavailable or cannot be reached. */
-  private async untilAvailable<T>(send: () => Promise<T>): Promise<T> {
-    for (let retry = 0; ; retry++) {
-      try {
-        return await send();
-      } catch (error) {
-        if (!this.isTransient(error) || retry >= CALL_RETRIES) throw error;
-        await new Promise((resolve) => setTimeout(resolve, retryDelayMs(retry, this.transport.retry)));
-      }
-    }
-  }
-
-  /** Whether the same request may succeed if sent again: the node answered `503`, or gave no answer. */
-  private isTransient(error: unknown): boolean {
-    return error instanceof UnavailableError || this.transport.isNetworkFailure(error);
-  }
-
   // ---------------------------------------------------------------- packages
 
   // ---------------------------------------------------------------- app instances
@@ -975,6 +899,32 @@ export class CalimeroClient {
   /** Committed events from index `from`, then live, until `signal` aborts. */
   events(app: string, from = 0, signal?: AbortSignal): AsyncGenerator<NodeEvent> {
     return this.transport.events(routePath('apps/{app}/events', { app }), { query: { from }, signal });
+  }
+
+  /**
+   * Watches view `view` of `app` (one marked `#[app::view(subscribable)]`): `onAnswer` gets
+   * its answer at once, then each time what it read changes, at most once per `intervalMs`,
+   * until `close()` or `signal`. Every watch of an app shares one stream, which reconnects
+   * and re-adds its watches on its own.
+   */
+  watchView<T = unknown>(app: string, view: string, args: unknown, options: WatchViewOptions<T>): WatchHandle {
+    return this.watches.watch<T>(app, view, args, options);
+  }
+
+  /**
+   * Call `method` of app `app` with `data` as the request's byte body ({@link callWithBody});
+   * `args` travel in a header.
+   */
+  callWithBody(app: string, method: string, args: unknown, data: BodyData, options?: CallBodyOptions): Promise<MethodResult> {
+    return callWithBody(this.transport, app, method, args, data, options);
+  }
+
+  /**
+   * Call the view `method` of app `app`, which answers byte parts, and yield them as they check
+   * out ({@link viewStream}); the generator returns the size and SHA-256 once the stream ended whole.
+   */
+  viewStream(app: string, method: string, args: unknown, options?: ViewStreamOptions): AsyncGenerator<Uint8Array, StreamedView> {
+    return viewStream(this.transport, app, method, args, options);
   }
 
   // ---------------------------------------------------------------- presence

@@ -9,8 +9,9 @@ import random
 import time
 from pathlib import Path
 
-from upgrade_deep import (DeepCase, anyone, check, decision, eq, kv_wasm, new_org, ops, ops_text,
-                          person, refused, same_decisions, same_read, scrub, signed_ops, snap, subset, until)
+from upgrade_deep import (DeepCase, anyone, check, decision, eq, host, hosts, install, kv_wasm, new_org, ops,
+                          ops_text, person, refused, rolled_from, same_read, scrub, signed_ops, snap, subset, until)
+from upgrade_deep import not_covered
 from rv2 import HttpError
 from upgrade_path import case
 
@@ -27,6 +28,7 @@ def _versions(v):
 @case
 class Approvals(DeepCase):
     name = "outbound-approvals"
+    since = "1.0.0-rc.42"
     area = "Governance"
     seeds = "an organization's outbound approval for a package and an account's own"
     verifies = ("each approval as its holder reads it (or the same refusal, where governance gives it to the "
@@ -59,52 +61,66 @@ class Approvals(DeepCase):
 class UpgradePolicies(DeepCase):
     name = "upgrade-policies"
     area = "Governance"
-    since = "1.0.0-rc.34"
+    since = "1.0.0-rc.42"
     seeds = "an organization's update policy asking for a second approver, with a two-day hold (`org upgrade-policy`)"
     verifies = ("the policy as the organization's owner reads it on every node; dropped on the new release and "
                 "read back as the defaults")
 
     def populate(self, w):
-        pia = person(w, "pia")
-        org = new_org(pia, "Policy Org")
-        pia.raw("post", f"orgs/{org}/upgrade-policy", {"policy": {"secondApprover": True, "holdHours": 48}})
-        s = {"org": org, "policy": pia.get(f"orgs/{org}/upgrade-policy")}
+        pru = person(w, "pru")
+        org = new_org(pru, "Policy Org")
+        pru.raw("post", f"orgs/{org}/upgrade-policy", {"policy": {"secondApprover": True, "holdHours": 48}})
+        s = {"org": org, "policy": pru.get(f"orgs/{org}/upgrade-policy")}
         eq(s["policy"]["policy"], {"autoApply": "never", "holdHours": 48, "secondApprover": True},
            "the update policy as set")
         return s
 
     def check(self, w, s):
-        pia = person(w, "pia")
+        pru = person(w, "pru")
         for n in w.members():
-            eq(pia.get(f"orgs/{s['org']}/upgrade-policy", node=n), s["policy"],
+            eq(pru.get(f"orgs/{s['org']}/upgrade-policy", node=n), s["policy"],
                f"the organization's update policy on node {n}")
 
     def exercise(self, w, s):
-        pia = person(w, "pia")
-        pia.raw("post", f"orgs/{s['org']}/upgrade-policy", {"policy": None})
-        s["policy"] = pia.get(f"orgs/{s['org']}/upgrade-policy")
+        pru = person(w, "pru")
+        pru.raw("post", f"orgs/{s['org']}/upgrade-policy", {"policy": None})
+        s["policy"] = pru.get(f"orgs/{s['org']}/upgrade-policy")
         eq(s["policy"]["source"], "default", "the update policy dropped")
 
 
-def _backup(w, node):
-    """How many files `POST /ops/backup` wrote on `node`. The harness's nodes share one backup directory, so
-    a write racing another's fails with a 500 `No such file or directory`: only that is tried again."""
+def _backup_answer(w, node, every=False):
+    """What `POST /ops/backup` (`?all=true` with `every`) answers on `node`. The harness's nodes share one
+    backup directory, so a write racing another's fails with a 500 `No such file or directory`: that is tried
+    again. So is a 500 `raft stopped` from a node of the release rolled from: 1.0.0-rc.42 fails a whole backup
+    for a tenant group it stops holding while the backup runs, which on more than three nodes it drops as a
+    non-holder (https://github.com/calimero-network/core/issues/5961); a new backup lists the groups it holds
+    again. This tree's nodes skip such a group, so there the 500 fails the case."""
     deadline = time.time() + 20
+    path = "ops/backup?all=true" if every else "ops/backup"
     while True:
         try:
-            out = ops(w, "POST", "ops/backup", {}, node=node)
+            out = ops(w, "POST", path, {}, node=node)
             break
         except HttpError as e:
-            if e.status != 500 or "No such file or directory" not in str(e.body) or time.time() > deadline:
+            racing = "No such file or directory" in str(e.body)
+            dropped = rolled_from(w, node) and "raft stopped" in str(e.body)
+            if e.status != 500 or not (racing or dropped) or time.time() > deadline:
                 raise
             time.sleep(0.5)
     check(out is not None and isinstance(out.get("written"), int), f"a backup on node {node}: {out}")
-    return out["written"]
+    return out
+
+
+def _backup(w, node):
+    """How many files `POST /ops/backup` wrote on `node`."""
+    return _backup_answer(w, node)["written"]
 
 
 @case
 class OpsState(DeepCase):
     name = "ops-state"
+    since = "1.0.0-rc.42"
+    exclusive = True  # quotas and pools are the cluster's
     area = "Ops"
     seeds = "account quotas changed, a per-organization quota override, a compute pool"
     verifies = ("quotas, overrides, pools, the cluster's sign-up policy as before (its invites are `sign-up-invites`'); a quota changed "
@@ -140,18 +156,240 @@ class OpsState(DeepCase):
         w.fleet.operate("set-quotas", json.dumps({"maxApiKeysPerAccount": 48}))
         self._record(w, s)
         eq(s["quotas"].get("maxApiKeysPerAccount"), 48, "a quota changed on the new release")
-        written = 0
+        # A node writes a group's backup only for a snapshot the backup directory does not hold yet,
+        # and waits up to 5 s for the snapshot of what it applied (the quota write above) before it
+        # falls back to the one it had: under load the system group's new snapshot can come later, and
+        # every snapshot older than it was backed up before. Asked again, the new one is written.
+        until("a backup written on the new release",
+              lambda: check(sum(_backup(w, n) for n in w.members()) > 0, "no node wrote a backup"), 60, 2)
+
+
+@case
+class BackupReport(DeepCase):
+    name = "ops-backup-report"
+    area = "Ops"
+    since = "1.0.0-rc.43"
+    seeds = ("an app, then a backup of every group on each node (`POST /ops/backup?all=true`), whose answer names "
+             "the groups it backed up, skipped and backed up behind what the node applied")
+    verifies = ("a backup of every group on each node answers the groups it backed up (the system group and the "
+                "app on each of its replicas), and that each one it skipped or backed up behind is one it listed")
+
+    def _back_up_all(self, w, s):
+        for node in w.members():
+            out = _backup_answer(w, node, every=True)
+            # Each list is left out when empty.
+            for key in ("backedUp", "skipped", "behind"):
+                out.setdefault(key, [])
+                check(isinstance(out[key], list), f"node {node}'s backup answers `{key}` as a list: {out}")
+            check(out["backedUp"], f"node {node}'s backup names the groups it backed up: {out}")
+            backed = set(out["backedUp"])
+            behind = {b.get("subject") for b in out["behind"]}
+            for b in out["behind"]:
+                check(isinstance(b.get("applied"), int) and b.get("subject"), f"node {node}: a group behind: {b}")
+                check(b["index"] is None or b["subject"] in backed, f"node {node}: behind but not backed up: {b}")
+            # A node never stops holding the system group, nor an app it holds a replica of here; on more
+            # than three nodes a tenant group may leave it meanwhile, and that one is skipped.
+            named = backed | behind
+            check("system" in named and "system" not in out["skipped"],
+                  f"node {node} names the system group's backup: {out}")
+            if node in hosts(w, s["app"]):
+                check(s["app"] in named and s["app"] not in out["skipped"],
+                      f"node {node} holds a replica of the app and names its backup: {out}")
+            check(not (set(out["skipped"]) & backed), f"node {node}: a group both skipped and backed up: {out}")
+
+    def populate(self, w):
+        bex = person(w, "bex")
+        app = bex.deploy(kv_wasm(w), "backed-up")
+        bex.call(app, "set", {"key": "k", "value": "before the backup"})
+        s = {"app": app}
+        self._back_up_all(w, s)
+        return s
+
+    def check(self, w, s):
+        eq(person(w, "bex").result(s["app"], "get", {"key": "k"}), "before the backup", "the app's key")
+
+    def exercise(self, w, s):
+        person(w, "bex").call(s["app"], "set", {"key": "k", "value": "before the backup"})
+        self._back_up_all(w, s)
+
+
+@case
+class ControlGroups(DeepCase):
+    name = "ops-control-groups"
+    area = "Ops"
+    since = "1.0.0-rc.42"
+    seeds = "an organization, so its voters host its tenant group beside root and the session groups"
+    verifies = ("`GET /ops/groups` (every page) on every node lists root and the four session groups, the "
+                "organization's tenant group is listed by the nodes that hold it (its voters, at least one), and each "
+                "group has exactly one leader across the nodes")
+
+    def populate(self, w):
+        return {"org": new_org(person(w, "grouper"), "Grouped Org")}
+
+    def check(self, w, s):
+        until("every control-plane group listed, one leader each",
+              lambda: check(*_one_leader_each(w, s["org"])))
+
+    def exercise(self, w, s):
+        self.check(w, s)
+
+
+def _ops_groups(w, node):
+    """Every control-plane group `node` hosts, `GET /ops/groups` page by page."""
+    groups, after = [], None
+    while True:
+        page = ops(w, "GET", "ops/groups" + (f"?after={after}" if after else ""), node=node)
+        groups += page["groups"]
+        after = page.get("next")
+        if not after:
+            return groups
+
+
+def _one_leader_each(w, org):
+    """`(ok, what is wrong)`: root and the session groups on every node, the organization's tenant group on
+    the nodes that hold it (a tenant group lives on its voters and its organization's apps' replicas only, so a
+    cluster of more than three nodes, as one mid-roll, has nodes without it), and one leader per group."""
+    leaders, tenant_on, wrong = {}, [], []
+    for n in w.members():
+        groups = _ops_groups(w, n)
+        families = [g["family"] for g in groups]
+        if families.count("root") != 1 or families.count("session") != 4:
+            wrong.append(f"node {n} lists root {families.count('root')}x, session {families.count('session')}x")
+        if any(g["family"] == "tenant" and g["key"] == org for g in groups):
+            tenant_on.append(n)
+        for g in groups:
+            leaders.setdefault(g["group"], [])
+            if g["role"] == "leader":
+                leaders[g["group"]].append(n)
+    if not tenant_on:
+        wrong.append(f"no node lists the tenant group of {org}")
+    many = {g: ns for g, ns in leaders.items() if len(ns) != 1}
+    if many:
+        wrong.append(f"groups without exactly one leader: {many}")
+    return not wrong, "; ".join(wrong)
+
+
+OPERATOR_SCOPE = {"packages": ["com.calimero.upgrade.kv-secret"],
+                  "signers": ["did:key:z6MkezcQjeyX4vsHEDqmAxaCB6j6mqxToPjvAHFBJKKottN3"],
+                  "hosts": ["api.example.com"]}
+OPERATOR_GRANTEE = "org:UpgradeCaseGrantee0000"
+
+
+@case
+class OperatorSecrets(DeepCase):
+    name = "ops-operator-secrets"
+    area = "Ops"
+    since = "1.0.0-rc.42"
+    seeds = ("the cluster operator's secret `API_KEY`, scoped to a package, a signer and a host and granted to "
+             "an organization")
+    verifies = ("`GET /ops/secrets/API_KEY`, `GET /ops/secrets` and `GET /ops/secrets/API_KEY/grants` answer its "
+                "fingerprint, scope and grant, never the value; set again with a new value it has a new "
+                "fingerprint and keeps its grant")
+
+    def populate(self, w):
+        set_ = signed_ops(w, "PUT", "ops/secrets/API_KEY", {"value": "operator-key-1", **OPERATOR_SCOPE})
+        signed_ops(w, "PUT", f"ops/secrets/API_KEY/grants/{OPERATOR_GRANTEE}")
+        return {"fingerprint": set_["fingerprint"]}
+
+    def check(self, w, s):
+        one = ops(w, "GET", "ops/secrets/API_KEY")
+        subset(one, {"name": "API_KEY", "fingerprint": s["fingerprint"], "grants": [OPERATOR_GRANTEE],
+                     **OPERATOR_SCOPE}, "the operator's secret")
+        eq(ops(w, "GET", "ops/secrets")["secrets"].get("API_KEY"), one, "the operator's secret, listed")
+        eq(ops(w, "GET", "ops/secrets/API_KEY/grants"), {"grants": [OPERATOR_GRANTEE]}, "its grants")
+        check("operator-key" not in json.dumps(one), f"an operator secret's value in its answer: {one}")
+
+    def exercise(self, w, s):
+        set_ = signed_ops(w, "PUT", "ops/secrets/API_KEY", {"value": "operator-key-2", **OPERATOR_SCOPE})
+        check(set_["fingerprint"] != s["fingerprint"], f"a new value has a new fingerprint: {set_}")
+        s["fingerprint"] = set_["fingerprint"]
+        self.check(w, s)
+
+
+CEILING = {"requests": 1000, "units": {"tokens_in:*": 5000}, "total": {"requests": 100000}}
+
+
+@case
+class OperatorSecretCeiling(DeepCase):
+    name = "ops-operator-secret-ceiling"
+    area = "Ops"
+    since = "1.0.0-rc.43"
+    seeds = ("the cluster operator's secret `CAPPED_KEY` with a monthly ceiling per grantee (a request limit and "
+             "a unit limit) and a secret-wide total, granted to an organization")
+    verifies = ("`GET /ops/secrets/CAPPED_KEY` answers its limits, and `GET /ops/secrets/CAPPED_KEY/usage` the "
+                "month, the limits and the grantee's use; set again without limits it has none")
+
+    def populate(self, w):
+        signed_ops(w, "PUT", "ops/secrets/CAPPED_KEY",
+                   {"value": "capped-key-1", **OPERATOR_SCOPE, "limits": CEILING})
+        signed_ops(w, "PUT", f"ops/secrets/CAPPED_KEY/grants/{OPERATOR_GRANTEE}")
+        return {"limits": CEILING}
+
+    def check(self, w, s):
+        one = ops(w, "GET", "ops/secrets/CAPPED_KEY")
+        eq(one.get("limits"), s["limits"], "the operator's secret's ceiling")
+        usage = ops(w, "GET", "ops/secrets/CAPPED_KEY/usage")
+        eq(usage.get("limits", {}), s["limits"] or {}, "the ceiling beside its use")
+        eq(sorted(usage["grantees"]), [OPERATOR_GRANTEE], "its grantee's use")
+        eq(sorted(usage["total"]), ["requests", "units"], "its total's use")
+        check("capped-key" not in json.dumps([one, usage]), f"an operator secret's value in its answer: {one}")
+
+    def exercise(self, w, s):
+        signed_ops(w, "PUT", "ops/secrets/CAPPED_KEY", {"value": "capped-key-2", **OPERATOR_SCOPE})
+        s["limits"] = None
+        self.check(w, s)
+
+
+@case
+class ManagedPackages(DeepCase):
+    name = "ops-managed-packages"
+    area = "Ops"
+    since = "1.0.0-rc.43"
+    seeds = ("a package the operator manages (`POST /ops/managed-packages`), and the operator's secret "
+             "`DEPLOYED_KEY` granted to a deployment (`deployment:<id>`)")
+    verifies = ("`GET /ops/managed-packages` names the package and its signer on every node, and an "
+                "organization's outbound approval of it is refused `OPERATOR_MANAGED`; the secret's grants name "
+                "the deployment; the operator stops managing the package, and deleting the deployment drops its "
+                "grant")
+
+    def populate(self, w):
+        moe = person(w, "moe")
+        package, _ = install(moe, w, "kv-c-1.0.0.mpk")
+        signer = moe.get(f"packages/{package}")["signerId"]
+        managed = signed_ops(w, "POST", "ops/managed-packages", {"package": package, "signer": signer})
+        org = new_org(moe, "Managed Org")
+        d = moe.raw("post", "deployments", {"name": "moe-labs", "owner": {"account": moe.id}})["id"]
+        signed_ops(w, "PUT", "ops/secrets/DEPLOYED_KEY", {"value": "deployed-key-1", **OPERATOR_SCOPE})
+        signed_ops(w, "PUT", f"ops/secrets/DEPLOYED_KEY/grants/deployment:{d}")
+        eq(managed, {"managedPackages": {package: signer}}, "the package as managed")
+        return {"package": package, "signer": signer, "org": org, "deployment": d, "managed": managed,
+                "grants": [f"deployment:{d}"]}
+
+    def check(self, w, s):
+        moe = person(w, "moe")
         for n in w.members():
-            written += _backup(w, n)
-        check(written > 0, "no node wrote a backup")
+            eq(ops(w, "GET", "ops/managed-packages", node=n), s["managed"], f"the managed packages on node {n}")
+        if s["managed"]["managedPackages"]:
+            refused("OPERATOR_MANAGED", lambda: moe.raw("post", f"orgs/{s['org']}/outbound", {
+                "package": s["package"], "prefixes": "manifest"}), "an organization's approval of a managed package")
+        eq(ops(w, "GET", "ops/secrets/DEPLOYED_KEY/grants"), {"grants": s["grants"]}, "the deployment's grant")
+
+    def exercise(self, w, s):
+        moe = person(w, "moe")
+        s["managed"] = signed_ops(w, "POST", "ops/managed-packages",
+                                  {"package": s["package"], "signer": s["signer"], "managed": False})
+        eq(s["managed"], {"managedPackages": {}}, "no package managed")
+        moe.raw("delete", f"deployments/{s['deployment']}")
+        s["grants"] = []
+        self.check(w, s)
 
 
 @case
 class BackupKeys(DeepCase):
     name = "backup-keys"
     area = "Ops"
-    since = "1.0.0-rc.20"
-    seeds = "an organization's and an account's backup key (what the recovery disk seals their apps' files to)"
+    since = "1.0.0-rc.42"
+    seeds = "an organization's backup key (what the recovery disk seals its apps' files to)"
     verifies = ("each key as its holder reads it, or the same refusal where governance gives app upgrades "
                 "to the operator; how many apps each covers")
 
@@ -160,16 +398,54 @@ class BackupKeys(DeepCase):
         org = new_org(rae, "Backup Org")
         s = {"org": org, "decisions": {
             "org key": decision(lambda: rae.raw("post", f"orgs/{org}/backup-key", {"publicKey": "ab" * 32})),
-            "own key": decision(lambda: rae.raw("post", "auth/backup-key", {"publicKey": "cd" * 32})),
         }}
         s["org_key"] = scrub(rae.get(f"orgs/{org}/backup-key"))
-        s["own_key"] = scrub(rae.get("auth/backup-key"))
         return s
 
     def check(self, w, s):
         rae = person(w, "rae")
         subset(scrub(rae.get(f"orgs/{s['org']}/backup-key")), s["org_key"], "the organization's backup key")
-        subset(scrub(rae.get("auth/backup-key")), s["own_key"], "the account's backup key")
+
+
+UNITS = "calimero_app_units_total{"  # what apps' actions reported they used, per node
+
+
+def _units(w, app, unit):
+    """`app`'s reported total of `unit`, summed over the nodes."""
+    total = 0
+    for node in w.members():
+        for line in ops_text(w, "ops/metrics", node).splitlines():
+            if line.startswith(UNITS) and f'app="{app}"' in line and f'unit="{unit}"' in line:
+                total += int(line.split()[-1])
+    return total
+
+
+@case
+class ReportedUsage(DeepCase):
+    name = "reported-usage"
+    area = "Operations"
+    since = "1.0.0-rc.42"
+    seeds = "a kv instance whose action reported usage of a unit (`env::usage`)"
+    verifies = ("a report adds its amount to the app's `calimero_app_units_total` series of that unit, on the node "
+                "that ran the action, and a malformed unit adds nothing; the counters are each node's memory, so the "
+                "roll starts them over, and no report counts while the cluster is mixed")
+
+    def populate(self, w):
+        tova = person(w, "tova")
+        s = {"app": tova.deploy(kv_wasm(w), "reported-usage"), "unit": "tokens_in:m-1"}
+        self._report(w, tova, s, 12)
+        return s
+
+    def _report(self, w, p, s, amount):
+        before = _units(w, s["app"], s["unit"])
+        p.call(s["app"], "reportUsage", {"unit": "Bad Unit", "amount": "5"})
+        p.call(s["app"], "reportUsage", {"unit": s["unit"], "amount": str(amount)})
+        until("the report counted", lambda: eq(_units(w, s["app"], s["unit"]), before + amount, "the reported total"))
+        eq(_units(w, s["app"], "Bad Unit"), 0, "a malformed unit's count")
+
+    def check(self, w, s):
+        if w.phase != "mixed":  # below the version that brings it, an action's report is refused
+            self._report(w, person(w, "tova"), s, 7)
 
 
 DIGEST_COMPARE_SECS = 60  # `DIGEST_COMPARE_EVERY`: how often an app's leader compares its replicas' digests
@@ -214,7 +490,7 @@ def _comparisons(w, apps):
 class StateDigests(DeepCase):
     name = "state-digests"
     area = "Ops"
-    since = "1.0.0-rc.31"
+    since = "1.0.0-rc.42"
     seeds = "two apps with data written, replicated on the old nodes (each leader compares its replicas' state digests)"
     verifies = ("on every node no replica is reported diverged and none ever was (`calimero_group_diverged`, "
                 "`calimero_group_divergences_total`), in the mixed cluster, after the roll and after a restart; "
@@ -249,9 +525,12 @@ class StateDigests(DeepCase):
         for a in s["apps"]:
             for i in range(20):
                 dax.call(a, "set", {"key": f"new{i:02}", "value": f"n{i}"})
-        time.sleep(DIGEST_COMPARE_SECS + 15)
-        after = _comparisons(w, s["apps"])
-        check(all(after[a] > before[a] for a in s["apps"]), f"a leader did not compare again: {before} then {after}")
+
+        def compared_again():
+            after = _comparisons(w, s["apps"])
+            check(all(after[a] > before[a] for a in s["apps"]), f"a leader did not compare again: {before} then {after}")
+
+        until("each leader compares again after the new writes", compared_again, DIGEST_COMPARE_SECS + 15)
         self.check(w, s)
 
 
@@ -274,7 +553,7 @@ UNKNOWN_INVITE = "deep-signup-unknown-" + "y" * 16
 class SignUpInvites(DeepCase):
     name = "sign-up-invites"
     area = "Accounts"
-    since = "1.0.0-rc.18"
+    since = "1.0.0-rc.42"
     seeds = "two cluster sign-up invites issued by the operator (a token each), one of them revoked"
     verifies = ("the invite list as the operator reads it; on every node, new ones included, a sign-up beginning "
                 "with a live token is taken and one with a revoked or an unknown token is refused `SIGN_UP_REFUSED`, "
@@ -286,7 +565,14 @@ class SignUpInvites(DeepCase):
                                        node=node))
 
     def _judge(self, w, s):
+        revoked = [s["keys"][t] for t in s["revoked"]]
         for node in w.members():
+            # A sign-up's begin judges an invite on the node's applied state and reads fresh only to
+            # confirm a refusal, so a node that has not applied a revoke yet still begins with that
+            # token (the account it would make is refused where it applies). The node's own list is
+            # read fresh: once it no longer shows a revoked key, that node has applied the revoke.
+            listed = json.dumps(ops(w, "GET", "ops/sign-up/invites", node=node))
+            check(not any(k in listed for k in revoked), f"node {node} still lists a revoked invite: {listed}")
             for kind, tokens in (("live", s["live"]), ("revoked", s["revoked"]), ("unknown", [UNKNOWN_INVITE])):
                 for token in tokens:
                     eq(self._begin(w, token, node), SIGN_UP_WANT[kind], f"a {kind} token's sign-up on node {node}")
@@ -330,11 +616,12 @@ class SignUpInvites(DeepCase):
 class RestoreBackup(DeepCase):
     name = "restore-backup"
     area = "Ops"
-    since = "1.0.0-rc.18"
-    seeds = ("an app with a key and a sealed file, backed up on every node (`POST /ops/backup`), then given another "
+    since = "1.0.0-rc.42"
+    seeds = ("an app with a key and a file (a call's byte body), backed up on every node (`POST /ops/backup`), then given another "
              "key and another file: the second ones are not in the backup")
     verifies = ("the app answers with both keys as before; on the new release the operator restores the old "
-                "release's backup by name (`ops restore --backup`), not a newer one, and the restore names that "
+                "release's backup by name (`ops restore --backup`), not a newer one, through a node that holds no "
+                "replica of the app where there is one (five nodes), and the restore names that "
                 "backup: the app holds the first key and the first file (size and SHA-256) and neither of the "
                 "second, and takes new writes")
 
@@ -354,11 +641,11 @@ class RestoreBackup(DeepCase):
         app = rowan.deploy(kv_wasm(w), "restore-me")
         rowan.call(app, "set", {"key": "kept", "value": "before the backup"})
         kept = random.Random(21).randbytes(70_000)
-        kept_id = rowan.a.upload_file(app, kept)["id"]
+        kept_id = rowan.a.put_file(app, kept)["id"]
         written = sum(_backup(w, node) for node in w.members())
         check(written > 0, "no node wrote a backup")
         rowan.call(app, "set", {"key": "lost", "value": "after the backup"})
-        lost_id = rowan.a.upload_file(app, random.Random(22).randbytes(70_000))["id"]
+        lost_id = rowan.a.put_file(app, random.Random(22).randbytes(70_000))["id"]
         s = {"app": app, "want": {"kept": "before the backup", "lost": "after the backup"},
              "kept": {"id": kept_id, "size": len(kept), "sha256": hashlib.sha256(kept).hexdigest()}, "lost": lost_id}
         s["backup"] = self._newest_backup(w, app)
@@ -366,18 +653,24 @@ class RestoreBackup(DeepCase):
         return s
 
     def _file(self, w, s):
-        info = person(w, "rowan").http("GET", f"apps/{s['app']}/files/{s['kept']['id']}")
-        eq((int(info["size"]), info["sha256"]), (s["kept"]["size"], s["kept"]["sha256"]), "the first file")
+        info = person(w, "rowan").a.file_info(s["app"], s["kept"]["id"])
+        eq((info["size"], info["sha256"]), (s["kept"]["size"], s["kept"]["sha256"]), "the first file")
 
     def check(self, w, s):
         eq(self._keys(w, s), s["want"], "the app's keys")
         until("the first file reads back", lambda: self._file(w, s), 30)
         if not s["want"]["lost"]:
-            refused("NOT_FOUND", lambda: person(w, "rowan").http("GET", f"apps/{s['app']}/files/{s['lost']}"),
+            refused("NOT_FOUND", lambda: person(w, "rowan").a.export_file(s["app"], s["lost"]),
                     "the file written after the backup")
 
     def exercise(self, w, s):
-        out = w.fleet.operate("restore", s["app"], "--backup", s["backup"])
+        # Sent to a node that holds the backup (the harness's nodes share one backup directory) but no
+        # replica of the app where there is one (the five-node run): the seed fetches the backup's
+        # segments before the restore is logged, so it hands them to the replicas. On three nodes every
+        # node is a replica.
+        replicas = hosts(w, s["app"])
+        out = w.fleet.operate("restore", s["app"], "--backup", s["backup"],
+                              node=next((n for n in w.members() if n not in replicas), replicas[0]))
         eq((out.get("backup") or {}).get("name"), s["backup"], "the backup the restore names")
         s["want"] = {"kept": "before the backup", "lost": None}
         got = until("the restored app answers", lambda: self._keys(w, s), 60)
@@ -385,3 +678,122 @@ class RestoreBackup(DeepCase):
         person(w, "rowan").call(s["app"], "set", {"key": "again", "value": "after the restore"})
         s["want"]["again"] = "after the restore"
         self.check(w, s)
+
+
+def _job_nodes(w):
+    """The ids of the job nodes the directory holds (`GET /ops/placement`)."""
+    return sorted(n["id"] for n in ops(w, "GET", "ops/placement")["nodes"] if str(n.get("role")).lower() == "job")
+
+
+def _attested(w, states=("admitted",)):
+    """`{job node: its attestation answer}` as the node's check reports it: each in one of `states`."""
+    got = {}
+    for job in _job_nodes(w):
+        got[job] = until(f"job node {job} is attested", lambda job=job: _in_states(
+            ops(w, "GET", f"ops/job-nodes/{job}/attestation"), job, states), 30)
+    check(got, "no job node is registered")
+    return got
+
+
+def _in_states(answer, job, states):
+    check(answer.get("state") in states and answer.get("node") == job, f"job node {job}: {answer}")
+    return answer
+
+
+@case
+class JobNodeAttestation(DeepCase):
+    name = "job-node-attestation"
+    area = "Ops"
+    since = "1.0.0-rc.42"
+    seeds = "the job node the cluster registered (compute runs use it); nothing is stored beyond its registration"
+    verifies = ("the operator's read of each registered job node's attestation answers `admitted`: the old "
+                "release's nodes judging the old job node, then every new node judging that old job node once it "
+                "serves again after the roll (and a compute run started then is placed on it and ends), then the new nodes "
+                "judging the new one; while the cluster is mixed the "
+                "old job node, which the pipelines case stopped, may be `unreachable`; a replica's id is refused `404`")
+
+    def populate(self, w):
+        _attested(w)
+        return {}
+
+    def check(self, w, s, states=("admitted",)):
+        _attested(w, states)
+        replica = w.members()[0]
+        refused(("NOT_FOUND", "404"), lambda: ops(w, "GET", f"ops/job-nodes/{replica}/attestation"),
+                "the attestation of a replica node")
+
+    def during_mix(self, w, s):
+        # The pipelines case stops the old job node before the roll, so it is still registered and unreachable.
+        self.check(w, s, ("admitted", "unreachable"))
+
+    def with_old_job(self, w, s):
+        for job in sorted(w.fleet.jobs):
+            for node in w.members():
+                until(f"node {node} admits the old job node {job}", lambda: _in_states(
+                    ops(w, "GET", f"ops/job-nodes/{job}/attestation", node=node), job, ("admitted",)), 60)
+        self._run_places_on(w, sorted(w.fleet.jobs)[0])
+
+    def _run_places_on(self, w, job):
+        """A compute run started now, with the old job node the only one registered, is placed on it and ends."""
+        jory = person(w, "jory")
+        package, version = w.registry.publish(w.fixtures["compute_from"])
+        jory.raw("post", "packages/install", {"package": package, "version": version})
+        org = new_org(jory, "Old Job Org")
+        app = jory.raw("post", "apps", {"name": "old-job", "package": package, "version": version, "org": org})["appId"]
+        file_id = jory.a.put_file(app, random.Random(31).randbytes(50_000))["id"]
+        run = jory.call(app, "startDigest", {"inputs": [file_id]}, timeout=60)["result"]
+
+        def placed():
+            nodes = [a["node"] for a in jory.get(f"apps/{app}/runs/{run}")["attempts"]]
+            check(nodes, "the run is not placed yet")
+            return nodes
+
+        eq(until("the run is placed", placed, 120)[0], job, "the node the run was placed on")
+
+        def ended():
+            outcome = jory.result(app, "outcome", {"run": run})
+            check(outcome, "the run has no outcome yet")
+            return json.loads(outcome)
+
+        eq(until("the run ends", ended, 240)["status"], "done", "the run on the old job node")
+
+
+# What no case in this file seeds yet, and why (the matrix lists it as not covered).
+
+not_covered("Governance", "The egress switch (`POST /orgs/{org}/egress`, `POST /apps/{app}/egress`; `Org::egress_off`, "
+            "`AppRecord::egress_off`, `SetEgress`)",
+            "no case seeds it yet. "
+            "`tests/it/egress.rs` covers the switch, its refusals and the consent page on one build")
+
+not_covered("Governance", "A release deadline that passes while a cluster rolls (`SystemState::retired`: the old nodes are "
+            "placed no new app mid-roll)",
+            "a deadline is judged at the command's own time, so the granted run sets a passed one on the old nodes' own "
+            "release, which retires no node; one on the new release would stop placement on the old nodes before the roll "
+            "and needs a deadline timed to the rollout. `a_release_deadline_stops_new_work_but_not_running_apps` "
+            "(`cluster/release_approvals.rs`) covers retired nodes on one build")
+
+not_covered("Operations", "Peers' quotes queued apart from anonymous `/attestation` requests (`attest::Lane::Peer`, "
+            "`x-calimero-peer-attest`)",
+            "it stores nothing and changes no answer, so a roll has no data to carry. `a_flood_of_attestations_does_not_keep_peers_from_attesting` "
+            "(`cluster/attestation.rs`) and `a_peer_passes_a_full_anonymous_queue` (`attest.rs`) cover it on one build")
+
+not_covered("Operations", "Interval quotes (`GET /attestation?form=interval`, `attest::IntervalQuotes`, `IntervalProof`)",
+            "it stores nothing: the interval key and its quote live in memory and are made again at every start, so a "
+            "roll has no data to carry. While a cluster rolls, the new nodes ask the old ones for the form, which they "
+            "ignore and answer with a quote over the nonce as before, and the old nodes ask the new ones for nothing "
+            "new, so every roll in the upgrade path attests across both releases. "
+            "`new_clients_attest_and_sign_in_while_the_quote_queue_is_full` (`cluster/attestation.rs`) and "
+            "`an_interval_answer_verifies_for_its_own_request_only` (`attest.rs`) cover it on one build")
+
+not_covered("Operations", "Peers attest each other with a quote over their own nonce (`Policy::require_fresh_quote`)",
+            "it stores nothing and changes no answer a node gives: a node asks its peers without `form` and refuses "
+            "an interval proof from them, and still answers `form=interval` to a node that asks for it, so a roll "
+            "has no data to carry and attests across both releases. "
+            "`a_peer_is_attested_with_a_quote_over_its_own_nonce` (`attest.rs`) and "
+            "`a_flood_of_attestations_does_not_keep_peers_from_attesting` (`cluster/attestation.rs`) cover it on one build")
+
+not_covered("Ops", "A granted run receiving the operator's secret value across the roll (`AppIdentity::operator`)",
+            "a value is seen only in a run's outbound request, and the process suite's nodes run without an outbound "
+            "echo host to receive one; `ops-operator-secrets` carries the secret, its scope and its grant across the "
+            "roll, and `an_operator_secret_reaches_the_instances_its_grants_name` (`component_cluster/secrets.rs`) "
+            "covers the value reaching a granted run on one build")

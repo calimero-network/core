@@ -6,6 +6,10 @@ signs in with a `Passkey` (feature `testing`: `SoftAuthenticator`) or an API key
 and calls every route of the node through a route layer generated from its OpenAPI
 document (`client.orgs().get(..)`, `client.apps().call(..)`; below).
 
+`calimero_client::limits` re-exports `calimero_primitives::limits`, the size limits the node
+holds a client to (`MAX_ARGS_BYTES`, `MAX_ENTRY_BYTES`, `MAX_BLOB_BYTES`, `MAX_SEALED_BYTES`):
+size batches and uploads by them. `tests/limits.rs` pins them to the node's.
+
 The attestation check (`attest::verify`) is the one place clients and peers decide
 trust: quote genuine (or an allowed mock), report data =
 `nonce || SHA-256("calimero.tee-attest.transport-key.v1" | app_hash | transport_key)`.
@@ -26,6 +30,21 @@ data is `kms_report_data`: `nonce || SHA-256("calimero.tee-attest.kms-evidence.v
 transport_binding | SHA-256(JCS(kms)))`. Opt in: a document without `kms` is checked
 exactly as before. mero-js does not ask for it yet; the attestation verifier
 (mero-tee) recomputes it, pinned by `the_kms_binding_matches_the_published_vector`.
+
+`HttpAttestor` (every client channel) asks `GET /attestation` for the interval form
+(`form=interval`, `INTERVAL_FORM`): the node answers from a quote it makes once a minute over an
+Ed25519 interval key held in memory, `report_data = quoteNonce || SHA-256("calimero.tee-attest.interval-key.v1"
+| transport_key | interval_key | u64_be(issuedAt))` (`interval_report_data`), with `interval`
+(`IntervalProof`): that key's signature over `"calimero.tee-attest.interval-sig.v1\0" | nonce |
+app_hash | transport_key` (`interval_message`). `verify` takes a document with `interval` only through
+`verify_interval`: `issuedAt` at most `INTERVAL_QUOTE_MAX_AGE_SECS` old and
+`INTERVAL_QUOTE_MAX_SKEW_SECS` ahead by this clock, the strict signature over this nonce, then the
+same quote check (`verify_quote`) over `quoteNonce` and the interval binding. A document without
+`interval` (a node before the form, or one with no current interval quote) is checked as before.
+mero-js, mero-kotlin and mero-swift ask for and check the form the same way.
+A policy with `require_fresh_quote` (the node's peer policy) neither asks for the form nor takes it:
+`verify` refuses a document with `interval`, so a peer channel rests on a quote over its own nonce
+(`a_fresh_quote_policy_refuses_an_interval_answer`).
 
 The receipt-key binding hashes `Governance::canonical`, the governance JSON in
 declaration order; `deployments` and `deployers` are written only when not the
@@ -79,39 +98,74 @@ node takes) and the request sent once more (`Transport::send`: `send_once`, then
 `refreshed_after`; the `Request` keeps its `Body` for that). Requests that get a `401` together refresh once
 (`refreshing`): a refresh token presented twice ends the session. A `401` to
 `auth/refresh` itself, an API key, or a session held without its refresh token is
-returned as it is. Why a `401` can need it: the node that issued the session was
+returned as it is, and so is one to a request whose JSON body carries a passkey's
+approval (`confirm`): the node spent its single-use challenge on the first send, so
+sent again it could only be `400 UNKNOWN_CHALLENGE` (test
+`a_401_to_an_approved_request_is_not_refreshed_or_sent_again`). The node answers a
+refused approval `403` (`SIGN_COUNT_REPLAYED`, `ASSERTION_REFUSED`); this keeps
+the `401`s left (`PASSKEY_UNKNOWN_HERE`, and an older node's refusals) from being lost. Why a `401` can need it: the node that issued the session was
 removed, or replaced on a new data directory (a new signing key); a node's
 restart keeps its key, and a stopped node's sessions verify on the others
 (node `AGENTS.md`, "Sessions are node-signed"). Test:
-`a_removed_nodes_sessions_are_refused` (node `tests/it/cluster.rs`).
+`a_removed_nodes_sessions_are_refused` (node `tests/it/cluster/sessions.rs`).
 
-Calls are retried with the same key (D70): `client.apps().call` (and
+A sealed handshake the node refuses `busy` (its rate of new sessions,
+merod's `--sealed-handshakes-per-second`) is tried again up to five times, after
+the longer of the `Retry-After` it names and a backoff doubling from 1 s to 4 s, plus up
+to half again at random (`calimero_sealed::client::handshake_pause`; tests
+`a_rush_of_clients_past_the_handshake_rate_all_open_their_sessions`,
+`a_refused_handshake_waits_its_backoff_with_jitter_whatever_retry_after_says`).
+Every retry of a `503` waits a jittered pause (half to all of its backoff), so
+clients a busy node refused together do not come back together.
+
+Calls are retried with the same key: `client.apps().call` (and
 `apps().method`, the routes the document marks `x-calimero-retry-requires:
 idempotencyKey`) always sends an idempotency key (the caller's, else a new
 `node:c-…` key, which the node keeps in its short-lived class, 10 minutes) and
 sends the call again with that key while the node answers `503` or cannot be
 reached (`Error::is_unavailable`; 200 ms doubling to 2 s, 6 retries); `apps().view`
-is retried too. A call that did commit is answered from its record. A call sent
+is retried too.
+A `429` that names a wait of at most 30 s (`details.retryAfter`: a concurrency cap; a quota names none, and one above 30 s is returned at once) is sent again after that long, 4 sends in all;
+`call_with_body` shares this loop, and `view_stream_to` and `export_ref` use it for the request alone, before any byte of the stream. A call that did commit is answered from its record. A call sent
 with a passkey (a `confirm` method) is not retried: its challenge is single-use. Tests: `retry_tests`, and `calls_without_a_key_each_run_once` in
-`crates/node/tests/it/cluster.rs`.
+`crates/node/tests/it/cluster/calls.rs`.
 
-Files are uploaded by `Client::upload_file(app, reader, size)` (`files.rs`, `meroctl file upload`):
-a file of at most one part (`FILE_PART_BYTES`, 16 MiB) is one `POST /apps/{app}/files`; a larger one
-begins a session (`POST .../files/uploads`) and sends each part with `PUT .../parts/{k}`, reading one
-part at a time from a seekable reader. A part that gets a `503` or a dropped connection is sent
-again, then the node's `next` (`GET .../uploads/{u}`) is asked for; `409 PART_OUT_OF_ORDER` moves to
-the `next` in its `details`; `404 UPLOAD_UNKNOWN` begins the session again once; `complete` is
-retried on `503` with backoff; any other refusal (`413`, `429`) aborts the session and is returned.
-Tests: `files::tests`, against a mock node over the real sealed channel, with a proxy that cuts
-the connection.
+`Client::follow_leaders(true)` (`Transport::follow_leaders`, off by default) may send an app's calls
+(`POST apps/{app}/intents` by the body's `method`, `apps/{app}/methods/{method}`; never views) to
+the node a replica named in `x-calimero-leader` (`LEADER_HEADER`) for that method, when that answers
+faster than through the node connected to
+([Clients are sent to the leader](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-the-leader)).
+`Route` keeps, per app, a moving average of a call's latency both ways: it tries the leader until it
+has one (leaving out the call that opened its channel), then takes the faster way, and every
+`PROBE_EVERY`th call the other. The leader's channel is a `Transport` of its own, attested under the
+same policy, sharing the credential (`Held`: the session, its refresh, `forget`); at most
+`MAX_LEADER_HINTS` apps and channels and `MAX_FOLLOWED_METHODS` methods per app are kept, past which
+they are forgotten. A leader that cannot be reached or answers `421` is forgotten, and the call goes
+to the node connected to when sending it twice is safe (`Request::resendable`: a call with its
+idempotency key, never one carrying `confirm`). mero-js's `followLeaders` (`LeaderRoute`) does the
+same. Tests: `transport::tests` (`a_route_*`, `only_calls_follow_the_leader`),
+`a_client_following_leaders_sends_calls_to_the_leader_and_keeps_views`
+(`crates/node/tests/it/leader_hints.rs`).
 
-`Client::export_file_to(app, id, out)` (`files.rs`, used by `meroctl file download` and `meroctl cloud compute pipeline download`) streams a sealed file's plaintext to an `AsyncWrite` and returns `ExportedFile { size, sha256 }`.
-It makes a fresh X25519 key pair, asks `POST .../files/{id}/export`, unwraps the data key with `calimero_sealed::wrap::unwrap_export`, and fetches each segment from `GET .../segments/{k}` one at a time, so memory stays bounded by one segment.
-It checks the segment list against the file id, each segment against its hash before opening it, and the size and SHA-256 of the plaintext at the end.
-Until it returns `Ok`, `out` holds authentic bytes that may be a prefix of the file, so a caller writing to disk writes a temporary file and moves it into place after success (as `meroctl` does with `<target>.part`).
-`Client::export_file(app, id)` is the same call into a `Vec<u8>`.
+A client always sends a request about
+an organization or app (`Request::subject`: a route under `orgs/{org}` or `apps/{app}`, a `POST apps`
+whose body names `org`) to the first node a relay named in `x-calimero-holders` (`HOLDERS_HEADER`)
+for it, without measuring: a relay only adds a hop
+([Clients are sent to a holder](https://calimero-network.github.io/core/protocol/write-path/#clients-are-sent-to-a-holder)).
+Holders share the leaders' channels (attested, sharing the credential) and their cap; at most
+`MAX_HOLDER_HINTS` subjects are kept. A holder that cannot be reached or answers `421` is forgotten,
+and the request goes to the node connected to when `Request::safe_to_resend` (a read, or
+`resendable`). An app's calls still follow its leader first; there is no switch to turn it off. mero-js, mero-py (in `SealedClient.request`), mero-kotlin and mero-swift (`Holders`) do the same.
+Tests: `transport::tests::a_request_is_about_the_organization_or_app_its_route_or_body_names`,
+`a_client_following_holders_skips_the_relay_after_its_first_request`
+(`crates/node/tests/it/system_placement.rs`).
 
-`client.apps().run_logs(app, run)` lists the module log of each attempt of a compute run that kept one (`{ logs: [{ attempt, id, size, sha256 }] }`, the app's file handlers only); `export_file` reads one, and `meroctl cloud compute logs` and `meroctl cloud compute pipeline logs` print it.
+`Client::export_app(app, dir, passkey)` (an empty `dir`, else `DirNotEmpty`; the passkey answers the node's step-up) and `Client::export_ref(app, ref, out)` (`app_export.rs`, `meroctl app export`) take the app's data out through `POST /apps/{app}/export` and `/export/{ref}`, which stream as a view does.
+`export_ref` checks the pieces' segment list against the ref and returns `ExportedFile`.
+`export_app` checks the stream's manifest against its pieces (each id is the hash of its segment list), cuts the bytes into `state.rows` and `refs/<id>` checking each file's SHA-256, and writes `manifest.json` last, so a directory with one has every file its manifest lists; its `complete` says whether the manifest also lists nothing left out (`missing`).
+It refuses an id the answer does not name, and against a node of a release without the route (a `404` that is not the node's `NOT_FOUND`) it exports each file on its own.
+
+`client.apps().run_logs(app, run)` lists the module log of each attempt of a compute run that kept one (`{ logs: [{ attempt, id, size, sha256 }] }`, the app's file handlers only); a log is no file that leaves the node, so the commands only explain that a cluster keeps none: `meroctl cloud compute logs` and `meroctl cloud compute pipeline logs` print it.
 
 `receipt.rs` holds the signed pipeline run receipt (`PipelineReceipt`, `StepRunProof`) and the one message the node signs and `verify_pipeline_receipt` rebuilds: `"calimero.pipeline.receipt.v1\0" || JCS(receipt)`, checked over the JSON as sent. `Client::pipeline_receipt` fetches it with `?version=2` and `Client::verify_receipt(app, run, answer)` checks it under the answering node's key from `verify_app_cluster` and that it names that app and run (a replica may sign any run's receipt); `meroctl cloud compute pipeline receipt --verify` also compares each downloaded output with the receipt.
 `verify_pipeline_receipt` answers the receipt parsed from the canonical bytes it verified: JCS writes every number as an f64, so a number past 2^53 has two spellings that verify, and only the canonical one was signed.
@@ -120,6 +174,7 @@ Each job key is then held to `jobAttestations[key]`: the job node's `purpose=job
 What a job signed is proven this way; the rest (the run's and steps' states, cached runs, and the node and key a leader-ended run names) is the signing replica's word, and a job quote is judged under today's policy, so a platform whose TCB has since fallen out of date fails it.
 A receipt of version 1 (the default answer, and every answer of a node before this) or a proof written before job evidence existed is refused, never passed. mero-js `src/client/receipts.ts` implements the same checks; change both or neither.
 Core owns the vectors mero-js tests that against: `tests/receipt_vectors.rs` builds `tests/fixtures/receipt-vectors.json` from these functions and fails while the file differs; `UPDATE_RECEIPT_VECTORS=1 cargo test -p calimero-client --test receipt_vectors` rewrites it.
+The same holds for streamed views: `tests/stream_vectors.rs` builds `tests/fixtures/stream-vectors.json` (valid, bad segment hash, bad trailer, truncated, ...) and `UPDATE_STREAM_VECTORS=1 cargo test -p calimero-client --test stream_vectors` rewrites it; mero-js's `viewStream` reads the same file.
 CI's `clients` job copies it over mero-js's and fails on any difference, so refresh mero-js's copy in the paired PR.
 
 `pipeline_events.rs` holds the typed, metadata-only events of `GET /apps/{app}/pipeline-runs/{run}/events` (`RunEvent`, `StepEvent`, `Snapshot`, `PipelineEvent`) and `RunProgress`, which reads the run view's JSON into only those fields and diffs two views; the node sends them and `Client::pipeline_run_events` (`meroctl cloud compute pipeline watch`) reads them. A key set test pins each event's fields, so a new record field never reaches a stream.
@@ -141,8 +196,9 @@ through `Transport::send`. mero-js (`src/runtime/`) and calimero-client-py
 
 The route layer is generated from the node's OpenAPI document
 (`docs/public/openapi.json`) by `calimero-client-gen` (`crates/client/gen`), as
-mero-js (`scripts/gen-methods.mjs`), calimero-client-py
-(`scripts/generate_openapi_client.py`) and the Kotlin SDK (`codegen/facade.py`)
+mero-js (`sdks/clients/mero-js/scripts/gen-methods.mjs`), calimero-client-py
+(`sdks/clients/mero-py/scripts/generate_openapi_client.py`) and the Kotlin SDK
+(`sdks/clients/mero-kotlin/codegen/facade.py`)
 generate theirs, and checked in under `src/generated/` (never edited by hand):
 
 - `routes.rs`: one async method per operation on its `x-calimero-group`'s
@@ -159,13 +215,16 @@ generate theirs, and checked in under `src/generated/` (never edited by hand):
   `String`. The answer is the route's type; a refusal is `Error`.
 - From the extensions: `x-calimero-step-up` adds `passkey: Option<&mut dyn
   Passkey>` (`None` sends as is and returns the `412`; `confirm` is never an
-  argument), `x-calimero-operator` adds `operator: Option<&OperatorSigner>`
+  argument; a route that answers bytes sends it through `route::bytes_confirmed`), `x-calimero-operator` adds `operator: Option<&OperatorSigner>`
   (`operatorProof` likewise), `x-calimero-retry-safe` resends while
-  `Error::is_unavailable` (`retry_unavailable`, D70) unless approving, with the
+  `Error::is_unavailable` (`retry_unavailable`) unless approving, with the
   `x-calimero-retry-requires` key made when none is given (`new_call_key`), and
   `x-calimero-sealed: false` (`/health`, `/attestation`) goes in the clear
   (`route::clear`). Event streams are not methods: `Client::events`,
-  `Client::presence_stream`.
+  `Client::presence_stream`, and live views (`watch.rs`): `Client::watch_stream`,
+  `add_watch` (with an optional `intervalMs`), `remove_watch`, and `Client::watch`, which
+  resumes or re-registers one watch across reconnects and yields `WatchNotice::Answer`
+  (the pushed answer), `Failed`, `Changed` (too large to push: re-read) and `Ended`.
 - `types.rs`: components keep their names; inline schemas are named after where
   they are (`{Operation}Request`, `{Operation}Response`, then each property).
   Absent is `Option<T>`; absent or `null` is `Option<Option<T>>` (and an optional
@@ -183,7 +242,7 @@ generate theirs, and checked in under `src/generated/` (never edited by hand):
 
 The hand-written flows are built on the generated methods: `sign_up*`,
 `sign_in*`, `add_passkey`, `start_recovery` (passkey and recovery ceremonies),
-`verify_app_cluster` (attestation), `upload_file` (`files.rs`), and the event
+`verify_app_cluster` (attestation), `call_with_body` and `view_stream_to` (`files.rs`), and the event
 streams. Every other route is a generated method; a route no method fits (an
 `internal/*` route, or a request a test makes malformed on purpose) is a raw
 `Request` through `client.transport()` (`json`, `confirmed`, `approved`). The

@@ -5,7 +5,7 @@
 //! replica or on none. Each entry below is checked against the record alone, so all replicas
 //! reach the same state: the first final entry of a run wins, a job outcome must carry a report
 //! signed by the job key the run's latest attempt recorded, and anything else changes nothing.
-//! Records are hidden rows ([`rows::CRUN`]), never keys the app sees; the head keeps the active
+//! Records are a table of the app group's (`super::tables::Runs`), never keys the app sees; the head keeps the active
 //! ids and the last [`FINISHED_RUNS_KEPT`] finished ones, whose records are then deleted.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,12 +13,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use calimero_app_host as host;
-use calimero_log::{Bytes, GroupState, StateTx};
+use calimero_log::{Bytes, StateTx};
 use serde::{Deserialize, Serialize};
 
-use super::blobs::{BlobRecord, Blobs};
-use super::{get_json, host_answer, parse_hex32, put_json, Applied, FileMark, Outcome};
-use crate::app::{rows, AppMachine};
+use super::blobs::{add_sources, BlobRecord, Blobs};
+use super::tables::AppTables;
+use super::{host_answer, parse_hex32, Applied, FileMark, Outcome};
+use crate::app::AppMachine;
 use crate::attest::AttestationDoc;
 use crate::job_wire::{
     hash_bytes, verify_report, FailReason, OutputRef, Report, ReportStatus, ReportUsage,
@@ -49,6 +50,7 @@ const OUTPUTS_MISMATCH: &str = "outputs differ from the report";
 const LOG_MISMATCH: &str = "the log differs from the report";
 const USAGE_MISMATCH: &str = "usage differs from the report";
 const OUTPUT_TAKEN: &str = "output is already a file";
+const BAD_OUTPUT_SCOPE: &str = "output goes with another scope than its step's";
 const BAD_OUTPUT_ID: &str = "output id is not a blob id";
 const LEADER_OUTPUTS: &str = "a leader outcome has no outputs";
 const NOT_CANCELLED: &str = "cancel was not requested";
@@ -173,6 +175,18 @@ pub struct Final {
     /// The failure text of the job's signed report, if it carried one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub message: String,
+    /// The entry carried the attempt's signed report, so `usage` is what its job node signed: a
+    /// job's outcome always, a leader's `timeout` when the attempt reported it ran to its wall cap.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reported: bool,
+}
+
+impl Final {
+    /// Whether this final carried its attempt's signed report, and so states its usage.
+    #[must_use]
+    pub const fn carries_report(&self) -> bool {
+        self.reported || self.outcome.carries_report()
+    }
 }
 
 /// The record of one run.
@@ -249,7 +263,9 @@ pub enum FailedReason {
     Lost,
     /// Acquiring a place was refused for good before any attempt.
     Refused,
-    /// No report by the deadline.
+    /// No report by the deadline, or an attempt ran until its wall cap. The final of the latter
+    /// carries the job node's signed
+    /// `timeout` report and its usage, which is what is charged.
     Timeout,
     /// The outputs would pass the payer's stored-file quota.
     Quota,
@@ -268,6 +284,8 @@ impl From<FailReason> for FailedReason {
             FailReason::AppError => Self::AppError,
             FailReason::Integrity => Self::Integrity,
             FailReason::Cancelled => Self::Cancelled,
+            // Never a final's own reason (the leader ends such a run itself), but the same word.
+            FailReason::Timeout => Self::Timeout,
         }
     }
 }
@@ -315,6 +333,19 @@ impl FinalOutcome {
         }
     }
 
+    /// Whether a final of this outcome always carries its job's signed report, and so its
+    /// usage. A leader's cancel carries none here: the leader proposes the job node's cancel as
+    /// `Failed { Cancelled }`. A leader's `timeout` may carry one; [`Final::carries_report`]
+    /// says whether a given final did.
+    #[must_use]
+    pub const fn carries_report(self) -> bool {
+        match self {
+            Self::Done => true,
+            Self::Failed { reason } => reason.job().is_some(),
+            Self::Cancelled => false,
+        }
+    }
+
     /// Whether the run was cancelled, by the leader or as the job node's report says.
     const fn is_cancel(self) -> bool {
         matches!(
@@ -327,10 +358,14 @@ impl FinalOutcome {
     }
 
     /// The reason a job report must carry, when the outcome is a job's: a cancel is the job
-    /// node's when it brings its report, the leader's when it does not.
+    /// node's when it brings its report, the leader's when it does not; a `timeout` that brings
+    /// one is an attempt whose job node signed that it ran to its wall cap.
     fn job_reason(self, has_report: bool) -> Option<Option<FailReason>> {
         match self {
             Self::Done => Some(None),
+            Self::Failed {
+                reason: FailedReason::Timeout,
+            } => has_report.then_some(Some(FailReason::Timeout)),
             Self::Failed { reason } => reason.job().map(Some),
             Self::Cancelled => has_report.then_some(Some(FailReason::Cancelled)),
         }
@@ -376,6 +411,26 @@ pub struct FinalEntry {
     pub ts_ms: u64,
     pub id_term: u64,
     pub id_seq: u64,
+    /// Where the files the run read came from; its outputs inherit them.
+    #[serde(default, skip_serializing_if = "RunOrigins::is_empty")]
+    pub origins: RunOrigins,
+}
+
+/// The apps the files a run opened were received from (sorted, once each), and whether egress
+/// was closed for any of them when the leader ended the run: its result is then withheld.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunOrigins {
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub closed: bool,
+}
+
+impl RunOrigins {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Whether the job's `OutputRef` names exactly the file `mark` stores.
@@ -388,7 +443,8 @@ fn names(r: &OutputRef, mark: &FileMark) -> bool {
 
 /// The app's active runs as the host core asks for them, read from the group's rows when asked.
 struct NodeRuns {
-    state: GroupState,
+    /// A copy of the app's tables: a fault met here is not an entry's.
+    tables: AppTables,
     ids: Vec<String>,
 }
 
@@ -397,12 +453,11 @@ impl host::Runs for NodeRuns {
         self.ids
             .iter()
             .map(|id| {
-                let raw = self
-                    .state
-                    .get_hidden(rows::CRUN, id.as_bytes())
-                    .ok_or_else(|| format!("no record of run {id}"))?;
-                let record: RunRecord =
-                    serde_json::from_slice(&raw).map_err(|e| format!("run {id}: {e}"))?;
+                let record = self
+                    .tables
+                    .runs()
+                    .get(id.as_str())
+                    .ok_or_else(|| format!("no readable record of run {id}"))?;
                 Ok(host::ActiveRun {
                     run: record.run,
                     method: record.method,
@@ -428,12 +483,7 @@ impl AppMachine {
     /// The record of `run`, active or among the last finished.
     #[must_use]
     pub fn run_record(&self, run: &str) -> Option<RunRecord> {
-        let raw = self
-            .state
-            .kv
-            .group()?
-            .get_hidden(rows::CRUN, run.as_bytes())?;
-        serde_json::from_slice(&raw).ok()
+        self.state.component.tables.runs().get(run)
     }
 
     /// The result methods the active runs will call when they end, by ABI name.
@@ -490,8 +540,8 @@ impl AppMachine {
     #[must_use]
     pub fn runs_provider(&self, ending: Option<&str>) -> Arc<dyn host::Runs> {
         match self.state.kv.group() {
-            Some(state) => Arc::new(NodeRuns {
-                state: state.clone(),
+            Some(_) => Arc::new(NodeRuns {
+                tables: self.state.component.tables.clone(),
                 ids: self
                     .active_runs()
                     .into_iter()
@@ -514,7 +564,7 @@ impl AppMachine {
         for start in &outcome.compute_starts {
             let head = &mut self.state.component.head;
             let known = head.active_runs.contains(&start.run)
-                || get_json::<RunRecord>(tx, rows::CRUN, &start.run).is_some();
+                || self.state.component.tables.runs().contains_key(&start.run);
             if known || head.active_runs.len() >= host::MAX_ACTIVE_RUNS {
                 continue;
             }
@@ -546,7 +596,12 @@ impl AppMachine {
                 pool: None,
                 log: None,
             };
-            put_json(tx, rows::CRUN, &record.run, &record);
+            let _new = self
+                .state
+                .component
+                .tables
+                .runs()
+                .insert(record.run.clone(), record);
             let _new = self
                 .state
                 .component
@@ -559,22 +614,22 @@ impl AppMachine {
             if !self.state.component.head.active_runs.contains(run) {
                 continue;
             }
-            if let Some(mut record) = get_json::<RunRecord>(tx, rows::CRUN, run) {
+            if let Some(mut record) = self.state.component.tables.runs().get(run) {
                 record.cancel_requested = true;
-                put_json(tx, rows::CRUN, &record.run, &record);
+                let _new = self
+                    .state
+                    .component
+                    .tables
+                    .runs()
+                    .insert(record.run.clone(), record);
             }
         }
     }
 
     /// `computeAttempt`: the next attempt of an active run that was not cancelled.
-    pub(super) fn apply_compute_attempt(
-        &mut self,
-        tx: &mut StateTx<'_>,
-        index: u64,
-        entry: &AttemptEntry,
-    ) -> Applied {
+    pub(super) fn apply_compute_attempt(&mut self, index: u64, entry: &AttemptEntry) -> Applied {
         let no_op = |reason| host_answer(index, false, reason);
-        let Some(mut record) = get_json::<RunRecord>(tx, rows::CRUN, &entry.run) else {
+        let Some(mut record) = self.state.component.tables.runs().get(&entry.run) else {
             return no_op(NOT_ACTIVE);
         };
         if !record.state.is_active() {
@@ -592,6 +647,11 @@ impl AppMachine {
         if hash_bytes(&entry.job_key).is_err() || hash_bytes(&entry.assignment_digest).is_err() {
             return no_op(BAD_ATTEMPT_KEYS);
         }
+        if entry.attempt > 1 {
+            if let Err(why) = self.hold_retry(&record) {
+                return no_op(why);
+            }
+        }
         record.state = RunState::Running;
         record.attempts.push(Attempt {
             attempt: entry.attempt,
@@ -601,7 +661,12 @@ impl AppMachine {
             ts_ms: entry.ts_ms,
             job_attestation: entry.job_attestation.clone(),
         });
-        put_json(tx, rows::CRUN, &record.run, &record);
+        let _new = self
+            .state
+            .component
+            .tables
+            .runs()
+            .insert(record.run.clone(), record);
         host_answer(index, true, "")
     }
 
@@ -613,7 +678,7 @@ impl AppMachine {
         index: u64,
         entry: &FinalEntry,
     ) -> Applied {
-        let Some(mut record) = get_json::<RunRecord>(tx, rows::CRUN, &entry.run) else {
+        let Some(mut record) = self.state.component.tables.runs().get(&entry.run) else {
             return host_answer(index, false, NOT_ACTIVE);
         };
         if let Err(reason) = self.check_final(&record, entry) {
@@ -642,51 +707,73 @@ impl AppMachine {
                 .as_ref()
                 .map(|r| r.message.clone())
                 .unwrap_or_default(),
+            reported: entry.report.is_some(),
         });
-        put_json(tx, rows::CRUN, &record.run, &record);
+        let _new = self
+            .state
+            .component
+            .tables
+            .runs()
+            .insert(record.run.clone(), record.clone());
         self.finish_run(tx, &entry.run, entry.ts_ms);
         self.pin_inputs(tx, &record.inputs, -1, entry.ts_ms);
         // Registered before the result method's diff, so a `BlobRef` it stores is counted.
         // Only a signed done report carries outputs (`check_final`), so these are a done run's.
+        let taint = &entry.origins.sources;
         for output in &entry.outputs {
-            self.state
-                .component
-                .blobs
-                .add_output(tx, output, entry.ts_ms);
+            let blobs = &mut self.state.component.blobs;
+            blobs.add_output(tx, output, entry.ts_ms, taint);
         }
         if let (Some(log), Some(held)) = (log, &record.log) {
-            self.state.component.blobs.add_log(tx, log, entry.ts_ms);
+            let blobs = &mut self.state.component.blobs;
+            blobs.add_log(tx, log, entry.ts_ms, taint);
             self.pin_inputs(tx, std::slice::from_ref(held), 1, entry.ts_ms);
         }
         let result = entry.report.as_ref().map_or(&[][..], |r| &r.result[..]);
-        Self::write_step_proof(tx, &record, entry);
-        self.settle_step_run(tx, &record, &entry.outputs, result, entry.ts_ms);
+        let result = if entry.origins.closed { &[] } else { result };
+        Self::write_step_proof(&self.state.component.tables, &record, entry);
+        let tainted = !taint.is_empty();
+        self.settle_step_run(tx, &record, &entry.outputs, (result, tainted), entry.ts_ms);
         self.apply_component_outcome(
             tx,
             index,
             entry.base_index,
             entry.ts_ms,
             &entry.result,
-            &Caller::System,
+            (&Caller::System, None, &[], taint),
         )
     }
 
     /// What a run's result method sees of the app's blobs: the current records plus the sealed
     /// files the run's final registers, so a `BlobRef` it stores to an output is accepted.
     #[must_use]
-    pub fn blob_view_with_outputs(&self, outputs: &[FileMark], ts_ms: u64) -> Blobs {
+    pub fn blob_view_with_outputs(
+        &self,
+        outputs: &[FileMark],
+        taint: &[String],
+        ts_ms: u64,
+    ) -> Blobs {
         let mut records = (*self.blob_view()).clone();
-        records.extend(outputs.iter().filter_map(|o| BlobRecord::sealed(o, ts_ms)));
+        for (id, mut record) in outputs.iter().filter_map(|o| BlobRecord::sealed(o, ts_ms)) {
+            match records.get_mut(&id) {
+                Some(held) => add_sources(&mut held.file, taint),
+                None => {
+                    record.file.sources = taint.to_vec();
+                    let _new = records.insert(id, record);
+                }
+            }
+        }
         Arc::new(records)
     }
 
-    /// Whether every input is a sealed file the app holds.
+    /// Whether every input is a sealed file the app holds and may let a run read, as the app's code
+    /// sees it ([`crate::component::blobs::FileSeal::leaves`]).
     fn holds_files(&self, inputs: &[RunInputRef]) -> bool {
         let blobs = &self.state.component.blobs.records;
         inputs.iter().all(|i| {
             parse_hex32(&i.id)
                 .and_then(|id| blobs.get(&id))
-                .is_some_and(|r| r.file.as_ref().is_some_and(|f| !f.log))
+                .is_some_and(|r| !r.file.log && r.file.leaves())
         })
     }
 
@@ -717,11 +804,10 @@ impl AppMachine {
             }
         }
         for old in dropped {
-            if let Some(record) = get_json::<RunRecord>(tx, rows::CRUN, &old) {
+            if let Some(record) = self.state.component.tables.runs().remove(&old) {
                 let logs: Vec<RunInputRef> = record.log.into_iter().collect();
                 self.pin_inputs(tx, &logs, -1, ts_ms);
             }
-            tx.delete_hidden(rows::CRUN, old.as_bytes());
         }
     }
 
@@ -734,15 +820,19 @@ impl AppMachine {
             return Err(STALE_ATTEMPT);
         }
         Self::check_outputs(&entry.outputs)?;
-        let blobs = &self.state.component.blobs.records;
         let mut seen = BTreeSet::new();
         for output in &entry.outputs {
             let Some(id) = parse_hex32(&output.id).filter(|_| output.segment_hashes().is_some())
             else {
                 return Err(BAD_OUTPUT_ID);
             };
-            if blobs.contains_key(&id) || !seen.insert(id) {
+            // A file the app holds is this output (a file is named by its bytes); an output
+            // named twice refuses the final.
+            if !seen.insert(id) {
                 return Err(OUTPUT_TAKEN);
+            }
+            if output.scope != self.output_scope(record) {
+                return Err(BAD_OUTPUT_SCOPE);
             }
         }
         if entry.outcome.is_cancel() && !record.cancel_requested {
@@ -786,17 +876,27 @@ impl AppMachine {
 
     /// What a run measured cannot pass what its caps allow.
     pub fn check_usage(caps: &RunCaps, usage: &ReportUsage) -> Result<(), &'static str> {
+        if Self::capped_usage(caps, usage) != *usage {
+            return Err(USAGE_OVER_CAPS);
+        }
+        Ok(())
+    }
+
+    /// `usage`, each measure cut down to the most its caps allow.
+    #[must_use]
+    pub fn capped_usage(caps: &RunCaps, usage: &ReportUsage) -> ReportUsage {
         // CPU is one thread's clock and a report may come up to the grace after the wall cap.
         let micros =
             (u128::from(caps.wall_secs) + u128::from(DEADLINE_GRACE.as_secs())) * 1_000_000;
         let gib_cap = u128::from(caps.memory_mib) * micros / 1024;
-        if usage.fuel > caps.fuel
-            || u128::from(usage.cpu_micros) > micros
-            || u128::from(usage.gib_micros) > gib_cap
-        {
-            return Err(USAGE_OVER_CAPS);
+        let cap = |measured: u64, most: u128| {
+            u64::try_from(u128::from(measured).min(most)).unwrap_or(measured)
+        };
+        ReportUsage {
+            cpu_micros: cap(usage.cpu_micros, micros),
+            gib_micros: cap(usage.gib_micros, gib_cap),
+            fuel: usage.fuel.min(caps.fuel),
         }
-        Ok(())
     }
 
     /// A job's outcome: the report is the attempt's, signed by its job key, and the entry

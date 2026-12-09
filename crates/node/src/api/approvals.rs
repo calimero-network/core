@@ -50,11 +50,11 @@ pub(crate) async fn set_release_approval(
     // capability was revoked or who left is refused at once; `apply` asks
     // again.
     if let crate::system::ReleaseScope::Org { org } = &scope {
-        node.sys_fresh_from(p.sys_index).await;
-        let (member, approves) = node.sys(|s| {
+        crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+        let (member, approves) = node.sys_with_org(org, |s, o| {
             (
-                s.orgs.get(org).is_some_and(|o| o.role(&account).is_some()),
-                s.approves_releases(org, &account),
+                o.is_some_and(|o| o.role(&account).is_some()),
+                s.approves_releases_at(o, &account),
             )
         });
         if !member {
@@ -84,6 +84,7 @@ pub(crate) async fn set_release_approval(
         json!({ "version": body.version })
     };
     let consent = consent(node, p, &subject, method, &args, body.confirm).await?;
+    let standing = scope_standing(node, &scope, &account).await;
     Ok(Json(
         node.sys_write(&SystemCmd::SetReleaseApproval {
             scope,
@@ -91,6 +92,7 @@ pub(crate) async fn set_release_approval(
             approved: body.approved,
             actor: account,
             consent,
+            standing,
         })
         .await?,
     ))
@@ -129,6 +131,19 @@ pub(crate) struct OutboundApprovalBody {
     pub(crate) confirm: Option<ConfirmBody>,
 }
 
+/// The release whose prefixes an outbound approval of `package` by `account` covers, shown
+/// on the consent page and approved by the route alike: the newest one the account reads,
+/// the organizations the package's releases serve read from their own shards
+/// (`Node::release_org_view`), as the visibility of a private release is their membership.
+pub(crate) fn outbound_release_fresh(
+    node: &Node,
+    package: &str,
+    account: &str,
+) -> Option<crate::system::PackageVersion> {
+    let extra = node.release_org_view(package);
+    node.sys(|s| s.newest_read_with(package, account, false, &extra).cloned())
+}
+
 /// Approve URL prefixes a package's publisher may call out to from the apps
 /// of `scope`, with a passkey assertion over the exact change. The owner
 /// decides, never the operator: the operator only bounds the hosts.
@@ -139,24 +154,12 @@ pub(crate) async fn set_outbound_approval(
     body: OutboundApprovalBody,
 ) -> ApiResult {
     let account = p.account()?;
-    // A package none of whose releases the caller may see is not installed
-    // for them: answered before the passkey ceremony, as a missing one.
-    node.sys_fresh_from(p.sys_index).await;
-    if !node.sys(|s| {
-        s.packages
-            .get(&body.package)
-            .is_some_and(|pkg| s.visible_versions(pkg, &account).next().is_some())
-    }) {
-        return Err(ApiError::not_found("no such package"));
-    }
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    outbound_approvable(node, &scope, &body.package, &account)?;
     let subject = match &scope {
         crate::system::ReleaseScope::Org { org } => format!("org:{org}"),
         crate::system::ReleaseScope::Cluster => "cluster".to_owned(),
     };
-    owner_holds(node, |g| g.outbound, "outbound approvals")?;
-    if let crate::system::ReleaseScope::Org { org } = &scope {
-        refuse_egress_off(node, org)?;
-    }
     let consent = consent(
         node,
         p,
@@ -170,6 +173,7 @@ pub(crate) async fn set_outbound_approval(
         body.confirm,
     )
     .await?;
+    let (standings, reads_version) = outbound_judgment(node, &scope, &body.package, &account).await;
     Ok(Json(
         node.sys_write(&SystemCmd::SetOutboundApproval {
             scope,
@@ -178,6 +182,100 @@ pub(crate) async fn set_outbound_approval(
             replace: body.replace,
             actor: account,
             consent,
+            standings,
+            reads_version,
+            at_sign_in: None,
+        })
+        .await?,
+    ))
+}
+
+/// The actor's standing in the scope's organization and in every organization the package's
+/// releases serve, read from their shards, and the release it reads: what apply judges it by.
+async fn outbound_judgment(
+    node: &Node,
+    scope: &crate::system::ReleaseScope,
+    package: &str,
+    account: &str,
+) -> (Vec<crate::types::Org>, Option<String>) {
+    let mut orgs = node.sys(|s| s.release_serving_orgs(package));
+    if let crate::system::ReleaseScope::Org { org } = scope {
+        let _new = orgs.insert(org.clone());
+    }
+    let me = [account];
+    let standings = futures_util::future::join_all(orgs.iter().map(|o| node.standing(o, &me)))
+        .await
+        .into_iter()
+        .flatten()
+        .map(|b| *b)
+        .collect();
+    let reads_version = outbound_release_fresh(node, package, account).map(|v| v.version);
+    (standings, reads_version)
+}
+
+/// What an outbound approval is refused for before any passkey: a package with no release
+/// `account` reads (apply approves the newest one's prefixes), one the operator manages
+/// (`403 OPERATOR_MANAGED`), governance, egress off.
+fn outbound_approvable(
+    node: &Node,
+    scope: &crate::system::ReleaseScope,
+    package: &str,
+    account: &str,
+) -> Result<(), ApiError> {
+    if outbound_release_fresh(node, package, account).is_none() {
+        return Err(ApiError::not_found("no such package"));
+    }
+    refuse_operator_managed(node, package)?;
+    owner_holds(node, |g| g.outbound, "outbound approvals")?;
+    if let crate::system::ReleaseScope::Org { org } = scope {
+        refuse_egress_off(node, org)?;
+    }
+    Ok(())
+}
+
+/// Follow-up `at` of a sign-in whose passkey approved it (`consent`): the organization made
+/// first for `newOrg`, then the approval, judged as `POST /orgs/{org}/outbound` judges it.
+pub(crate) async fn approve_at_sign_in(
+    node: &Node,
+    account: &str,
+    follow_up: crate::types::SignInFollowUp,
+    consent: &Value,
+    at: usize,
+) -> ApiResult {
+    let crate::types::SignInFollowUp::ApproveOutbound {
+        org,
+        new_org,
+        package,
+        prefixes,
+        replace,
+    } = follow_up;
+    if let Some(name) = new_org {
+        let _made = super::orgs::create_org(
+            node,
+            Some(org.clone()),
+            account.to_owned(),
+            name,
+            None,
+            None,
+            None,
+        )
+        .await?;
+    }
+    let _fresh = node.sys_fresh().await;
+    let scope = crate::system::ReleaseScope::Org { org };
+    outbound_approvable(node, &scope, &package, account)?;
+    let (standings, reads_version) = outbound_judgment(node, &scope, &package, account).await;
+    Ok(Json(
+        node.sys_write(&SystemCmd::SetOutboundApproval {
+            scope,
+            package,
+            selection: calimero_primitives::outbound::OutboundSelection::Prefixes(prefixes),
+            replace,
+            actor: account.to_owned(),
+            consent: consent.clone(),
+            standings,
+            reads_version,
+            at_sign_in: Some(at),
         })
         .await?,
     ))
@@ -193,11 +291,36 @@ async fn org_outbound_approval(
     set_outbound_approval(&node, &p, crate::system::ReleaseScope::Org { org }, body).await
 }
 
+/// `403 OPERATOR_MANAGED` for a package the operator manages: only the operator approves its
+/// outbound prefixes (`POST /ops/outbound`), for every organization. Asked before the passkey
+/// ceremony; the log asks again (`SetOutboundApproval`).
+///
+/// Spec: [Packages the operator manages](https://calimero-network.github.io/core/protocol/governance/#packages-the-operator-manages)
+pub(crate) fn refuse_operator_managed(node: &Node, package: &str) -> Result<(), ApiError> {
+    if node.sys(|s| s.operator_manages_package(package)) {
+        return Err(crate::node::rejected(crate::system::OPERATOR_MANAGED));
+    }
+    Ok(())
+}
+
 /// `409 EGRESS_OFF` while `org` turned egress off: it approves no outbound host until an
 /// owner or admin turns egress on again. Asked before the passkey ceremony; the log asks
 /// again (`SetOutboundApproval`).
+/// The actor's standing in the organization an org-scoped approval names
+/// (`Node::standing`), for the command to carry to root; none for the cluster's.
+async fn scope_standing(
+    node: &Node,
+    scope: &crate::system::ReleaseScope,
+    account: &str,
+) -> Option<Box<crate::types::Org>> {
+    match scope {
+        crate::system::ReleaseScope::Org { org } => node.standing(org, &[account]).await,
+        crate::system::ReleaseScope::Cluster => None,
+    }
+}
+
 pub(crate) fn refuse_egress_off(node: &Node, org: &str) -> Result<(), ApiError> {
-    if node.sys(|s| s.orgs.get(org).is_some_and(|o| o.egress_off)) {
+    if node.sys_with_org(org, |_, o| o.is_some_and(|o| o.egress_off)) {
         return Err(crate::node::rejected(crate::system::EGRESS_OFF));
     }
     Ok(())
@@ -233,13 +356,13 @@ pub(crate) async fn set_egress(
     body: EgressBody,
 ) -> ApiResult {
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
-    let (member, admin, app_in_org) = node.sys(|s| {
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    let (member, admin, app_in_org) = node.sys_with_org(&org, |s, o| {
         (
-            s.orgs.get(&org).is_some_and(|o| o.role(&account).is_some()),
-            s.is_org_admin(&org, &account),
+            o.is_some_and(|o| o.role(&account).is_some()),
+            s.is_org_admin(o, &account),
             app.as_ref()
-                .is_none_or(|id| s.apps.get(id).is_some_and(|a| a.org == org)),
+                .is_none_or(|id| s.apps.records.get(id).is_some_and(|a| a.org == org)),
         )
     });
     if !member {
@@ -271,6 +394,7 @@ pub(crate) async fn set_egress(
         body.confirm,
     )
     .await?;
+    let standing = node.standing(&org, &[&account]).await;
     Ok(Json(
         node.sys_write(&SystemCmd::SetEgress {
             org,
@@ -278,6 +402,7 @@ pub(crate) async fn set_egress(
             egress: body.egress,
             actor: account,
             consent,
+            standing,
         })
         .await?,
     ))
@@ -302,13 +427,17 @@ pub(super) async fn app_set_egress(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
     let app_id = node.canonical_app_id(&app_id);
+    let org_rec = node
+        .sys(|s| s.apps.records.get(&app_id).map(|a| a.org.clone()))
+        .and_then(|o| node.org_of(&o));
     let org = node
         .sys(|s| {
             s.apps
+                .records
                 .get(&app_id)
-                .filter(|a| s.may_reach(a, Some(&account)))
+                .filter(|a| s.may_reach(a, Some(&account), org_rec.as_ref()))
                 .map(|a| a.org.clone())
         })
         .ok_or_else(|| ApiError::not_found("no such app"))?;
@@ -390,7 +519,7 @@ async fn ops_release_deadline_lift(
     body: axum::body::Bytes,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    let body = ops_proof_body(&body)?;
+    let body = ops_proof_body::<OpsProofBody>(&body)?;
     set_release_deadline(&node, version, None, body.operator_proof).await
 }
 
@@ -421,14 +550,20 @@ async fn set_release_deadline(
 /// sealed channel, so from an attested node): the governance, and each
 /// release's end-of-new-work deadline. Users see the rules before they rely
 /// on them.
-async fn releases_public(State(node): State<Arc<Node>>) -> ApiResult {
+async fn releases_public(State(node): State<Arc<Node>>) -> ApiResult<Json<ClusterReleases>> {
     node.sys_fresh().await;
-    Ok(Json(node.sys(|s| {
-        json!({
-            "governance": s.governance(),
-            "deadlines": s.deadlines_json(),
-        })
+    Ok(Json(node.sys(|s| ClusterReleases {
+        governance: s.governance(),
+        deadlines: s.deadlines_json(),
     })))
+}
+
+/// `GET /releases`: the cluster's governance and the deadlines set on mero-tee releases,
+/// oldest release first.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct ClusterReleases {
+    governance: crate::system::Governance,
+    deadlines: Vec<crate::system::VersionDeadline>,
 }
 
 #[derive(Deserialize)]
@@ -444,14 +579,18 @@ pub(super) struct OpsOutboundBody {
 }
 
 /// Approve URL prefixes a package's publisher may call out to, for every app,
-/// where the deployment gave the operator outbound approvals.
+/// where the deployment gave the operator outbound approvals, or for a package the operator
+/// manages (`POST /ops/managed-packages`) whoever holds them.
 async fn ops_outbound(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Json(body): Json<OpsOutboundBody>,
 ) -> ApiResult {
     operator(&node, &headers)?;
-    operator_holds(&node, |g| g.outbound, "outbound approvals")?;
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    if !node.sys(|s| s.operator_manages_package(&body.package)) {
+        operator_holds(&node, |g| g.outbound, "outbound approvals")?;
+    }
     let consent = operator_proof(
         &node,
         "cluster",
@@ -471,9 +610,69 @@ async fn ops_outbound(
             replace: body.replace,
             actor: String::new(),
             consent,
+            standings: Vec::new(),
+            reads_version: None,
+            at_sign_in: None,
         })
         .await?,
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct OpsManagedPackageBody {
+    /// The package, installed on the cluster.
+    package: String,
+    /// Its pinned signer (`did:key`), as the operator manages it.
+    signer: String,
+    /// `false` stops managing it.
+    #[serde(default = "yes")]
+    managed: bool,
+    #[serde(default)]
+    operator_proof: Option<OperatorProofBody>,
+}
+
+/// Manage a package, or stop managing it (`managed: false`), in any governance: while the
+/// operator manages it, only the operator's approval (`POST /ops/outbound`) lets its apps call
+/// out, in every organization, and an organization's approval of it is refused `403
+/// OPERATOR_MANAGED`. Signed by the operator over `cluster / __manage_package / { package,
+/// signer, managed }`; refused `400` for a package not installed or signed by another signer.
+///
+/// Spec: [Packages the operator manages](https://calimero-network.github.io/core/protocol/governance/#packages-the-operator-manages)
+async fn ops_managed_package_set(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Json(body): Json<OpsManagedPackageBody>,
+) -> ApiResult {
+    operator(&node, &headers)?;
+    let proof = operator_proof(
+        &node,
+        "cluster",
+        "__manage_package",
+        &crate::system::managed_package_args(&body.package, &body.signer, body.managed),
+        body.operator_proof,
+    )?;
+    Ok(Json(
+        node.sys_write(&SystemCmd::SetManagedPackage {
+            package: body.package,
+            signer: body.signer,
+            managed: body.managed,
+            proof,
+        })
+        .await?,
+    ))
+}
+
+/// The packages the operator manages, by name, with the signer it manages each as.
+async fn ops_managed_packages(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<crate::system::ManagedPackages>> {
+    operator(&node, &headers)?;
+    let _caught_up = node.sys_fresh().await;
+    Ok(Json(node.sys(|s| crate::system::ManagedPackages {
+        managed_packages: s.approvals.managed_packages.clone().into_inner(),
+    })))
 }
 
 /// This area's routes, merged into [`super::router`].
@@ -489,4 +688,8 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         )
         .route("/releases", get(releases_public))
         .route("/ops/outbound", post(ops_outbound))
+        .route(
+            "/ops/managed-packages",
+            get(ops_managed_packages).post(ops_managed_package_set),
+        )
 }

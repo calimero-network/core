@@ -49,7 +49,14 @@ meroctl local up --local --nodes 3   # 3 nodes on 127.0.0.1:2501-2503 (the defau
 meroctl local status        # the node URLs, the ops token, the log file
 meroctl local down          # stop it; the state stays
 meroctl local up --local --fresh    # start over
+meroctl local up --local --origins http://localhost:8080   # let a page on :8080 call it (kept in the state directory)
 ```
+
+A page served elsewhere than `http://localhost:3000` or `:5173` needs its
+origin in `--origins` (it replaces those two), or the browser blocks its
+requests; `--rp-id` and `--apps-domain` set the passkey relying party and the
+frontends' domain (both `localhost`). All are in the
+[meroctl reference](/operate/meroctl/).
 
 then:
 
@@ -89,7 +96,9 @@ a frozen node), run each node yourself:
    merod --node n3 run
    ```
 
-3. Point `meroctl` at any of them with `--allow-mock`.
+3. Point `meroctl` at any of them with `--allow-mock`. `meroctl` keeps one
+   session per node URL, so sign in (`meroctl login`) on each node you name with
+   `--node` or `--api`, or save one with `meroctl node add` and make it the default.
 
 </Steps>
 

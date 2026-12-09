@@ -74,18 +74,24 @@ use borsh::BorshDeserialize;
 use calimero_bundle::{is_forbidden_header, BundleSecret, SecretPlacement, SECRET_FORMAT_SLOT};
 use calimero_primitives::outbound::{
     OutboundMethod, OutboundRequest, OutboundResponse, MAX_HEADERS, MAX_HEADER_BYTES,
-    MAX_REQUEST_BODY, MAX_RESPONSE_BODY, MAX_URL, SECRETS_DOCS, SECRET_PLACEHOLDER, TIMEOUT_MS,
+    MAX_REQUEST_BODY, MAX_RESPONSE_BODY, MAX_URL, SECRETS_DOCS, SECRET_PLACEHOLDER, STREAM_HEADER,
+    STREAM_SSE, TIMEOUT_MS,
 };
 use eyre::{bail, eyre, Result as EyreResult};
+
+pub use calimero_bundle::{merge_approval, Approval, MAX_OUTBOUND_APPROVALS};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 use zeroize::Zeroizing;
 
-mod connector;
+mod audit;
+mod event_stream;
 mod redact;
 mod settings;
 
-pub use connector::*;
+pub use audit::*;
+pub use event_stream::{read_event_stream, MAX_STREAM_EVENT};
+use event_stream::{BadStream, Streamed};
 use redact::Redactor;
 pub use redact::{
     MAX_ENCODED_SECRET_BYTES, MAX_REDACTION_PATTERNS, MAX_SECRETS_PER_REQUEST,
@@ -104,8 +110,60 @@ pub trait OutboundHost: Send + Sync + fmt::Debug {
     fn send(&self, request: &[u8]) -> Result<Vec<u8>, String>;
 }
 
-/// The most prefixes one approval holds.
-pub const MAX_OUTBOUND_APPROVALS: usize = 64;
+/// The body bytes a run's outbound requests carried, for the node's per-app byte
+/// counters: what the node handed the transport (the body as sent, credentials
+/// attached), by the class of the host's answer, and what the host answered (the
+/// body as received, before redaction). A refused or malformed request left
+/// nothing and counts nothing. Headers are not counted, on either side.
+///
+/// It counts apart from the outbound audit (`audit.rs`), whose ring it leaves as
+/// it is.
+#[derive(Debug, Default)]
+pub struct OutboundBytes {
+    /// Bytes sent, by the answer's class: `2xx`, `3xx`, `4xx`, `5xx`, and no
+    /// answer (no status came: the connection or the timeout failed it first). A
+    /// streamed answer whose body failed after its status counts by that status.
+    sent: [AtomicU64; 5],
+    received: AtomicU64,
+}
+
+impl OutboundBytes {
+    /// Bytes sent whose host answered, by the answer's class: `2xx` (and any
+    /// status below 300), `3xx`, `4xx`, `5xx` (and any status above 599).
+    #[must_use]
+    pub fn sent_answered(&self) -> [u64; 4] {
+        [0, 1, 2, 3].map(|i| self.sent[i].load(Ordering::Relaxed))
+    }
+
+    /// Bytes handed to the transport whose host never answered: they may or may
+    /// not have left the node.
+    #[must_use]
+    pub fn sent_unanswered(&self) -> u64 {
+        self.sent[4].load(Ordering::Relaxed)
+    }
+
+    /// Body bytes the hosts answered, before redaction: a streamed body that
+    /// failed part-way counts what was read of it.
+    #[must_use]
+    pub fn received(&self) -> u64 {
+        self.received.load(Ordering::Relaxed)
+    }
+
+    fn add_sent(&self, answer: Option<u16>, bytes: usize) {
+        let class = match answer {
+            Some(0..=299) => 0,
+            Some(300..=399) => 1,
+            Some(400..=499) => 2,
+            Some(_) => 3,
+            None => 4,
+        };
+        let _before = self.sent[class].fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    fn add_received(&self, bytes: usize) {
+        let _before = self.received.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+}
 
 /// The start of the refusal of a request that still writes `{{secret:NAME}}`.
 /// Stable: a developer searching for it finds the guide.
@@ -127,6 +185,10 @@ pub struct AppIdentity {
     /// /deployments/{id}/secrets/{name}`). One wins over the operator's for its name, and
     /// goes only where its binding says. Empty for a release that binds none.
     pub own: OwnSecrets,
+    /// The cluster operator's values for bound names, set in the system state and granted
+    /// to this instance: after `own`, ahead of this node's [`SecretProvider`], and held to
+    /// their hosts as its values are.
+    pub operator: BTreeMap<String, Secret>,
 }
 
 /// The secret values an instance's owner or its deployment's managers set, by name. Its
@@ -138,17 +200,6 @@ impl fmt::Debug for OwnSecrets {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_set().entries(self.0.keys()).finish()
     }
-}
-
-/// What the approver (the app's organization, or the operator where it holds
-/// outbound approvals) approved for the app's publisher, as the system group
-/// keeps it for that signer (`SystemState::outbound_approval` in merod).
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Approval {
-    /// The approved URL prefixes.
-    pub prefixes: Vec<String>,
-    /// The prefixes the approver was shown, approved or not.
-    pub reviewed: Vec<String>,
 }
 
 /// The start of every refusal for a prefix the approver has not approved.
@@ -173,22 +224,36 @@ pub type EgressCheck = Arc<dyn Fn() -> Option<&'static str> + Send + Sync>;
 
 /// `inner`, asking `off` before each request and refusing it with
 /// [`EGRESS_OFF`] while egress is off, before any other gate: nothing is
-/// resolved, filled in or sent.
+/// resolved, filled in or sent. A refused request is recorded in `audit` under
+/// `context` ([`AuditFailure::EgressOff`]), as `inner` records what it handles.
 #[must_use]
-pub fn egress_gated(inner: Arc<dyn OutboundHost>, off: EgressCheck) -> Arc<dyn OutboundHost> {
-    Arc::new(EgressGated { inner, off })
+pub fn egress_gated(
+    inner: Arc<dyn OutboundHost>,
+    off: EgressCheck,
+    audit: Arc<OutboundAudit>,
+    context: String,
+) -> Arc<dyn OutboundHost> {
+    Arc::new(EgressGated {
+        inner,
+        off,
+        audit,
+        context,
+    })
 }
 
 /// [`egress_gated`]'s host.
 struct EgressGated {
     inner: Arc<dyn OutboundHost>,
     off: EgressCheck,
+    audit: Arc<OutboundAudit>,
+    context: String,
 }
 
 impl fmt::Debug for EgressGated {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EgressGated")
             .field("inner", &self.inner)
+            .field("context", &self.context)
             .finish_non_exhaustive()
     }
 }
@@ -196,6 +261,11 @@ impl fmt::Debug for EgressGated {
 impl OutboundHost for EgressGated {
     fn send(&self, request: &[u8]) -> Result<Vec<u8>, String> {
         if let Some(who) = (self.off)() {
+            let at = audit::now_ms();
+            let mut entry = OutboundRequest::try_from_slice(request)
+                .map_or_else(|_| AuditEntry::malformed(at), |r| AuditEntry::of(&r, at));
+            entry.failure = Some(AuditFailure::EgressOff);
+            self.audit.record(&self.context, entry);
             return Err(format!(
                 "{EGRESS_OFF}: {who} turned egress off, so no request leaves the cluster \
                  for this app, whatever was approved"
@@ -206,9 +276,13 @@ impl OutboundHost for EgressGated {
 }
 
 /// A secret, and the hosts it may be sent to.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Secret {
     pub value: Zeroizing<String>,
     pub hosts: Vec<String>,
+    /// What the node asks before attaching it and tells once a request carrying it is sent:
+    /// the cluster operator's ceiling on it, for this run's grantees. `None`: no ceiling.
+    pub meter: Option<SecretMeterRef>,
 }
 
 impl fmt::Debug for Secret {
@@ -216,7 +290,50 @@ impl fmt::Debug for Secret {
         f.debug_struct("Secret")
             .field("value", &"…")
             .field("hosts", &self.hosts)
+            .field("metered", &self.meter.is_some())
             .finish()
+    }
+}
+
+/// The start of every refusal of a request that would carry a cluster operator's secret whose
+/// monthly ceiling the instance, or its organization, reached: the secret is not attached and
+/// the request is not sent. Stable: an app matches on it to tell its user to wait for the month
+/// to turn.
+pub const SECRET_LIMIT_REACHED: &str =
+    calimero_primitives::outbound::OutboundRefusal::SecretLimitReached.word();
+
+/// The cluster operator's ceiling on one of its secrets, as one run meets it: asked before the
+/// secret is attached to a request, and told once a request carrying it went to the transport.
+/// The node counts what it is told, so an app cannot keep a request from counting.
+///
+/// Spec: [The operator's ceiling](https://calimero-network.github.io/core/protocol/secrets/#the-operators-ceiling)
+pub trait SecretMeter: Send + Sync {
+    /// Whether a request carrying the secret may go now.
+    ///
+    /// # Errors
+    /// The limit reached (`100 requests a month for the instance`), worded for the app's
+    /// developer: never the secret.
+    fn admit(&self) -> Result<(), String>;
+
+    /// A request carrying the secret was handed to the transport.
+    fn sent(&self);
+}
+
+/// A shared [`SecretMeter`]: two are equal when they are the same one.
+#[derive(Clone)]
+pub struct SecretMeterRef(pub Arc<dyn SecretMeter>);
+
+impl PartialEq for SecretMeterRef {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SecretMeterRef {}
+
+impl fmt::Debug for SecretMeterRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretMeter")
     }
 }
 
@@ -303,6 +420,7 @@ impl SecretProvider for EnvSecrets {
             .map(|s| Secret {
                 value: s.value.clone(),
                 hosts: s.hosts.clone(),
+                meter: None,
             }))
     }
 }
@@ -396,6 +514,7 @@ impl SecretProvider for SidecarSecrets {
                 Ok(Some(Secret {
                     value: Zeroizing::new(answer.value),
                     hosts: normalize_hosts(&answer.hosts)?,
+                    meter: None,
                 }))
             }
             404 => Ok(None),
@@ -411,10 +530,21 @@ pub struct Prepared {
     pub host: String,
     pub headers: Vec<(String, Zeroizing<String>)>,
     pub body: Zeroizing<Vec<u8>>,
-    /// The secrets substituted, once per substitution.
+    /// How long the transport waits for the whole exchange: the run's, else `TIMEOUT_MS`.
+    pub timeout: Duration,
+    /// The values of the credentials the node attached, once each.
     secrets: Vec<Zeroizing<String>>,
+    /// The names of the credential bindings the node attached, in the order it
+    /// attached them: what the audit lists, never a value.
+    attached: Vec<String>,
     /// Their redaction from the response.
     redactor: Redactor,
+    /// The app asked for its answer as an event stream ([`STREAM_HEADER`]).
+    stream: bool,
+    /// The JSON Pointer to a streamed event's text, which the attached bindings declare.
+    text: Option<String>,
+    /// The ceilings of the attached secrets that have one, told once it is sent.
+    meters: Vec<SecretMeterRef>,
 }
 
 /// Header names and sizes only: the values and the body carry secrets.
@@ -428,7 +558,9 @@ impl fmt::Debug for Prepared {
                 &self.headers.iter().map(|(n, _)| n).collect::<Vec<_>>(),
             )
             .field("body_len", &self.body.len())
+            .field("timeout", &self.timeout)
             .field("secrets", &self.secrets.len())
+            .field("stream", &self.stream)
             .finish()
     }
 }
@@ -438,6 +570,42 @@ pub trait Transport: Send + Sync + fmt::Debug {
     /// # Errors
     /// The request failed, timed out, or answered more than the limit.
     fn send(&self, request: &Prepared) -> EyreResult<(u16, Vec<u8>)>;
+
+    /// [`Self::send`], handing the response to `sink` as it arrives.
+    ///
+    /// # Errors
+    /// As [`Self::send`], or the sink's.
+    fn send_streamed(
+        &self,
+        request: &Prepared,
+        sink: &mut (dyn ResponseSink + Send),
+    ) -> EyreResult<()> {
+        let (status, body) = self.send(request)?;
+        sink.head(status, false)?;
+        sink.chunk(&body)
+    }
+}
+
+/// Where a run's streamed answers go as the node reads them: the text at each binding's
+/// declared pointer, redacted, in the pieces the redaction releases.
+pub trait TextSink: Send + Sync + fmt::Debug {
+    /// The next piece of text.
+    fn text(&self, text: &str);
+}
+
+/// Where a streamed response goes as it arrives.
+pub trait ResponseSink {
+    /// The status, and whether the body is `text/event-stream`; before any chunk.
+    ///
+    /// # Errors
+    /// The sink stops reading.
+    fn head(&mut self, status: u16, event_stream: bool) -> EyreResult<()>;
+
+    /// The next bytes of the body.
+    ///
+    /// # Errors
+    /// The sink stops reading.
+    fn chunk(&mut self, bytes: &[u8]) -> EyreResult<()>;
 }
 
 /// Cloudflare Turnstile's token check. The node posts a client's token here, through
@@ -453,6 +621,25 @@ pub struct OutboundService {
     secrets: Option<Arc<dyn SecretProvider>>,
     transport: Arc<dyn Transport>,
 }
+
+/// A credential could not be attached (a binding refused, a placeholder written, too
+/// many secrets to redact): the refusal's kind in the audit ([`AuditFailure::Secret`]).
+/// Its message is the reason the app reads.
+#[derive(Debug)]
+struct SecretRefused {
+    reason: String,
+    /// The credential binding refused, when one was (not for a placeholder or a
+    /// redaction bound): the audit lists it.
+    binding: Option<String>,
+}
+
+impl fmt::Display for SecretRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for SecretRefused {}
 
 impl OutboundService {
     /// The service `[outbound]` describes, or `None` when it is off.
@@ -520,6 +707,18 @@ impl OutboundService {
         })
     }
 
+    /// Whether `hosts` holds `"*"`.
+    #[must_use]
+    pub const fn any_host(&self) -> bool {
+        self.any_host
+    }
+
+    /// How many hosts `hosts` names, `"*"` aside.
+    #[must_use]
+    pub fn host_count(&self) -> usize {
+        self.hosts.len()
+    }
+
     /// The client for one run of `app`, which declared the URL prefixes
     /// `declared`, whose approver approved `approval` for its publisher
     /// (`None`: nothing yet); `None` when it declared none this node can use.
@@ -534,13 +733,29 @@ impl OutboundService {
         approval: Option<Approval>,
         context: String,
     ) -> Option<Arc<dyn OutboundHost>> {
-        self.for_run_counted(app, declared, approval, context, Arc::default())
+        self.for_run_counted(
+            app,
+            declared,
+            approval,
+            context,
+            Arc::default(),
+            Arc::default(),
+            Duration::from_millis(TIMEOUT_MS),
+            None,
+        )
     }
 
     /// [`Self::for_run`], adding one to `sent` for each request it hands the
     /// transport: a refused or malformed request left nothing and counts
-    /// nothing. The node meters an app's outbound requests with it.
+    /// nothing. Every request the run hands it, sent or refused, is recorded in
+    /// `audit` under `context` (the node's per-instance outbound audit). Each
+    /// waits at most `timeout`, and the redacted text of each streamed answer goes
+    /// to `texts` as it is read.
     #[must_use]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one run's identity, policy and meters"
+    )]
     pub fn for_run_counted(
         self: &Arc<Self>,
         app: AppIdentity,
@@ -548,21 +763,42 @@ impl OutboundService {
         approval: Option<Approval>,
         context: String,
         sent: Arc<AtomicU64>,
+        audit: Arc<OutboundAudit>,
+        timeout: Duration,
+        texts: Option<Arc<dyn TextSink>>,
     ) -> Option<Arc<dyn OutboundHost>> {
-        self.run_outbound(app, declared, BTreeMap::new(), approval, context, sent)
+        self.for_run_metered(
+            app,
+            declared,
+            approval,
+            context,
+            sent,
+            Arc::default(),
+            audit,
+            timeout,
+            texts,
+        )
     }
 
-    /// The raw client for a run, refusing every host of `reserved` (a declared
-    /// connector's host, by the connector's name); `None` when the app
-    /// declared no prefix this node can use.
-    fn run_outbound(
+    /// [`Self::for_run_counted`], also adding the body bytes each request it
+    /// hands the transport sent and received to `bytes`. The node meters an
+    /// app's outbound requests and bytes with it.
+    #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "`for_run_counted`'s arguments and the byte counters beside them"
+    )]
+    pub fn for_run_metered(
         self: &Arc<Self>,
         app: AppIdentity,
         declared: Vec<String>,
-        reserved: BTreeMap<String, String>,
         approval: Option<Approval>,
         context: String,
         sent: Arc<AtomicU64>,
+        bytes: Arc<OutboundBytes>,
+        audit: Arc<OutboundAudit>,
+        timeout: Duration,
+        texts: Option<Arc<dyn TextSink>>,
     ) -> Option<Arc<dyn OutboundHost>> {
         let declared: BTreeSet<String> = declared
             .into_iter()
@@ -575,10 +811,13 @@ impl OutboundService {
             service: Arc::clone(self),
             app,
             declared,
-            reserved,
             approval,
             context,
             sent,
+            bytes,
+            audit,
+            timeout,
+            texts,
         }))
     }
 
@@ -651,7 +890,7 @@ impl OutboundService {
             bail!("a GET has no body");
         }
 
-        refuse_placeholder(&request)?;
+        refuse_placeholder(&request).map_err(secret_refused)?;
 
         // The credentials the release binds to this host and a path prefix covering this
         // request's path (normalized by the URL parser, so `..` and `%2e%2e` are gone): the
@@ -665,8 +904,16 @@ impl OutboundService {
             .collect();
         let mut headers = Vec::with_capacity(request.headers.len() + bound.len());
         let mut content_type = None;
+        let mut stream = false;
         for (name, value) in request.headers {
             let lower = name.to_ascii_lowercase();
+            if lower == STREAM_HEADER {
+                if value != STREAM_SSE {
+                    bail!("header {STREAM_HEADER} takes {STREAM_SSE:?}");
+                }
+                stream = true;
+                continue;
+            }
             if name.is_empty()
                 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
                 || name.len() + value.len() > MAX_HEADER_BYTES
@@ -680,10 +927,13 @@ impl OutboundService {
             if let Some((secret, _)) = bound.iter().find(|(_, s)| {
                 matches!(s.placement(), Some(SecretPlacement::Header { name: h, .. }) if h == lower)
             }) {
-                bail!(
-                    "header {name} carries secret {secret}, which this app's manifest binds \
-                     to it for {host}: the node sets it, so the request may not ({SECRETS_DOCS})"
-                );
+                return Err(binding_refused(
+                    secret,
+                    eyre!(
+                        "header {name} carries secret {secret}, which this app's manifest binds \
+                         to it for {host}: the node sets it, so the request may not ({SECRETS_DOCS})"
+                    ),
+                ));
             }
             if lower == "content-type" {
                 content_type = Some(value.clone());
@@ -692,13 +942,21 @@ impl OutboundService {
         }
         let mut body = Zeroizing::new(request.body);
         let mut used = Vec::new();
+        let mut attached = Vec::new();
+        let mut meters = Vec::new();
         for (name, secret) in bound {
-            let Some(value) = self.value_of(app, name, &host)? else {
+            let Some((value, meter)) = self
+                .value_of(app, name, &host)
+                .map_err(|e| binding_refused(name, e))?
+            else {
                 if secret.required {
-                    bail!(
-                        "secret {name} has no value for this app: its owner, its deployment \
-                         or this node's operator sets it"
-                    );
+                    return Err(binding_refused(
+                        name,
+                        eyre!(
+                            "secret {name} has no value for this app: its owner, its deployment \
+                             or this node's operator sets it"
+                        ),
+                    ));
                 }
                 continue;
             };
@@ -712,59 +970,102 @@ impl OutboundService {
                     if header.len() + filled.len() > MAX_HEADER_BYTES
                         || filled.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
                     {
-                        bail!("secret {name}'s value does not fit a header");
+                        return Err(binding_refused(
+                            name,
+                            eyre!("secret {name}'s value does not fit a header"),
+                        ));
                     }
                     headers.push((header.to_owned(), filled));
                 }
                 Some(SecretPlacement::BodyField(field)) => {
                     if request.method == OutboundMethod::Get {
-                        bail!(
-                            "secret {name} is bound to body field {field:?}, and a GET has no body"
-                        );
+                        return Err(binding_refused(
+                            name,
+                            eyre!(
+                                "secret {name} is bound to body field {field:?}, and a GET has \
+                                 no body"
+                            ),
+                        ));
                     }
                     body = with_body_field(content_type.as_deref(), &body, field, &value).map_err(
-                        |why| eyre!("secret {name} is bound to body field {field:?}: {why}"),
+                        |why| {
+                            binding_refused(
+                                name,
+                                eyre!("secret {name} is bound to body field {field:?}: {why}"),
+                            )
+                        },
                     )?;
                 }
                 // `check_secrets` refused it at install.
-                None => bail!("secret {name} is bound to no place"),
+                None => {
+                    return Err(binding_refused(
+                        name,
+                        eyre!("secret {name} is bound to no place"),
+                    ))
+                }
             }
             used.push(value);
+            attached.push(name.clone());
+            meters.extend(meter);
         }
-        let redactor = Redactor::new(&used)?;
+        let text = if stream {
+            stream_text(&app.secrets, &attached)?
+        } else {
+            None
+        };
+        let redactor = Redactor::new(&used).map_err(secret_refused)?;
         Ok(Prepared {
             method: request.method,
             url,
             host,
             headers,
             body,
+            timeout: Duration::from_millis(TIMEOUT_MS),
             secrets: used,
+            attached,
             redactor,
+            stream,
+            text,
+            meters,
         })
     }
 
-    /// The value of secret `name` for `app`, to attach to a request to `host`: the
-    /// instance's own (or its deployment's), else the operator's when its binding names
-    /// `host` too; `None` when neither has one.
+    /// The value of secret `name` for `app`, to attach to a request to `host`, and its
+    /// ceiling: the instance's own (or its deployment's), else the cluster operator's, else
+    /// this node's operator's, either only when its hosts name `host` too; `None` when none
+    /// has one. A ceiling reached refuses it ([`SECRET_LIMIT_REACHED`]): it is not attached,
+    /// and no other value takes its place.
     fn value_of(
         &self,
         app: &AppIdentity,
         name: &str,
         host: &str,
-    ) -> EyreResult<Option<Zeroizing<String>>> {
+    ) -> EyreResult<Option<(Zeroizing<String>, Option<SecretMeterRef>)>> {
         if let Some(value) = app.own.0.get(name) {
-            return Ok(Some(value.clone()));
+            return Ok(Some((value.clone(), None)));
         }
-        let Some(provider) = &self.secrets else {
-            return Ok(None);
+        let secret = match (app.operator.get(name), &self.secrets) {
+            (Some(cluster), _) => Some(cluster.clone()),
+            (None, Some(provider)) => provider.secret(app, name)?,
+            (None, None) => None,
         };
-        let Some(secret) = provider.secret(app, name)? else {
+        let Some(secret) = secret else {
             return Ok(None);
         };
         if !secret.hosts.iter().any(|h| h == host) {
-            bail!("this node's operator binds secret {name} to other hosts than {host}");
+            bail!("the operator binds secret {name} to other hosts than {host}");
         }
-        Ok(Some(secret.value))
+        if let Some(meter) = &secret.meter {
+            meter.0.admit().map_err(|limit| {
+                eyre!(
+                    "{SECRET_LIMIT_REACHED}: the cluster operator's limit of {limit} on a \
+                     credential this request needs is reached, so the node does not attach it \
+                     and the request is not sent until the month turns (UTC) or the operator \
+                     raises the limit"
+                )
+            })?;
+        }
+        Ok(Some((secret.value, secret.meter)))
     }
 }
 
@@ -797,10 +1098,7 @@ fn with_body_field(
     field: &str,
     value: &str,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
-    let media = content_type
-        .and_then(|c| c.split(';').next())
-        .map(|m| m.trim().to_ascii_lowercase())
-        .unwrap_or_default();
+    let media = media_type(content_type);
     let mut out = Zeroizing::new(Vec::with_capacity(
         body.len() + field.len() + value.len() + 8,
     ));
@@ -854,55 +1152,87 @@ fn with_body_field(
     Err("the request needs a form-urlencoded or JSON body, by its Content-Type".to_owned())
 }
 
+/// Where a streamed answer carries its text, by the `attached` bindings: each must say, and
+/// all alike, or a secret echoed across events would pass unredacted.
+fn stream_text(
+    bound: &BTreeMap<String, BundleSecret>,
+    attached: &[String],
+) -> EyreResult<Option<String>> {
+    let mut text = None;
+    for name in attached {
+        let Some(stream) = bound.get(name).and_then(|b| b.stream.as_ref()) else {
+            return Err(binding_refused(
+                name,
+                eyre!("secret {name}'s binding declares no stream.text, so a request carrying it may not ask for a stream"),
+            ));
+        };
+        if *text.get_or_insert(&stream.text) != &stream.text {
+            return Err(binding_refused(
+                name,
+                eyre!("secret {name}'s stream.text differs from another binding's on this request"),
+            ));
+        }
+    }
+    Ok(text.cloned())
+}
+
+/// A `Content-Type`'s media type, lower case.
+fn media_type(content_type: Option<&str>) -> String {
+    content_type
+        .and_then(|c| c.split(';').next())
+        .map(|m| m.trim().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
 /// One run's client: the service, bound to the run's app and its declared URLs.
 #[derive(Debug)]
 struct RunOutbound {
     service: Arc<OutboundService>,
     app: AppIdentity,
     declared: BTreeSet<String>,
-    /// Hosts reached only through a connector the app declares, by its name.
-    reserved: BTreeMap<String, String>,
     approval: Option<Approval>,
     context: String,
     /// Requests handed to the transport.
     sent: Arc<AtomicU64>,
+    /// The body bytes those requests sent and received.
+    bytes: Arc<OutboundBytes>,
+    /// The node's outbound audit, recorded under `context`.
+    audit: Arc<OutboundAudit>,
+    timeout: Duration,
+    /// Where the run's streamed text goes as it is read.
+    texts: Option<Arc<dyn TextSink>>,
 }
 
 impl OutboundHost for RunOutbound {
     fn send(&self, request: &[u8]) -> Result<Vec<u8>, String> {
         let started = Instant::now();
-        let request = OutboundRequest::try_from_slice(request)
-            .map_err(|e| format!("a malformed outbound request: {e}"))?;
+        let audit = &self.audit;
+        let request = match OutboundRequest::try_from_slice(request) {
+            Ok(request) => request,
+            Err(e) => {
+                audit.record(&self.context, AuditEntry::malformed(audit::now_ms()));
+                return Err(format!("a malformed outbound request: {e}"));
+            }
+        };
+        let mut entry = AuditEntry::of(&request, audit::now_ms());
         // The host alone, for the log: the rest of the URL (its path and query) is the
         // app's, and can carry a user's data or a token.
         let host = reqwest::Url::parse(&request.url)
             .ok()
             .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
-        let reserved = host
-            .as_deref()
-            .map(|h| h.trim_end_matches('.'))
-            .and_then(|h| Some((self.reserved.get(h)?, h)));
-        if let Some((connector, reserved_host)) = reserved {
-            warn!(
-                context = %self.context,
-                package = %self.app.package,
-                host = reserved_host,
-                connector = %connector,
-                refusal = "ConnectorHost",
-                "outbound request refused"
-            );
-            return Err(format!(
-                "{reserved_host} is reached only through the {connector} connector this app \
-                 declares, never by a raw request"
-            ));
-        }
         let prepared =
             match self
                 .service
                 .prepare(&self.app, &self.declared, self.approval.as_ref(), request)
             {
-                Ok(prepared) => prepared,
+                Ok(prepared) => Prepared {
+                    timeout: self.timeout,
+                    ..prepared
+                },
                 Err(reason) => {
+                    entry.failure = Some(audit::refusal_kind(&reason));
+                    entry.secrets = audit::refused_binding(&reason);
+                    audit.record(&self.context, entry);
                     // The node's name for the refusal, never its words: they quote the
                     // request (its URL, a header or secret name the guest wrote) and this
                     // line ships to the operator's log. The guest gets the words.
@@ -917,35 +1247,77 @@ impl OutboundHost for RunOutbound {
                     return Err(reason);
                 }
             };
-        let (status, body) = self.service.transmit(
-            &self.app,
-            &self.context,
-            &self.sent,
-            &self.declared,
-            &prepared,
-            started,
-        )?;
-        borsh::to_vec(&OutboundResponse { status, body }).map_err(|e| e.to_string())
+        entry.secrets = audit::secret_names(&prepared.attached);
+        let answer = self.service.transmit(self, &prepared, started);
+        match answer {
+            Ok((status, body)) => {
+                // The size the run gets: `transmit` already redacted the body.
+                entry.status = Some(status);
+                entry.response_bytes = body.len() as u64;
+                audit.record(&self.context, entry);
+                borsh::to_vec(&OutboundResponse { status, body }).map_err(|e| e.to_string())
+            }
+            Err(reason) => {
+                // Only that it failed in transit, never the transport's words.
+                entry.failure = Some(AuditFailure::Failed);
+                audit.record(&self.context, entry);
+                Err(reason)
+            }
+        }
     }
 }
 
 impl OutboundService {
-    /// Sends a prepared request, counts it in `sent`, logs it (with the prefix of
-    /// `declared` that covers it, never its path) and redacts its secrets from
-    /// the answer: every raw request and connector call ends here.
+    /// Sends a prepared request, counts it in `sent` and its body bytes in
+    /// `bytes`, logs it (with the prefix of `declared` that covers it, never its
+    /// path) and redacts its secrets from the answer: every request ends here.
     fn transmit(
         &self,
-        app: &AppIdentity,
-        context: &str,
-        sent: &AtomicU64,
-        declared: &BTreeSet<String>,
+        run: &RunOutbound,
         prepared: &Prepared,
         started: Instant,
     ) -> Result<(u16, Vec<u8>), String> {
+        let RunOutbound {
+            app,
+            context,
+            sent,
+            bytes,
+            declared,
+            texts,
+            ..
+        } = run;
         let _before = sent.fetch_add(1, Ordering::Relaxed);
-        let (status, body) = match self.transport.send(prepared) {
-            Ok(answer) => answer,
+        for meter in &prepared.meters {
+            meter.0.sent();
+        }
+        // The answer, the body bytes the host sent and the status it answered: an event
+        // stream's run gets only the text its events carry, but every byte the host sent
+        // was received, a body that failed part-way (the timeout, its size, a reset)
+        // included, and its request was answered once the status came.
+        let (answer, read, head) = if prepared.stream {
+            let mut streamed = Streamed::new(
+                &prepared.redactor,
+                prepared.text.as_deref(),
+                texts.as_deref(),
+            );
+            let done = self.transport.send_streamed(prepared, &mut streamed);
+            let (read, head) = (streamed.read(), streamed.status());
+            (done.and_then(|()| streamed.finish()), read, head)
+        } else {
+            let answer = self.transport.send(prepared);
+            let (read, head) = answer
+                .as_ref()
+                .map_or((0, None), |(status, body)| (body.len(), Some(*status)));
+            (answer, read, head)
+        };
+        bytes.add_received(read);
+        let (status, body) = match answer {
+            Ok(answer) => {
+                bytes.add_sent(Some(answer.0), prepared.body.len());
+                answer
+            }
             Err(error) => {
+                bytes.add_sent(head, prepared.body.len());
                 // Only the kind the node names, never the transport's words: they can
                 // quote what was sent (a secret, in any encoding), and this line ships
                 // to the operator's log while the reason goes to the guest.
@@ -990,65 +1362,88 @@ struct HttpsTransport {
     resolver: Arc<dyn reqwest::dns::Resolve>,
     /// Roots trusted instead of the built-in ones; only tests set any.
     roots: Vec<reqwest::Certificate>,
-    timeout: Duration,
 }
 
 impl fmt::Debug for HttpsTransport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpsTransport")
             .field("roots", &self.roots.len())
-            .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
 }
 
 impl HttpsTransport {
-    /// What a node uses: public addresses only, the built-in roots,
-    /// `TIMEOUT_MS`.
+    /// What a node uses: public addresses only, the built-in roots.
     fn public() -> Self {
         Self {
             resolver: Arc::new(PublicOnly),
             roots: Vec::new(),
-            timeout: Duration::from_millis(TIMEOUT_MS),
         }
+    }
+}
+
+impl HttpsTransport {
+    /// `request` ready to send: no proxy, no redirect, this transport's resolver and roots.
+    fn request(&self, request: &Prepared) -> EyreResult<reqwest::RequestBuilder> {
+        let mut client = reqwest::Client::builder()
+            .https_only(true)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver2(Arc::clone(&self.resolver))
+            .connect_timeout(request.timeout)
+            .timeout(request.timeout);
+        if !self.roots.is_empty() {
+            client = client.tls_built_in_root_certs(false);
+            for root in &self.roots {
+                client = client.add_root_certificate(root.clone());
+            }
+        }
+        let client = client.build()?;
+        let method = match request.method {
+            OutboundMethod::Get => reqwest::Method::GET,
+            OutboundMethod::Post => reqwest::Method::POST,
+            OutboundMethod::Put => reqwest::Method::PUT,
+            OutboundMethod::Patch => reqwest::Method::PATCH,
+            OutboundMethod::Delete => reqwest::Method::DELETE,
+        };
+        let mut builder = client.request(method, request.url.clone());
+        if !request.body.is_empty() {
+            builder = builder.body(request.body.to_vec());
+        }
+        for (name, value) in &request.headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+        Ok(builder)
     }
 }
 
 impl Transport for HttpsTransport {
     fn send(&self, request: &Prepared) -> EyreResult<(u16, Vec<u8>)> {
         run_blocking(async {
-            let mut client = reqwest::Client::builder()
-                .https_only(true)
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .dns_resolver2(Arc::clone(&self.resolver))
-                .connect_timeout(self.timeout)
-                .timeout(self.timeout);
-            if !self.roots.is_empty() {
-                client = client.tls_built_in_root_certs(false);
-                for root in &self.roots {
-                    client = client.add_root_certificate(root.clone());
-                }
-            }
-            let client = client.build()?;
-            let method = match request.method {
-                OutboundMethod::Get => reqwest::Method::GET,
-                OutboundMethod::Post => reqwest::Method::POST,
-                OutboundMethod::Put => reqwest::Method::PUT,
-                OutboundMethod::Patch => reqwest::Method::PATCH,
-                OutboundMethod::Delete => reqwest::Method::DELETE,
-            };
-            let mut builder = client.request(method, request.url.clone());
-            if !request.body.is_empty() {
-                builder = builder.body(request.body.to_vec());
-            }
-            for (name, value) in &request.headers {
-                builder = builder.header(name.as_str(), value.as_str());
-            }
-            let response = builder.send().await?;
+            let response = self.request(request)?.send().await?;
             let status = response.status().as_u16();
             let body = read_capped(response, MAX_RESPONSE_BODY).await?;
             Ok((status, body))
+        })?
+    }
+
+    fn send_streamed(
+        &self,
+        request: &Prepared,
+        sink: &mut (dyn ResponseSink + Send),
+    ) -> EyreResult<()> {
+        run_blocking(async {
+            let mut response = self.request(request)?.send().await?;
+            let event_stream = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| media_type(Some(v)) == "text/event-stream");
+            sink.head(response.status().as_u16(), event_stream)?;
+            while let Some(chunk) = response.chunk().await? {
+                sink.chunk(&chunk)?;
+            }
+            Ok(())
         })?
     }
 }
@@ -1080,7 +1475,9 @@ impl reqwest::dns::Resolve for PublicOnly {
     }
 }
 
-/// Whether `ip` is a globally routable unicast address.
+/// Whether `ip` is a globally routable unicast address: IPv4 outside the
+/// special-purpose ranges, IPv6 in 2000::/3 outside the non-global entries of the
+/// [IANA IPv6 Special-Purpose Address Registry](https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml).
 #[must_use]
 pub fn is_public(ip: IpAddr) -> bool {
     match ip {
@@ -1100,18 +1497,22 @@ pub fn is_public(ip: IpAddr) -> bool {
                 || a >= 240) // reserved
         }
         IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
+            // `::ffff:a.b.c.d` (mapped) and `::a.b.c.d` (IPv4-compatible, deprecated)
+            // are classified as the IPv4 address they carry; `::` and `::1` become
+            // `0.0.0.0` and `0.0.0.1`, which are not public either.
+            if let Some(v4) = v6.to_ipv4() {
                 return is_public(IpAddr::V4(v4));
             }
             let seg = v6.segments();
-            !(v6.is_unspecified()
-                || v6.is_loopback()
-                || v6.is_multicast()
-                || (seg[0] & 0xfe00) == 0xfc00 // unique local
-                || (seg[0] & 0xffc0) == 0xfe80 // link-local
-                || (seg[0] == 0x2001 && seg[1] == 0x0db8) // documentation
-                || (seg[0] == 0x0064 && seg[1] == 0xff9b) // NAT64: an IPv4 address behind it
-                || seg[0] == 0x2002) // 6to4: likewise
+            // Only 2000::/3 is global unicast. Outside it lie the reserved ::/8
+            // (discard 100::/64 among it), NAT64 64:ff9b::/96 and 64:ff9b:1::/48
+            // (an IPv4 address behind them), SRv6 SIDs 5f00::/16, unique local
+            // fc00::/7, link-local fe80::/10, site-local fec0::/10 and multicast.
+            (seg[0] & 0xe000) == 0x2000
+                && !(seg[0] == 0x2001 && seg[1] < 0x0200 // IETF protocol assignments 2001::/23: Teredo, benchmarking, ORCHIDv2
+                    || (seg[0] == 0x2001 && seg[1] == 0x0db8) // documentation
+                    || seg[0] == 0x2002 // 6to4: an IPv4 address behind it
+                    || (seg[0] == 0x3fff && seg[1] < 0x1000)) // documentation 3fff::/20
         }
     }
 }
@@ -1130,6 +1531,8 @@ pub enum FailureKind {
     TooLarge,
     /// The upstream answered with a redirect, which is never followed.
     Redirect,
+    /// A streamed answer the node could not read: cut short, malformed or an event too long.
+    Stream,
     /// Anything else.
     Other,
 }
@@ -1141,6 +1544,9 @@ impl FailureKind {
         for cause in error.chain() {
             if cause.downcast_ref::<ResponseTooLarge>().is_some() {
                 return Self::TooLarge;
+            }
+            if cause.downcast_ref::<BadStream>().is_some() {
+                return Self::Stream;
             }
             if let Some(e) = cause.downcast_ref::<reqwest::Error>() {
                 if e.is_timeout() {
@@ -1165,6 +1571,7 @@ impl FailureKind {
             Self::Connect => "connect",
             Self::TooLarge => "too large",
             Self::Redirect => "redirect",
+            Self::Stream => "bad stream",
             Self::Other => "other",
         }
     }
@@ -1172,7 +1579,7 @@ impl FailureKind {
 
 /// An answer longer than the cap.
 #[derive(Debug)]
-struct ResponseTooLarge(usize);
+pub(crate) struct ResponseTooLarge(pub(crate) usize);
 
 impl fmt::Display for ResponseTooLarge {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1277,6 +1684,22 @@ fn covers(prefix: &reqwest::Url, url: &reqwest::Url) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// `report` as a [`SecretRefused`] naming no binding, its message unchanged.
+fn secret_refused(report: eyre::Report) -> eyre::Report {
+    eyre::Report::new(SecretRefused {
+        reason: report.to_string(),
+        binding: None,
+    })
+}
+
+/// `report` as a [`SecretRefused`] of the binding `name`, its message unchanged.
+fn binding_refused(name: &str, report: eyre::Report) -> eyre::Report {
+    eyre::Report::new(SecretRefused {
+        reason: report.to_string(),
+        binding: Some(name.to_owned()),
+    })
+}
+
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
@@ -1311,67 +1734,6 @@ fn normalize_hosts(hosts: &[String]) -> EyreResult<Vec<String>> {
             }
         })
         .collect()
-}
-
-/// The prefixes and the reviewed list an approval holds after an approver
-/// approves `selection` of an app declaring `declared`.
-///
-/// Adding (`replace = false`, an install or upgrade) keeps every prefix already
-/// approved; replacing sets exactly `selection` (how a prefix is revoked). What
-/// was reviewed only grows: the app's whole declared list was on the screen the
-/// admin answered, so a prefix of it they left out reads as not approved, never
-/// as awaiting approval.
-///
-/// # Errors
-/// A selected prefix is not an `https` URL prefix, or the result is longer than
-/// `MAX_OUTBOUND_APPROVALS`.
-pub fn merge_approval(
-    existing: Option<&Approval>,
-    declared: &[String],
-    selection: &calimero_primitives::outbound::OutboundSelection,
-    replace: bool,
-) -> EyreResult<Approval> {
-    use calimero_primitives::outbound::OutboundSelection;
-
-    let selected: &[String] = match selection {
-        OutboundSelection::Manifest => declared,
-        OutboundSelection::Prefixes(prefixes) => prefixes,
-    };
-    if let Some(bad) = selected
-        .iter()
-        .find(|p| !calimero_bundle::is_outbound_url(p))
-    {
-        bail!("{bad:?} is not an https URL prefix");
-    }
-    fn union<'a>(lists: impl IntoIterator<Item = &'a [String]>) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        for item in lists.into_iter().flatten() {
-            if !out.contains(item) {
-                out.push(item.clone());
-            }
-        }
-        out
-    }
-    let none: &[String] = &[];
-    let prefixes = if replace {
-        union([selected])
-    } else {
-        union([existing.map_or(none, |a| &a.prefixes[..]), selected])
-    };
-    let reviewed = union([
-        existing.map_or(none, |a| &a.reviewed[..]),
-        declared,
-        selected,
-    ]);
-    for (what, list) in [("approved", &prefixes), ("reviewed", &reviewed)] {
-        if list.len() > MAX_OUTBOUND_APPROVALS {
-            bail!(
-                "{} {what} prefixes is more than the {MAX_OUTBOUND_APPROVALS} one approval holds",
-                list.len()
-            );
-        }
-    }
-    Ok(Approval { prefixes, reviewed })
 }
 
 #[cfg(feature = "outbound-testing")]

@@ -10,6 +10,14 @@
 //! `report_data = nonce(32) || SHA-256("calimero.tee-attest.kms-evidence.v1" |
 //! transport_binding | SHA-256(JCS(kms)))`, where `transport_binding` is the
 //! second half above. Not asking keeps the layout above, byte for byte.
+//!
+//! Asked with `form=interval`, a node answers from the quote it makes once per
+//! interval over an Ed25519 key of its own, and signs this request's nonce with
+//! that key ([`IntervalProof`]): no quote is made per request. A node that does
+//! not know the form answers the per-request quote above, which [`verify`]
+//! takes as before.
+//!
+//! Spec: [Interval quotes](https://calimero-network.github.io/core/protocol/tee-attestation/#interval-quotes)
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -66,6 +74,147 @@ pub struct AttestationDoc {
     /// The cluster identity (Ed25519, hex) a job node takes work from; the jobs quote binds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster_identity: Option<String>,
+    /// With `form=interval`, from a node that has a current interval quote:
+    /// `quote` is that quote, made over [`interval_report_data`], and this
+    /// signs the request's nonce under the key it binds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval: Option<IntervalProof>,
+    /// Where a job node keeps its runs' files ([`JOB_SCRATCH_DISK`] with `kms.disk`,
+    /// [`JOB_SCRATCH_MEMORY`], or [`JOB_SCRATCH_SEALED`]); the jobs quote binds it with `kms`
+    /// ([`job_scratch_binding`]). None from a node that keeps them in the clear on a disk no
+    /// mero-kms key encrypts, which a leader sends no work to unless it is a development node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scratch: Option<String>,
+}
+
+/// A job node's runs' files are on a data disk the TD encrypts with a key from mero-kms, whose
+/// record is the attestation's `kms.disk`.
+pub const JOB_SCRATCH_DISK: &str = "kms-disk";
+/// A job node's runs' files are in its memory (its data directory is on tmpfs or ramfs).
+pub const JOB_SCRATCH_MEMORY: &str = "memory";
+/// A job node's runs' files are on a disk no mero-kms key encrypts, each segment sealed under a
+/// key the node drew at start and holds only in its memory: a job node whose image does not yet
+/// open a mero-kms data disk for it.
+pub const JOB_SCRATCH_SEALED: &str = "sealed";
+
+/// Domain separator for [`job_scratch_binding`].
+pub const ATTEST_JOB_SCRATCH_DOMAIN: &[u8] = b"calimero.tee-attest.job-scratch.v1";
+
+/// What a jobs quote binds after the nonce when the job node names where it keeps its runs'
+/// files: SHA-256 over the domain, [`job_key_binding`] (`inner`), the length-prefixed scratch
+/// kind and [`KmsKeys::digest`] of `kms` (empty when none).
+#[must_use]
+pub fn job_scratch_binding(inner: &[u8; 32], scratch: &str, kms: Option<&KmsKeys>) -> [u8; 32] {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(ATTEST_JOB_SCRATCH_DOMAIN);
+    h.update(inner);
+    h.update((scratch.len() as u32).to_be_bytes());
+    h.update(scratch.as_bytes());
+    h.update(kms.cloned().unwrap_or_default().digest());
+    h.finalize().into()
+}
+
+/// Whether a job node's verified attestation keeps its runs' files from the host: on a disk
+/// encrypted with a key from mero-kms (with its record), in memory, or sealed under a key in its
+/// memory.
+#[must_use]
+pub fn job_scratch_protected(doc: &AttestationDoc) -> bool {
+    match doc.scratch.as_deref() {
+        Some(JOB_SCRATCH_DISK) => doc.kms.as_ref().is_some_and(|k| k.disk.is_some()),
+        Some(JOB_SCRATCH_MEMORY | JOB_SCRATCH_SEALED) => true,
+        _ => false,
+    }
+}
+
+/// The `form` query parameter's value that asks `GET /attestation` for the
+/// interval form ([`IntervalProof`]).
+pub const INTERVAL_FORM: &str = "interval";
+
+/// Domain separator of an interval quote's binding ([`interval_key_binding`]).
+pub const ATTEST_INTERVAL_KEY_DOMAIN: &[u8] = b"calimero.tee-attest.interval-key.v1";
+
+/// Domain separator of the message an interval key signs ([`interval_message`]).
+pub const ATTEST_INTERVAL_SIG_DOMAIN: &[u8] = b"calimero.tee-attest.interval-sig.v1\0";
+
+/// The oldest interval quote a verifier takes, by its `issuedAt` and the
+/// verifier's clock. A node makes a new one every minute and serves one for at
+/// most two, so this leaves three minutes for the clocks to differ.
+///
+/// Spec: [Interval quotes](https://calimero-network.github.io/core/protocol/tee-attestation/#interval-quotes)
+pub const INTERVAL_QUOTE_MAX_AGE_SECS: u64 = 300;
+
+/// How far ahead of the verifier's clock an interval quote's `issuedAt` may be.
+pub const INTERVAL_QUOTE_MAX_SKEW_SECS: u64 = 60;
+
+/// What a node adds to a `form=interval` answer: the key its interval quote
+/// binds, the quote's own nonce and time, and the key's signature over the
+/// caller's request ([`interval_message`]).
+///
+/// Spec: [Interval quotes](https://calimero-network.github.io/core/protocol/tee-attestation/#interval-quotes)
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntervalProof {
+    /// The interval key (Ed25519), hex.
+    pub key: String,
+    /// The first half of the quote's report data, which the node chose, hex.
+    pub quote_nonce: String,
+    /// When the node made the quote, Unix seconds by its clock; bound.
+    pub issued_at: u64,
+    /// Ed25519 over [`interval_message`], hex.
+    pub signature: String,
+}
+
+/// The second half of an interval quote's report data:
+/// `SHA-256(ATTEST_INTERVAL_KEY_DOMAIN ‖ transport_key ‖ interval_key ‖ u64_be(issued_at))`.
+#[must_use]
+pub fn interval_key_binding(
+    transport_key: &[u8; 32],
+    interval_key: &[u8; 32],
+    issued_at: u64,
+) -> [u8; 32] {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(ATTEST_INTERVAL_KEY_DOMAIN);
+    h.update(transport_key);
+    h.update(interval_key);
+    h.update(issued_at.to_be_bytes());
+    h.finalize().into()
+}
+
+/// The report data of an interval quote: the node's own `quote_nonce`, then
+/// [`interval_key_binding`].
+#[must_use]
+pub fn interval_report_data(
+    quote_nonce: &[u8; 32],
+    transport_key: &[u8; 32],
+    interval_key: &[u8; 32],
+    issued_at: u64,
+) -> [u8; 64] {
+    let mut out = [0; 64];
+    out[..32].copy_from_slice(quote_nonce);
+    out[32..].copy_from_slice(&interval_key_binding(
+        transport_key,
+        interval_key,
+        issued_at,
+    ));
+    out
+}
+
+/// What an interval key signs for one request:
+/// `ATTEST_INTERVAL_SIG_DOMAIN ‖ nonce ‖ app_hash ‖ transport_key`, the
+/// caller's nonce and what the per-request quote's report data would bind.
+#[must_use]
+pub fn interval_message(
+    nonce: &[u8; 32],
+    app_hash: &[u8; 32],
+    transport_key: &[u8; 32],
+) -> Vec<u8> {
+    let mut m = ATTEST_INTERVAL_SIG_DOMAIN.to_vec();
+    m.extend_from_slice(nonce);
+    m.extend_from_slice(app_hash);
+    m.extend_from_slice(transport_key);
+    m
 }
 
 /// What a node verified of the mero-kms replicas it took its keys from, one
@@ -133,144 +282,7 @@ pub fn kms_report_data(
     out
 }
 
-/// Who holds one decision over a cluster's apps. Chosen when the cluster is
-/// deployed, recorded in its system state at genesis, and never changed. The
-/// same on every cluster, shared or dedicated.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Authority {
-    /// The parties around each app, with a passkey assertion; the operator
-    /// cannot. Which party depends on the decision ([`Governance`]'s fields).
-    /// The attested value keeps the name `owner`.
-    #[default]
-    Owner,
-    /// The operator, for every app (the Ops API). Owners cannot. For a
-    /// managed deployment whose users trust its operator with this decision.
-    Operator,
-}
-
-/// The rules a cluster was deployed with, as its replicas attest them: who
-/// decides each thing that lets new code, or a new destination, reach an
-/// app's data.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Governance {
-    /// Which mero-tee releases (node images) may hold the apps' data. `owner`:
-    /// each app's **publisher**, the organization its package's signing key
-    /// is bound to by the key's own signature (its `APPROVE_RELEASES`
-    /// holders), for every instance of the key's packages; for an unbound
-    /// package or a raw bundle, the app's own organization or owner account. `operator`: the operator.
-    pub releases: Authority,
-    /// Who upgrades an app to another bundle. `owner`: per app, as its
-    /// package's signed manifest declares (`upgrades`): the instance's owner
-    /// or its organization's `MANAGE_APPLICATION` holders (`owner`, the
-    /// default), or the publisher's `MANAGE_APPLICATION` holders
-    /// (`publisher`; nobody while its key is unbound); a package only ever
-    /// loosens toward owners. `operator`:
-    /// the operator.
-    pub app_upgrades: Authority,
-    /// Who approves the URL prefixes an app may call out to: the app's owner
-    /// (organization `MANAGE_APPLICATION` holders), per publisher key, or the
-    /// operator.
-    pub outbound: Authority,
-    /// Who may install apps (signed packages, raw bundles). `open`: any
-    /// account. `granted`: only an account holding a live deployer grant, or
-    /// a `MANAGE_APPLICATION` holder of an organization holding one. Anyone
-    /// else creates instances only from a deployment's offer or of a release
-    /// the operator installed ([Deployers](https://calimero-network.github.io/core/protocol/governance/#deployers)).
-    /// Left out of the JSON when `open`, so a cluster with the defaults
-    /// attests the bytes it did before this field.
-    #[serde(default, skip_serializing_if = "Deployments::is_default")]
-    pub deployments: Deployments,
-    /// Who grants deployers where deployments are `granted`. `operator`: the
-    /// operator's key. `owner`: the cluster's owner (an account, or an
-    /// organization's `MANAGE_APPLICATION` holders) with a passkey, once the
-    /// operator names it; the operator until then. Left out when `operator`.
-    #[serde(default, skip_serializing_if = "Deployers::is_default")]
-    pub deployers: Deployers,
-    /// Who may create an account. `open`: anyone who reaches the cluster
-    /// (bounded by the account quota). `invite`: only someone holding a
-    /// valid invite, an organization's or a cluster sign-up invite. `closed`:
-    /// only someone the cluster's operator (or owner) pre-authorized with a
-    /// sign-up invite. Changed after genesis only by the operator's
-    /// signature, or the cluster owner's passkey once one is named. Left out
-    /// of the JSON when `open`.
-    #[serde(default, skip_serializing_if = "SignUp::is_default")]
-    pub sign_up: SignUp,
-}
-
-/// Who may create an account on a cluster ([`Governance::sign_up`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SignUp {
-    /// Anyone who reaches the cluster.
-    #[default]
-    Open,
-    /// Someone holding an organization invite or a cluster sign-up invite.
-    Invite,
-    /// Someone holding a cluster sign-up invite (a pre-authorization) only.
-    Closed,
-}
-
-impl SignUp {
-    /// Whether this is the default (`open`), which the JSON leaves out.
-    #[must_use]
-    pub fn is_default(&self) -> bool {
-        *self == Self::Open
-    }
-}
-
-/// Who may install apps on a cluster ([`Governance::deployments`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Deployments {
-    /// Any account.
-    #[default]
-    Open,
-    /// Only deployers someone granted. The operator may move a cluster from
-    /// `open` to `granted` once; never back.
-    Granted,
-}
-
-impl Deployments {
-    /// Whether this is the default (`open`), which the JSON leaves out.
-    #[must_use]
-    pub fn is_default(&self) -> bool {
-        *self == Self::Open
-    }
-}
-
-/// Who grants deployers on a cluster ([`Governance::deployers`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Deployers {
-    /// The operator, with its key.
-    #[default]
-    Operator,
-    /// The cluster's owner, once the operator names it (a dedicated cluster
-    /// handed to its customer).
-    Owner,
-}
-
-impl Deployers {
-    /// Whether this is the default (`operator`), which the JSON leaves out.
-    #[must_use]
-    pub fn is_default(&self) -> bool {
-        *self == Self::Operator
-    }
-}
-
-impl Governance {
-    /// The bytes a quote binds: the JSON, fields in declaration order
-    /// (`{"releases":"owner","appUpgrades":"owner","outbound":"owner"}`, what
-    /// `JSON.stringify` writes for the same object too). `deployments`,
-    /// `deployers` and `signUp` follow only when not the default, so a client
-    /// that recomputes the binding keeps them, in this order, when present.
-    #[must_use]
-    pub fn canonical(&self) -> Vec<u8> {
-        serde_json::to_vec(self).unwrap_or_default()
-    }
-}
+pub use calimero_primitives::governance::{Authority, Deployers, Deployments, Governance, SignUp};
 
 /// What a receipt-key attestation's report data binds after the nonce: the
 /// receipt key, the cluster's governance, and the cluster and node id (text
@@ -528,6 +540,12 @@ pub struct Policy {
     /// Trust a release's debug profiles (a debuggable image: the host can read
     /// its memory). Off unless a caller asks; they are never trusted silently.
     pub allow_debug_profiles: bool,
+    /// Take only a quote made over this verifier's own nonce: [`HttpAttestor`]
+    /// does not ask for the interval form, and [`verify`] refuses a document
+    /// that carries `interval`. Nodes judge each other this way.
+    ///
+    /// Spec: [Interval quotes](https://calimero-network.github.io/core/protocol/tee-attestation/#interval-quotes)
+    pub require_fresh_quote: bool,
 }
 
 /// The oldest mero-tee release a client trusts when it names none: the floor
@@ -706,12 +724,87 @@ pub async fn verify(
     let app_hash = policy
         .app_hash
         .unwrap_or_else(|| hex32(&doc.app_hash).unwrap_or([0; 32]));
+    if let Some(interval) = &doc.interval {
+        if policy.require_fresh_quote {
+            eyre::bail!("an interval attestation, where this verifier takes only a quote over its own nonce");
+        }
+        if doc.kms.is_some() {
+            eyre::bail!("an interval attestation carries no KMS record");
+        }
+        verify_interval(
+            doc,
+            interval,
+            nonce,
+            &app_hash,
+            &transport_key,
+            policy,
+            unix_now(),
+        )
+        .await?;
+        return Ok(transport_key);
+    }
     let expected = match &doc.kms {
         Some(kms) => kms_report_data(nonce, &app_hash, &transport_key, kms),
         None => report_data(nonce, &app_hash, &transport_key),
     };
     verify_report(doc, nonce, policy, &expected).await?;
     Ok(transport_key)
+}
+
+/// Unix seconds by this process's clock.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The interval form of [`verify`] at `now` (Unix seconds): the quote is no
+/// older than [`INTERVAL_QUOTE_MAX_AGE_SECS`], the interval key signed this
+/// `nonce`, `app_hash` and `transport_key`, and the quote (judged as any
+/// other) binds that key, the transport key and the time.
+async fn verify_interval(
+    doc: &AttestationDoc,
+    interval: &IntervalProof,
+    nonce: &[u8; 32],
+    app_hash: &[u8; 32],
+    transport_key: &[u8; 32],
+    policy: &Policy,
+    now: u64,
+) -> eyre::Result<()> {
+    if interval.issued_at > now.saturating_add(INTERVAL_QUOTE_MAX_SKEW_SECS) {
+        eyre::bail!(
+            "the interval quote is dated {}s ahead of this clock",
+            interval.issued_at - now
+        );
+    }
+    if now.saturating_sub(interval.issued_at) > INTERVAL_QUOTE_MAX_AGE_SECS {
+        eyre::bail!(
+            "the interval quote is {}s old, more than the {INTERVAL_QUOTE_MAX_AGE_SECS}s this client takes",
+            now - interval.issued_at
+        );
+    }
+    let key = hex32(&interval.key)?;
+    let signature: [u8; 64] = hex::decode(&interval.signature)?
+        .try_into()
+        .map_err(|_| eyre::eyre!("the interval signature is not 64 bytes"))?;
+    let vk = ed25519_dalek::VerifyingKey::from_bytes(&key)
+        .map_err(|_| eyre::eyre!("the interval key is not an Ed25519 key"))?;
+    vk.verify_strict(
+        &interval_message(nonce, app_hash, transport_key),
+        &ed25519_dalek::Signature::from_bytes(&signature),
+    )
+    .map_err(|_| eyre::eyre!("the interval key did not sign this nonce, app and transport key"))?;
+    let quote_nonce = hex32(&interval.quote_nonce)?;
+    let expected = interval_report_data(&quote_nonce, transport_key, &key, interval.issued_at);
+    let _verified = verify_quote(
+        &doc.quote,
+        &doc.release.version,
+        &quote_nonce,
+        policy,
+        &expected,
+    )
+    .await?;
+    Ok(())
 }
 
 /// Verify a receipt-key attestation (`purpose=receipts`): the same checks as
@@ -786,14 +879,18 @@ pub async fn verify_job_key(
     let identity = doc.cluster_identity.as_deref().map(hex32).transpose()?;
     let mut expected = [0; 64];
     expected[..32].copy_from_slice(nonce);
-    expected[32..].copy_from_slice(&job_key_binding(
+    let binding = job_key_binding(
         &transport_key,
         &job_key,
         &doc.release.version,
         &doc.cluster,
         doc.node,
         identity.as_ref(),
-    ));
+    );
+    expected[32..].copy_from_slice(&match doc.scratch.as_deref() {
+        Some(scratch) => job_scratch_binding(&binding, scratch, doc.kms.as_ref()),
+        None => binding,
+    });
     verify_report(doc, nonce, policy, &expected).await?;
     Ok((transport_key, job_key))
 }
@@ -997,7 +1094,11 @@ async fn judge(
     })
 }
 
-/// Attests a node's transport key over HTTP, for the sealed client.
+/// Attests a node's transport key over HTTP, for the sealed client. Asks for
+/// the interval form (`form=interval`), which a node answers without making a
+/// quote; a node that does not know it answers a quote over this nonce. With
+/// [`Policy::require_fresh_quote`] (a node attesting a peer) it asks for that
+/// quote over this nonce, and takes nothing else.
 #[derive(Debug, Clone)]
 pub struct HttpAttestor {
     pub policy: Policy,
@@ -1012,30 +1113,44 @@ impl calimero_sealed::client::Attest for HttpAttestor {
         http: &'a reqwest::Client,
         api_url: &'a Url,
     ) -> BoxFuture<'a, eyre::Result<[u8; 32]>> {
-        Box::pin(async move {
-            let nonce: [u8; 32] = rand_nonce();
-            let mut url = calimero_sealed::client::resolve_path(api_url, "attestation")?;
+        Box::pin(self.attest_with(http, api_url, |req, _nonce| req))
+    }
+}
+
+impl HttpAttestor {
+    /// Attest the node at `api_url` as [`calimero_sealed::client::Attest`]
+    /// does, with `decorate` adding to the `GET /attestation` request what it
+    /// needs of the fresh nonce (a node's peer header).
+    pub async fn attest_with(
+        &self,
+        http: &reqwest::Client,
+        api_url: &Url,
+        decorate: impl FnOnce(reqwest::RequestBuilder, &[u8; 32]) -> reqwest::RequestBuilder,
+    ) -> eyre::Result<[u8; 32]> {
+        let nonce: [u8; 32] = rand_nonce();
+        let mut url = calimero_sealed::client::resolve_path(api_url, "attestation")?;
+        let _q = url
+            .query_pairs_mut()
+            .append_pair("nonce", &hex::encode(nonce));
+        if !self.policy.require_fresh_quote {
+            let _q = url.query_pairs_mut().append_pair("form", INTERVAL_FORM);
+        }
+        if let Some(h) = self.policy.app_hash {
             let _q = url
                 .query_pairs_mut()
-                .append_pair("nonce", &hex::encode(nonce));
-            if let Some(h) = self.policy.app_hash {
-                let _q = url
-                    .query_pairs_mut()
-                    .append_pair("appHash", &hex::encode(h));
-            }
-            let doc: AttestationDoc = http
-                .get(url)
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
-            let key = verify(&doc, &nonce, &self.policy).await?;
-            if let Ok(mut seen) = self.seen_release.lock() {
-                *seen = Some(doc.release.version.clone());
-            }
-            Ok(key)
-        })
+                .append_pair("appHash", &hex::encode(h));
+        }
+        let doc: AttestationDoc = decorate(http.get(url), &nonce)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let key = verify(&doc, &nonce, &self.policy).await?;
+        if let Ok(mut seen) = self.seen_release.lock() {
+            *seen = Some(doc.release.version.clone());
+        }
+        Ok(key)
     }
 }
 
@@ -1100,6 +1215,8 @@ mod tests {
             kms: None,
             job_key: None,
             cluster_identity: None,
+            interval: None,
+            scratch: None,
         }
     }
 
@@ -1606,7 +1723,7 @@ mod tests {
         assert!(err.to_string().contains("no measurement policy"), "{err}");
     }
 
-    /// Xil's review, issue 14: with no floor named, any old release was trusted.
+    /// With no floor named, the default floor applies: an old release is not trusted.
     #[tokio::test]
     async fn the_default_floor_applies_when_none_is_named() {
         let policy = Policy {
@@ -1910,5 +2027,191 @@ mod tests {
             receipt_key_binding(&[1; 32], &closed, "c", 1),
             receipt_key_binding(&[1; 32], &invite, "c", 1)
         );
+    }
+
+    /// What a node's interval answer is made of, and how a test spoils it.
+    #[derive(Default)]
+    struct Interval {
+        /// Sign this nonce instead of the one asked for.
+        signed_nonce: Option<[u8; 32]>,
+        /// Bind this key in the quote instead of the one that signs.
+        bound_key: Option<[u8; 32]>,
+        /// Flip a bit of the signature.
+        bad_signature: bool,
+    }
+
+    const NOW: u64 = 1_800_000_000;
+
+    /// A mock interval answer to `nonce` for transport key `[1; 32]`, made at `issued_at`.
+    fn interval_doc(nonce: [u8; 32], issued_at: u64, o: &Interval) -> AttestationDoc {
+        use ed25519_dalek::Signer;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let public = key.verifying_key().to_bytes();
+        let quote_nonce = [3; 32];
+        let report = interval_report_data(
+            &quote_nonce,
+            &[1; 32],
+            &o.bound_key.unwrap_or(public),
+            issued_at,
+        );
+        let mut signature = key
+            .sign(&interval_message(
+                &o.signed_nonce.unwrap_or(nonce),
+                &[0; 32],
+                &[1; 32],
+            ))
+            .to_bytes();
+        if o.bad_signature {
+            signature[40] ^= 1;
+        }
+        AttestationDoc {
+            interval: Some(IntervalProof {
+                key: hex::encode(public),
+                quote_nonce: hex::encode(quote_nonce),
+                issued_at,
+                signature: hex::encode(signature),
+            }),
+            ..mock_doc(report, None)
+        }
+    }
+
+    async fn check_interval(doc: &AttestationDoc, nonce: [u8; 32]) -> eyre::Result<()> {
+        let interval = doc.interval.as_ref().expect("an interval answer");
+        verify_interval(
+            doc,
+            interval,
+            &nonce,
+            &[0; 32],
+            &[1; 32],
+            &mock_policy(),
+            NOW,
+        )
+        .await
+    }
+
+    /// An interval answer verifies for the nonce its key signed, under a
+    /// quote that binds that key, the transport key and the time, and within
+    /// the age a verifier takes; each other answer is refused.
+    #[tokio::test]
+    async fn an_interval_answer_is_refused_unless_signed_bound_and_fresh() {
+        let nonce = [2; 32];
+        let ok = interval_doc(nonce, NOW - 10, &Interval::default());
+        check_interval(&ok, nonce)
+            .await
+            .expect("a fresh, signed, bound answer");
+
+        let refused = |doc: AttestationDoc, why: &'static str| async move {
+            let e = check_interval(&doc, nonce).await.expect_err(why);
+            assert!(format!("{e:#}").contains(why), "{e:#} names {why}");
+        };
+        refused(
+            interval_doc(
+                nonce,
+                NOW,
+                &Interval {
+                    signed_nonce: Some([9; 32]),
+                    ..Interval::default()
+                },
+            ),
+            "did not sign this nonce",
+        )
+        .await;
+        refused(
+            interval_doc(
+                nonce,
+                NOW - INTERVAL_QUOTE_MAX_AGE_SECS - 1,
+                &Interval::default(),
+            ),
+            "old, more than",
+        )
+        .await;
+        refused(
+            interval_doc(
+                nonce,
+                NOW + INTERVAL_QUOTE_MAX_SKEW_SECS + 1,
+                &Interval::default(),
+            ),
+            "ahead of this clock",
+        )
+        .await;
+        refused(
+            interval_doc(
+                nonce,
+                NOW,
+                &Interval {
+                    bound_key: Some([3; 32]),
+                    ..Interval::default()
+                },
+            ),
+            "does not bind",
+        )
+        .await;
+        refused(
+            interval_doc(
+                nonce,
+                NOW,
+                &Interval {
+                    bad_signature: true,
+                    ..Interval::default()
+                },
+            ),
+            "did not sign this nonce",
+        )
+        .await;
+        // The quote binds `issuedAt`: an answer that names another time fails it.
+        let mut redated = interval_doc(nonce, NOW - 400, &Interval::default());
+        if let Some(i) = redated.interval.as_mut() {
+            i.issued_at = NOW;
+        }
+        refused(redated, "does not bind").await;
+    }
+
+    /// `verify` takes either form: a document without `interval` (a node of an
+    /// earlier release) is the per-request quote, checked as before, and an
+    /// interval document never carries a KMS record.
+    #[tokio::test]
+    async fn verify_takes_the_per_request_form_and_the_interval_form() {
+        let nonce = [2; 32];
+        let old = mock_doc(report_data(&nonce, &[0; 32], &[1; 32]), None);
+        assert_eq!(verify(&old, &nonce, &mock_policy()).await.unwrap(), [1; 32]);
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let fresh = interval_doc(nonce, now, &Interval::default());
+        assert_eq!(
+            verify(&fresh, &nonce, &mock_policy()).await.unwrap(),
+            [1; 32]
+        );
+        assert!(verify(&fresh, &[4; 32], &mock_policy()).await.is_err());
+        let with_kms = AttestationDoc {
+            kms: Some(KmsKeys::default()),
+            ..fresh
+        };
+        assert!(verify(&with_kms, &nonce, &mock_policy()).await.is_err());
+    }
+
+    /// A verifier that requires a fresh quote (a node judging a peer) takes the
+    /// per-request form and refuses an interval answer, however valid.
+    #[tokio::test]
+    async fn a_fresh_quote_policy_refuses_an_interval_answer() {
+        let peer = Policy {
+            require_fresh_quote: true,
+            ..mock_policy()
+        };
+        let nonce = [2; 32];
+        let per_request = mock_doc(report_data(&nonce, &[0; 32], &[1; 32]), None);
+        assert_eq!(verify(&per_request, &nonce, &peer).await.unwrap(), [1; 32]);
+
+        let interval = interval_doc(nonce, unix_now(), &Interval::default());
+        assert_eq!(
+            verify(&interval, &nonce, &mock_policy()).await.unwrap(),
+            [1; 32]
+        );
+        let e = verify(&interval, &nonce, &peer)
+            .await
+            .expect_err("a peer takes no interval answer");
+        assert!(format!("{e:#}").contains("own nonce"), "{e:#}");
     }
 }

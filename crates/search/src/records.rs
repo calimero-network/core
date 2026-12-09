@@ -20,7 +20,8 @@ use sha2::{Digest, Sha256};
 
 use crate::index::{ContextIndex, SchemaOptions};
 
-/// Bytes of the generation prefix on a stored key (D39).
+/// Bytes of the generation prefix on a stored key: app state is keyed by generation, so a
+/// rebuild writes into a fresh one.
 pub const GENERATION_PREFIX: usize = 8;
 /// Bytes of text one document field is indexed from at most; the rest is cut.
 pub const MAX_FIELD_TEXT_BYTES: usize = 64 * 1024;
@@ -98,7 +99,7 @@ pub fn doc_id(stored: &[u8]) -> [u8; 32] {
 /// not a CBOR map.
 #[must_use]
 pub fn document(stored: &[u8], value: &[u8], fields: &[String]) -> Option<SearchDoc> {
-    let ciborium::Value::Map(entries) = ciborium::from_reader(value).ok()? else {
+    let calimero_cbor::Value::Map(entries) = calimero_cbor::from_slice(value).ok()? else {
         return None;
     };
     let mut doc = Vec::new();
@@ -107,10 +108,10 @@ pub fn document(stored: &[u8], value: &[u8], fields: &[String]) -> Option<Search
             continue;
         };
         let mut text = match v {
-            ciborium::Value::Text(t) => t.clone(),
-            ciborium::Value::Array(items) => items
+            calimero_cbor::Value::Text(t) => t.clone(),
+            calimero_cbor::Value::Array(items) => items
                 .iter()
-                .filter_map(ciborium::Value::as_text)
+                .filter_map(calimero_cbor::Value::as_text)
                 .collect::<Vec<_>>()
                 .join(" "),
             _ => continue,

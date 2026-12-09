@@ -495,6 +495,70 @@
       "binding": "edf0b1f46ba4fd6a0e4909e382fc7fd291903f20016917db84c47a0ca2b93c3b"
     }
   ],
+  "jobScratchBindings": [
+    {
+      "inner": "f1c1ec76f99d6e48e02685d56aa93797da69ca0806d3cfd6d765e146d7eb0e7d",
+      "scratch": "memory",
+      "kms": null,
+      "binding": "a6b3a67fc2ae2227940ed2c423bdfe4c92c386775286aec9c6727998e7372fef"
+    },
+    {
+      "inner": "f1c1ec76f99d6e48e02685d56aa93797da69ca0806d3cfd6d765e146d7eb0e7d",
+      "scratch": "sealed",
+      "kms": {
+        "storage": {
+          "kmsHost": "kms.example:8443",
+          "release": "2.1.0",
+          "profile": "locked-read-only",
+          "mrtd": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "rtmr0": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+          "rtmr1": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+          "rtmr2": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "rtmr3": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "tcbStatus": "UpToDate",
+          "quoteSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "verifiedAt": 1796000000,
+          "mock": true
+        }
+      },
+      "binding": "2026730149acd305ef2e676b1c4d6fbc53b3a667e7b4b4cd1f80cf6439afc714"
+    },
+    {
+      "inner": "f1c1ec76f99d6e48e02685d56aa93797da69ca0806d3cfd6d765e146d7eb0e7d",
+      "scratch": "kms-disk",
+      "kms": {
+        "storage": {
+          "kmsHost": "kms.example:8443",
+          "release": "2.1.0",
+          "profile": "locked-read-only",
+          "mrtd": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "rtmr0": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+          "rtmr1": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+          "rtmr2": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "rtmr3": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "tcbStatus": "UpToDate",
+          "quoteSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "verifiedAt": 1796000000,
+          "mock": true
+        },
+        "disk": {
+          "kmsHost": "kms-b.example",
+          "release": "2.1.0",
+          "profile": "locked-read-only",
+          "mrtd": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "rtmr0": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+          "rtmr1": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+          "rtmr2": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "rtmr3": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "tcbStatus": "UpToDate",
+          "quoteSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "verifiedAt": 1796000000,
+          "mock": true
+        }
+      },
+      "binding": "9a69a4f3a6929989a6893db76309dcb3e7191e480f7329e33c4e07a5e38b8f91"
+    }
+  ],
   "jobReceipt": {
     "clusterIdentity": "2121212121212121212121212121212121212121212121212121212121212121",
     "jobNonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
@@ -510,7 +574,8 @@
         "modules": {
           "load": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
           "merge": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-          "self": "1212121212121212121212121212121212121212121212121212121212121212"
+          "self": "1212121212121212121212121212121212121212121212121212121212121212",
+          "spin": "edededededededededededededededededededededededededededededededed"
         },
         "inputs": {
           "data": [
@@ -605,6 +670,34 @@
                 }
               }
             ]
+          },
+          "spin": {
+            "status": "failed",
+            "reason": "timeout",
+            "runs": [
+              {
+                "run": "run-1.spin.0",
+                "step": "spin",
+                "index": 0,
+                "outcome": "failed:timeout",
+                "attempt": 1,
+                "node": 4,
+                "jobKey": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+                "assignmentDigest": "926594d4fc300d3fdd20fa833191e3383dd5744ef738d06792bf4d1353eb21ef",
+                "reportSha256": "c45660d0327e1ec1f695f147d139a1cec8751cb495fb1169c6f134c45237176c",
+                "signature": "206d29a0b8a8722625f2d7c80160b7d835c1dc420f5b9b4809b24609a5b034be5a7296869f9d99c3ace1c63aa6d284514f047acc1909377ef9b1d91807204d00",
+                "outputs": [],
+                "usage": {
+                  "cpuMicros": "2000000",
+                  "gibMicros": "125000",
+                  "fuel": "4000000000"
+                },
+                "job": {
+                  "resultSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                  "segments": []
+                }
+              }
+            ]
           }
         },
         "jobAttestations": {
@@ -626,7 +719,7 @@
         }
       },
       "node": 1,
-      "signature": "57a115288f9425f6ce0bb5f621ffa768d03ffe2a8afc37d0746722eda929115ad808f7c2dc1672cabea3c7cc54a5f0beb7db31b7eebc294b039e23b3fae02c09"
+      "signature": "8dd0cfa5957388117578b57375ed529f106f3d22796f353afea1c5e24281b7ad3fac13ea5effccd395335c0af3da0320cc6d4f24ab3442737eda5e40121e580d"
     }
   }
 }

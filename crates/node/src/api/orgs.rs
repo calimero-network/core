@@ -33,7 +33,7 @@ async fn org_members(
     headers: HeaderMap,
     Path(org): Path<String>,
     Query(q): Query<MembersQuery>,
-) -> ApiResult {
+) -> ApiResult<Json<MemberSecurityList>> {
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     if q.detail.as_deref() != Some("security") {
@@ -42,53 +42,150 @@ async fn org_members(
             "the member listing is `?detail=security`",
         ));
     }
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let now = now_secs();
+    let org_rec = node.org_of(&org);
+    let used = session_use(&node, now);
     node.sys(|s| {
-        let o = s
-            .orgs
-            .get(&org)
+        let o = org_rec
+            .as_ref()
             .filter(|o| o.role(&account).is_some())
             .ok_or_else(|| ApiError::not_found("no such organization"))?;
-        if !s.is_org_admin(&org, &account) {
+        if !s.is_org_admin(org_rec.as_ref(), &account) {
             return Err(ApiError::forbidden(
                 "only the organization's owner and admins see its members' security",
             ));
         }
-        let used = session_use(s, now);
-        let members: Vec<Value> = o
+        let members = o
             .members
             .iter()
             .filter(|(m, _)| o.sees_member(&account, m))
             .map(|(m, role)| {
-                let acc = s.accounts.get(m);
+                let acc = s.accounts.records.get(m);
                 let passkeys = acc.map_or(0, |a| a.passkeys.len());
-                json!({
-                    "account": m,
-                    "name": o
+                MemberSecurity {
+                    account: m.clone(),
+                    name: o
                         .member_metadata
                         .get(m)
                         .and_then(|v| v.get("name"))
-                        .and_then(Value::as_str),
-                    "role": role,
-                    "teams": o
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    role: *role,
+                    teams: o
                         .teams
                         .keys()
                         .filter(|t| o.in_team(m, t))
-                        .collect::<Vec<_>>(),
-                    "passkeys": if passkeys >= PASSKEYS_COUNTED {
-                        json!(format!("{PASSKEYS_COUNTED}+"))
+                        .cloned()
+                        .collect(),
+                    passkeys: if passkeys >= PASSKEYS_COUNTED {
+                        PasskeyCount::AtLeast(format!("{PASSKEYS_COUNTED}+"))
                     } else {
-                        json!(passkeys)
+                        PasskeyCount::Exactly(passkeys)
                     },
-                    "recoveryCode": s.recovery_keys.values().any(|a| a == m),
-                    "lastActiveDay": last_active(s, m, &used).and_then(utc_day),
-                    "sessions": used.get(m.as_str()).map_or(0, |u| u.0),
-                })
+                    recovery_code: s.recovery.codes.values().any(|a| a == m),
+                    last_active_day: last_active(s, m, &used).and_then(utc_day),
+                    sessions: used.get(m.as_str()).map_or(0, |u| u.0),
+                }
             })
             .collect();
-        Ok(Json(json!({ "orgId": org, "members": members })))
+        Ok(Json(MemberSecurityList {
+            org_id: org.clone(),
+            members,
+        }))
     })
+}
+
+/// `GET /orgs/{org}/members?detail=security`: each member the caller sees, with what tells
+/// whether their account is safe.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MemberSecurityList {
+    org_id: String,
+    members: Vec<MemberSecurity>,
+}
+
+/// One member of [`MemberSecurityList`].
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MemberSecurity {
+    account: String,
+    name: Option<String>,
+    role: OrgRole,
+    teams: Vec<String>,
+    passkeys: PasskeyCount,
+    recovery_code: bool,
+    last_active_day: Option<String>,
+    sessions: usize,
+}
+
+/// How many passkeys an account has: a number below [`PASSKEYS_COUNTED`], else `"3+"`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum PasskeyCount {
+    Exactly(usize),
+    AtLeast(String),
+}
+
+/// `GET /orgs/{org}/usage`: the apps billed to it, its developer usage today (decimal strings)
+/// and the cluster's quotas.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OrgUsage {
+    apps: usize,
+    developer_fuel_today: String,
+    developer_writes_today: String,
+    #[serde(serialize_with = "crate::system::Quotas::serialize_api")]
+    quotas: crate::system::Quotas,
+}
+
+/// `POST /orgs/{org}/invites`: the invite's token, answered once.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct InviteMade {
+    token: String,
+}
+
+/// `GET /orgs/{org}/invites`.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct InviteList {
+    invites: Vec<InviteView>,
+}
+
+/// A pending invite as its list shows it, never its token.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct InviteView {
+    invite_key: String,
+    role: OrgRole,
+    teams: Vec<String>,
+    uses_left: u32,
+    expires_at: u64,
+    expired: bool,
+    created_by: Option<String>,
+    created_at: Option<u64>,
+    all_apps: bool,
+}
+
+/// `GET /orgs/{org}/app-teams`: the organization's mode and its app teams.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AppTeamList {
+    mode: crate::types::OrgMode,
+    app_teams: Vec<AppTeamRow>,
+}
+
+/// One app team of [`AppTeamList`].
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AppTeamRow {
+    package: String,
+    team_id: String,
+    name: String,
+    join: TeamJoin,
+    member_count: usize,
+    default_capabilities: Option<u32>,
+    member: bool,
+    manages: bool,
 }
 
 #[derive(Deserialize)]
@@ -96,7 +193,7 @@ async fn org_members(
 pub(super) struct OrgBody {
     name: String,
     /// The organization's recovery key (base64url Ed25519 public key): the
-    /// creator keeps the seed (`docs/specs/org-recovery.md`).
+    /// creator keeps the seed ([Organization recovery](https://calimero-network.github.io/core/protocol/organizations/#recovery)).
     #[serde(default)]
     recovery_key: Option<String>,
     /// What its members can do unless set for them (capability bits).
@@ -112,6 +209,7 @@ async fn org_create(
     let account = holder(&node, &headers).await?.account()?;
     create_org(
         &node,
+        None,
         account,
         body.name,
         body.recovery_key,
@@ -121,10 +219,11 @@ async fn org_create(
     .await
 }
 
-/// Create an organization `account` owns: `POST /orgs`, and the consent
-/// page's `createOrg` once the person approved it there.
+/// Create an organization `account` owns: `POST /orgs`, the consent page's `createOrg` once
+/// the person approved it there, and a sign-in's `newOrg` under the id its passkey signed.
 pub(crate) async fn create_org(
     node: &Node,
+    org_id: Option<String>,
     account: String,
     name: String,
     recovery_key: Option<String>,
@@ -136,9 +235,8 @@ pub(crate) async fn create_org(
         if !crate::types::Org::defined_caps(bits) {
             return Err(crate::node::unknown_capabilities());
         }
-        node.require_features(&[Feature::OrgCapabilities]).await?;
     }
-    let org_id = typed_id::<16>();
+    let org_id = org_id.unwrap_or_else(typed_id::<16>);
     let v = node
         .sys_write(&SystemCmd::CreateOrg {
             org_id,
@@ -147,8 +245,6 @@ pub(crate) async fn create_org(
             release: Some(node.own_release()),
             recovery_key,
             at: recovery_now(node),
-            name_fits: true,
-            personal: false,
             app_team,
             capabilities,
         })
@@ -156,26 +252,51 @@ pub(crate) async fn create_org(
     Ok(Json(v))
 }
 
+/// The teams, and the members, one `GET /orgs/{org}` answers when it names no `limit`, and the
+/// most it answers with one: as many as an organization may hold teams
+/// (`system::state_caps::MAX_TEAMS_PER_ORG`), so a caller that reads one page reads them all.
+pub(super) const ORG_PAGE_LIMIT: usize = 1_000;
+
+/// `GET /orgs/{org}`'s pages: at most `limit` teams (by id, after `teamsAfter`) and `limit`
+/// members (by account, after `membersAfter`), each page's `next...` the cursor of the next.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct OrgQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    teams_after: Option<String>,
+    #[serde(default)]
+    members_after: Option<String>,
+}
+
 async fn org_get(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(org): Path<String>,
+    Query(q): Query<OrgQuery>,
 ) -> ApiResult {
+    let limit = q.limit.unwrap_or(ORG_PAGE_LIMIT);
+    if limit == 0 || limit > ORG_PAGE_LIMIT {
+        return Err(malformed("limit is 1 to 1000"));
+    }
     let p = signed_in(&node, &headers).await?;
+    p.beyond_instance(&node)?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let o = node
-        .sys(|s| s.orgs.get(&org).cloned())
+        .org_of(&org)
         .ok_or_else(|| ApiError::not_found("no such organization"))?;
-    if o.role(&account).is_none() {
+    if o.role(&account).is_none() || !node.sys(|s| p.reads_org(s, &o)) {
         return Err(ApiError::not_found("no such organization"));
     }
     // Teams a member does not see are left out, as if they did not exist,
     // and so are the people they do not see (`Org::sees_member`): in a shared
-    // organization a member has the people of their apps, a guest always.
+    // organization a member has the people of their apps, a guest always. A
+    // package-bound session sees its package's teams only (`Principal::reads_team`).
     let mut v = serde_json::to_value(&o).unwrap_or_default();
     if let Some(teams) = v.get_mut("teams").and_then(Value::as_object_mut) {
-        teams.retain(|id, _| o.sees_team(&account, id));
+        teams.retain(|id, _| o.sees_team(&account, id) && p.reads_team(&o, id));
         for team in teams.values_mut() {
             for field in ["members", "capabilities"] {
                 if let Some(m) = team.get_mut(field).and_then(Value::as_object_mut) {
@@ -192,6 +313,13 @@ async fn org_get(
     if let Some(m) = v.get_mut("allApps").and_then(Value::as_array_mut) {
         m.retain(|a| a.as_str().is_some_and(|a| o.sees_member(&account, a)));
     }
+    let teams_next = page_teams(&mut v, q.teams_after.as_deref(), limit);
+    let members_next = page_members(&mut v, &o, &account, q.members_after.as_deref(), limit);
+    // Root's mirror holds a placeholder of the organization's metadata, never its value:
+    // read from there (its tenant not hosted here in time), the metadata is left out.
+    if !node.tenant_holds(&org) && node.sys(|s| s.tenant_groups.contains_key(&org)) {
+        v["metadata"] = Value::Null;
+    }
     // Its settings, whatever they are: the state leaves a default out.
     v["allowGuests"] = json!(o.allow_guests);
     v["allowPublicLinks"] = json!(o.allow_public_links);
@@ -204,10 +332,11 @@ async fn org_get(
     // Who may approve its releases, the keys it publishes, and whether a
     // passed deadline has stopped new work on its own set (`null`: it has
     // not).
-    let (approvers, publishes, stall) = node.sys(|s| {
+    let (approvers, publishes, stall) = node.sys_with_org(&org, |s, o| {
         (
-            s.release_approvers(&org),
-            s.publishers
+            s.release_approvers_at(o),
+            s.packages
+                .publishers
                 .iter()
                 .filter(|(_, b)| b.org == org)
                 .map(|(k, _)| k.clone())
@@ -219,6 +348,8 @@ async fn org_get(
         let _prev = obj.insert("mode".into(), json!(o.mode()));
         let _prev = obj.insert("releaseApprovers".into(), json!(approvers));
         let _prev = obj.insert("publishes".into(), json!(publishes));
+        let _prev = obj.insert("nextTeamsAfter".into(), json!(teams_next));
+        let _prev = obj.insert("nextMembersAfter".into(), json!(members_next));
         let _prev = obj.insert(
             "newWorkStopped".into(),
             stall.map_or(
@@ -228,6 +359,50 @@ async fn org_get(
         );
     }
     Ok(Json(v))
+}
+
+/// Keeps the page of `teams` after `after`, at most `limit`; the cursor of the next page, if any.
+fn page_teams(v: &mut Value, after: Option<&str>, limit: usize) -> Option<String> {
+    let teams = v.get_mut("teams").and_then(Value::as_object_mut)?;
+    let page: Vec<String> = teams
+        .keys()
+        .filter(|id| after.is_none_or(|after| id.as_str() > after))
+        .take(limit + 1)
+        .cloned()
+        .collect();
+    let next = (page.len() > limit).then(|| page[limit - 1].clone());
+    let kept: BTreeSet<&String> = page.iter().take(limit).collect();
+    teams.retain(|id, _| kept.contains(id));
+    next
+}
+
+/// Keeps the page of the members `account` sees after `after`, at most `limit`, in `members`,
+/// `capabilities`, `memberMetadata` and `allApps`; the cursor of the next page, if any.
+fn page_members(
+    v: &mut Value,
+    o: &crate::types::Org,
+    account: &str,
+    after: Option<&str>,
+    limit: usize,
+) -> Option<String> {
+    let page: Vec<&String> = o
+        .members
+        .keys()
+        .filter(|m| o.sees_member(account, m))
+        .filter(|m| after.is_none_or(|after| m.as_str() > after))
+        .take(limit + 1)
+        .collect();
+    let next = (page.len() > limit).then(|| page[limit - 1].clone());
+    let kept: BTreeSet<&str> = page.iter().take(limit).map(|m| m.as_str()).collect();
+    for field in ["members", "capabilities", "memberMetadata"] {
+        if let Some(m) = v.get_mut(field).and_then(Value::as_object_mut) {
+            m.retain(|a, _| kept.contains(a.as_str()));
+        }
+    }
+    if let Some(m) = v.get_mut("allApps").and_then(Value::as_array_mut) {
+        m.retain(|a| a.as_str().is_some_and(|a| kept.contains(a)));
+    }
+    next
 }
 
 async fn org_delete(
@@ -249,8 +424,9 @@ pub(crate) async fn delete_org(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
     let actor = p.account()?;
-    let is_owner =
-        node.sys(|s| s.orgs.get(&org).and_then(|o| o.role(&actor)) == Some(OrgRole::Owner));
+    let is_owner = node.sys_org(&org, |s| {
+        s.orgs.records.get(&org).and_then(|o| o.role(&actor)) == Some(OrgRole::Owner)
+    });
     if !is_owner {
         return Err(ApiError::forbidden(
             "only the organization's owner deletes it",
@@ -270,6 +446,8 @@ pub(crate) async fn delete_org(
             org,
             actor,
             consent,
+            // Held against the owner's quota.
+            at: super::recovery_now(node),
         })
         .await?,
     ))
@@ -306,8 +484,10 @@ pub(crate) async fn rename_org(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
-    let role = node.sys(|s| s.orgs.get(&org).and_then(|o| o.role(&actor)));
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
+    let role = node.sys_org(&org, |s| {
+        s.orgs.records.get(&org).and_then(|o| o.role(&actor))
+    });
     let Some(role) = role else {
         return Err(ApiError::not_found("no such organization"));
     };
@@ -316,7 +496,6 @@ pub(crate) async fn rename_org(
     }
     crate::system::org_name_fits(&name).map_err(malformed)?;
     // Before the passkey step-up: a node that could not apply it refuses it anyway.
-    node.require_features(&[Feature::RenameOrg]).await?;
     let consent = consent(
         node,
         p,
@@ -371,8 +550,10 @@ pub(crate) async fn set_all_apps(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
-    let role = node.sys(|s| s.orgs.get(&org).and_then(|o| o.role(&actor)));
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
+    let role = node.sys_org(&org, |s| {
+        s.orgs.records.get(&org).and_then(|o| o.role(&actor))
+    });
     let Some(role) = role else {
         return Err(ApiError::not_found("no such organization"));
     };
@@ -380,7 +561,6 @@ pub(crate) async fn set_all_apps(
         return Err(ApiError::forbidden(crate::system::ONLY_ADMINS_ALL_APPS));
     }
     // Before the passkey step-up: a node that could not apply it refuses it anyway.
-    node.require_features(&[Feature::AllApps]).await?;
     let args = crate::system::all_apps_args(&account, all_apps);
     let consent = consent(
         node,
@@ -409,7 +589,10 @@ async fn org_metadata(
     Path(org): Path<String>,
     Json(body): Json<MetadataBody>,
 ) -> ApiResult {
-    let actor = signed_in(&node, &headers).await?.account()?;
+    let p = signed_in(&node, &headers).await?;
+    p.beyond_instance(&node)?;
+    p.unscoped()?;
+    let actor = p.account()?;
     let _ok = node
         .sys_write(&SystemCmd::SetOrgMetadata {
             org,
@@ -426,7 +609,10 @@ async fn member_metadata(
     Path((org, account)): Path<(String, String)>,
     Json(body): Json<MetadataBody>,
 ) -> ApiResult {
-    let actor = signed_in(&node, &headers).await?.account()?;
+    let p = signed_in(&node, &headers).await?;
+    p.beyond_instance(&node)?;
+    p.unscoped()?;
+    let actor = p.account()?;
     let _ok = node
         .sys_write(&SystemCmd::SetMemberMetadata {
             org,
@@ -469,6 +655,8 @@ pub(crate) async fn set_member_role(
     let actor = p.account()?;
     let args = json!({ "account": account, "role": role });
     let consent = org_consent(node, p, &org, "__set_org_role", &args, confirm).await?;
+    // The member's account, from the root directory, for the tenant to register.
+    let member = node.sys(|s| s.accounts.records.get(&account).map(Box::new));
     let _ok = node
         .sys_write(&SystemCmd::SetOrgRole {
             org,
@@ -476,6 +664,7 @@ pub(crate) async fn set_member_role(
             role,
             actor,
             consent,
+            member,
         })
         .await?;
     Ok(Json(json!({})))
@@ -546,7 +735,6 @@ async fn team_create(
             parent: body.parent,
             join: body.join,
             actor,
-            member_child_teams: true,
         })
         .await?;
     Ok(Json(v))
@@ -645,7 +833,6 @@ pub(crate) async fn set_member_teams(
     team_batch(teams.iter().map(|r| r.team.as_str()))?;
     let args = crate::system::team_members_args(&account, &teams);
     // Before the passkey step-up: a node that could not apply it refuses it anyway.
-    node.require_features(&[Feature::TeamMembersBatch]).await?;
     let consent = org_consent(node, p, &org, "__set_team_members", &args, confirm).await?;
     let _ok = node
         .sys_write(&SystemCmd::SetTeamMembers {
@@ -690,7 +877,6 @@ pub(crate) async fn remove_member_teams(
     let args = crate::system::remove_team_members_args(&account, &teams);
     let method = "__remove_team_members";
     // Before the passkey step-up: a node that could not apply it refuses it anyway.
-    node.require_features(&[Feature::TeamMembersBatch]).await?;
     let consent = org_consent(node, p, &org, method, &args, confirm).await?;
     let _ok = node
         .sys_write(&SystemCmd::RemoveTeamMembers {
@@ -737,12 +923,12 @@ pub(super) fn team_view(
         .collect();
     let apps = s
         .apps
+        .records
         .values()
         .filter(|a| a.org == o.org_id && a.access.teams().iter().any(|t| t.as_str() == team))
         .map(|a| TeamAppView {
             app_id: a.app_id.clone(),
             name: a.name.clone(),
-            context_id: hex::encode(sha256(a.app_id.as_bytes())),
         })
         .collect();
     Some(TeamView {
@@ -793,7 +979,6 @@ pub(super) struct TeamMemberView {
 pub(super) struct TeamAppView {
     app_id: String,
     name: String,
-    context_id: String,
 }
 
 async fn team_get(
@@ -802,12 +987,17 @@ async fn team_get(
     Path((org, team)): Path<(String, String)>,
 ) -> ApiResult<Json<TeamView>> {
     let p = signed_in(&node, &headers).await?;
+    p.beyond_instance(&node)?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let v = node
-        .sys(|s| {
-            let o = s.orgs.get(&org)?;
+        .sys_with_org(&org, |s, o| {
+            let o = o?;
             o.role(&account)?;
+            // A package-bound session reads its package's teams only.
+            if !p.reads_team(o, &team) {
+                return None;
+            }
             team_view(s, o, &team, &account)
         })
         .ok_or_else(|| ApiError::not_found("no such team"))?;
@@ -844,6 +1034,26 @@ async fn team_update(
         None => {}
     }
     let actor = p.account()?;
+    // An update that names nothing changes nothing: answered without a log entry, `404` to
+    // whoever does not see the team, as a read is.
+    if body.name.is_none()
+        && body.join.is_none()
+        && body.parent.is_none()
+        && body.metadata.is_none()
+    {
+        crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
+        let sees = node.sys(|s| {
+            s.orgs
+                .records
+                .get(&org)
+                .filter(|o| o.role(&actor).is_some() && o.teams.contains_key(&team))
+                .is_some_and(|o| o.sees_team(&actor, &team))
+        });
+        if !sees {
+            return Err(ApiError::not_found("no such team"));
+        }
+        return Ok(Json(json!({})));
+    }
     let _ok = node
         .sys_write(&SystemCmd::UpdateTeam {
             org,
@@ -853,8 +1063,6 @@ async fn team_update(
             parent: body.parent,
             metadata: body.metadata,
             actor,
-            all_apps_rows: true,
-            close_drops_below: true,
         })
         .await?;
     Ok(Json(json!({})))
@@ -886,18 +1094,13 @@ async fn team_delete(
     body: Option<Json<TeamDeleteBody>>,
 ) -> ApiResult {
     let Json(body) = body.unwrap_or_default();
-    if body.keep_apps {
-        node.require_features(&[Feature::KeepTeamApps]).await?;
-    }
     let p = person(&node, &headers).await?;
     p.within_team(&node, &org, &team, OwnTeam::BelowHoldingOwnApps)?;
     let actor = p.account()?;
     // Only someone who may delete it learns which apps go (as `DeleteTeam`
     // judges it again where it applies).
-    let (sees, may_delete) = node.sys(|s| {
-        s.orgs
-            .get(&org)
-            .filter(|o| o.teams.contains_key(&team))
+    let (sees, may_delete) = node.sys_with_org(&org, |_, o| {
+        o.filter(|o| o.teams.contains_key(&team))
             .map_or((false, false), |o| {
                 let may = o.manages_team(&actor, &team)
                     || o.may(&actor, None, crate::types::caps::DELETE_TEAM);
@@ -910,7 +1113,7 @@ async fn team_delete(
     if !may_delete {
         return Err(ApiError::forbidden("not allowed to delete this team"));
     }
-    let apps = node.sys(|s| s.team_apps(&org, &team));
+    let apps = node.sys_with_org(&org, |s, o| s.team_apps_at(o, &team));
     let keep_apps = body.keep_apps;
     let consent = if apps.is_empty() {
         Value::Null
@@ -933,7 +1136,6 @@ async fn team_delete(
             team,
             actor,
             consent,
-            apps_need_consent: true,
             keep_apps,
         })
         .await?;
@@ -965,7 +1167,7 @@ pub(crate) struct CapabilitiesBody {
 
 /// A member's capabilities (`account`, organization-wide or in `team`), or,
 /// without an account, the default: the organization's, or with `team` what
-/// everyone in that team holds there on top of their own (G6); approved with
+/// everyone in that team holds there on top of their own; approved with
 /// the actor's passkey (412 first).
 async fn org_capabilities(
     State(node): State<Arc<Node>>,
@@ -1041,7 +1243,6 @@ async fn team_remove_member(
             account,
             actor,
             consent,
-            subtree: true,
         })
         .await?;
     Ok(Json(json!({})))
@@ -1092,30 +1293,39 @@ pub(crate) async fn create_invite(
     body: InviteBody,
 ) -> ApiResult {
     let actor = p.account()?;
-    if body.all_apps && !node.sys(|s| s.is_org_admin(&org, &actor)) {
+    let org_rec = node.org_of(&org);
+    if body.all_apps && !node.sys(|s| s.is_org_admin(org_rec.as_ref(), &actor)) {
         return Err(ApiError::forbidden(crate::system::ONLY_ADMINS_ALL_APPS));
     }
     if let Some(bits) = body.capabilities {
         if !crate::types::Org::defined_caps(bits) {
             return Err(crate::node::unknown_capabilities());
         }
-        let may = node.sys(|s| s.orgs.get(&org).is_none_or(|o| o.may_grant(&actor, bits)));
+        let may = node.sys_org(&org, |s| {
+            s.orgs
+                .records
+                .get(&org)
+                .is_none_or(|o| o.may_grant(&actor, bits))
+        });
         if !may {
             return Err(crate::node::cannot_grant_unheld());
         }
     }
-    // Before the passkey step-up: an earlier release would drop the fields.
-    node.require_features(&crate::system::cluster_version::invite_features(
-        body.all_apps,
-        body.capabilities.is_some(),
-    ))
-    .await?;
+    // An invite's life is bounded as the consent page bounds it: one that never
+    // expires outlives every change to who may hand it out (security review).
+    let ttl = body.ttl_secs.unwrap_or(7 * 24 * 3600);
+    if ttl == 0 || ttl > crate::consent_page::MAX_INVITE_TTL {
+        return Err(ApiError::bad_request(
+            "BAD_REQUEST",
+            &format!("ttlSecs is 1 to {}", crate::consent_page::MAX_INVITE_TTL),
+        ));
+    }
     let token = format!("inv_{}", b64url(&random::<24>()));
     let invite = Invite {
         org: org.clone(),
         role: body.role,
         teams: body.teams,
-        expires_at: now_secs() + body.ttl_secs.unwrap_or(7 * 24 * 3600),
+        expires_at: now_secs() + ttl,
         uses_left: body.uses.unwrap_or(1).max(1),
         created_by: actor.clone(),
         created_at: now_secs(),
@@ -1156,16 +1366,26 @@ pub(crate) async fn create_invite(
             "the approval was for a different call",
         ));
     }
+    // Under the cutover the invite lives in its organization's tenant group
+    // (`CreateInvite` routes there by scope). Record the invite_key -> org entry
+    // in the root routing directory first, so the redeem path can find the
+    // invite's tenant from the token alone; the directory carries no authority
+    // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    let _ok = node
+        .sys_write(&SystemCmd::BindInvite {
+            invite_key: invite_key.clone(),
+            org: org.clone(),
+        })
+        .await?;
     let _ok = node
         .sys_write(&SystemCmd::CreateInvite {
             invite_key,
             invite,
             actor,
             consent: c.consent,
-            teams_seen: true,
         })
         .await?;
-    Ok(Json(json!({ "token": token })))
+    Ok(Json(json!(InviteMade { token })))
 }
 
 #[derive(Deserialize)]
@@ -1188,11 +1408,12 @@ async fn org_settings(
 ) -> ApiResult {
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
+    let org_rec = node.org_of(&org);
     let (member, admin) = node.sys(|s| {
         (
-            s.orgs.get(&org).and_then(|o| o.role(&actor)).is_some(),
-            s.is_org_admin(&org, &actor),
+            org_rec.as_ref().and_then(|o| o.role(&actor)).is_some(),
+            s.is_org_admin(org_rec.as_ref(), &actor),
         )
     });
     if !member {
@@ -1209,14 +1430,6 @@ async fn org_settings(
             "name a setting to change",
         ));
     }
-    let mut needs = Vec::new();
-    if body.settings.allow_guests.is_some() {
-        needs.push(Feature::Guests);
-    }
-    if body.settings.allow_public_links.is_some() {
-        needs.push(Feature::PublicLinks);
-    }
-    node.require_features(&needs).await?;
     let args = serde_json::to_value(&body.settings).unwrap_or_default();
     let consent = org_consent(&node, &p, &org, "__set_org_settings", &args, body.confirm).await?;
     Ok(Json(
@@ -1249,7 +1462,7 @@ pub(crate) async fn redeem_invite(node: &Node, account: String, token: &str) -> 
     let now = now_secs();
     // An instance invite makes the account a guest of that instance, never a member.
     let key = crate::proof::invite_key(token);
-    if node.sys(|s| s.app_invites.contains_key(&key)) {
+    if node.sys(|s| s.apps.app_invites.contains_key(&key)) {
         let v = node
             .sys_write(&SystemCmd::RedeemAppInvite {
                 signature: crate::proof::sign_invite_redeem(token, &account, now),
@@ -1260,39 +1473,55 @@ pub(crate) async fn redeem_invite(node: &Node, account: String, token: &str) -> 
             .await?;
         return Ok(Json(v));
     }
-    // An earlier release would apply the grant unclamped, so the flag waits
-    // for every node to read it.
-    let clamp_grants = node
-        .require_features(&[Feature::InviteCapabilities])
-        .await
-        .is_ok();
+    let invite_key = crate::proof::invite_key(token);
+    // Under the cutover the invite and the membership both live in the
+    // organization's tenant group. Resolve the org from the root routing
+    // directory so the command routes there, and carry the redeemer's account
+    // identity from the root account directory so the tenant can register the
+    // new member from the entry alone (they are not yet a seeded member). The
+    // redemption stays authorized by the bearer token, re-checked on the tenant
+    // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    // The invite's `BindInvite` may have committed through another node: read
+    // the directory at a read index, or the redemption finds no org and routes
+    // to root, where the invite is not.
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    let (org, redeemer) = node.sys(|s| {
+        (
+            s.orgs.invite_org.get(&invite_key).cloned(),
+            s.accounts.records.get(&account).map(Box::new),
+        )
+    });
+    let bound = org.clone().map(|o| (invite_key.clone(), o));
     let v = node
         .sys_write(&SystemCmd::RedeemInvite {
-            invite_key: crate::proof::invite_key(token),
+            invite_key,
             signature: crate::proof::sign_invite_redeem(token, &account, now),
             account,
             now,
-            free_when_unchanged: true,
-            clamp_grants,
+            org,
+            redeemer,
         })
         .await?;
+    if let Some((key, org)) = bound {
+        node.unbind_after_request(&key, &org).await;
+    }
     Ok(Json(v))
 }
 
 /// An organization invite as its list shows it: its key and terms, never a
 /// token (the log never had one).
-fn invite_json(key: &str, inv: &Invite, now: u64) -> Value {
-    json!({
-        "inviteKey": key,
-        "role": inv.role,
-        "teams": inv.teams,
-        "usesLeft": inv.uses_left,
-        "expiresAt": inv.expires_at,
-        "expired": inv.expires_at <= now,
-        "createdBy": (!inv.created_by.is_empty()).then_some(&inv.created_by),
-        "createdAt": (inv.created_at != 0).then_some(inv.created_at),
-        "allApps": inv.all_apps,
-    })
+fn invite_json(key: &str, inv: &Invite, now: u64) -> InviteView {
+    InviteView {
+        invite_key: key.to_owned(),
+        role: inv.role,
+        teams: inv.teams.clone(),
+        uses_left: inv.uses_left,
+        expires_at: inv.expires_at,
+        expired: inv.expires_at <= now,
+        created_by: (!inv.created_by.is_empty()).then(|| inv.created_by.clone()),
+        created_at: (inv.created_at != 0).then_some(inv.created_at),
+        all_apps: inv.all_apps,
+    }
 }
 
 /// The organization's pending invites the caller may see and revoke
@@ -1303,21 +1532,38 @@ async fn invite_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(org): Path<String>,
-) -> ApiResult {
+) -> ApiResult<Json<InviteList>> {
     let p = signed_in(&node, &headers).await?;
+    p.beyond_instance(&node)?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let now = now_secs();
+    let org_rec = node.org_of(&org);
+    // A package-bound session reads an organization of its package only, and
+    // there only the invites naming its package's teams alone.
+    let reads = node.sys(|s| org_rec.as_ref().is_some_and(|o| p.reads_org(s, o)));
+    let names_own_teams = |o: &crate::types::Org, i: &Invite| {
+        p.bound_app().is_none()
+            || (!i.teams.is_empty() && i.teams.iter().all(|t| p.reads_team(o, t)))
+    };
+    // The invite records live in the organization's tenant group (written there
+    // by `CreateInvite`), so list them from that shard; the membership check uses
+    // the org record read from the same shard
+    // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
     let v = node
-        .sys(|s| {
-            s.orgs.get(&org)?.role(&account)?;
-            let invites: Vec<Value> = s
+        .sys_org(&org, |s| {
+            let o = org_rec.as_ref().filter(|_| reads)?;
+            o.role(&account)?;
+            let invites = s
+                .orgs
                 .invites
                 .iter()
-                .filter(|(_, i)| i.org == org && s.sees_invite(i, &account))
+                .filter(|(_, i)| {
+                    i.org == org && s.sees_invite(i, &account, Some(o)) && names_own_teams(o, i)
+                })
                 .map(|(k, i)| invite_json(k, i, now))
                 .collect();
-            Some(json!({ "invites": invites }))
+            Some(InviteList { invites })
         })
         .ok_or_else(|| ApiError::not_found("no such organization"))?;
     Ok(Json(v))
@@ -1345,11 +1591,13 @@ pub(crate) async fn revoke_invite(
     confirm: Option<ConfirmBody>,
 ) -> ApiResult {
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
-    let visible = node.sys(|s| {
-        s.invites
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
+    let org_rec = node.org_of(&org);
+    let visible = node.sys_org(&org, |s| {
+        s.orgs
+            .invites
             .get(&key)
-            .is_some_and(|i| i.org == org && s.sees_invite(i, &actor))
+            .is_some_and(|i| i.org == org && s.sees_invite(i, &actor, org_rec.as_ref()))
     });
     if !visible {
         return Err(ApiError::not_found(crate::system::INVITE_GONE));
@@ -1358,12 +1606,13 @@ pub(crate) async fn revoke_invite(
     let consent = org_consent(node, p, &org, "__revoke_invite", &args, confirm).await?;
     let _ok = node
         .sys_write(&SystemCmd::RevokeInvite {
-            org,
-            invite_key: key,
+            org: org.clone(),
+            invite_key: key.clone(),
             actor,
             consent,
         })
         .await?;
+    node.unbind_after_request(&key, &org).await;
     Ok(Json(json!({})))
 }
 
@@ -1376,18 +1625,24 @@ async fn app_team_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(org): Path<String>,
-) -> ApiResult {
+) -> ApiResult<Json<AppTeamList>> {
     let p = signed_in(&node, &headers).await?;
+    p.beyond_instance(&node)?;
     let account = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
     let v = node
         .sys(|s| {
-            let o = s.orgs.get(&org)?;
+            let o = s.orgs.records.get(&org)?;
             let role = o.role(&account)?;
-            let teams: Vec<Value> = o
+            // A package-bound session reads its own package's app team only.
+            if !p.reads_org(s, o) {
+                return None;
+            }
+            let app_teams = o
                 .teams
                 .values()
                 .filter_map(|t| Some((t.app_package()?, t)))
+                .filter(|(package, _)| p.bound_app().is_none_or(|b| b == *package))
                 .filter(|(_, t)| role >= OrgRole::Member || o.in_team(&account, &t.team_id))
                 .map(|(package, t)| {
                     let count = o
@@ -1395,19 +1650,22 @@ async fn app_team_list(
                         .keys()
                         .filter(|m| o.in_team(m, &t.team_id))
                         .count();
-                    json!({
-                        "package": package,
-                        "teamId": t.team_id,
-                        "name": t.name,
-                        "join": t.join,
-                        "memberCount": count,
-                        "defaultCapabilities": t.default_capabilities,
-                        "member": o.in_team(&account, &t.team_id),
-                        "manages": o.manages_team(&account, &t.team_id),
-                    })
+                    AppTeamRow {
+                        package: package.to_owned(),
+                        team_id: t.team_id.clone(),
+                        name: t.name.clone(),
+                        join: t.join,
+                        member_count: count,
+                        default_capabilities: t.default_capabilities,
+                        member: o.in_team(&account, &t.team_id),
+                        manages: o.manages_team(&account, &t.team_id),
+                    }
                 })
                 .collect();
-            Some(json!({ "mode": o.mode(), "appTeams": teams }))
+            Some(AppTeamList {
+                mode: o.mode(),
+                app_teams,
+            })
         })
         .ok_or_else(|| ApiError::not_found("no such organization"))?;
     Ok(Json(v))
@@ -1450,10 +1708,17 @@ async fn app_teams_scope(
             "too many packages in one step",
         ));
     }
-    // The API always sets `by_release` (#4931).
-    let mut features = scope_app_features(body.apps.as_deref());
-    features.push(Feature::ScopeByRelease);
-    node.require_features(&features).await?;
+    // Before the passkey, as apply answers it: a package the actor may not use is missing.
+    crate::node::require_caught_up(node.org_fresh_from(p.sys_index, &org).await)?;
+    let unusable = node.sys(|s| {
+        body.apps
+            .iter()
+            .flatten()
+            .any(|a| s.package_used(&a.package, &actor, false).is_none())
+    });
+    if unusable {
+        return Err(crate::node::rejected("no such package"));
+    }
     let args = crate::system::scope_apps_args(body.apps.as_deref(), body.shared);
     let consent = org_consent(&node, &p, &org, "__scope_apps", &args, body.confirm).await?;
     Ok(Json(
@@ -1464,16 +1729,13 @@ async fn app_teams_scope(
             nonce: b64url(&random::<16>()),
             actor,
             consent,
-            member_child_teams: true,
-            all_apps_rows: true,
-            by_release: true,
         })
         .await?,
     ))
 }
 
-/// What today's runs of the apps an organization is the developer of used (Q20, D76,
-/// D78): fuel and writes, summed over the component apps billed to it as their
+/// What today's runs of the apps an organization is the developer of used: fuel and
+/// writes, summed over the component apps billed to it as their
 /// developer (`usage::developer`: instances of its deployments, and its own apps made
 /// from a release), on the UTC day of the node's app time, with the quotas; for its
 /// admins and owner only, judged on fresh system state like `GET /orgs/{org}`. One
@@ -1482,17 +1744,20 @@ async fn org_usage(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(org): Path<String>,
-) -> ApiResult {
-    let account = signed_in(&node, &headers).await?.account()?;
-    node.sys_fresh().await;
-    let (role, apps, quotas) = node.sys(|s| {
+) -> ApiResult<Json<OrgUsage>> {
+    let p = signed_in(&node, &headers).await?;
+    p.beyond_instance(&node)?;
+    let account = p.account()?;
+    crate::node::require_caught_up(node.org_fresh_from(None, &org).await)?;
+    let (role, apps, quotas) = node.sys_with_org(&org, |s, o| {
         (
-            s.orgs.get(&org).and_then(|o| o.role(&account)),
+            o.and_then(|o| o.role(&account)),
             s.apps
+                .records
                 .values()
                 .filter(|a| crate::usage::Billed::of(s, a).developer == org)
                 .count(),
-            s.quotas.clone(),
+            s.fleet.quotas.clone(),
         )
     });
     match role {
@@ -1505,12 +1770,12 @@ async fn org_usage(
         Some(_) => {}
     }
     let today = node.developer_usage_today(&org).await;
-    Ok(Json(json!({
-        "apps": apps,
-        "developerFuelToday": today.fuel.to_string(),
-        "developerWritesToday": today.writes.to_string(),
-        "quotas": quotas,
-    })))
+    Ok(Json(OrgUsage {
+        apps,
+        developer_fuel_today: today.fuel.to_string(),
+        developer_writes_today: today.writes.to_string(),
+        quotas,
+    }))
 }
 
 /// An organization's apps, what they run and who upgraded them, the
@@ -1525,13 +1790,18 @@ async fn org_apps(
     let p = signed_in(&node, &headers).await?;
     let account = p.account()?;
     let limit = q.limit()?;
-    let member = node.sys(|s| s.orgs.get(&org).is_some_and(|o| o.role(&account).is_some()));
+    let member = node.sys_org(&org, |s| {
+        s.orgs
+            .records
+            .get(&org)
+            .is_some_and(|o| o.role(&account).is_some())
+    });
     if !member {
         return Err(ApiError::not_found("no such organization"));
     }
-    Ok(Json(
-        scope_report(&node, &p, &account, Some(&org), &q, limit).await,
-    ))
+    Ok(Json(json!(
+        scope_report(&node, &p, &account, Some(&org), &q, limit).await
+    )))
 }
 
 /// This area's routes, merged into [`super::router`].
@@ -1573,4 +1843,140 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         )
         .route("/invites/{token}/redeem", post(invite_redeem))
         .route("/orgs/{org}/settings", post(org_settings))
+}
+
+/// The typed answers write the bytes the `json!` they replaced wrote: each
+/// test keeps the replaced expression and compares the serialized text, key order included.
+#[cfg(test)]
+mod answer_tests {
+    use serde::Serialize;
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    fn same<T: Serialize>(typed: &T, before: &Value) {
+        assert_eq!(
+            serde_json::to_string(typed).expect("serializes"),
+            serde_json::to_string(before).expect("serializes")
+        );
+    }
+
+    #[test]
+    fn an_invite_answers_as_before() {
+        let with: Invite = serde_json::from_value(json!({
+            "org": "o1", "role": "member", "teams": ["t1"], "expiresAt": 100, "usesLeft": 2,
+            "createdBy": "alice", "createdAt": 7, "allApps": true
+        }))
+        .expect("an invite");
+        let without: Invite = serde_json::from_value(json!({
+            "org": "o1", "role": "admin", "teams": [], "expiresAt": 5, "usesLeft": 1
+        }))
+        .expect("an invite");
+        for (inv, now) in [(&with, 99), (&without, 10)] {
+            let key = "k";
+            let before = json!({
+                "inviteKey": key,
+                "role": inv.role,
+                "teams": inv.teams,
+                "usesLeft": inv.uses_left,
+                "expiresAt": inv.expires_at,
+                "expired": inv.expires_at <= now,
+                "createdBy": (!inv.created_by.is_empty()).then_some(&inv.created_by),
+                "createdAt": (inv.created_at != 0).then_some(inv.created_at),
+                "allApps": inv.all_apps,
+            });
+            same(&invite_json(key, inv, now), &before);
+            same(
+                &InviteList {
+                    invites: vec![invite_json(key, inv, now)],
+                },
+                &json!({ "invites": [before] }),
+            );
+        }
+        same(
+            &InviteMade {
+                token: "inv_t".to_owned(),
+            },
+            &json!({ "token": "inv_t" }),
+        );
+    }
+
+    #[test]
+    fn members_usage_and_app_teams_answer_as_before() {
+        for (passkeys, shown, name, day) in [
+            (2_usize, json!(2), Some("Al"), Some("2026-11-24")),
+            (5, json!("3+"), None, None),
+        ] {
+            let typed = MemberSecurityList {
+                org_id: "o1".to_owned(),
+                members: vec![MemberSecurity {
+                    account: "alice".to_owned(),
+                    name: name.map(str::to_owned),
+                    role: OrgRole::Admin,
+                    teams: vec!["t1".to_owned()],
+                    passkeys: if passkeys >= PASSKEYS_COUNTED {
+                        PasskeyCount::AtLeast(format!("{PASSKEYS_COUNTED}+"))
+                    } else {
+                        PasskeyCount::Exactly(passkeys)
+                    },
+                    recovery_code: true,
+                    last_active_day: day.map(str::to_owned),
+                    sessions: 3,
+                }],
+            };
+            let member = json!({
+                "account": "alice",
+                "name": name,
+                "role": OrgRole::Admin,
+                "teams": ["t1"],
+                "passkeys": shown,
+                "recoveryCode": true,
+                "lastActiveDay": day,
+                "sessions": 3,
+            });
+            same(&typed, &json!({ "orgId": "o1", "members": [member] }));
+        }
+        let quotas = crate::system::Quotas::default();
+        same(
+            &OrgUsage {
+                apps: 4,
+                developer_fuel_today: 18_446_744_073_709_551_615_u64.to_string(),
+                developer_writes_today: 0_u64.to_string(),
+                quotas: quotas.clone(),
+            },
+            &json!({
+                "apps": 4,
+                "developerFuelToday": 18_446_744_073_709_551_615_u64.to_string(),
+                "developerWritesToday": 0_u64.to_string(),
+                "quotas": quotas.to_api_json(),
+            }),
+        );
+        for caps in [Some(3), None] {
+            same(
+                &AppTeamList {
+                    mode: crate::types::OrgMode::Shared,
+                    app_teams: vec![AppTeamRow {
+                        package: "p1".to_owned(),
+                        team_id: "t1".to_owned(),
+                        name: "P1".to_owned(),
+                        join: TeamJoin::Invite,
+                        member_count: 2,
+                        default_capabilities: caps,
+                        member: true,
+                        manages: false,
+                    }],
+                },
+                &json!({ "mode": crate::types::OrgMode::Shared, "appTeams": [json!({
+                    "package": "p1",
+                    "teamId": "t1",
+                    "name": "P1",
+                    "join": TeamJoin::Invite,
+                    "memberCount": 2,
+                    "defaultCapabilities": caps,
+                    "member": true,
+                    "manages": false,
+                })] }),
+            );
+        }
+    }
 }

@@ -19,7 +19,6 @@ import OpenAPIRuntime
 /// | ``createInvitation(namespaceId:)`` / ``joinNamespace(namespaceId:invitation:)`` | `POST /orgs/{org}/invites {teams: the app team}`, `POST /invites/{token}/redeem` |
 /// | ``events(contextId:)`` | `GET /apps/{app}/events` (sealed SSE) |
 /// | contract `query` / `execute` | `POST /apps/{app}/views` / `POST /apps/{app}/intents` |
-/// | blobs | `POST /apps/{app}/blobs`, `GET /apps/{app}/blobs/{id}` |
 /// | names | org: metadata `name`; team: its name; app: metadata `name` (else its name) |
 /// | members | `GET /orgs/{org}` / team; `POST …/members`, `DELETE …/members/{account}` |
 ///
@@ -399,17 +398,6 @@ public final class CalimeroAppBackend: MeroAppBackend, Sendable {
         let data = fields.filter { $0.key != "name" }.compactMapValues(\.stringValue)
         if name == nil && data.isEmpty { return nil }
         return AppMetadata(name: name, data: data)
-    }
-
-    // MARK: Blobs
-
-    public func uploadBlob(contextId: String, data: Data) async throws -> AppBlob {
-        let blob = try await client.apps.blobUpload(app: contextId, body: data)
-        return AppBlob(blobId: blob.blobId, size: Int(blob.size))
-    }
-
-    public func getBlob(blobId: String, contextId: String) async throws -> Data {
-        try await client.apps.blobDownload(app: contextId, id: blobId)
     }
 
     // MARK: Leaving and deleting

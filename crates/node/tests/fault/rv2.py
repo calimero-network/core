@@ -1,9 +1,8 @@
 """Black-box helpers for a `merod run --dev` cluster, one process per node.
 
-Adapted from the release-v2 review's tests/raft/rv2.py. Ports 7600-7699, above every
-merobox workflow's, so a fault run and the workflows can share a machine. Plain HTTP
-is allowed by --dev (sealed_required = !dev, crates/merod/src/main.rs). Auth uses an
-API key minted through meroctl with a file passkey. The binaries are the workspace's
+Ports 7600-7699, above every merobox workflow's, so a fault run and the workflows can
+share a machine. Plain HTTP is allowed by --dev (sealed_required = !dev,
+crates/merod/src/main.rs). Auth uses an API key minted through meroctl with a file passkey. The binaries are the workspace's
 release builds (in `RV2_BIN_DIR`, default `target/release`; `RV2_MEROD` and
 `RV2_MEROCTL` name each one instead, e.g. the merod of a release image):
 
@@ -196,7 +195,12 @@ class PackageRegistry:
         package, version = mpk_coords(mpk)
         d = self.root / "artifacts" / package / version
         d.mkdir(parents=True, exist_ok=True)
-        (d / f"{package}-{version}.mpk").write_bytes(mpk)
+        # Cases publish at once, some the same package: written aside and renamed into place, so the
+        # registry never serves a file half written.
+        dest = d / f"{package}-{version}.mpk"
+        tmp = d / f".{dest.name}.{os.getpid()}.{threading.get_ident()}"
+        tmp.write_bytes(mpk)
+        os.replace(tmp, dest)
         return package, version
 
     def stop(self):

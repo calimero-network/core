@@ -7,10 +7,8 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
+from ...models.deployer_revoked import DeployerRevoked
 from ...models.error import Error
-from ...models.ops_deployer_revoke_post_response_200 import (
-    OpsDeployerRevokePostResponse200,
-)
 from ...models.proof_only import ProofOnly
 from typing import cast
 
@@ -39,11 +37,16 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Error, OpsDeployerRevokePostResponse200]]:
+) -> Optional[Union[DeployerRevoked, Error]]:
     if response.status_code == 200:
-        response_200 = OpsDeployerRevokePostResponse200.from_dict(response.json())
+        response_200 = DeployerRevoked.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 400:
+        response_400 = Error.from_dict(response.json())
+
+        return response_400
 
     if response.status_code == 401:
         response_401 = Error.from_dict(response.json())
@@ -54,6 +57,11 @@ def _parse_response(
         response_403 = Error.from_dict(response.json())
 
         return response_403
+
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
 
     if response.status_code == 428:
         response_428 = Error.from_dict(response.json())
@@ -68,7 +76,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Error, OpsDeployerRevokePostResponse200]]:
+) -> Response[Union[DeployerRevoked, Error]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -82,7 +90,7 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: ProofOnly,
-) -> Response[Union[Error, OpsDeployerRevokePostResponse200]]:
+) -> Response[Union[DeployerRevoked, Error]]:
     """Revoke a deployer (POST)
 
      The same as the `DELETE`, for an HTTP client whose `DELETE` carries no body.
@@ -101,7 +109,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, OpsDeployerRevokePostResponse200]]
+        Response[Union[DeployerRevoked, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -121,7 +129,7 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: ProofOnly,
-) -> Optional[Union[Error, OpsDeployerRevokePostResponse200]]:
+) -> Optional[Union[DeployerRevoked, Error]]:
     """Revoke a deployer (POST)
 
      The same as the `DELETE`, for an HTTP client whose `DELETE` carries no body.
@@ -140,7 +148,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, OpsDeployerRevokePostResponse200]
+        Union[DeployerRevoked, Error]
     """
 
     return sync_detailed(
@@ -155,7 +163,7 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: ProofOnly,
-) -> Response[Union[Error, OpsDeployerRevokePostResponse200]]:
+) -> Response[Union[DeployerRevoked, Error]]:
     """Revoke a deployer (POST)
 
      The same as the `DELETE`, for an HTTP client whose `DELETE` carries no body.
@@ -174,7 +182,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Error, OpsDeployerRevokePostResponse200]]
+        Response[Union[DeployerRevoked, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -192,7 +200,7 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: ProofOnly,
-) -> Optional[Union[Error, OpsDeployerRevokePostResponse200]]:
+) -> Optional[Union[DeployerRevoked, Error]]:
     """Revoke a deployer (POST)
 
      The same as the `DELETE`, for an HTTP client whose `DELETE` carries no body.
@@ -211,7 +219,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Error, OpsDeployerRevokePostResponse200]
+        Union[DeployerRevoked, Error]
     """
 
     return (

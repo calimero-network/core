@@ -3,6 +3,12 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
+/// The tag of the state rows that hold a blob record.
+pub const BLOB_ROWS: u8 = crate::app::rows::CBLOB;
+
+/// The tag of the state rows that hold a run scope.
+pub const RUN_SCOPE_ROWS: u8 = crate::app::rows::CRUNSCOPE;
+
 /// Nodes whose `/attestation` answers late, by public URL.
 static SLOW_ATTESTATION: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
 
@@ -19,6 +25,55 @@ pub fn slow_attestation(public_url: &str, delay: Duration) {
 /// The delay [`slow_attestation`] set for the node at `public_url`.
 pub(crate) fn attestation_delay(public_url: &str) -> Option<Duration> {
     SLOW_ATTESTATION
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(u, _)| u == public_url)
+        .map(|(_, d)| *d)
+}
+
+/// Clock sources nodes report in place of their host's, by public URL.
+static CLOCK_SOURCES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` report `source` (`"tsc"`, `"kvm-clock"`) as its clock
+/// source, in its answer to `internal/clock` and in its own check for the `auto` read
+/// lease, in place of the host's `current_clocksource`, which every node of an in-process
+/// cluster shares. `None` lifts it.
+pub fn report_clock_source(public_url: &str, source: Option<&str>) {
+    if let Ok(mut c) = CLOCK_SOURCES.lock() {
+        c.retain(|(u, _)| u != public_url);
+        if let Some(s) = source {
+            c.push((public_url.to_owned(), s.to_owned()));
+        }
+    }
+}
+
+/// The clock source [`report_clock_source`] set for the node at `public_url`.
+pub(crate) fn reported_clock_source(public_url: &str) -> Option<String> {
+    CLOCK_SOURCES
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(u, _)| u == public_url)
+        .map(|(_, s)| s.clone())
+}
+
+/// How often nodes ask the others for their clock source, by public URL, in place of
+/// `CLOCK_ASK_EVERY`.
+static CLOCK_ASKS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` ask each other node for its clock source every `every`
+/// instead of `node::CLOCK_ASK_EVERY` (a minute), so a test sees a change within seconds.
+pub fn ask_clock_sources_every(public_url: &str, every: Duration) {
+    if let Ok(mut c) = CLOCK_ASKS.lock() {
+        c.retain(|(u, _)| u != public_url);
+        c.push((public_url.to_owned(), every));
+    }
+}
+
+/// The interval [`ask_clock_sources_every`] set for the node at `public_url`.
+pub(crate) fn clock_ask_every(public_url: &str) -> Option<Duration> {
+    CLOCK_ASKS
         .lock()
         .ok()?
         .iter()
@@ -44,7 +99,7 @@ pub fn advertise_cluster_version(public_url: &str, version: Option<&str>) {
 }
 
 /// The version [`advertise_cluster_version`] set for the node at `public_url`.
-pub(crate) fn advertised_cluster_version(public_url: &str) -> Option<String> {
+pub fn advertised_cluster_version(public_url: &str) -> Option<String> {
     ADVERTISED_VERSION
         .lock()
         .ok()?
@@ -101,6 +156,30 @@ pub(crate) fn compile_delay(public_url: &str) -> Option<Duration> {
         .map(|(_, d)| *d)
 }
 
+/// Nodes whose first preparing of a component takes long, by public URL.
+static SLOW_PREPARES: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make each preparing of a component the node at `public_url` has not prepared yet (its
+/// bytes fetched and compiled, `Node::prepared_for`) wait `delay` first, as fetching,
+/// verifying and compiling a release does on a loaded machine, so a test sees what a
+/// request that prepares a component on its way waits for.
+pub fn slow_prepares(public_url: &str, delay: Duration) {
+    if let Ok(mut s) = SLOW_PREPARES.lock() {
+        s.retain(|(u, _)| u != public_url);
+        s.push((public_url.to_owned(), delay));
+    }
+}
+
+/// The delay [`slow_prepares`] set for the node at `public_url`.
+pub(crate) fn prepare_delay(public_url: &str) -> Option<Duration> {
+    SLOW_PREPARES
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(u, _)| u == public_url)
+        .map(|(_, d)| *d)
+}
+
 /// Nodes whose shared HTTP client (peers, job nodes, attestation) has a test's timeout
 /// instead of [`crate::node::SHARED_HTTP_TIMEOUT`], by data directory: a test's own
 /// temporary directory, where a public URL's port can be handed to a later test's node.
@@ -124,6 +203,304 @@ pub(crate) fn shared_http_timeout_override(data_dir: &std::path::Path) -> Option
         .iter()
         .find(|(d, _)| d == data_dir)
         .map(|(_, t)| *t)
+}
+
+/// A value a test sets for the node whose data directory is `dir`.
+pub(crate) struct PerNode<V>(Mutex<Vec<(std::path::PathBuf, V)>>);
+
+impl<V> PerNode<V> {
+    const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    fn set(&self, dir: &std::path::Path, value: V) {
+        if let Ok(mut t) = self.0.lock() {
+            t.retain(|(d, _)| d != dir);
+            t.push((dir.to_owned(), value));
+        }
+    }
+
+    pub(crate) fn get(&self, dir: &std::path::Path) -> Option<V>
+    where
+        V: Clone,
+    {
+        self.update(dir, |v| v.clone())
+    }
+
+    pub(crate) fn update<R>(
+        &self,
+        dir: &std::path::Path,
+        f: impl FnOnce(&mut V) -> R,
+    ) -> Option<R> {
+        let mut t = self.0.lock().ok()?;
+        t.iter_mut().find(|(d, _)| d == dir).map(|(_, v)| f(v))
+    }
+}
+
+/// The `(idle, deadline)` of the view streams of nodes that cut them sooner.
+pub(crate) static VIEW_STREAM_LIMITS: PerNode<(Duration, Duration)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` drop a view stream whose reader takes no
+/// bytes for `idle`, or that lasts longer than `deadline`. Set it in `Cluster::start_with`'s
+/// `configure`.
+pub fn view_stream_limits(data_dir: &std::path::Path, idle: Duration, deadline: Duration) {
+    VIEW_STREAM_LIMITS.set(data_dir, (idle, deadline));
+}
+
+/// The MiB of excess segment loads an app's streams may cost per minute.
+pub(crate) static VIEW_STREAM_LOAD_BUDGET: PerNode<u64> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` allow each app's view streams `mib` MiB a
+/// minute of loads beyond the bytes they send (at least 64, the most one stream may cost). Set it
+/// in `Cluster::start_with`'s `configure`.
+pub fn view_stream_load_budget(data_dir: &std::path::Path, mib: u64) {
+    VIEW_STREAM_LOAD_BUDGET.set(data_dir, mib);
+}
+
+/// The scope checks a node lets pass before every file of a view stream reads as scope-lost.
+pub(crate) static VIEW_STREAM_SCOPE: PerNode<usize> = PerNode::new();
+
+/// Make the files the view streams of the node whose data directory is `data_dir` read be
+/// run-scoped files whose scope is gone from the `checks`th check on. Set it in
+/// `Cluster::start_with`'s `configure`.
+pub fn view_stream_scope_lost_after(data_dir: &std::path::Path, checks: usize) {
+    VIEW_STREAM_SCOPE.set(data_dir, checks);
+}
+
+/// The grace before a non-member's stream is cut without a confirmation of bytes egress.
+pub(crate) static EGRESS_GRACE: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` cut a non-member's stream after `grace`
+/// without a confirmation that bytes egress is on. Set it in `Cluster::start_with`'s `configure`.
+pub fn egress_grace(data_dir: &std::path::Path, grace: Duration) {
+    EGRESS_GRACE.set(data_dir, grace);
+}
+
+/// When each node last cut a stream for want of a confirmation of bytes egress.
+static EGRESS_UNCONFIRMED_CUTS: PerNode<std::time::Instant> = PerNode::new();
+
+/// Notes that the node whose data directory is `data_dir` just cut a stream past its grace.
+pub(crate) fn note_egress_unconfirmed_cut(data_dir: &std::path::Path) {
+    EGRESS_UNCONFIRMED_CUTS.set(data_dir, std::time::Instant::now());
+}
+
+/// When the node whose data directory is `data_dir` last cut a stream because bytes egress
+/// could not be confirmed within its grace, as the node decided it: the client sees the cut
+/// only once it has read the bytes already sent ahead of it.
+pub fn egress_unconfirmed_cut_at(data_dir: &std::path::Path) -> Option<std::time::Instant> {
+    EGRESS_UNCONFIRMED_CUTS.get(data_dir)
+}
+
+/// The egress starts a caller may make on one app per minute.
+pub(crate) static EGRESS_STARTS: PerNode<u32> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` allow each caller `per_minute` starts of
+/// bytes egress on an app. Set it in `Cluster::start_with`'s `configure`.
+pub fn egress_starts_per_minute(data_dir: &std::path::Path, per_minute: u32) {
+    EGRESS_STARTS.set(data_dir, per_minute);
+}
+
+/// The egress log writes that fail next on a node, so a row that cannot be written is testable.
+pub(crate) static EGRESS_LOG_FAILS: PerNode<u32> = PerNode::new();
+
+/// Make the next `writes` egress log writes of the node whose data directory is `data_dir` fail,
+/// as a log that cannot be reached does. Settable at any time.
+pub fn fail_egress_log(data_dir: &std::path::Path, writes: u32) {
+    EGRESS_LOG_FAILS.set(data_dir, writes);
+}
+
+/// Per node: the shape its `internal/call` answers take, `0` this release's, `1` the previous
+/// release's (`opened` only when the run opened a file), `2` that with `opened` always present.
+pub(crate) static ANSWER_SHAPE: PerNode<u8> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` answer a peer's `internal/call` as a leader
+/// of the previous release does (`shape` 1, or 2 for an `opened` that is always present).
+pub fn previous_release_answers(data_dir: &std::path::Path, shape: u8) {
+    ANSWER_SHAPE.set(data_dir, shape);
+}
+
+pub(crate) fn answer_shaped(data_dir: &std::path::Path, answer: &mut serde_json::Value) {
+    let shape = ANSWER_SHAPE.get(data_dir).unwrap_or(0);
+    let Some(map) = answer.as_object_mut().filter(|_| shape > 0) else {
+        return;
+    };
+    for key in ["openedFrom", "rowLogged", "egressJudged"] {
+        let _gone = map.remove(key);
+    }
+    if shape == 2 {
+        let _kept = map.entry("opened").or_insert_with(|| serde_json::json!([]));
+    }
+}
+
+/// Per node: whether call answers wait before their post-commit egress check, and how many wait.
+pub(crate) static CALL_ANSWERS: PerNode<(bool, u32)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` hold every call answer just before its
+/// post-commit egress check, until `hold` is `false`.
+pub fn hold_call_answers(data_dir: &std::path::Path, hold: bool) {
+    CALL_ANSWERS.set(data_dir, (hold, 0));
+}
+
+/// How many call answers of the node wait under [`hold_call_answers`].
+pub fn parked_call_answers(data_dir: &std::path::Path) -> u32 {
+    CALL_ANSWERS.get(data_dir).map_or(0, |(_, n)| n)
+}
+
+pub(crate) async fn park_call_answer(data_dir: &std::path::Path) {
+    if CALL_ANSWERS.update(data_dir, |(hold, n)| {
+        *n += u32::from(*hold);
+        *hold
+    }) != Some(true)
+    {
+        return;
+    }
+    while CALL_ANSWERS.get(data_dir).is_some_and(|(hold, _)| hold) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let _left = CALL_ANSWERS.update(data_dir, |(_, n)| *n = n.saturating_sub(1));
+}
+
+/// Nodes whose `GET /internal/segment/{hash}` answers late, by public URL.
+static SLOW_SEGMENT_READS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` answer a peer's read of a segment only after `delay`, as a
+/// peer on a slow link does, so a test sees what waits on a replica's segments.
+pub fn slow_segment_reads(public_url: &str, delay: Duration) {
+    if let Ok(mut s) = SLOW_SEGMENT_READS.lock() {
+        s.retain(|(u, _)| u != public_url);
+        s.push((public_url.to_owned(), delay));
+    }
+}
+
+/// The delay [`slow_segment_reads`] set for the node at `public_url`.
+pub(crate) fn segment_read_delay(public_url: &str) -> Option<Duration> {
+    SLOW_SEGMENT_READS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(u, _)| u == public_url)
+        .map(|(_, d)| *d)
+}
+
+/// How long a stopped restore waits before its group's leader takes it up again, by node.
+pub(crate) static RESTORE_RESUME: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` take a stopped restore up again after
+/// `after` instead of `node::restore::RESUME_AFTER`, so a test sees it without waiting that out.
+pub fn restore_resume_after(data_dir: &std::path::Path, after: Duration) {
+    RESTORE_RESUME.set(data_dir, after);
+}
+
+/// The time nodes give a whole-app export to find its files' segments.
+pub(crate) static EXPORT_PROBE: PerNode<Duration> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` stop looking for an export's files after
+/// `deadline`, so a test shows what a slow replica costs without waiting out the real one.
+pub fn export_probe_deadline(data_dir: &std::path::Path, deadline: Duration) {
+    EXPORT_PROBE.set(data_dir, deadline);
+}
+
+/// The leader lookups an export lets pass before it answers a file with a run scope.
+pub(crate) static EXPORT_SCOPE: PerNode<usize> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` answer the files an export looks up as
+/// run-scoped from the `lookups`th lookup on. Set it in `Cluster::start_with`'s `configure`.
+pub fn export_scope_after(data_dir: &std::path::Path, lookups: usize) {
+    EXPORT_SCOPE.set(data_dir, lookups);
+}
+
+/// The leader's `record` of a file an export asks about, with a run scope set from the lookup
+/// [`export_scope_after`] names on.
+pub(crate) fn scope_export_record(
+    data_dir: &std::path::Path,
+    record: Option<Option<(u64, crate::component::blobs::FileSeal)>>,
+) -> Option<Option<(u64, crate::component::blobs::FileSeal)>> {
+    let scoped = EXPORT_SCOPE.update(data_dir, |left| {
+        let scoped = *left == 0;
+        *left = left.saturating_sub(1);
+        scoped
+    });
+    match record {
+        Some(Some((size, mut seal))) if scoped == Some(true) => {
+            seal.scope = Some("run".to_owned());
+            Some(Some((size, seal)))
+        }
+        other => other,
+    }
+}
+
+/// The `(files, state bytes, time)` a whole-app export of nodes that allow less is built within.
+pub(crate) static EXPORT_BUILD: PerNode<(usize, u64, Duration)> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` refuse a whole-app export of more than
+/// `files` files or `state_bytes` bytes of state, or that takes `time` to build. Set it in
+/// `Cluster::start_with`'s `configure`.
+pub fn export_build_limits(
+    data_dir: &std::path::Path,
+    files: usize,
+    state_bytes: u64,
+    time: Duration,
+) {
+    EXPORT_BUILD.set(data_dir, (files, state_bytes, time));
+}
+
+/// The `(blobs, backlog)` limits of nodes that take refs from an xcall sooner, by data directory.
+static RECEIVED_LIMITS: Mutex<Vec<(std::path::PathBuf, (usize, usize))>> = Mutex::new(Vec::new());
+
+/// Make the node whose data directory is `data_dir` refuse a delivered ref past `blobs` blobs
+/// held in all, or `backlog` unreferenced from one sending app. Set it in
+/// `Cluster::start_with`'s `configure`.
+pub fn received_limits(data_dir: &std::path::Path, blobs: usize, backlog: usize) {
+    if let Ok(mut t) = RECEIVED_LIMITS.lock() {
+        t.retain(|(d, _)| d != data_dir);
+        t.push((data_dir.to_owned(), (blobs, backlog)));
+    }
+}
+
+/// The limits [`received_limits`] set for the node whose data directory is `data_dir`.
+pub(crate) fn received_limits_override(data_dir: &std::path::Path) -> Option<(usize, usize)> {
+    RECEIVED_LIMITS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(d, _)| d == data_dir)
+        .map(|(_, l)| *l)
+}
+
+/// Data directories whose node pauses xcall deliveries, and those whose app code sees no file.
+static PAUSED_XCALLS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+static HIDDEN_FILES: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+fn toggle(list: &Mutex<Vec<std::path::PathBuf>>, data_dir: &std::path::Path, on: bool) {
+    if let Ok(mut l) = list.lock() {
+        l.retain(|d| d != data_dir);
+        if on {
+            l.push(data_dir.to_owned());
+        }
+    }
+}
+
+fn is_on(list: &Mutex<Vec<std::path::PathBuf>>, data_dir: &std::path::Path) -> bool {
+    list.lock().is_ok_and(|l| l.iter().any(|d| d == data_dir))
+}
+
+/// Make the node whose data directory is `data_dir` leave queued xcalls undelivered.
+pub fn pause_xcalls(data_dir: &std::path::Path, on: bool) {
+    toggle(&PAUSED_XCALLS, data_dir, on);
+}
+
+pub(crate) fn xcalls_paused(data_dir: &std::path::Path) -> bool {
+    is_on(&PAUSED_XCALLS, data_dir)
+}
+
+/// Make the app code of the node whose data directory is `data_dir` see no file it holds, as it
+/// sees none held inside a pipeline run: a file it writes again is new.
+pub fn hide_files(data_dir: &std::path::Path, on: bool) {
+    toggle(&HIDDEN_FILES, data_dir, on);
+}
+
+pub(crate) fn files_hidden(data_dir: &std::path::Path) -> bool {
+    is_on(&HIDDEN_FILES, data_dir)
 }
 
 /// Backup directories whose file writes take long, each with its delay, and
@@ -158,6 +535,14 @@ pub fn backup_file_waiting(dir: &std::path::Path) -> bool {
         .is_ok_and(|s| s.iter().any(|(d, _, n)| d == dir && *n > 0))
 }
 
+/// How many backup file writes into `dir` wait now where [`slow_backup_files`] holds them.
+#[must_use]
+pub fn backup_files_waiting(dir: &std::path::Path) -> usize {
+    SLOW_BACKUP_FILES
+        .lock()
+        .map_or(0, |s| s.iter().find(|(d, ..)| d == dir).map_or(0, |e| e.2))
+}
+
 /// Where a backup writes a file into `dir`: holds the thread as
 /// [`slow_backup_files`] says, nothing otherwise.
 pub(crate) fn backup_file_write(dir: &std::path::Path) {
@@ -175,6 +560,51 @@ pub(crate) fn backup_file_write(dir: &std::path::Path) {
         std::thread::sleep(Duration::from_millis(1));
     }
     let _left = slowed(-1);
+}
+
+/// Backup directories where a backup holds once it has listed the groups it backs up, each
+/// with how many backups wait there now.
+static HELD_BACKUPS: Mutex<Vec<(std::path::PathBuf, usize)>> = Mutex::new(Vec::new());
+
+/// Make a backup into `dir` hold once it has listed the groups it backs up, until
+/// [`release_backups`]: a test changes which groups the node holds meanwhile.
+/// [`backup_held`] says whether one waits there.
+pub fn hold_backups(dir: &std::path::Path) {
+    if let Ok(mut h) = HELD_BACKUPS.lock() {
+        h.retain(|(d, _)| d != dir);
+        h.push((dir.to_owned(), 0));
+    }
+}
+
+/// Let backups into `dir` go on, one held now included.
+pub fn release_backups(dir: &std::path::Path) {
+    if let Ok(mut h) = HELD_BACKUPS.lock() {
+        h.retain(|(d, _)| d != dir);
+    }
+}
+
+/// Whether a backup into `dir` waits now where [`hold_backups`] holds it.
+#[must_use]
+pub fn backup_held(dir: &std::path::Path) -> bool {
+    HELD_BACKUPS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|(d, n)| d == dir && *n > 0))
+}
+
+/// Where a backup into `dir` has listed its groups: waits while [`hold_backups`] holds it.
+pub(crate) async fn backup_listed(dir: &std::path::Path) {
+    let held = |n: isize| {
+        let mut h = HELD_BACKUPS.lock().ok()?;
+        let e = h.iter_mut().find(|(d, _)| d == dir)?;
+        e.1 = e.1.saturating_add_signed(n);
+        Some(())
+    };
+    if held(1).is_none() {
+        return;
+    }
+    while held(0).is_some() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 /// Whether every node in this process fails to take a restore point ([`fail_restore_points`]).
@@ -226,6 +656,34 @@ impl Drop for AutoUpdatePass {
     }
 }
 
+/// Nodes whose strong views' read-index rounds ask a node of the test's choosing, by public
+/// URL: the URL they ask, and how long a round holds its turn before it asks.
+static MISLED_READ_ROUNDS: Mutex<Vec<(String, String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make each read-index round of the strong views on the node at `public_url`
+/// (`Node::app_read_round`) hold its turn for `delay`, then ask the node at `leader_url` for
+/// the read index, as a replica does that still believes `leader_url` leads in a leadership
+/// change. Two nodes misled toward each other forward their rounds to each other. `None`
+/// lifts it.
+pub fn mislead_read_rounds(public_url: &str, leader: Option<(&str, Duration)>) {
+    if let Ok(mut m) = MISLED_READ_ROUNDS.lock() {
+        m.retain(|(u, ..)| u != public_url);
+        if let Some((leader_url, delay)) = leader {
+            m.push((public_url.to_owned(), leader_url.to_owned(), delay));
+        }
+    }
+}
+
+/// The leader and delay [`mislead_read_rounds`] set for the node at `public_url`.
+pub(crate) fn misled_read_round(public_url: &str) -> Option<(String, Duration)> {
+    MISLED_READ_ROUNDS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(u, ..)| u == public_url)
+        .map(|(_, l, d)| (l.clone(), *d))
+}
+
 /// How far update decisions' times run ahead of the clock ([`shift_update_clock`]).
 static UPDATE_CLOCK_SHIFT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -240,6 +698,192 @@ pub fn shift_update_clock(secs: u64) {
 /// The shift [`shift_update_clock`] set.
 pub(crate) fn update_clock_shift() -> u64 {
     UPDATE_CLOCK_SHIFT.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Nodes whose leader answers a run list without the pipelines a key names, by public URL.
+static EVERY_RUN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url`, as an app's leader, ignore the pipeline names a pipeline key's
+/// run list asks for, so a test sees the API keep only the runs the key reaches.
+pub fn list_every_run(public_url: &str, on: bool) {
+    if let Ok(mut l) = EVERY_RUN.lock() {
+        l.retain(|u| u != public_url);
+        if on {
+            l.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Whether [`list_every_run`] is on for the node at `public_url`.
+pub(crate) fn lists_every_run(public_url: &str) -> bool {
+    EVERY_RUN
+        .lock()
+        .is_ok_and(|l| l.iter().any(|u| u == public_url))
+}
+
+/// Nodes whose leader ignores the `fileIds` ask of a pipeline key's file read, as an older leader
+/// does, by public URL.
+static NO_FILE_IDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url`, as an app's leader, answer a `fileIds` ask as a run list.
+pub fn ignore_file_ids(public_url: &str, on: bool) {
+    if let Ok(mut l) = NO_FILE_IDS.lock() {
+        l.retain(|u| u != public_url);
+        if on {
+            l.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Whether [`ignore_file_ids`] is on for the node at `public_url`.
+pub(crate) fn ignores_file_ids(public_url: &str) -> bool {
+    NO_FILE_IDS
+        .lock()
+        .is_ok_and(|l| l.iter().any(|u| u == public_url))
+}
+
+/// The scans of a pipeline key's reachable files the API has made in this process.
+static KEY_SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counts one scan of the runs a pipeline key's files come from.
+pub(crate) fn count_key_scan() {
+    let _prev = KEY_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How many such scans the API has made, so a test sees what a read costs the leader.
+pub fn key_scans() -> u64 {
+    KEY_SCANS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Raft groups a node refuses every Raft message for, by its public URL.
+static HELD_RAFT: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` refuse every Raft message for `group` (`503`), as a node
+/// the leader cannot reach yet, until `hold` is `false`. A test that restarts a follower and
+/// reads its local state holds the app's group first, so the follower is still behind when
+/// the test reads it, however fast the leader replicates.
+pub fn hold_raft(public_url: &str, group: u64, hold: bool) {
+    if let Ok(mut h) = HELD_RAFT.lock() {
+        h.retain(|(u, g)| !(u == public_url && *g == group));
+        if hold {
+            h.push((public_url.to_owned(), group));
+        }
+    }
+}
+
+/// Whether [`hold_raft`] holds `group` on the node at `public_url`.
+pub(crate) fn raft_held(public_url: &str, group: u64) -> bool {
+    HELD_RAFT
+        .lock()
+        .is_ok_and(|h| h.iter().any(|(u, g)| u == public_url && *g == group))
+}
+
+/// Nodes that bring no tenant's records to root's mirror, by their public URL.
+static HELD_MIRRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` propose no mirror of a tenant to root, as a node that failed
+/// between the tenant's commit and the mirror's, until `hold` is `false`.
+pub fn hold_mirror(public_url: &str, hold: bool) {
+    if let Ok(mut h) = HELD_MIRRORS.lock() {
+        h.retain(|u| u != public_url);
+        if hold {
+            h.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Whether [`hold_mirror`] holds the node at `public_url`.
+pub(crate) fn mirror_held(public_url: &str) -> bool {
+    HELD_MIRRORS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|u| u == public_url))
+}
+
+/// Nodes whose requests leave the invite's unbind to root's leader, by their public URL.
+static SKIPPED_UNBINDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Make the requests of the node at `public_url` skip the unbind they take once their invite
+/// may be spent (`Node::unbind_after_request`), as a node that failed right after the
+/// sign-up's account would, until `skip` is `false`. Root's leader still drives it
+/// (`Node::settle_sign_ups`).
+pub fn skip_request_unbind(public_url: &str, skip: bool) {
+    if let Ok(mut h) = SKIPPED_UNBINDS.lock() {
+        h.retain(|u| u != public_url);
+        if skip {
+            h.push(public_url.to_owned());
+        }
+    }
+}
+
+/// Whether [`skip_request_unbind`] holds the node at `public_url`.
+pub(crate) fn request_unbind_skipped(public_url: &str) -> bool {
+    SKIPPED_UNBINDS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|u| u == public_url))
+}
+
+/// Sign-ups held between their organization invite's redemption and their account, by the
+/// node's public URL and the account name, each with whether one waits there now.
+static HELD_SIGN_UPS: Mutex<Vec<(String, String, bool)>> = Mutex::new(Vec::new());
+
+/// Make a sign-up as `name` on the node at `public_url` wait, once its organization invite is
+/// redeemed and before it asks root for its account (`CreateAccount`), until `hold` is
+/// `false`, as a sign-up does whose node is slow between the two writes.
+/// [`sign_up_waiting`] says whether one waits meanwhile.
+pub fn hold_sign_up(public_url: &str, name: &str, hold: bool) {
+    if let Ok(mut h) = HELD_SIGN_UPS.lock() {
+        h.retain(|(u, n, _)| !(u == public_url && n == name));
+        if hold {
+            h.push((public_url.to_owned(), name.to_owned(), false));
+        }
+    }
+}
+
+/// Whether a sign-up as `name` waits now where [`hold_sign_up`] holds it.
+#[must_use]
+pub fn sign_up_waiting(public_url: &str, name: &str) -> bool {
+    HELD_SIGN_UPS
+        .lock()
+        .is_ok_and(|h| h.iter().any(|(u, n, w)| u == public_url && n == name && *w))
+}
+
+/// Where a sign-up as `name` has redeemed its organization invite: waits while
+/// [`hold_sign_up`] holds it, returns at once otherwise.
+pub(crate) async fn sign_up_redeemed(public_url: &str, name: &str) {
+    let held = || {
+        let mut h = HELD_SIGN_UPS.lock().ok()?;
+        let e = h
+            .iter_mut()
+            .find(|(u, n, _)| u == public_url && n == name)?;
+        e.2 = true;
+        Some(())
+    };
+    while held().is_some() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Nodes placement never picks, by cluster name: the sparse mode of the cluster tests
+/// (`tests/harness/cluster.rs`, `CALIMERO_TEST_SPARSE`) keeps the nodes its tests talk to
+/// out of every tenant group and app, so each request reaches a node without a copy of the
+/// organization it names and must be relayed
+/// ([reads](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/reads.mdx)).
+static UNPLACED: Mutex<Vec<(String, Vec<u64>)>> = Mutex::new(Vec::new());
+
+/// Keep nodes `ids` of the cluster named `cluster` out of new tenant and session groups' voters
+/// and of new apps' replicas, on every node of that cluster that places them.
+pub fn never_place(cluster: &str, ids: &[u64]) {
+    if let Ok(mut u) = UNPLACED.lock() {
+        u.retain(|(c, _)| c != cluster);
+        u.push((cluster.to_owned(), ids.to_vec()));
+    }
+}
+
+/// Whether [`never_place`] keeps node `id` of the cluster named `cluster` out of placement.
+pub(crate) fn unplaced(cluster: &str, id: u64) -> bool {
+    UNPLACED
+        .lock()
+        .is_ok_and(|u| u.iter().any(|(c, ids)| c == cluster && ids.contains(&id)))
 }
 
 #[cfg(test)]

@@ -30,6 +30,8 @@ EXCLUDED=(
   onSessionChange    # ditto
   events             # SSE stream — consumed live by the chat screen, not a form
   presenceStream     # SSE stream, as events
+  callWithBody       # raw bytes as a call's body: an app's own file picker, not a form
+  viewStream         # a view's byte parts, as a Flow: not a form
   put                # raw escape hatch; get and post have entries
   delete             # ditto
   postConfirmed      # raw escape hatch behind the confirmed methods
@@ -52,8 +54,6 @@ EXCLUDED=(
   liftReleaseDeadline # ditto
   api                # the generated client (MeroApi) under the facade properties: plumbing, not a request
   connect            # how the client is made (by cluster name), not a request; the sample signs in by node URL
-  downloadBlobGranted # core rc.7 routes, kept out of the sample as in the Swift sample
-  blobContent        # ditto
   appXcalls          # ditto
   grantDeployer      # ditto (the cluster owner's)
   deployers          # ditto
@@ -67,9 +67,6 @@ EXCLUDED=(
   deploymentOrgs     # ditto
   checkConsentCode   # run by openConsentPage / ConsentLauncher
   signUpPolicy       # core rc.9/rc.10 routes, kept out of the sample as in the Swift sample
-  uploadFile         # ditto
-  exportFile         # ditto (sealed files of component apps; the sample's chat app has none)
-  exportFileTo       # ditto
   verifyAppCluster   # ditto (pipeline receipts: compute apps, which the sample does not run)
   pipelineReceipt    # ditto
   verifyPipelineReceipt # ditto

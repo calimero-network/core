@@ -35,6 +35,8 @@ fn router() -> Router {
             Arc::new(SealedTransport::generate(&SealedOptions {
                 required: true,
                 unsealed_paths: vec!["/health".into()],
+                handshakes_per_second: None,
+                peer_proof: None,
             }))
         })
         .clone();
@@ -48,7 +50,11 @@ fuzz_target!(|data: &[u8]| {
     let Some((&pick, body)) = data.split_first() else {
         return;
     };
-    let path = if pick & 1 == 0 { HANDSHAKE_PATH } else { SEALED_PATH };
+    let path = if pick & 1 == 0 {
+        HANDSHAKE_PATH
+    } else {
+        SEALED_PATH
+    };
     let request = Request::builder()
         .method(Method::POST)
         .uri(path)
@@ -60,5 +66,9 @@ fuzz_target!(|data: &[u8]| {
         .expect("infallible")
         .status();
     // No session was ever opened, so no envelope can open: nothing reaches the router.
-    assert_ne!(status, StatusCode::IM_A_TEAPOT, "an unopened request reached the router");
+    assert_ne!(
+        status,
+        StatusCode::IM_A_TEAPOT,
+        "an unopened request reached the router"
+    );
 });

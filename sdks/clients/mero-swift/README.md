@@ -27,7 +27,7 @@ the same methods, the same typed errors, the same retry and failover rules.
 - Docs: <https://calimero-network.github.io/core/clients/mero-swift/>
 
 ```swift
-.package(url: "https://github.com/calimero-network/core", exact: "1.0.0-rc.37"),
+.package(url: "https://github.com/calimero-network/core", exact: "1.0.0-rc.44"),
 // a target:
 .product(name: "MeroKit", package: "core"),
 ```
@@ -69,6 +69,8 @@ let org = try await cloud.orgs.create(name: "Acme").orgId
 let app = try await cloud.apps.create(name: "chat", package: "com.calimero.chat", org: org).appId
 _ = try await cloud.call(app, "send_message", ["message": "hi"])   // POST /apps/{app}/intents
 let page = try await cloud.view(app, "get_messages", [:])          // POST /apps/{app}/views
+_ = try await cloud.callWithBody(app: app, method: "put", data: bytes)   // a byte body, up to 16 MiB
+for try await chunk in try await cloud.viewStream(app: app, method: "read").bytes { sink.write(chunk) }   // verified as it arrives
 for try await event in cloud.events(app) { print(event.kind) }      // sealed SSE
 ```
 
@@ -127,8 +129,6 @@ sign-in ceremonies, the event streams and the escape hatches (`post`,
 - **Sign-up policy.** `signUpPolicy()` says whether the cluster is `open`,
   `invite` or `closed` before any prompt; `signUp(_:name:invite:)` takes an
   organization or sign-up invite.
-- **Sealed files.** `uploadFile` and `exportFile` (checked against the file's
-  id, size and plaintext hash, byte for byte with core's `calimero-sealed`).
 - **Receipts.** `verifyPipelineReceipt` checks a pipeline run's receipt as
   core's client does: attested receipt keys, the signature, each job report
   and its job node's attestation.

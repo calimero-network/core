@@ -3,6 +3,8 @@
 //! WASI interfaces are not linked from here: `with` points io, clocks, random and cli at
 //! wasmtime-wasi's bindings, and `wasi.rs` links the implementations. `wasi:http`'s
 //! resources are `http.rs`'s buffered types, linked here.
+//!
+//! Spec: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run).
 
 use calimero_app_host::{self as host, CursorId, ReaderId, WriterId};
 use wasmtime::component::HasSelf;
@@ -11,7 +13,7 @@ use wasmtime::component::Resource;
 use wasmtime::Result;
 
 use crate::errors::denied;
-use crate::StoreData;
+use crate::store::StoreData;
 
 wasmtime::component::bindgen!({
     // The same directory as `calimero_app_wit::WIT_DIR`; bindgen needs a literal.
@@ -36,7 +38,7 @@ wasmtime::component::bindgen!({
 });
 
 use self::calimero::app::{
-    action, blobs, context, events, files, rebuild, runs, search, storage, types, xcall,
+    action, bytes, context, crypto, events, files, rebuild, runs, search, storage, types, xcall,
 };
 
 /// Links the `calimero:app` interfaces of the app world and `wasi:http` onto `StoreData`.
@@ -47,7 +49,6 @@ pub(crate) fn add_to_linker(linker: &mut Linker<StoreData>) -> Result<()> {
     rebuild::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     context::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     events::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
-    blobs::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     search::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     files::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
     xcall::add_to_linker::<StoreData, HasSelf<StoreData>>(l, |d| d)?;
@@ -340,18 +341,42 @@ impl events::Host for StoreData {
     }
 }
 
-impl blobs::Host for StoreData {
-    fn info(&mut self, id: String) -> Result<Option<types::BlobInfo>> {
-        let info = self.host.blobs_info(&id).map_err(denied)?;
-        Ok(info.map(|info| types::BlobInfo {
-            size: info.size,
-            sha256: info.sha256,
-            mime: info.mime,
-        }))
+impl bytes::Host for StoreData {
+    fn body(&mut self) -> Result<Option<String>> {
+        Ok(self.host.bytes_body())
     }
 
-    fn grant(&mut self, id: String, ttl_seconds: u32) -> Result<String> {
-        self.host.blobs_grant(&id, ttl_seconds).map_err(denied)
+    fn received(&mut self) -> Result<Vec<String>> {
+        Ok(self.host.bytes_received())
+    }
+
+    fn open(&mut self, id: String) -> Result<std::result::Result<Resource<files::Reader>, String>> {
+        let reader = self.host.bytes_open(&id).map_err(denied)?;
+        Ok(reader.map(|id| Resource::new_own(id.0)))
+    }
+
+    fn answer_stream(
+        &mut self,
+        parts: Vec<bytes::StreamPart>,
+    ) -> Result<std::result::Result<(), String>> {
+        let parts: Vec<_> = parts
+            .into_iter()
+            .map(|p| calimero_app_host::StreamPart {
+                id: p.id,
+                range: p.range.map(|r| (r.start, r.end)),
+            })
+            .collect();
+        self.host.bytes_stream(&parts).map_err(denied)
+    }
+}
+
+impl crypto::Host for StoreData {
+    fn sign(&mut self, data: Vec<u8>) -> Result<std::result::Result<Vec<u8>, String>> {
+        self.host.crypto_sign(&data).map_err(denied)
+    }
+
+    fn verify(&mut self, data: Vec<u8>, tag: Vec<u8>) -> Result<std::result::Result<bool, String>> {
+        self.host.crypto_verify(&data, &tag).map_err(denied)
     }
 }
 
@@ -364,15 +389,42 @@ impl search::Host for StoreData {
         cursor: u32,
         limit: u32,
     ) -> Result<std::result::Result<search::SearchPage, String>> {
+        let mode = match mode {
+            search::SearchMode::Words => host::SearchMode::Words,
+            search::SearchMode::Prefix => host::SearchMode::Prefix,
+            search::SearchMode::Substring => host::SearchMode::Substring,
+            search::SearchMode::Fuzzy => host::SearchMode::Fuzzy,
+        };
+        self.search(table, text, mode, cursor, limit)
+    }
+
+    fn query_any(
+        &mut self,
+        table: String,
+        text: String,
+        min_match: u32,
+        cursor: u32,
+        limit: u32,
+    ) -> Result<std::result::Result<search::SearchPage, String>> {
+        let mode = host::SearchMode::Any { min_match };
+        self.search(table, text, mode, cursor, limit)
+    }
+}
+
+impl StoreData {
+    /// `search.query` and `search.query-any`: one query of the host core's index.
+    fn search(
+        &mut self,
+        table: String,
+        text: String,
+        mode: host::SearchMode,
+        cursor: u32,
+        limit: u32,
+    ) -> Result<std::result::Result<search::SearchPage, String>> {
         let query = host::SearchQuery {
             table,
             text,
-            mode: match mode {
-                search::SearchMode::Words => host::SearchMode::Words,
-                search::SearchMode::Prefix => host::SearchMode::Prefix,
-                search::SearchMode::Substring => host::SearchMode::Substring,
-                search::SearchMode::Fuzzy => host::SearchMode::Fuzzy,
-            },
+            mode,
             cursor,
             limit,
         };
@@ -409,8 +461,19 @@ impl files::Host for StoreData {
         Ok(info.map(|info| types::BlobInfo {
             size: info.size,
             sha256: info.sha256,
-            mime: String::new(),
+            mime: info.content_type,
         }))
+    }
+
+    fn create_typed(
+        &mut self,
+        content_type: String,
+    ) -> Result<std::result::Result<Resource<files::Writer>, String>> {
+        let writer = self
+            .host
+            .files_create_typed(&content_type)
+            .map_err(denied)?;
+        Ok(writer.map(|id| Resource::new_own(id.0)))
     }
 }
 
@@ -472,14 +535,6 @@ impl runs::Host for StoreData {
     fn cancel(&mut self, run: String) -> Result<std::result::Result<(), String>> {
         self.host.compute_cancel(&run).map_err(denied)
     }
-
-    fn uploader(&mut self, id: String) -> Result<Option<String>> {
-        self.host.files_uploader(&id).map_err(denied)
-    }
-
-    fn publish(&mut self, id: String) -> Result<std::result::Result<String, String>> {
-        self.host.compute_publish(&id).map_err(denied)
-    }
 }
 
 impl xcall::Host for StoreData {
@@ -490,6 +545,18 @@ impl xcall::Host for StoreData {
         args: Vec<u8>,
     ) -> Result<std::result::Result<(), String>> {
         self.host.xcall_send(&app, &method, &args).map_err(denied)
+    }
+
+    fn send_with_bytes(
+        &mut self,
+        app: String,
+        method: String,
+        args: Vec<u8>,
+        refs: Vec<String>,
+    ) -> Result<std::result::Result<(), String>> {
+        self.host
+            .xcall_send_with_bytes(&app, &method, &args, &refs)
+            .map_err(denied)
     }
 
     fn call(
@@ -549,6 +616,10 @@ impl action::Host for StoreData {
         args: Vec<u8>,
     ) -> Result<std::result::Result<Vec<u8>, String>> {
         self.host.action_call(&method, &args).map_err(denied)
+    }
+
+    fn usage(&mut self, unit: String, amount: u64) -> Result<std::result::Result<(), String>> {
+        self.host.action_usage(&unit, amount).map_err(denied)
     }
 }
 
@@ -635,11 +706,20 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         charged!(i, "emit", |d, e: types::Event| events::Host::emit(d, e));
     }
     {
-        let mut i = calimero(linker, "blobs")?;
-        charged!(i, "info", |d, id: String| blobs::Host::info(d, id));
-        charged!(i, "grant", |d, id: String, ttl: u32| blobs::Host::grant(
-            d, id, ttl
-        ));
+        let mut i = calimero(linker, "bytes")?;
+        charged!(i, "body", |d| bytes::Host::body(d));
+        charged!(i, "received", |d| bytes::Host::received(d));
+        charged!(i, "open", |d, id: String| bytes::Host::open(d, id));
+        charged!(i, "answer-stream", |d, parts: Vec<bytes::StreamPart>| {
+            bytes::Host::answer_stream(d, parts)
+        });
+    }
+    {
+        let mut i = calimero(linker, "crypto")?;
+        charged!(i, "sign", |d, data: Vec<u8>| crypto::Host::sign(d, data));
+        charged!(i, "verify", |d, data: Vec<u8>, tag: Vec<u8>| {
+            crypto::Host::verify(d, data, tag)
+        });
     }
     {
         let mut i = calimero(linker, "search")?;
@@ -651,6 +731,13 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
                               limit: u32| {
             search::Host::query(d, table, text, mode, cursor, limit)
         });
+        charged!(
+            i,
+            "query-any",
+            |d, table: String, text: String, min_match: u32, cursor: u32, limit: u32| {
+                search::Host::query_any(d, table, text, min_match, cursor, limit)
+            }
+        );
     }
     {
         let mut i = calimero(linker, "runs")?;
@@ -662,8 +749,6 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
             }
         );
         charged!(i, "cancel", |d, run: String| runs::Host::cancel(d, run));
-        charged!(i, "uploader", |d, id: String| runs::Host::uploader(d, id));
-        charged!(i, "publish", |d, id: String| runs::Host::publish(d, id));
     }
     {
         let mut i = calimero(linker, "xcall")?;
@@ -688,6 +773,13 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         charged!(i, "batch", |d, requests: Vec<xcall::Request>| {
             xcall::Host::batch(d, requests)
         });
+        charged!(
+            i,
+            "send-with-bytes",
+            |d, app: String, method: String, args: Vec<u8>, refs: Vec<String>| {
+                xcall::Host::send_with_bytes(d, app, method, args, refs)
+            }
+        );
     }
     {
         let mut i = calimero(linker, "action")?;
@@ -697,6 +789,9 @@ pub(crate) fn charge_calls(linker: &mut Linker<StoreData>) -> Result<()> {
         });
         charged!(i, "call", |d, method: String, args: Vec<u8>| {
             action::Host::call(d, method, args)
+        });
+        charged!(i, "usage", |d, unit: String, amount: u64| {
+            action::Host::usage(d, unit, amount)
         });
     }
     let mut i = linker.instance("wasi:http/outgoing-handler@0.2.12")?;

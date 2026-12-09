@@ -90,24 +90,26 @@ async fn ops_at(c: &Cluster, i: usize) -> Client {
 /// restore commits it on the system log, which a follower applies on its own time.
 async fn restore_finished_on(c: &Cluster, i: usize, app: &str, group: u64) {
     let node = &c.nodes[i].as_ref().unwrap().node;
-    for _ in 0..200 {
-        if node.sys(|s| s.apps[app].restore.is_none() && s.apps[app].group == group) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("node {i} never applied the end of {app}'s restore");
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        &format!("node {i} applied the end of {app}'s restore"),
+        || {
+            node.sys(|s| {
+                s.apps.records[app].restore.is_none() && s.apps.records[app].group == group
+            })
+        },
+    )
+    .await;
 }
 
 /// The node of `c` leading `app`, once one does.
 async fn leader_of(c: &Cluster, app: &str) -> usize {
-    for _ in 0..200 {
-        if let Some(i) = c.app_leader(app) {
-            return i;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("{app} has no leader");
+    crate::harness::poll::found(
+        crate::harness::poll::EVENTUALLY,
+        &format!("{app} has a leader"),
+        || c.app_leader(app),
+    )
+    .await
 }
 
 /// Back `app` up on its leader; answers that node and the backup's file name.
@@ -224,17 +226,17 @@ async fn an_app_is_restored_from_its_backup_on_every_replica_and_takes_writes() 
         );
     }
     // The old group is gone from every node.
-    for _ in 0..100 {
-        let gone = c
-            .nodes
-            .iter()
-            .flatten()
-            .all(|r| r.node.hosted(&kv).is_some_and(|g| g.id() == group));
-        if gone {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    crate::harness::poll::until(
+        crate::harness::poll::EVENTUALLY,
+        "the old group is gone from every node",
+        || {
+            c.nodes
+                .iter()
+                .flatten()
+                .all(|r| r.node.hosted(&kv).is_some_and(|g| g.id() == group))
+        },
+    )
+    .await;
     for r in c.nodes.iter().flatten() {
         assert_eq!(r.node.hosted(&kv).unwrap().id(), group);
     }
@@ -258,6 +260,230 @@ async fn an_app_is_restored_from_its_backup_on_every_replica_and_takes_writes() 
         .unwrap()
         .result;
     assert_eq!(v, json!("1"));
+}
+
+/// A restore brings a file's bytes back, not only its record: the restored app streams the body
+/// that was sent before the backup, on every node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restored_app_streams_the_bytes_of_its_files() {
+    use crate::common::egress::{file_bytes, open, stream};
+    let w = open(false).await;
+    let at = crate::harness::poll::found(
+        crate::harness::poll::EVENTUALLY,
+        "the app has a leader",
+        || w.c.app_leader(&w.app),
+    )
+    .await;
+    let node = &w.c.nodes[at].as_ref().unwrap().node;
+    let _written = node.backup().await.unwrap();
+    let dir = node.config.backup_dir.clone().unwrap().join(&w.app);
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".snap"))
+        .collect();
+    names.sort();
+    let name = names.pop().expect("a backup of the app");
+    let ops = w.c.client(at);
+    ops.use_api_key("ops-secret").await;
+    let out = ops
+        .transport()
+        .approved(
+            Request::new(Method::POST, format!("ops/apps/{}/restore", w.app))
+                .json(json!({ "backup": name })),
+            None,
+            Some(&crate::common::operator_sign),
+        )
+        .await
+        .unwrap();
+    let group = out["group"].as_u64().unwrap();
+    for r in w.c.nodes.iter().flatten() {
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            "a node applied the end of the restore",
+            || {
+                r.node.sys(|s| {
+                    s.apps.records[&w.app].restore.is_none()
+                        && s.apps.records[&w.app].group == group
+                })
+            },
+        )
+        .await;
+    }
+    // The segment sweep keeps what the restored group lists.
+    let now = std::time::Instant::now();
+    for r in w.c.nodes.iter().flatten() {
+        r.node.sweep_segments_at(now);
+        r.node
+            .sweep_segments_at(now + calimero_node::node::SEGMENT_GRACE + Duration::from_secs(1));
+    }
+    for i in 0..3 {
+        let on_node = w.c.client(i);
+        on_node.use_session(w.alice.session().await.unwrap()).await;
+        assert_eq!(
+            stream(&w, &on_node).await.unwrap(),
+            file_bytes(),
+            "node {i}"
+        );
+    }
+}
+
+/// A restore sent to a node that holds the app's backup but none of its replicas (it held one
+/// before the app moved): the seed fetches the bytes of the backup's files from the replicas
+/// before the restore is logged, so it can hand them over, and the restore finishes on every
+/// replica with the file streaming again. Before, the old replicas stopped serving those
+/// segments once the restore was logged, the seed could not hand them over, and the app
+/// answered `409 APP_RESTORING` for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_sent_to_a_node_without_a_replica_finishes() {
+    use crate::common::egress::{file_bytes, open_in, stream};
+    use crate::common::Cluster;
+    let w = open_in(Cluster::start(4).await, false).await;
+    let node = |i: usize| &w.c.nodes[i].as_ref().unwrap().node;
+    let replicas = node(0).sys(|s| s.apps.records[&w.app].replicas.clone());
+    assert_eq!(replicas.len(), 3, "{replicas:?}");
+    let out = (0..4)
+        .find(|i| !replicas.contains(&node(*i).config.node_id))
+        .expect("a node without a replica");
+    let at = crate::harness::poll::found(
+        crate::harness::poll::EVENTUALLY,
+        "the app has a leader",
+        || w.c.app_leader(&w.app),
+    )
+    .await;
+    let _written = node(at).backup().await.unwrap();
+    // The backup, as the node without a replica would hold it from before the app moved.
+    let dir = |i: usize| node(i).config.backup_dir.clone().unwrap().join(&w.app);
+    std::fs::create_dir_all(dir(out)).unwrap();
+    let mut names = Vec::new();
+    for e in std::fs::read_dir(dir(at)).unwrap().filter_map(Result::ok) {
+        let name = e.file_name().into_string().unwrap();
+        let _bytes = std::fs::copy(e.path(), dir(out).join(&name)).unwrap();
+        if name.ends_with(".snap") {
+            names.push(name);
+        }
+    }
+    names.sort();
+    let name = names.pop().expect("a backup of the app");
+
+    let ops = w.c.client(out);
+    ops.use_api_key("ops-secret").await;
+    let sent = ops
+        .transport()
+        .approved(
+            Request::new(Method::POST, format!("ops/apps/{}/restore", w.app))
+                .json(json!({ "backup": name })),
+            None,
+            Some(&crate::common::operator_sign),
+        )
+        .await;
+    let done = match sent {
+        Ok(done) => done,
+        Err(e) => {
+            let now = stream(&w, &w.alice).await.map(|b| b.len());
+            panic!(
+                "the restore through node {out}, which holds no replica, did not finish: {e}; \
+                 the app's file now answers {now:?}"
+            )
+        }
+    };
+    let group = done["group"].as_u64().unwrap();
+    for i in 0..4 {
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            &format!("node {i} applied the end of the restore"),
+            || {
+                node(i).sys(|s| {
+                    s.apps.records[&w.app].restore.is_none()
+                        && s.apps.records[&w.app].group == group
+                })
+            },
+        )
+        .await;
+    }
+    for i in 0..4 {
+        let on_node = w.c.client(i);
+        on_node.use_session(w.alice.session().await.unwrap()).await;
+        assert_eq!(
+            stream(&w, &on_node).await.unwrap(),
+            file_bytes(),
+            "node {i}"
+        );
+    }
+}
+
+/// A restore that stops after it was logged (a replica refuses the bytes the seed hands it) leaves
+/// the app answering `409 APP_RESTORING` only until the seed takes it up again
+/// (`node::restore::RESUME_AFTER`, shortened to a second): once the replica
+/// takes bytes again, the restore ends with no new request, and the restored file streams on
+/// every node. Before, nothing but a new restore ended it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_restore_that_stopped_part_way_is_ended_by_its_seed() {
+    use crate::common::egress::{file_bytes, open_with, stream};
+    use calimero_node::node::PeerBlobs;
+    let w = open_with(false, |cfg| {
+        calimero_node::testing::restore_resume_after(&cfg.data_dir, Duration::from_secs(1));
+    })
+    .await;
+    let node = |i: usize| &w.c.nodes[i].as_ref().unwrap().node;
+    let at = crate::harness::poll::found(
+        crate::harness::poll::EVENTUALLY,
+        "the app has a leader",
+        || w.c.app_leader(&w.app),
+    )
+    .await;
+    let _written = node(at).backup().await.unwrap();
+    let mut names: Vec<String> =
+        std::fs::read_dir(node(at).config.backup_dir.clone().unwrap().join(&w.app))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().into_string().unwrap())
+            .filter(|n| n.ends_with(".snap"))
+            .collect();
+    names.sort();
+    let name = names.pop().expect("a backup of the app");
+    let others: Vec<usize> = (0..3).filter(|i| *i != at).collect();
+    for i in &others {
+        node(*i).set_peer_blobs(PeerBlobs::Refuse);
+    }
+    let ops = w.c.client(at);
+    ops.use_api_key("ops-secret").await;
+    let e = ops
+        .transport()
+        .approved(
+            Request::new(Method::POST, format!("ops/apps/{}/restore", w.app))
+                .json(json!({ "backup": name })),
+            None,
+            Some(&crate::common::operator_sign),
+        )
+        .await
+        .expect_err("a replica refuses the restored app's bytes");
+    assert!(e.is_unavailable(), "{e}");
+    let stuck = stream(&w, &w.alice).await.unwrap_err();
+    assert_eq!(stuck.code(), Some("APP_RESTORING"), "{stuck}");
+
+    for i in &others {
+        node(*i).set_peer_blobs(PeerBlobs::Accept);
+    }
+    // The seed takes a stopped restore up again after `RESUME_AFTER`, a second here.
+    for i in 0..3 {
+        crate::harness::poll::until(
+            crate::harness::poll::EVENTUALLY,
+            &format!("node {i} applied the end of the restore"),
+            || node(i).sys(|s| s.apps.records[&w.app].restore.is_none()),
+        )
+        .await;
+    }
+    for i in 0..3 {
+        let on_node = w.c.client(i);
+        on_node.use_session(w.alice.session().await.unwrap()).await;
+        assert_eq!(
+            stream(&w, &on_node).await.unwrap(),
+            file_bytes(),
+            "node {i}"
+        );
+    }
 }
 
 /// What is refused before anything changes: a backup sealed for another
@@ -352,7 +578,7 @@ async fn a_backup_is_restored_only_where_it_belongs() {
         .unwrap_err();
     refused(e, "BAD_BACKUP");
     // Nothing changed meanwhile.
-    assert!(node.sys(|s| s.apps[&kv].restore.is_none()));
+    assert!(node.sys(|s| s.apps.records[&kv].restore.is_none()));
     assert_eq!(
         alice
             .apps()
@@ -589,4 +815,83 @@ async fn a_cluster_that_lost_its_system_majority_is_founded_again_from_a_survivo
 
     let new = found_again(&name, store.path()).await;
     alice_and_her_app_come_back(&new, &alice, &kv, &[("a", "1"), ("b", "2")]).await;
+}
+
+/// A cluster founded again from its backups keeps what only an organization's
+/// tenant group held and the sessions as they stood: an invite made before the
+/// backup is redeemed after it, and a refresh token already exchanged before the
+/// backup, presented again after it, is a reused copy that ends its session
+/// ([design note](https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md),
+/// "snapshots, backup, recovery").
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_cluster_founded_again_keeps_invites_and_ends_a_reused_session() {
+    let mut old = Cluster::start(3).await;
+    let (alice, mut pk) = signed_up(&old, 0, "alice").await;
+    let org = alice
+        .orgs()
+        .create("Acme", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let token = alice
+        .orgs()
+        .invite_create(&org, typed(json!({ "role": "member" })), Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Alice's first refresh token is exchanged before the backup.
+    let first = alice.session().await.unwrap();
+    let _second = alice.refresh().await.unwrap();
+    let store = tempfile::tempdir().unwrap();
+    for i in 0..3 {
+        let _n = old.nodes[i].as_ref().unwrap().node.backup().await.unwrap();
+        collect(&backup_dir(&old, i), store.path());
+    }
+    let name = old.name.clone();
+    for i in 0..3 {
+        old.stop(i).await;
+    }
+
+    let new = found_again(&name, store.path()).await;
+    // The invite comes back with the tenant group, and is redeemed.
+    let mut redeemed = None;
+    for _ in 0..100 {
+        let bob = new.client(1);
+        let mut bob_pk =
+            calimero_identity::testing::SoftAuthenticator::new("localhost", harness::ORIGIN);
+        match bob.sign_up_invited(&mut bob_pk, "bob", Some(&token)).await {
+            Ok(_) => {
+                redeemed = Some(bob);
+                break;
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+    let bob = redeemed.expect("bob signs up with the invite made before the backup");
+    assert!(
+        bob.sole_org().await.is_ok_and(|o| o == org),
+        "bob joined Acme"
+    );
+
+    // The exchanged token, presented again: a reuse, which ends the session.
+    let thief = new.client(0);
+    thief.use_session(first).await;
+    let reused = thief
+        .refresh()
+        .await
+        .expect_err("an exchanged token is refused");
+    assert!(reused.to_string().starts_with("401"), "{reused}");
+    let owner = new.client(2);
+    owner.use_session(alice.session().await.unwrap()).await;
+    let ended = owner
+        .refresh()
+        .await
+        .expect_err("the reused token's session ended");
+    assert!(ended.to_string().starts_with("401"), "{ended}");
 }

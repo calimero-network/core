@@ -21,8 +21,8 @@ const client = new CalimeroClient({
     release: {
       minReleaseVersion: '2.3.109', // required: the oldest mero-tee release trusted
       // profile: 'locked-read-only', // the default image profile
-      // releaseSource: 'github',     // or a mirror's URL, or a function; default the cloud's mirror
-      // collateralSource: 'intel',    // or a PCCS URL; default the cloud's mirror (DEFAULT_COLLATERAL_MIRROR)
+      // releaseSource: 'github',     // or a mirror's URL, or a function; default the page's cloud's mirror
+      // collateralSource: 'intel',    // or a PCCS URL; default the page's cloud's mirror (DEFAULT_COLLATERAL_MIRROR off staging)
       // maxCollateralAgeDays: 7,     // refuse TCB info Intel issued longer ago; default only its nextUpdate
       // minTcbEvaluationDataNumber: 22, // raise the TCB evaluation data floor (never below 20)
     },
@@ -32,7 +32,11 @@ const client = new CalimeroClient({
 
 Intel's collateral (TCB info, QE identity, CRLs) comes from the cloud's
 mirror by default, `https://cloud.calimero.network/api/tee/pcs`: Intel's PCS
-sends no CORS header, so a browser cannot read it. The mirror cannot forge
+sends no CORS header, so a browser cannot read it. A page served under
+staging's apps domain reads staging's mirrors instead
+(`CLOUD_ENVIRONMENTS.staging.cloudUrl`, `https://staging.cloud.calimero.network`),
+for releases and collateral alike; only the page's hostname picks them, and an
+explicit `releaseSource` or `collateralSource` always wins. The mirror cannot forge
 anything, since every item is Intel-signed and `@phala/dcap-qvl` checks it up
 to Intel's root CA, which it carries. What a mirror could do is replay an older
 copy that is still valid; Intel's `nextUpdate` (about 30 days) bounds that, and
@@ -50,7 +54,8 @@ as core's Rust client judges it (`attest::verify`, `Measurements::Release`):
    `minReleaseVersion` is refused before anything is fetched
    (`claimedRelease`).
 2. The release's `published-mrtds.json` and its cosign bundle are fetched, from
-   the `cloud.calimero.network` mirror by default, and the Sigstore signature
+   the `cloud.calimero.network` mirror by default (staging's on a staging
+   page), and the Sigstore signature
    is checked here against the node release workflow of
    `calimero-network/mero-tee` (`NODE_RELEASE_SIGNER`). The server is not
    trusted: a file that does not verify is refused.
@@ -64,6 +69,14 @@ as core's Rust client judges it (`attest::verify`, `Measurements::Release`):
    readable by its operator).
 6. Its report data must be the client's nonce and
    `SHA-256("calimero.tee-attest.transport-key.v1" ‖ app_hash ‖ transport_key)`.
+
+The client asks for the [interval form](/protocol/tee-attestation/#interval-quotes)
+(`form=interval`): a node answers from a quote it makes once a minute over a key of its
+own, and signs the client's nonce with that key, so attesting never waits for a quote.
+Then the signature must be that key's over the nonce, the app hash and the transport
+key, the quote must be at most 5 minutes old by the client's clock, and its report
+data must bind that key, the transport key and the time instead. A node that answers
+without `interval` (an older release) is checked as in step 6.
 
 `releaseSource: 'github'` reads the release from GitHub, as the Rust client
 does; GitHub sends no CORS headers, so that works in Node only.
@@ -125,6 +138,14 @@ keys come from ephemeral keys on both sides; a session lasts at most an hour,
 and once the node drops it what was sent cannot be opened, not even with the
 transport key. The client opens a new session, and attests a restarted node
 again, on its own.
+
+**A resend runs at most once.** When the node answers `unknown_session` (it
+forgot the session), the client sends the request once more in a new session,
+marked with the inner header `x-calimero-sealed-resend-of` naming the original.
+That refusal travels in the clear, so a relay could forge it after the node ran
+the request; the node runs the resend only if the original cannot have run, and
+otherwise refuses it `409 resent_request_may_have_run`. A request whose session
+may have lapsed is not sent again at all ([The sealed channel](/protocol/networking/#the-sealed-channel)).
 
 **Limits.** 64 MiB per request; a larger body is refused in the clear with
 `413`, which the client reports as `TOO_LARGE`. No WebSockets.

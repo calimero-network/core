@@ -14,6 +14,7 @@ list with more detail: [crate guide](../docs/src/content/docs/contribute/crate-g
 ## The node
 
 - [node](node/AGENTS.md) (`calimero-node`) - the node itself: system group, app groups, routing, the HTTP and Ops API, packages, blobs, files and compute runs, the job node, presence, search, app frontends, backups, storage key. Its `AGENTS.md` is the node's mental model.
+- [control-plane](control-plane/AGENTS.md) (`calimero-control-plane`) - the system group's state, commands, `authorize`, `apply`, `prejudge`, effects, cluster versions, records (`types`) and proofs, with no clock, network or log engine; the node runs its machine in the log.
 - [log](log/AGENTS.md) (`calimero-log`) - multi-group Raft (openraft) over one RocksDB per node on the TD's encrypted data disk; sealed snapshots.
 - [sealed](sealed/AGENTS.md) (`calimero-sealed`) - the sealed HTTP transport (wire format v2), server middleware and client; byte-compatible with mero-js.
 - [identity](identity/AGENTS.md) (`calimero-identity`) - WebAuthn passkeys, session tokens, API keys, confirm challenges.
@@ -39,7 +40,7 @@ list with more detail: [crate guide](../docs/src/content/docs/contribute/crate-g
 - [app-host](app-host/AGENTS.md) (`calimero-app-host`) - the host core of `calimero:app`.
 - [app-engine-wasmtime](app-engine-wasmtime/AGENTS.md) (`calimero-app-engine-wasmtime`) - the wasmtime engine for `calimero:app`.
 - [sdk](sdk/AGENTS.md) (`calimero-sdk`) - the Rust app SDK runtime for components.
-- [app-sdk](app-sdk/AGENTS.md) (`calimero-app-sdk`) - the SDK's old name: a re-export of `calimero-sdk`, kept while apps move over.
+- [collections](collections/AGENTS.md) (`calimero-collections`) - the SDK's storage half with no host bindings: the key and value encoding, the `Store` trait, tables with indexes and the nestable collections; `calimero-sdk` re-exports it on the host's store, and the node keeps its system state in it.
 - [sdk-macros](sdk-macros/AGENTS.md) (`calimero-sdk-macros`) - the `app` attributes.
 - [app-build](app-build/AGENTS.md) (`calimero-app-build`) - Rust guest to `calimero:app` component; behind `meroctl app build <crate-dir> --out <file>`, `meroctl app codegen` and `meroctl app abi diff`.
 - [app-abi](app-abi/AGENTS.md) (`calimero-app-abi`) - an app's ABI for clients: its OpenAPI document, typed TS/Python clients, breaking-change checks.
@@ -52,11 +53,12 @@ node refuses its bundles and answers `410 UNSUPPORTED_ENGINE` for an app it left
 
 ## Shared types
 
-- [primitives](primitives/AGENTS.md) (`calimero-primitives`) - ids, hashes, the outbound and search wire types.
+- [primitives](primitives/AGENTS.md) (`calimero-primitives`) - ids, hashes, a cluster's governance, the outbound and search wire types.
+- [cbor](cbor/AGENTS.md) (`calimero-cbor`) - the one CBOR codec: deterministic encoding of stored values (the SDK in every app, the host, the search index), a decoder, `Value` and `Tagged`.
 
 ## Build and development
 
-- [build-utils](build-utils/AGENTS.md) (`calimero-build-utils`) - `build.rs` helpers: release version, git and rustc metadata.
+- [build-utils](build-utils/AGENTS.md) (`calimero-build-utils`) - `build.rs` helpers that stamp the release version and git source into a binary.
 - [git-hooks](git-hooks/AGENTS.md) (`calimero-git-hooks`) - installs `.githooks/pre-commit` on any build.
 - `utils/fs` (`calimero-utils-fs`) - writing an owner-only secret file on Unix and Windows; used by `merod`, `meroctl` and `crates/meroctl/sign`.
 

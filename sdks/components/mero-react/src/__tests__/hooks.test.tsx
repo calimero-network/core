@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppError, errorFrom, upgradeConsent, type NodeEvent } from '@calimero-network/mero-js';
@@ -6,11 +7,8 @@ import {
   useApiKeys,
   useApp,
   useAppAbi,
-  useBlobInfo,
-  useBlobs,
   useCreateOrg,
   useDeleteApp,
-  useDeleteBlob,
   useDeleteOrg,
   useDeleteTeam,
   usePackages,
@@ -36,8 +34,8 @@ import {
   useSetMember,
   useSetTeamMember,
   useSubscription,
-  useUploadBlob,
   useView,
+  useConnectionState,
 } from '../hooks';
 import { useMero } from '../context';
 import { memorySessionStore } from '../storage';
@@ -108,6 +106,180 @@ describe('calls and views', () => {
       await result.current.exec.execute('x');
     });
     expect(result.current.mero.isAuthenticated).toBe(false);
+  });
+
+  it('useView with live watches the view, updates on each answer and closes on unmount', async () => {
+    type Opts = { onAnswer: (a: unknown, i: number) => void; onEnded?: (r?: string) => void; onError?: (e: unknown) => void; intervalMs?: number };
+    const watched: { app: string; view: string; args: unknown; opts: Opts; close: ReturnType<typeof vi.fn> }[] = [];
+    const client = fakeClient({
+      watchView: vi.fn((app: string, view: string, args: unknown, opts: Opts) => {
+        const close = vi.fn();
+        watched.push({ app, view, args, opts, close });
+        return { close };
+      }),
+    });
+    const { result, rerender, unmount } = renderHook(
+      ({ key }) => useView<string>('get', { key }, { live: true, intervalMs: 500 }),
+      { wrapper: wrapper(client), initialProps: { key: 'a' } },
+    );
+    await waitFor(() => expect(watched).toHaveLength(1));
+    expect(watched[0]).toMatchObject({ app: 'app-1', view: 'get', args: { key: 'a' } });
+    expect(watched[0]!.opts.intervalMs).toBe(500);
+    expect(result.current.loading).toBe(true);
+    expect(client.apps.view).not.toHaveBeenCalled();
+
+    act(() => watched[0]!.opts.onAnswer('one', 3));
+    expect(result.current.data).toBe('one');
+    expect(result.current.index).toBe(3);
+    act(() => watched[0]!.opts.onAnswer('two', 4));
+    expect(result.current.data).toBe('two');
+
+    // An app error answer is the hook's error; the next answer clears it.
+    act(() => watched[0]!.opts.onError?.(new AppError('nope', { error: { code: 'NotFound' } })));
+    expect(result.current.error).toBeInstanceOf(AppError);
+    expect(result.current.data).toBe('two');
+    act(() => watched[0]!.opts.onAnswer('three', 5));
+    expect(result.current.error).toBeNull();
+
+    // Equal arguments keep the watch; new ones replace it.
+    rerender({ key: 'a' });
+    expect(watched).toHaveLength(1);
+    rerender({ key: 'b' });
+    await waitFor(() => expect(watched).toHaveLength(2));
+    expect(watched[0]!.close).toHaveBeenCalled();
+
+    act(() => watched[1]!.opts.onEnded?.('access-lost'));
+    expect(result.current.ended).toBe('access-lost');
+    unmount();
+    expect(watched[1]!.close).toHaveBeenCalled();
+  });
+
+  it('useView live keeps the newest answer when a refetch lands late or for old arguments', async () => {
+    type Opts = { onAnswer: (a: unknown, i: number) => void };
+    const watched: { args: unknown; opts: Opts }[] = [];
+    const reads: ((r: { index: number; result: unknown }) => void)[] = [];
+    const client = fakeClient(
+      {
+        watchView: vi.fn((_app: string, _view: string, args: unknown, opts: Opts) => {
+          watched.push({ args, opts });
+          return { close: vi.fn() };
+        }),
+      },
+      { apps: { view: vi.fn(() => new Promise((resolve) => reads.push(resolve))) } },
+    );
+    const { result, rerender } = renderHook(({ key }) => useView<string>('get', { key }, { live: true }), {
+      wrapper: wrapper(client),
+      initialProps: { key: 'a' },
+    });
+    await waitFor(() => expect(watched).toHaveLength(1));
+    act(() => watched[0]!.opts.onAnswer('a3', 3));
+
+    // A refetch that resolves after a newer live answer does not take it back.
+    let pending: Promise<void> | undefined;
+    act(() => {
+      pending = result.current.refetch();
+    });
+    act(() => watched[0]!.opts.onAnswer('a5', 5));
+    await act(async () => {
+      reads[0]!({ index: 4, result: 'a4' });
+      await pending;
+    });
+    expect(result.current.data).toBe('a5');
+    expect(result.current.index).toBe(5);
+
+    // A refetch of the old arguments that resolves after they changed is dropped.
+    act(() => {
+      pending = result.current.refetch();
+    });
+    rerender({ key: 'b' });
+    await waitFor(() => expect(watched).toHaveLength(2));
+    act(() => watched[1]!.opts.onAnswer('b1', 1));
+    await act(async () => {
+      reads[1]!({ index: 9, result: 'a9' });
+      await pending;
+    });
+    expect(result.current.data).toBe('b1');
+  });
+
+  it('useView live drops a refetch that started before its watch was replaced', async () => {
+    type Opts = { onAnswer: (a: unknown, i: number) => void };
+    const watched: Opts[] = [];
+    const reads: ((r: { index: number; result: unknown }) => void)[] = [];
+    const client = fakeClient(
+      {
+        watchView: vi.fn((_app: string, _view: string, _args: unknown, opts: Opts) => {
+          watched.push(opts);
+          return { close: vi.fn() };
+        }),
+      },
+      { apps: { view: vi.fn(() => new Promise((resolve) => reads.push(resolve))) } },
+    );
+    const { result, rerender } = renderHook(({ enabled }) => useView<string>('get', { key: 'a' }, { live: true, enabled }), {
+      wrapper: wrapper(client),
+      initialProps: { enabled: true },
+    });
+    await waitFor(() => expect(watched).toHaveLength(1));
+    let pending: Promise<void> | undefined;
+    act(() => {
+      pending = result.current.refetch();
+    });
+    // The same view and arguments, on a new watch (another session signed in, say).
+    rerender({ enabled: false });
+    expect(result.current.data).toBeUndefined();
+    rerender({ enabled: true });
+    await waitFor(() => expect(watched).toHaveLength(2));
+    await act(async () => {
+      reads[0]!({ index: 7, result: 'old session' });
+      await pending;
+    });
+    expect(result.current.data).toBeUndefined();
+    expect(result.current.loading).toBe(true);
+  });
+
+  it('useView live under StrictMode holds one open watch and closes it on unmount', async () => {
+    const open = new Set<number>();
+    let n = 0;
+    const client = fakeClient({
+      watchView: vi.fn(() => {
+        const id = ++n;
+        open.add(id);
+        return { close: () => open.delete(id) };
+      }),
+    });
+    const Wrapper = wrapper(client);
+    const { unmount } = renderHook(() => useView('get', { key: 'a' }, { live: true }), {
+      wrapper: ({ children }) => (
+        <StrictMode>
+          <Wrapper>{children}</Wrapper>
+        </StrictMode>
+      ),
+    });
+    await waitFor(() => expect(n).toBeGreaterThan(0));
+    expect(open.size).toBe(1);
+    unmount();
+    expect(open.size).toBe(0);
+  });
+
+  it('useConnectionState follows the app stream', async () => {
+    let listener: ((app: string, s: string) => void) | undefined;
+    const client = fakeClient({
+      watches: {
+        state: vi.fn(() => 'idle'),
+        onState: vi.fn((l: (app: string, s: string) => void) => {
+          listener = l;
+          return () => (listener = undefined);
+        }),
+      },
+    });
+    const { result, unmount } = renderHook(() => useConnectionState(), { wrapper: wrapper(client) });
+    expect(result.current).toBe('idle');
+    await waitFor(() => expect(listener).toBeDefined());
+    act(() => listener!('other-app', 'open'));
+    expect(result.current).toBe('idle');
+    act(() => listener!('app-1', 'reconnecting'));
+    expect(result.current).toBe('reconnecting');
+    unmount();
+    expect(listener).toBeUndefined();
   });
 
   it('useView reads, and reads again when the arguments change', async () => {
@@ -356,7 +528,7 @@ describe('apps, orgs, teams, invites', () => {
   });
 });
 
-describe('consent, blobs, presence', () => {
+describe('consent, presence', () => {
   it('opens the consent page and waits for the decision', async () => {
     const client = fakeClient();
     const navigate = vi.fn();
@@ -393,19 +565,6 @@ describe('consent, blobs, presence', () => {
     expect(seen).toEqual(['ABC-123']);
     expect(navigate).not.toHaveBeenCalled();
     expect(result.current.code).toBe('ABC-123');
-  });
-
-  it('uploads a Blob as bytes to the app', async () => {
-    const client = fakeClient();
-    const { result } = renderHook(() => useUploadBlob(), { wrapper: wrapper(client) });
-    await act(async () => {
-      await result.current.upload(new Uint8Array([1, 2, 3]));
-    });
-    expect(client.apps.blobUpload).toHaveBeenCalledWith({
-      app: 'app-1',
-      body: new Uint8Array([1, 2, 3]),
-      contentType: 'application/octet-stream',
-    });
   });
 
   it('presence: follows the snapshot and changes, publishes and retracts', async () => {
@@ -452,13 +611,12 @@ describe('consent, blobs, presence', () => {
 });
 
 describe('the generated method groups', () => {
-  it('reads through them: account, ABI, team, blobs, packages', async () => {
+  it('reads through them: account, ABI, team, packages', async () => {
     const client = fakeClient(
       {},
       {
         apps: {
           abi: vi.fn(async () => ({ bundle: 'b', abi: {} })),
-          blobList: vi.fn(async () => ({ blobs: [{ blobId: 'b1', id: 'h1', size: 1 }] })),
         },
         orgs: { teamGet: vi.fn(async () => ({ teamId: 'team-1' })) },
         packages: { list: vi.fn(async () => ({ packages: [{ package: 'com.x' }] })) },
@@ -469,8 +627,6 @@ describe('the generated method groups', () => {
         account: useAccount(),
         abi: useAppAbi(),
         team: useTeam('org-1', 'team-1'),
-        blobs: useBlobs(),
-        blob: useBlobInfo('b58'),
         packages: usePackages(),
       }),
       { wrapper: wrapper(client) },
@@ -479,14 +635,10 @@ describe('the generated method groups', () => {
       expect(result.current.account.data).toEqual({ accountId: SESSION.accountId });
       expect(result.current.abi.data).toEqual({ bundle: 'b', abi: {} });
       expect(result.current.team.data).toEqual({ teamId: 'team-1' });
-      expect(result.current.blobs.data).toEqual([{ blobId: 'b1', id: 'h1', size: 1 }]);
-      expect(result.current.blob.data).toEqual({ blobId: 'b58', id: 'hex', size: 3 });
       expect(result.current.packages.data).toEqual([{ package: 'com.x' }]);
     });
     expect(client.apps.abi).toHaveBeenCalledWith({ app: 'app-1' });
     expect(client.orgs.teamGet).toHaveBeenCalledWith({ org: 'org-1', team: 'team-1' });
-    expect(client.apps.blobList).toHaveBeenCalledWith({ app: 'app-1' });
-    expect(client.apps.blobInfo).toHaveBeenCalledWith({ app: 'app-1', id: 'b58' });
   });
 
   it('writes through them, with the passkey where the node asks for it', async () => {
@@ -502,7 +654,6 @@ describe('the generated method groups', () => {
         appMeta: useSetAppMetadata(),
         deleteApp: useDeleteApp(),
         upgrade: useUpgradeApp(),
-        deleteBlob: useDeleteBlob(),
         passkeys: usePasskeys(),
       }),
       { wrapper: wrapper(client) },
@@ -519,7 +670,6 @@ describe('the generated method groups', () => {
       await result.current.appMeta.setMetadata('app-1', { title: 'x' });
       await result.current.deleteApp.deleteApp('app-1');
       upgraded = await result.current.upgrade.upgrade({ version: '1.2.0' });
-      await result.current.deleteBlob.deleteBlob('b58');
       await result.current.passkeys.label('cred-1', 'laptop');
     });
     expect(orgId).toBe('org-1');
@@ -536,7 +686,6 @@ describe('the generated method groups', () => {
     expect(client.apps.delete).toHaveBeenCalledWith({ app: 'app-1' });
     expect(client.apps.upgrade.mock.calls[0][0]).toEqual({ app: 'app-1', version: '1.2.0' });
     await expectConfirmedBy(client.apps.upgrade.mock.calls[0][1], passkey);
-    expect(client.apps.blobDelete).toHaveBeenCalledWith({ app: 'app-1', id: 'b58' });
     expect(client.auth.passkeyLabel).toHaveBeenCalledWith({ cred: 'cred-1', label: 'laptop' });
   });
 

@@ -1,0 +1,297 @@
+//! A body that reaches the leader as a forwarded call, and the hold it keeps meanwhile.
+
+use super::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_body_is_attributed_to_its_caller_and_a_removed_member_cannot_send_one() {
+    let f = start().await;
+    let (bob, bob_id, org, app) = shared_app(&f).await;
+    let alice_id = f.account().await;
+    let same = stream(25_000, 40);
+    let by_alice = f.clients[0]
+        .call_with_body(&app, "bodyOwner", &json!({}), None, same.clone())
+        .await
+        .unwrap();
+    assert_eq!(by_alice.result["caller"], json!(alice_id));
+    let by_bob = bob
+        .call_with_body(&app, "bodyOwner", &json!({}), None, same.clone())
+        .await
+        .unwrap();
+    assert_eq!(by_bob.result["caller"], json!(bob_id), "the call's caller");
+
+    let _ok = f.clients[0]
+        .orgs()
+        .remove_member(&org, &bob_id, Some(&mut *f.passkey.lock().await))
+        .await
+        .unwrap();
+    let before = (f.blob_counts(), f.marks());
+    let e = bob
+        .call_with_body(&app, "bodyOwner", &json!({}), None, stream(25_000, 41))
+        .await
+        .unwrap_err();
+    assert!(matches!(code(&e).0, 401 | 403 | 404), "{e}");
+    assert_eq!((f.blob_counts(), f.marks()), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_leader_judges_a_forwarded_body_itself() {
+    let f = start().await;
+    let follower = (f.leader() + 1) % 3;
+    let account = f.account().await;
+    let (applied, before) = (f.applied(), f.blob_counts());
+    let segment = [7u8; 32];
+    let sound = FileMark {
+        id: hex::encode(calimero_node::files::file_id(&[segment])),
+        size: 10,
+        sha256: calimero_log::Bytes(vec![1; 32]),
+        segments: vec![hex::encode(segment)],
+        scope: None,
+        content_type: None,
+    };
+    // A method without the flag: the leader refuses a body the receiving node let through.
+    let e = f
+        .node(follower)
+        .call_component(&forwarded(&f, "putFile", account.clone(), sound.clone()))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "NO_BODY_EXPECTED", "{e}");
+    // A method with it and a sound mark that no replica holds the segments of.
+    let e = f
+        .node(follower)
+        .call_component(&forwarded(&f, "putBody", account.clone(), sound.clone()))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "BYTES_UNAVAILABLE", "{e}");
+    // A method with it, but a mark that is not a file's.
+    let broken = FileMark {
+        id: "00".repeat(32),
+        ..sound
+    };
+    let e = f
+        .node(follower)
+        .call_component(&forwarded(&f, "putBody", account, broken))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "BAD_BODY", "{e}");
+    assert_eq!(
+        (f.applied(), f.blob_counts(), f.charged().await),
+        (applied, before, 0)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_visitor_without_an_account_cannot_send_a_body() {
+    let f = start().await;
+    let made = f.clients[0]
+        .apps()
+        .public_link_create(
+            &f.app,
+            Some("Body"),
+            None,
+            Some(5),
+            Some(&mut *f.passkey.lock().await),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    let token = made["token"].as_str().unwrap().to_owned();
+    let visitor = f.c.client(1);
+    visitor
+        .use_visitor(calimero_client::visitor::Visitor::new(&token, [1; 32]))
+        .await;
+    let before = (f.blob_counts(), f.applied(), f.marks());
+    let e = visitor
+        .call_with_body(&f.app, "publicBody", &json!({}), None, stream(5_000, 50))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e).0, 403, "{e}");
+    assert_eq!((f.blob_counts(), f.applied(), f.marks()), before);
+    assert_eq!(f.charged().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_change_between_storing_the_body_and_the_call_still_records_it_once() {
+    let mut f = start().await;
+    let (old, account) = (f.leader(), f.account().await);
+    let app = f.node(old).sys(|s| s.apps.records[&f.app].clone());
+    let bytes = stream(30_000, 60);
+    let (mark, hold) = f
+        .node(old)
+        .store_body(&app, axum::body::Bytes::from(bytes), &account, None)
+        .await
+        .unwrap();
+    assert_eq!(f.charged().await, 0, "stored bodies are not charged");
+
+    // The hold keeps its node open: the request ends with its leader, as here.
+    drop(hold);
+    f.c.stop(old).await;
+    let new = f.until_leader_is_not(old).await;
+    let req = CallRequest {
+        body: Some(CallBody {
+            mark: mark.clone(),
+            uploader: account.clone(),
+            sources: Vec::new(),
+            known: false,
+        }),
+        ..CallRequest::new(
+            f.app.clone(),
+            "putBody".to_owned(),
+            json!({}),
+            Caller::Account { account },
+        )
+    };
+    let done = f.node(new).call_component(&req).await.unwrap();
+    assert_eq!(done.result, json!(mark.id));
+    assert!(f.holders(&mark.id).len() >= 2, "{:?}", f.holders(&mark.id));
+    let usage = f.clients[new].auth().usage().await.map(wire).unwrap();
+    assert_eq!(used(&usage, &f.payer().await), 30_000);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_the_leader_refuses_leaves_no_charge_and_no_record() {
+    let f = start().await;
+    let follower = (f.leader() + 1) % 3;
+    let (mark, hold, account) = stored(&f, follower, stream(30_000, 70)).await;
+    let e = f
+        .node(follower)
+        .call_component(&body_call_of(&f, "putFile", None, (mark, account)))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "NO_BODY_EXPECTED", "{e}");
+    drop(hold);
+    assert_eq!((f.charged().await, f.marks()), (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_hosts_no_replica_forwards_a_body_the_leader_records() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let app = f.node(0).sys(|s| s.apps.records[&f.app].clone());
+    let outsider = (1..=4).find(|n| !app.replicas.contains(n)).unwrap() as usize - 1;
+    let account = f.account().await;
+    let (mark, hold) = f
+        .node(outsider)
+        .store_body(
+            &app,
+            axum::body::Bytes::from(stream(20_000, 130)),
+            &account,
+            None,
+        )
+        .await
+        .unwrap();
+    let done = f
+        .node(outsider)
+        .call_component(&body_call_of(&f, "putBody", None, (mark.clone(), account)))
+        .await
+        .unwrap();
+    assert_eq!(done.result, json!(mark.id));
+    drop(hold);
+    f.until("the body is recorded on the app's replicas", || {
+        f.marks() == 3
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_leader_checks_a_forwarded_marks_size_hash_and_uploader_against_the_body() {
+    let f = start().await;
+    let follower = (f.leader() + 1) % 3;
+    let (mark, _hold, account) = stored(&f, follower, stream(30_000, 141)).await;
+    let size = FileMark {
+        size: mark.size + 1,
+        ..mark.clone()
+    };
+    let hash = FileMark {
+        sha256: calimero_log::Bytes(vec![9; 32]),
+        ..mark.clone()
+    };
+    let wrong = |mark: FileMark, uploader: &str| CallRequest {
+        body: Some(CallBody {
+            mark,
+            uploader: uploader.to_owned(),
+            sources: Vec::new(),
+            known: false,
+        }),
+        ..CallRequest::new(
+            f.app.clone(),
+            "putBody".to_owned(),
+            json!({}),
+            Caller::Account {
+                account: account.clone(),
+            },
+        )
+    };
+    for (what, req) in [
+        ("size", wrong(size, &account)),
+        ("hash", wrong(hash, &account)),
+        ("uploader", wrong(mark.clone(), "someone-else")),
+    ] {
+        let e = f.node(follower).call_component(&req).await.unwrap_err();
+        assert_eq!(e.code, "BAD_BODY", "{what}: {e}");
+    }
+    assert_eq!((f.charged().await, f.marks()), (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_body_hold_dropped_outside_a_runtime_does_not_panic() {
+    let f = start().await;
+    let (_mark, hold, _) = stored(&f, f.leader(), stream(10_000, 140)).await;
+    std::thread::spawn(move || drop(hold)).join().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hold_of_one_identical_body_never_ends_another_that_is_in_flight() {
+    let f = start().await;
+    let leader = f.leader();
+    let bytes = stream(30_000, 73);
+    let (mark_a, hold_a, account) = stored(&f, leader, bytes.clone()).await;
+    let (mark_b, hold_b, _) = stored(&f, leader, bytes).await;
+    assert_eq!(mark_a.id, mark_b.id);
+    drop(hold_a);
+    f.until("the first hold's release reached the leader", || {
+        f.node(leader).open_uploads() == 1
+    })
+    .await;
+    let on = |i: usize| f.node(i).engine.get_segment(&mark_b.segments[0]).unwrap();
+    assert!((0..3).all(|i| on(i).is_some()), "the other body is intact");
+    let done = f
+        .node(leader)
+        .call_component(&body_call_of(
+            &f,
+            "putBody",
+            None,
+            (mark_b.clone(), account),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(done.result, json!(mark_b.id));
+    drop(hold_b);
+    f.until("the file is on every node and read back", || f.marks() == 3)
+        .await;
+    for i in 0..3 {
+        assert!(
+            f.read_on(i, &mark_b.id, done.index).await.is_ok(),
+            "node {i}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn identical_bodies_of_a_failing_and_a_succeeding_call_leave_the_successful_one_readable() {
+    let f = start().await;
+    for round in 0..4u8 {
+        let bytes = stream(20_000, 80 + u64::from(round));
+        let (bad, good) = tokio::join!(
+            f.body_call(1, "failBody", None, bytes.clone()),
+            f.body_call(2, "putBody", None, bytes),
+        );
+        assert!(bad.is_err());
+        let good = good.unwrap();
+        let id = good.result.as_str().unwrap().to_owned();
+        for i in 0..3 {
+            assert!(
+                f.read_on(i, &id, good.index).await.is_ok(),
+                "round {round} node {i}"
+            );
+        }
+    }
+}

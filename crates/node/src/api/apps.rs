@@ -21,13 +21,13 @@ async fn app_attestation(
     headers: HeaderMap,
     Path(app_id): Path<String>,
     Query(q): Query<AppAttestQuery>,
-) -> ApiResult {
+) -> ApiResult<Json<AppAttestations>> {
     let app_id = node.canonical_app_id(&app_id);
     let app = node.app(&app_id).await?;
     let _p = gate(&node, &headers, &app, "*", false).await?;
     let mut replicas = Vec::new();
     for id in &app.replicas {
-        let Some(addr) = node.sys(|s| s.nodes.get(id).map(|n| n.addr.clone())) else {
+        let Some(addr) = node.sys(|s| s.fleet.nodes.get(id).map(|n| n.addr.clone())) else {
             continue;
         };
         let doc: Result<Value, String> = async {
@@ -49,15 +49,23 @@ async fn app_attestation(
         }
         .await;
         replicas.push(match doc {
-            Ok(d) => json!({ "node": id, "attestation": d }),
-            Err(e) => json!({ "node": id, "error": e }),
+            Ok(d) => ReplicaAttestation::Attested {
+                node: *id,
+                attestation: d,
+            },
+            Err(e) => ReplicaAttestation::Unreachable {
+                node: *id,
+                error: e,
+            },
         });
     }
     // The cluster, said over the caller's attested channel: what each
     // replica's quote must bind, since the documents came in the clear.
-    Ok(Json(
-        json!({ "appId": app_id, "cluster": node.config.cluster, "replicas": replicas }),
-    ))
+    Ok(Json(AppAttestations {
+        app_id,
+        cluster: node.config.cluster.clone(),
+        replicas,
+    }))
 }
 
 /// `422 INIT_FAILED`: app `app_id`'s `init` failed with the app log's `error`.
@@ -81,16 +89,23 @@ pub(crate) async fn offered_bundle(
     version: Option<&str>,
     service: Option<&str>,
 ) -> Result<(String, Option<String>, PackageRef), ApiError> {
+    // The organizations the serve check reads (the deployment's owner and its
+    // offered releases' served orgs) come from their own shards
+    // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    let serve = node.deployment_serve_view(id);
     let find = || {
         node.sys(|s| {
-            let d = s.deployments.get(id)?;
+            let d = s.deployments.records.get(id)?;
             let mut releases: Vec<(String, Services, Services)> = d
                 .apps
                 .values()
                 .filter(|o| o.package == package && version.is_none_or(|v| v == o.version))
                 .filter_map(|o| {
-                    let r = s.offered_release(o)?;
-                    Some((o.version.clone(), r.app_parts().clone(), r.compute.clone()))
+                    // An offer serves only while its owner's side may still use the release.
+                    let r = s
+                        .offered_release(o)
+                        .filter(|r| s.offer_serves_with(d, r, &serve))?;
+                    Some((o.version.clone(), r.app_parts().clone(), r.app_compute()))
                 })
                 .collect();
             releases.sort_by(|a, b| a.0.cmp(&b.0));
@@ -101,7 +116,7 @@ pub(crate) async fn offered_bundle(
     let releases = match find() {
         Some(r) => r,
         None => {
-            let _caught_up = node.sys_fresh().await;
+            crate::node::require_caught_up(node.sys_fresh().await)?;
             find().ok_or_else(|| ApiError::not_found("no such deployment"))?
         }
     };
@@ -141,46 +156,6 @@ pub(crate) async fn offered_bundle(
     })
 }
 
-/// The organization an instance that names none goes to before organizations are
-/// ordinary (below the cluster version that brings `Feature::OrdinaryOrgs`): `owner`'s
-/// personal organization ([`crate::types::Org::personal`]), made now if they have none.
-async fn personal_org(node: &Node, owner: &str) -> Result<String, ApiError> {
-    let find = || node.sys(|s| s.personal_org_of(owner).cloned());
-    if let Some(org) = find() {
-        return Ok(org);
-    }
-    let _caught_up = node.sys_fresh().await;
-    if let Some(org) = find() {
-        return Ok(org);
-    }
-    let org_id = typed_id::<16>();
-    let made = node
-        .sys_write(&SystemCmd::CreateOrg {
-            org_id: org_id.clone(),
-            name: crate::system::PERSONAL_ORG_NAME.to_owned(),
-            actor: owner.to_owned(),
-            release: Some(node.own_release()),
-            recovery_key: None,
-            at: recovery_now(node),
-            name_fits: true,
-            personal: true,
-            app_team: None,
-            capabilities: None,
-        })
-        .await;
-    match made {
-        Ok(_) => Ok(org_id),
-        // Another request of the same account made it first: use that one.
-        Err(e) if e.code == crate::node::PERSONAL_ORG_EXISTS => {
-            let _caught_up = node.sys_fresh().await;
-            find().ok_or_else(|| {
-                ApiError::unavailable("the personal organization is not readable yet")
-            })
-        }
-        Err(e) => Err(e),
-    }
-}
-
 /// `400 ORG_REQUIRED`: the creator is in several organizations and named none.
 pub(crate) const ORG_REQUIRED: &str = "ORG_REQUIRED";
 /// `409 NO_ORGANIZATION`: an `org` instance, and its creator is in no organization.
@@ -189,6 +164,30 @@ pub(crate) const NO_ORGANIZATION: &str = "NO_ORGANIZATION";
 pub(crate) const STANDALONE_INSTANCE: &str = "STANDALONE_INSTANCE";
 /// `400 ORG_INSTANCE`: an `org` instance asks for a new organization.
 pub(crate) const ORG_INSTANCE: &str = "ORG_INSTANCE";
+
+/// `account`'s only organization (`member` or above), on fresh state: `None` when it is in
+/// none, `400 ORG_REQUIRED` when it is in several.
+pub(crate) async fn only_org(node: &Node, account: &str) -> Result<Option<String>, ApiError> {
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    let mine: Vec<String> = node.sys(|s| s.orgs_of(account).into_iter().cloned().collect());
+    match mine.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some(one.clone())),
+        _ => Err(ApiError::bad_request(
+            ORG_REQUIRED,
+            "you are in several organizations: name the one this is for (`org`)",
+        )),
+    }
+}
+
+/// `409 NO_ORGANIZATION`: what `needs` asks for an organization the caller is in, and it is in none.
+pub(crate) fn no_organization(needs: &str) -> ApiError {
+    ApiError::new(
+        409,
+        NO_ORGANIZATION,
+        &format!("{needs}, and you are in none: create one or accept an invite first"),
+    )
+}
 
 /// The instance mode of `release` (`instanceOrg` in its signed manifest): the one its
 /// record keeps, else (a release recorded before the node kept it) its `.mpk`'s. A raw
@@ -202,6 +201,7 @@ pub(crate) async fn instance_org_of(
     };
     let Some(v) = node.sys(|s| {
         s.packages
+            .records
             .get(&r.package)
             .and_then(|p| p.versions.get(&r.version))
             .cloned()
@@ -244,42 +244,25 @@ fn standalone_org_name(
 }
 
 /// The organization a new instance (not a unit's member, which joins its instance's)
-/// goes into, judged by its release's instance mode once organizations are ordinary
-/// (`Feature::OrdinaryOrgs`):
+/// goes into, judged by its release's instance mode:
 /// - `standalone`: a new organization, made now (its creator the owner); naming one is
 ///   `400 STANDALONE_INSTANCE`.
 /// - `org`: the one named, else the creator's only one (`member` or above); several is `400
 ///   ORG_REQUIRED`, none `409 NO_ORGANIZATION`; asking for a new one is `400 ORG_INSTANCE`.
 /// - `either`: the one named, a new one when asked for (`newOrg`), else the creator's only
 ///   one, else (none) a new one; several is `400 ORG_REQUIRED`.
-///
-/// Below that version, as before: the one named, else the owner's personal organization.
 async fn instance_org(
     node: &Node,
     owner: &str,
     body: &CreateAppBody,
     release: Option<&PackageRef>,
 ) -> Result<String, ApiError> {
-    use crate::system::cluster_version::Feature;
     use calimero_bundle::InstanceOrg;
     if body.org.is_some() && body.new_org.is_some() {
         return Err(ApiError::bad_request(
             "BAD_REQUEST",
             "name an organization (`org`) or ask for a new one (`newOrg`), not both",
         ));
-    }
-    if node
-        .require_features(&[Feature::OrdinaryOrgs])
-        .await
-        .is_err()
-    {
-        if body.new_org.is_some() {
-            node.require_features(&[Feature::OrdinaryOrgs]).await?;
-        }
-        return match &body.org {
-            Some(org) => Ok(org.clone()),
-            None => personal_org(node, owner).await,
-        };
     }
     let mode = instance_org_of(node, release).await?;
     let label = release.map_or_else(|| "this bundle".to_owned(), |r| r.package.clone());
@@ -302,30 +285,17 @@ async fn instance_org(
             ))
         }
         (InstanceOrg::Standalone, _) | (InstanceOrg::Either, Some(_)) => {}
-        (InstanceOrg::Org | InstanceOrg::Either, None) => {
-            let _caught_up = node.sys_fresh().await;
-            let mine: Vec<String> = node.sys(|s| s.orgs_of(owner).into_iter().cloned().collect());
-            match mine.as_slice() {
-                [one] => return Ok(one.clone()),
-                [] if mode == InstanceOrg::Org => {
-                    return Err(ApiError::new(
-                        409,
-                        NO_ORGANIZATION,
-                        &format!("an instance of {label} goes into an organization you are in, and you are in none: create one or accept an invite first"),
-                    ))
-                }
-                [] => {}
-                _ => {
-                    return Err(ApiError::bad_request(
-                        ORG_REQUIRED,
-                        "you are in several organizations: name the one the instance goes into (`org`)",
-                    ))
-                }
+        (InstanceOrg::Org | InstanceOrg::Either, None) => match only_org(node, owner).await? {
+            Some(one) => return Ok(one),
+            None if mode == InstanceOrg::Org => {
+                return Err(no_organization(&format!(
+                    "an instance of {label} goes into an organization you are in"
+                )))
             }
-        }
+            None => {}
+        },
     }
-    // A new organization, its creator the owner, approving this node's release as the
-    // personal one did.
+    // A new organization, its creator the owner, approving this node's release.
     let org_id = typed_id::<16>();
     let _made = node
         .sys_write(&SystemCmd::CreateOrg {
@@ -335,8 +305,6 @@ async fn instance_org(
             release: Some(node.own_release()),
             recovery_key: None,
             at: recovery_now(node),
-            name_fits: true,
-            personal: false,
             app_team: None,
             capabilities: None,
         })
@@ -394,6 +362,10 @@ pub(super) struct CreateAppBody {
     /// unit_offer }`). The node's own, never a client's.
     #[serde(skip)]
     unit_offer: Option<PackageRef>,
+    /// A unit's member: the release `unit_members` chose for it, which it runs as judged
+    /// there. The node's own, never a client's.
+    #[serde(skip)]
+    unit_release: Option<PackageRef>,
     /// Asked by a session bound to the package's own frontend through the consent page's
     /// install sheet: it runs a release that frontend sees, as `POST /apps` from that
     /// session does. The node's own, never a client's.
@@ -435,16 +407,70 @@ pub(crate) async fn create_installed(
         metadata: Value::Null,
         deployment: i.deployment,
         unit_offer: None,
+        unit_release: None,
         from_frontend: i.from_frontend,
     };
-    create_instance(node, p, owner, body, 0).await
+    create_instance(node, p, owner, body, 0, None).await
 }
 
+/// `503` naming organization `org`, which this node holds no copy of, as the one a new
+/// instance goes into: [`app_create`] relays the request to a node that holds it, with `org`
+/// chosen ([`crate::api::relay::CHOSEN_ORG_HEADER`]).
+fn held_elsewhere(org: &str) -> ApiError {
+    ApiError::unavailable("the instance's organization is held on other nodes")
+        .with_details(json!({ "heldElsewhere": org }))
+}
+
+/// `POST /apps`. An instance for an organization this node holds no copy of is made on a
+/// node that holds it (`api/relay.rs`): at once when the body names it, else once this node
+/// chose it (the account's only or personal organization, or one made for the instance),
+/// with the organization it chose, so the other node does not choose again.
 async fn app_create(
     State(node): State<Arc<Node>>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+    key: Option<Extension<calimero_sealed::PeerKey>>,
     headers: HeaderMap,
     body: axum::body::Bytes,
+) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    let chosen = super::relay::chosen_org(&node, &headers, key).await;
+    let named = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v["org"].as_str().map(str::to_owned));
+    let relay = |org: String, chosen: bool| {
+        let (node, method, uri, headers, body) = (&node, &method, &uri, &headers, body.clone());
+        async move {
+            super::relay::for_subject(node, Some(&org), None, method, uri, headers, body, chosen)
+                .await
+        }
+    };
+    if let Some(org) = named.filter(|_| chosen.is_none()) {
+        if let Some(relayed) = relay(org, false).await {
+            return relayed;
+        }
+    }
+    match app_create_here(&node, &headers, body.clone(), chosen).await {
+        Err(e) if e.details["heldElsewhere"].is_string() => {
+            let org = e.details["heldElsewhere"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            relay(org, true).await.unwrap_or_else(|| e.into_response())
+        }
+        answer => answer.into_response(),
+    }
+}
+
+/// [`app_create`] on this node, in organization `chosen` when a relaying node chose it.
+async fn app_create_here(
+    node: &Arc<Node>,
+    headers: &HeaderMap,
+    body: axum::body::Bytes,
+    chosen: Option<String>,
 ) -> ApiResult {
+    let node = Arc::clone(node);
+    let headers = headers.clone();
     let raw: Value = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
     // The single access mode clients before 1.0.0-rc.33 sent is refused, never ignored:
@@ -466,8 +492,17 @@ async fn app_create(
     match p.bound_app() {
         // A frontend makes instances of its own package, already installed.
         Some(pkg) => {
-            let installed = node.sys(|s| s.packages.contains_key(pkg));
-            if body.bundle.is_some() || body.package.as_deref() != Some(pkg) || !installed {
+            let (installed, admitted) = node.sys(|s| {
+                (
+                    s.packages.records.contains_key(pkg),
+                    p.origin_admits(s, None),
+                )
+            });
+            if body.bundle.is_some()
+                || body.package.as_deref() != Some(pkg)
+                || !installed
+                || !admitted
+            {
                 return Err(ApiError::forbidden(
                     "a session opened on an app's frontend creates instances of that app only",
                 ));
@@ -481,35 +516,30 @@ async fn app_create(
         return Err(ApiError::forbidden("read-only API key"));
     }
     let owner = p.account()?;
-    create_instance(&node, &p, owner, body, 0).await.map(Json)
+    create_instance(&node, &p, owner, body, 0, chosen)
+        .await
+        .map(Json)
 }
 
 /// Refused `403 DEPLOY_NOT_GRANTED` when `owner` may not create an instance from no
-/// deployment ([`crate::system::SystemState::creates_outside_offers`]); else whether its
-/// `CreateApp` carries the rule, once every node reads it.
+/// deployment ([`crate::system::SystemState::creates_outside_offers`]).
 async fn outside_offers(
     node: &Node,
     owner: &str,
     release: Option<&PackageRef>,
     now: u64,
-) -> Result<bool, ApiError> {
+) -> Result<(), ApiError> {
     let may = || node.sys(|s| s.creates_outside_offers(owner, release, now));
     if !may() {
-        let _caught_up = node.sys_fresh().await;
+        crate::node::require_caught_up(node.sys_fresh().await)?;
         if !may() {
             return Err(crate::node::not_a_deployer());
         }
     }
-    let granted = node.sys(|s| s.governance().deployments == crate::system::Deployments::Granted);
-    Ok(granted
-        && node
-            .require_features(&[crate::system::cluster_version::Feature::OffersOnly])
-            .await
-            .is_ok())
+    Ok(())
 }
 
-/// How deep `create` references may nest: an app, the apps it creates, theirs.
-pub(crate) const MAX_UNIT_DEPTH: usize = 3;
+pub(crate) use calimero_control_plane::limits::MAX_UNIT_DEPTH;
 
 /// Creates one instance for `owner`, after the apps its release creates with it (`uses`
 /// with `mode: create`, [`unit_members`]), and waits for its `init`. `depth` counts the
@@ -520,9 +550,17 @@ async fn create_instance(
     owner: String,
     body: CreateAppBody,
     depth: usize,
+    chosen: Option<String>,
 ) -> Result<Value, ApiError> {
+    // Release visibility, publisher and membership are read below: not from a lagging replica.
+    node.require_fresh(None).await?;
     let now = now_secs();
-    let (bundle, compute_bundle, release) = match (&body.deployment, &body.unit_offer) {
+    let (bundle, compute_bundle, release) = match (&body.deployment, &body.unit_release) {
+        // A unit's member: the release `unit_members` chose, nothing else.
+        (_, Some(chosen)) => {
+            let (bundle, compute) = chosen_parts(node, chosen)?;
+            (bundle, compute, Some(chosen.clone()))
+        }
         // From a deployment's offer: installed already, and the caller's
         // to run whether or not they see the release otherwise.
         (Some(d), None) => {
@@ -545,45 +583,61 @@ async fn create_instance(
             .await?;
             (bundle, compute, Some(release))
         }
-        // A unit's member, or an app from a release or a bundle.
-        _ => {
+        // An app from a release or a bundle.
+        (None, None) => {
+            // Checked above: a bound session names its own package only.
+            let via = if p.bound_app().is_some() || body.from_frontend {
+                Via::Frontend
+            } else {
+                Via::Account
+            };
             bundle_named(
                 node,
                 body.bundle.clone(),
                 body.package.as_deref(),
                 body.version.as_deref(),
                 body.service.as_deref(),
-                &owner,
-                // Checked above: a bound session names its own package only. A member from
-                // a deployment runs the release its instance's offered release pins, whether
-                // or not its owner sees it otherwise, as the instance does.
-                p.bound_app().is_some() || body.unit_offer.is_some() || body.from_frontend,
+                (&owner, body.org.as_deref()),
+                via,
             )
             .await?
         }
     };
-    let offers_only = match body.deployment {
-        None => outside_offers(node, &owner, release.as_ref(), now).await?,
-        Some(_) => false,
-    };
+    if body.deployment.is_none() {
+        outside_offers(node, &owner, release.as_ref(), now).await?;
+    }
     // The executor is decided once, here, from the WASM the bundle names (a
     // package's service, or the raw upload), and recorded with the app. A core
     // module (an SDK 0.12 app) makes no app.
-    let executor = node.executor_of(&bundle).await?;
+    // A release of only pipelines has no WASM to name an executor.
+    let executor = if node.sys(|s| s.pipelines_only_release(release.as_ref())) {
+        crate::types::Executor::Component
+    } else {
+        node.executor_of(&bundle).await?
+    };
     if executor != crate::types::Executor::Component {
         return Err(ApiError::unsupported_bundle());
     }
-    // A component's confirm methods are its ABI's (S5), never the request's.
+    // A component's confirm methods are its ABI's, never the request's.
     if serde_json::to_vec(&body.init_args).map_or(0, |a| a.len()) > crate::node::MAX_ARGS_BYTES {
         return Err(crate::node::args_too_large());
     }
     let confirm_methods: Vec<String> = Vec::new();
     // Every instance is in an organization: a unit's member joins its instance's, any
     // other goes where its release's instance mode says (`instance_org`).
-    let org = match (&body.org, depth) {
-        (Some(org), 1..) => org.clone(),
+    let org = match (&body.org, depth, chosen) {
+        (_, 0, Some(chosen)) => chosen,
+        (Some(org), 1.., _) => org.clone(),
         _ => instance_org(node, &owner, &body, release.as_ref()).await?,
     };
+    // An organization this node holds no copy of is judged where it is held
+    // ([`held_elsewhere`]); a unit's members follow their instance there.
+    node.await_org_placed(&org).await;
+    if depth == 0 && node.reads_org_remotely(&org) {
+        return Err(held_elsewhere(&org));
+    }
+    // The organization's approvals, as of now: a replica without them reads as unrestricted.
+    node.require_fresh(Some(&org)).await?;
     // Past a release deadline the app's approver has not met, no new app;
     // `CreateApp` asks again at the same time.
     if let Some(stall) = node.sys(|s| {
@@ -601,8 +655,8 @@ async fn create_instance(
     });
     // Nor a node whose runtime is older than the release needs.
     let min_runtime = node.min_runtime_of(release.as_ref(), &bundle).await;
-    let replicas = node
-        .place(approved.as_ref(), now, min_runtime.as_ref())
+    let mut replicas = node
+        .place(&org, approved.as_ref(), now, min_runtime.as_ref())
         .await;
     if replicas.is_empty() {
         if let Some(min) = &min_runtime {
@@ -625,7 +679,7 @@ async fn create_instance(
     let mut init_args = body.init_args;
     let links = match &release {
         Some(release) => {
-            let unit = unit_members(node, release).await?;
+            let unit = unit_members(node, release, &owner, body.deployment.as_deref()).await?;
             if unit.is_empty() {
                 BTreeMap::new()
             } else {
@@ -636,11 +690,6 @@ async fn create_instance(
                     ));
                 }
                 // Members of an instance from a deployment carry the deployment.
-                let mut features = vec![crate::system::cluster_version::Feature::AppLinks];
-                if body.deployment.is_some() {
-                    features.push(crate::system::cluster_version::Feature::WholeUnits);
-                }
-                node.require_features(&features).await?;
                 if init_args.get("links").is_some() {
                     return Err(ApiError::bad_request(
                         "BAD_REQUEST",
@@ -659,6 +708,12 @@ async fn create_instance(
                 });
                 let mut links = BTreeMap::new();
                 for (name, (package, version)) in unit.members {
+                    let chosen = PackageRef {
+                        package: package.clone(),
+                        version: version.clone(),
+                        service: None,
+                        compute: false,
+                    };
                     let member = CreateAppBody {
                         name: format!("{}.{name}", body.name),
                         bundle: None,
@@ -672,10 +727,18 @@ async fn create_instance(
                         metadata: json!({ "unit": { "of": body.name, "as": name } }),
                         deployment: body.deployment.clone(),
                         unit_offer: unit_offer.clone(),
+                        unit_release: Some(chosen),
                         from_frontend: body.from_frontend,
                     };
-                    let made = Box::pin(create_instance(node, p, owner.clone(), member, depth + 1))
-                        .await?;
+                    let made = Box::pin(create_instance(
+                        node,
+                        p,
+                        owner.clone(),
+                        member,
+                        depth + 1,
+                        None,
+                    ))
+                    .await?;
                     let id = made["appId"].as_str().unwrap_or_default().to_owned();
                     let _prev = links.insert(name, id);
                 }
@@ -692,9 +755,23 @@ async fn create_instance(
     };
     let links_answer = links.clone();
     let app_id = typed_id::<16>();
+    // Order the replica set so the first — the one that initialises the group
+    // and so becomes its first leader — is round-robin across the nodes by how
+    // many apps already exist, rather than always the lowest id. The first app
+    // (index 0) is unchanged; each later one moves along. Done on the leader,
+    // before the set is recorded, so every node applies the same order
+    // (`crate::placement::order_for_leader`).
+    let app_index = node.sys(|s| s.apps.records.len() as u64);
+    crate::placement::order_for_leader(&mut replicas, app_index);
     let has_compute = compute_bundle.is_some();
     let components = node.sys(|s| s.components_of(release.as_ref()));
     let access = body.grants.map_or_else(Access::org, Access::new);
+    // Bake the organization from its own shard (its tenant group) into the
+    // entry: `apply` runs on the root group, which cannot read another shard,
+    // so every replica judges the app's membership, capability and grant checks
+    // against the organization this read sees
+    // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+    let baked_org = node.org_of(&org).map(Box::new);
     let out = node
         .sys_write(&SystemCmd::CreateApp {
             app: Box::new(crate::types::AppRecord {
@@ -712,7 +789,9 @@ async fn create_instance(
                 init_args,
                 metadata: body.metadata,
                 last_upgrade: None,
+                owner_seen_at: None,
                 deployment: body.deployment,
+                egress_epoch: 0,
                 compute_bundle,
                 components,
                 release,
@@ -721,9 +800,10 @@ async fn create_instance(
                 attached: BTreeMap::new(),
                 restore_point: None,
                 egress_off: false,
+                lineage: None,
             }),
+            org: baked_org,
             unit_offer: body.unit_offer,
-            offers_only,
         })
         .await?;
     // Wait for the app's first entry (init) to commit somewhere; a compute-only app's is empty,
@@ -744,13 +824,12 @@ async fn create_instance(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    Ok(json!({
-        "appId": app_id,
-        "contextId": hex::encode(sha256(app_id.as_bytes())),
-        "group": out["group"],
-        "replicas": out["replicas"],
-        "compute": has_compute,
-        "links": links_answer,
+    Ok(json!(AppCreated {
+        app_id,
+        group: out["group"].as_u64().unwrap_or_default(),
+        replicas: serde_json::from_value(out["replicas"].clone()).unwrap_or_default(),
+        compute: has_compute,
+        links: links_answer,
     }))
 }
 
@@ -768,16 +847,41 @@ impl Unit {
     }
 }
 
+/// The app component and compute component of the installed release `r`, a unit member's.
+fn chosen_parts(node: &Node, r: &PackageRef) -> Result<(String, Option<String>), ApiError> {
+    let (services, compute) = node
+        .sys(|s| {
+            let v = s
+                .packages
+                .records
+                .get(&r.package)?
+                .versions
+                .get(&r.version)?;
+            Some((v.app_parts().clone(), v.app_compute()))
+        })
+        .ok_or_else(|| ApiError::not_found("no such package version"))?;
+    let key = r.service.as_deref().unwrap_or_default();
+    let bundle = services
+        .get(key)
+        .cloned()
+        .ok_or_else(|| crate::packages::no_such_service(&r.package, &r.version, key, &services))?;
+    Ok((bundle, compute.get(key).cloned()))
+}
+
 /// The [`Unit`] of `release`, read from its verified manifest and embedded ABI. Each
 /// member's release is the one its lock pinned (`uses.version`), else the newest installed
-/// release of the package inside its range; a package with none is `409
-/// USES_NOT_INSTALLED`, naming what to install.
+/// release of the package inside its range, among those `creator` may use, the release's
+/// own signer published, or someone acting for the owner of `deployment` (the instance's)
+/// may use; a package with none is `409 USES_NOT_INSTALLED`, naming what to install.
 pub(crate) async fn unit_members(
     node: &Node,
     release: &crate::system::PackageRef,
+    creator: &str,
+    deployment: Option<&str>,
 ) -> Result<Unit, ApiError> {
     let Some(version) = node.sys(|s| {
         s.packages
+            .records
             .get(&release.package)
             .and_then(|p| p.versions.get(&release.version))
             .cloned()
@@ -809,10 +913,47 @@ pub(crate) async fn unit_members(
         if u.mode != calimero_bundle::UseMode::Create {
             continue;
         }
-        if let Err(e) = semver::VersionReq::parse(&u.range) {
-            return Err(ApiError::bad_request("BAD_USES", &e.to_string()));
-        }
-        let chosen = node.sys(|s| s.release_of_use(&(&u).into()).map(|(_, v)| v));
+        let range = semver::VersionReq::parse(&u.range)
+            .map_err(|e| ApiError::bad_request("BAD_USES", &e.to_string()))?;
+        // The used release's serving organizations come from their own shards
+        // (their tenant groups), so a member sees a private used release their
+        // organization serves
+        // (<https://github.com/calimero-network/core/blob/master/docs/design/system-group-sharding.md>).
+        let used_orgs = node.release_org_view(&u.package);
+        let serve = deployment
+            .map(|d| node.deployment_serve_view(d))
+            .unwrap_or_default();
+        let installed: Vec<String> = node.sys(|s| {
+            let same_signer = s.same_signer(&release.package, &u.package);
+            let serves = |v: &crate::system::PackageVersion| {
+                deployment
+                    .and_then(|d| s.deployments.records.get(d))
+                    .is_some_and(|d| s.offer_serves_with(d, v, &serve))
+            };
+            s.packages
+                .records
+                .get(&u.package)
+                .map(|p| {
+                    p.versions
+                        .iter()
+                        .filter(|(_, v)| {
+                            same_signer || s.sees_release_with(v, creator, &used_orgs) || serves(v)
+                        })
+                        .map(|(k, _)| k.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+        let chosen = match &u.version {
+            Some(v) if installed.contains(v) => Some(v.clone()),
+            Some(_) => None,
+            None => installed
+                .iter()
+                .filter_map(|v| semver::Version::parse(v).ok().map(|p| (p, v)))
+                .filter(|(p, _)| range.matches(p))
+                .max_by(|a, b| a.0.cmp(&b.0))
+                .map(|(_, v)| v.clone()),
+        };
         let Some(chosen) = chosen else {
             return Err(ApiError::new(
                 409,
@@ -849,7 +990,7 @@ pub async fn app_ready(node: &Node, app_id: &str) -> Option<Result<(), Value>> {
     let addr = node.sys(|s| {
         app.replicas
             .iter()
-            .find_map(|r| s.nodes.get(r).map(|n| n.addr.clone()))
+            .find_map(|r| s.fleet.nodes.get(r).map(|n| n.addr.clone()))
     })?;
     let v = node
         .peer_forward(&addr, "internal/app-ready", &json!({ "appId": app_id }))
@@ -876,44 +1017,60 @@ async fn app_list(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Query(q): Query<AppListQuery>,
-) -> ApiResult {
+) -> ApiResult<Json<AppList>> {
     let p = principal(&node, &headers).await?;
     let account = p
         .as_ref()
         .and_then(|p| p.caller.account().map(str::to_owned));
     let bound = p.as_ref().and_then(|p| p.bound_app().map(str::to_owned));
-    let apps: Vec<Value> = node.sys(|s| {
+    let reader = crate::report::Reader::Account(account.as_deref().unwrap_or_default());
+    let key = p.as_ref().and_then(|p| p.api_key.clone());
+    // Each app's organization, read from its shard, for the reach filter below.
+    let org_recs: std::collections::HashMap<crate::types::OrgId, crate::types::Org> = node
+        .sys(|s| {
+            s.apps
+                .records
+                .values()
+                .map(|a| a.org.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+        })
+        .into_iter()
+        .filter_map(|o| node.org_of(&o).map(|r| (o, r)))
+        .collect();
+    let apps: Vec<AppEntry> = node.sys(|s| {
         s.apps
-            .values()
-            .map(|a| (a, s.running_release(a)))
-            .filter(|(_, r)| {
-                bound
-                    .as_ref()
-                    .is_none_or(|pkg| r.as_ref().is_some_and(|r| r.package == *pkg))
+            .records.values()
+            .filter(|a| {
+                key.as_ref()
+                    .is_none_or(|k| super::key_scoped_to(k, &a.app_id))
             })
-            .filter(|(a, _)| !a.access.anyone() || account.as_deref() == Some(a.owner.as_str()))
-            .filter(|(a, _)| s.may_reach(a, account.as_deref()))
-            .filter(|(a, _)| q.bundle.as_ref().is_none_or(|b| *b == a.bundle))
-            .filter(|(_, r)| {
-                q.package
-                    .as_ref()
-                    .is_none_or(|p| r.as_ref().is_some_and(|r| r.package == *p))
+            .filter(|a| !a.access.anyone() || account.as_deref() == Some(a.owner.as_str()))
+            .filter(|a| match &p {
+                Some(p) => p.reaches(s, a, org_recs.get(&a.org)),
+                None => s.may_reach(a, None, org_recs.get(&a.org)),
             })
-            .map(|(a, release)| {
-                json!({
-                    "appId": a.app_id,
-                    "name": a.name,
-                    "owner": a.owner,
-                    "org": a.org,
-                    "bundle": a.bundle,
-                    "package": release.as_ref().map(|r| &r.package),
-                    "version": release.as_ref().map(|r| &r.version),
-                    "deployment": a.deployment,
+            .filter(|a| p.as_ref().is_none_or(|p| p.origin_admits(s, Some(&a.app_id))))
+            .filter(|a| q.bundle.as_ref().is_none_or(|b| *b == a.bundle))
+            .map(|a| (a, crate::report::release_of_app(s, a, reader)))
+            // Releases may share a WASM: filter by the release the row names, not the bundle's.
+            .filter(|(_, release)| {
+                [&bound, &q.package].into_iter().flatten().all(|pkg| {
+                    release.as_ref().is_some_and(|r| r.package == *pkg)
                 })
+            })
+            .map(|(a, release)| AppEntry {
+                app_id: a.app_id.clone(),
+                name: a.name.clone(),
+                owner: a.owner.clone(),
+                org: a.org.clone(),
+                bundle: a.bundle.clone(),
+                package: release.as_ref().map(|r| r.package.clone()),
+                version: release.as_ref().map(|r| r.version.clone()),
+                deployment: a.deployment.clone(),
             })
             .collect()
     });
-    Ok(Json(json!({ "apps": apps })))
+    Ok(Json(AppList { apps }))
 }
 
 /// Delete an app instance: its owner, or an admin of its organization. An instance whose
@@ -927,42 +1084,35 @@ async fn app_delete(
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
-    let app = node.app(&app_id).await?;
+    // As of a round of its organization's tenant group, the record read after it.
+    let app = node.app_caught_up(&app_id).await?;
     p.within(&node, &app)?;
-    let (instance, unit, logged) = node.sys(|s| {
+    let (instance, unit) = node.sys(|s| {
         (
             s.unit_parent(&app_id).map(str::to_owned),
             s.unit_of(&app_id),
-            s.cluster_version.clone(),
         )
     });
     if let Some(instance) = instance {
-        return Err(ApiError::new(
+        let refused = ApiError::new(
             409,
             "UNIT_MEMBER",
             &format!("this app is a member of instance {instance}'s unit: delete the instance"),
-        ));
+        );
+        return Err(hidden_from(&node, &app, Some(&account), refused));
     }
-    // The whole-unit rule once the cluster applies it; an instance with members waits for it
-    // (`409 FEATURE_NOT_ACTIVE`), and any other app is deleted alone either way.
-    let whole = !unit.is_empty()
-        || crate::system::cluster_version::check(
-            logged.as_deref(),
-            &[crate::system::cluster_version::Feature::WholeUnits],
-        )
-        .is_ok();
     let _ok = node
         .sys_write(&SystemCmd::DeleteApp {
             app_id: app_id.clone(),
             actor: account,
-            owner_in_org: true,
-            owner_in_team: true,
-            members: whole.then(|| unit.clone()),
+            members: unit.clone(),
         })
         .await?;
-    Ok(Json(
-        json!({ "appId": app_id, "deleted": true, "members": unit }),
-    ))
+    Ok(Json(json!(AppDeleted {
+        app_id,
+        deleted: true,
+        members: unit,
+    })))
 }
 
 async fn app_get(
@@ -974,30 +1124,60 @@ async fn app_get(
     let p = principal(&node, &headers).await?;
     // As in `gate`: an anonymous caller is judged on the cluster's latest
     // system state too, so an app made private through another node is hidden
-    // here at once (#4723). `principal` already read fresh for a credential.
+    // here at once. `principal` already read fresh for a credential.
     // Read before the record, so the record answered is the fresh one.
     if p.is_none() {
         node.sys_fresh().await;
     }
-    let app = node.app(&app_id).await?;
+    // As of a round of its organization's tenant group, the record read after it.
+    let (app, org_fresh) = node.fresh_app(&app_id).await?;
     if let Some(p) = &p {
+        crate::node::require_caught_up(org_fresh)?;
         p.within(&node, &app)?;
     }
     let account = p.as_ref().and_then(|p| p.caller.account());
-    if !reaches(&node, &app, account) {
+    if !principal_reaches(&node, &app, p.as_ref()) {
         return Err(ApiError::not_found("no such app"));
     }
     // Its public links are its managers' to see.
-    let manages = account.is_some_and(|a| node.sys(|s| s.manages_grants(&app, a)));
+    let morg = node.org_of(&app.org);
+    let manages = account.is_some_and(|a| node.sys(|s| s.manages_grants(&app, a, morg.as_ref())));
     let mut app = app;
     if !manages {
         app.access = app.access.without_links();
     }
     let mut v = serde_json::to_value(&app).unwrap_or_default();
-    // A guest sees none of the organization's people: only their own grant.
-    if let Some(a) = account {
-        if node.sys(|s| s.is_guest(&app, a)) {
-            v["grants"] = json!(app.access.only(a));
+    // A guest sees none of the organization's people: only their own grant; a site's session,
+    // reaching it through the site grant alone, only that grant.
+    let org = node.org_of(&app.org);
+    // A member who does not manage its grants sees the grants that name no person and their
+    // own, never another person's: who else reaches it is its managers' to see.
+    let shown = node.sys(|s| match account {
+        Some(a) if s.is_guest(&app, a, org.as_ref()) => Some(app.access.only(a)),
+        _ if !s.may_reach(&app, account, org.as_ref()) => {
+            Some(Access::new(vec![crate::types::Grant::Site]))
+        }
+        Some(a) if !manages => Some(Access::new(
+            app.access
+                .grants()
+                .iter()
+                .filter(|g| match g {
+                    crate::types::Grant::Account { account, .. } => account == a,
+                    _ => true,
+                })
+                .cloned()
+                .collect(),
+        )),
+        _ => None,
+    });
+    if let Some(grants) = shown {
+        v["grants"] = json!(grants);
+    }
+    // The arguments `init` ran with are its managers' to read: an owner may have set them
+    // to anything, a key or a partner's name among them.
+    if !manages {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("initArgs");
         }
     }
     Ok(Json(v))
@@ -1028,11 +1208,12 @@ fn refuse_app_invite(
     app: &crate::types::AppRecord,
     actor: &str,
 ) -> Result<(), ApiError> {
+    let org = node.org_of(&app.org);
     node.sys(|s| {
-        if !s.may_reach(app, Some(actor)) {
+        if !s.may_reach(app, Some(actor), org.as_ref()) {
             return Err(ApiError::not_found("no such app"));
         }
-        if !s.manages_grants(app, actor) {
+        if !s.manages_grants(app, actor, org.as_ref()) {
             return Err(ApiError::forbidden(
                 "only whoever may change the instance's access invites its guests",
             ));
@@ -1053,8 +1234,9 @@ async fn app_invite_create(
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
-    let app = node.app(&app_id).await?;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    // As of a round of its organization's tenant group, the record read after it.
+    let app = node.app_caught_up(&app_id).await?;
     refuse_app_invite(&node, &app, &actor)?;
     let ttl = body.ttl_secs.unwrap_or(7 * 24 * 3600);
     let uses = body.uses.unwrap_or(1);
@@ -1077,11 +1259,6 @@ async fn app_invite_create(
             "scope is at most 256 bytes of JSON",
         ));
     }
-    node.require_features(&[
-        crate::system::cluster_version::Feature::Guests,
-        crate::system::cluster_version::Feature::AccessGrants,
-    ])
-    .await?;
     let now = now_secs();
     let token = format!("inv_{}", b64url(&random::<24>()));
     let invite = crate::types::AppInvite {
@@ -1135,7 +1312,7 @@ async fn app_invite_create(
             consent: c.consent,
         })
         .await?;
-    Ok(Json(json!({ "token": token })))
+    Ok(Json(json!(AppInviteMade { token })))
 }
 
 /// The instance's pending invites, for whoever manages its guests: key, uses left, expiry,
@@ -1148,30 +1325,34 @@ async fn app_invite_list(
     let app_id = node.canonical_app_id(&app_id);
     let p = signed_in(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
-    let app = node.app(&app_id).await?;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    // As of a round of its organization's tenant group, the record read after it.
+    let app = node.app_caught_up(&app_id).await?;
+    p.within(&node, &app)?;
     let now = now_secs();
+    let org = node.org_of(&app.org);
     node.sys(|s| {
-        if !s.may_reach(&app, Some(&actor)) || !s.manages_grants(&app, &actor) {
+        if !s.may_reach(&app, Some(&actor), org.as_ref())
+            || !s.manages_grants(&app, &actor, org.as_ref())
+        {
             return Err(ApiError::not_found("no such app"));
         }
-        let invites: Vec<Value> = s
+        let invites: Vec<AppInviteView> = s
+            .apps
             .app_invites
             .iter()
             .filter(|(_, i)| i.app == app_id)
-            .map(|(k, i)| {
-                json!({
-                    "inviteKey": k,
-                    "usesLeft": i.uses_left,
-                    "expiresAt": i.expires_at,
-                    "expired": i.expires_at <= now,
-                    "createdBy": i.created_by,
-                    "createdAt": i.created_at,
-                    "scope": i.scope,
-                })
+            .map(|(k, i)| AppInviteView {
+                invite_key: k.clone(),
+                uses_left: i.uses_left,
+                expires_at: i.expires_at,
+                expired: i.expires_at <= now,
+                created_by: i.created_by.clone(),
+                created_at: i.created_at,
+                scope: i.scope.clone(),
             })
             .collect();
-        Ok(Json(json!({ "invites": invites })))
+        Ok(Json(json!(AppInviteList { invites })))
     })
 }
 
@@ -1186,11 +1367,14 @@ async fn app_invite_revoke(
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    node.sys_fresh_from(p.sys_index).await;
-    let app = node.app(&app_id).await?;
+    crate::node::require_caught_up(node.sys_fresh_from(p.sys_index).await)?;
+    // As of a round of its organization's tenant group, the record read after it.
+    let app = node.app_caught_up(&app_id).await?;
+    let org = node.org_of(&app.org);
     let visible = node.sys(|s| {
-        s.app_invites.get(&key).is_some_and(|i| {
-            i.app == app_id && (i.created_by == actor || s.manages_grants(&app, &actor))
+        s.apps.app_invites.get(&key).is_some_and(|i| {
+            i.app == app_id
+                && (i.created_by == actor || s.manages_grants(&app, &actor, org.as_ref()))
         })
     });
     if !visible {
@@ -1247,7 +1431,8 @@ async fn app_access(
     let app_id = node.canonical_app_id(&app_id);
     let p = person(&node, &headers).await?;
     let account = p.account()?;
-    let app = node.app(&app_id).await?;
+    // As of a round of its organization's tenant group, the record read after it.
+    let app = node.app_caught_up(&app_id).await?;
     p.within(&node, &app)?;
     // A package-bound session moves its package's app between its package's
     // teams only (a channel made private, or back to the app team).
@@ -1262,16 +1447,32 @@ async fn app_access(
         }
         _ => p.unbound()?,
     }
+    let org = node.org_of(&app.org).map(Box::new);
     let _ok = node
         .sys_write(&SystemCmd::SetAccess {
             app_id,
             access,
             actor: account,
-            owner_in_org: true,
-            owner_in_team: true,
+            org,
         })
         .await?;
     Ok(Json(json!({})))
+}
+
+/// `refused`, or to an account that does not reach `app` the answer to an app
+/// that does not exist (`404 no such app`), as `GET /apps/{app}` answers it:
+/// a write refused on an instance it cannot see tells it nothing more.
+pub(crate) fn hidden_from(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    account: Option<&str>,
+    refused: ApiError,
+) -> ApiError {
+    if reaches(node, app, account) {
+        refused
+    } else {
+        ApiError::not_found("no such app")
+    }
 }
 
 /// Delete an organization, its teams, invites and apps: the owner's, with a
@@ -1296,25 +1497,23 @@ async fn app_transfer(
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    let app = node.app(&app_id).await?;
-    if !node.sys(|s| fresh_record(s, &app).is_some_and(|app| s.manages_app(app, &actor))) {
-        return Err(ApiError::forbidden(crate::system::ONLY_MANAGERS_TRANSFER));
-    }
-    // Before organizations are ordinary, an app in a personal organization handed to
-    // someone outside it goes to theirs. After, an organization's app goes only to a
-    // member of it: refused before the passkey is asked for (`TransferApp` refuses it too).
-    let ordinary = node
-        .require_features(&[crate::system::cluster_version::Feature::OrdinaryOrgs])
-        .await
-        .is_ok();
-    if ordinary
-        && !node.sys(|s| {
-            s.orgs
-                .get(&app.org)
-                .and_then(|o| o.role(&body.to))
-                .is_some_and(|r| r >= crate::types::OrgRole::Member)
+    // As of a round of its organization's tenant group, the record read after it.
+    let app = node.app_caught_up(&app_id).await?;
+    if !{
+        let org = node.org_of(&app.org);
+        node.sys(|s| {
+            fresh_record(s, &app).is_some_and(|app| s.manages_app(app, &actor, org.as_ref()))
         })
-    {
+    } {
+        let refused = ApiError::forbidden(crate::system::ONLY_MANAGERS_TRANSFER);
+        return Err(hidden_from(&node, &app, Some(&actor), refused));
+    }
+    // An organization's app goes only to a member of it: refused before the passkey is
+    // asked for (`TransferApp` refuses it too).
+    if !node.sys_with_org(&app.org, |_, o| {
+        o.and_then(|o| o.role(&body.to))
+            .is_some_and(|r| r >= crate::types::OrgRole::Member)
+    }) {
         return Err(crate::node::rejected(crate::system::NEW_OWNER_NOT_A_MEMBER));
     }
     let consent = consent(
@@ -1326,24 +1525,14 @@ async fn app_transfer(
         body.confirm,
     )
     .await?;
-    // Make the new owner's personal organization first if they have none.
-    let leaves_personal = !ordinary
-        && node.sys(|s| {
-            s.orgs.get(&app.org).is_some_and(|o| {
-                o.personal && o.role(&body.to).is_none() && s.accounts.contains_key(&body.to)
-            })
-        });
-    if leaves_personal {
-        let _theirs = personal_org(&node, &body.to).await?;
-    }
+    let org = node.org_of(&app.org).map(Box::new);
     Ok(Json(
         node.sys_write(&SystemCmd::TransferApp {
             app_id,
             to: body.to,
             actor,
             consent,
-            owner_in_org: true,
-            owner_in_team: true,
+            org,
         })
         .await?,
     ))
@@ -1374,35 +1563,115 @@ async fn app_move(
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
     let app = node.app(&app_id).await?;
-    if !node.sys(|s| fresh_record(s, &app).is_some_and(|app| s.manages_app(app, &actor))) {
-        return Err(ApiError::forbidden(crate::system::ONLY_MANAGERS_MOVE));
+    // Both organizations' own state is judged below: as of rounds begun now, root's included.
+    // The relay chose this node for the app's organization; the target's this node may hold no
+    // copy of, and then asks its tenant group's leader for the actor's standing in it
+    // ([An organization a node holds no copy of](https://calimero-network.github.io/core/protocol/reads/#an-organization-a-node-holds-no-copy-of)).
+    node.require_fresh(Some(&app.org)).await?;
+    node.await_org_placed(&body.to_org).await;
+    let to_org = if node.reads_org_remotely(&body.to_org) {
+        node.org_from_leader(&body.to_org, &[actor.as_str()])
+            .await
+            .ok_or_else(|| {
+                ApiError::unavailable("the target organization's leader did not answer")
+            })?
+    } else {
+        node.require_fresh(Some(&body.to_org)).await?;
+        node.org_of(&body.to_org)
+    };
+    if !{
+        let org = node.org_of(&app.org);
+        node.sys(|s| {
+            fresh_record(s, &app).is_some_and(|app| s.manages_app(app, &actor, org.as_ref()))
+        })
+    } {
+        let refused = ApiError::forbidden(crate::system::ONLY_MANAGERS_MOVE);
+        return Err(hidden_from(&node, &app, Some(&actor), refused));
     }
-    if !node.sys(|s| s.is_org_admin(&body.to_org, &actor)) {
+    if !node.sys(|s| s.is_org_admin(to_org.as_ref(), &actor)) {
         return Err(ApiError::forbidden(crate::system::ONLY_ADMINS_MOVE_IN));
     }
     // Before the passkey step-up: a node that could not apply it refuses it anyway.
-    node.require_features(&[
-        Feature::MoveApp,
-        Feature::MoveAccountsAppTeam,
-        Feature::MoveOrgQuotas,
-    ])
-    .await?;
     let args = crate::system::move_app_args(&body.to_org, body.bring_members);
     let consent = consent(&node, &p, &app_id, "__move", &args, body.confirm).await?;
-    Ok(Json(
-        node.sys_write(&SystemCmd::MoveApp {
+    // The move applies on the target's tenant group, judged against the app and
+    // its source as the source's tenant holds them; then the source lets the app
+    // go, under the same consent.
+    let source = node.org_of(&app.org);
+    let accounts = source
+        .as_ref()
+        .map(|o| {
+            node.sys(|s| {
+                o.members
+                    .keys()
+                    .filter_map(|a| s.accounts.records.get(a))
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    let (baked_app, source) = (Some(Box::new(app.clone())), source.map(Box::new));
+    // Root's accounting the target judges the move's quotas by.
+    let payer = Some(node.sys(|s| {
+        let payer_of = |id: &str| s.apps.records.get(id).map(crate::usage::payer);
+        let from = payer_of(&app_id);
+        Box::new(crate::system::MovePayer {
+            app_file_bytes: s
+                .apps
+                .app_file_bytes
+                .iter()
+                .filter(|(id, _)| {
+                    **id == app_id || payer_of(id).as_deref() == Some(body.to_org.as_str())
+                })
+                .map(|(id, n)| (id.clone(), *n))
+                .collect(),
+            payer_file_bytes: s
+                .apps
+                .payer_file_bytes
+                .iter()
+                .filter(|(p, _)| **p == body.to_org || from.as_deref() == Some(p.as_str()))
+                .map(|(p, n)| (p.clone(), *n))
+                .collect(),
+            compute: s
+                .compute
+                .runs
+                .iter()
+                .filter(|(id, slots)| {
+                    **id == app_id || slots.values().any(|slot| slot.payer == body.to_org)
+                })
+                .map(|(id, slots)| (id.clone(), slots.clone()))
+                .collect(),
+        })
+    }));
+    let moved = node
+        .sys_write(&SystemCmd::MoveApp {
+            app_id: app_id.clone(),
+            to_org: body.to_org.clone(),
+            actor: actor.clone(),
+            consent: consent.clone(),
+            bring_members: body.bring_members,
+            nonce: b64url(&random::<16>()),
+            app: baked_app,
+            source,
+            accounts,
+            payer,
+        })
+        .await?;
+    let mut moved = moved;
+    let released = node
+        .sys_write(&SystemCmd::ReleaseApp {
             app_id,
-            to_org: body.to_org,
+            to_org: body.to_org.clone(),
             actor,
             consent,
             bring_members: body.bring_members,
-            nonce: b64url(&random::<16>()),
-            all_apps_rows: true,
-            accounts_in_app_team: true,
-            org_quotas: true,
         })
-        .await?,
-    ))
+        .await?;
+    // The source revoked its own invites the app's team no longer needs.
+    moved["revokedInvites"] = released["revokedInvites"].clone();
+    // The target's mirror could not take the app while root's named the
+    // source; now it can.
+    node.remirror(&body.to_org).await;
+    Ok(Json(moved))
 }
 
 async fn app_metadata(
@@ -1414,21 +1683,24 @@ async fn app_metadata(
     let app_id = node.canonical_app_id(&app_id);
     let p = signed_in(&node, &headers).await?;
     let actor = p.account()?;
-    p.within(&node, &node.app(&app_id).await?)?;
+    // As of a round of its organization's tenant group, the record read after it.
+    let app = node.app_caught_up(&app_id).await?;
+    p.within(&node, &app)?;
+    p.settings_write()?;
+    let org = node.org_of(&app.org).map(Box::new);
     let _ok = node
         .sys_write(&SystemCmd::SetAppMetadata {
             app_id,
             metadata: body.metadata,
             actor,
-            owner_in_org: true,
-            owner_in_team: true,
+            org,
         })
         .await?;
     Ok(Json(json!({})))
 }
 
-/// A component app's xcalls (D25, D29): messages waiting in its outbox and its dead
-/// letters, newest last. The app's owner's or an org admin's, from a replica.
+/// A component app's xcalls: messages waiting in its outbox and its dead letters, newest
+/// last. The app's owner's or an org admin's, from a replica.
 async fn app_xcalls(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -1448,7 +1720,7 @@ async fn app_xcalls(
     Ok(Json(node.app_xcalls(&app).await?))
 }
 
-/// What the app's storage holds: keys, bytes, blobs, and when it last
+/// What the app's storage holds: keys, bytes, the bytes of its files, and when it last
 /// committed a write (Unix seconds; `null` before its first).
 async fn app_storage(
     State(node): State<Arc<Node>>,
@@ -1460,12 +1732,11 @@ async fn app_storage(
     let _p = gate(&node, &headers, &app, "*", false).await?;
     let stats = node.storage_stats(&app).await?;
     let last_write = node.last_write_ms(&app).await;
-    Ok(Json(json!({
-        "keys": stats.keys,
-        "bytes": stats.bytes,
-        "blobs": stats.blobs.len(),
-        "blobBytes": stats.blob_bytes,
-        "lastWriteAt": last_write.map(|ms| ms / 1000),
+    Ok(Json(json!(AppStorage {
+        keys: stats.keys,
+        bytes: stats.bytes,
+        blob_bytes: stats.blob_bytes,
+        last_write_at: last_write.map(|ms| ms / 1000),
     })))
 }
 
@@ -1484,9 +1755,12 @@ async fn app_abi(
     // The ABI the component embeds (its `calimero:abi` section), of the
     // bundle the app group runs.
     let bundle = node.running_bundle(&app);
+    if node.sys(|s| s.pipelines_only_release(app.release.as_ref())) {
+        return Ok(Json(json!(AppAbi { bundle, abi: None })));
+    }
     let wasm = node.bundle_wasm(&bundle).await?;
     let abi = crate::component::embedded_abi(&wasm);
-    Ok(Json(json!({ "bundle": bundle, "abi": abi })))
+    Ok(Json(json!(AppAbi { bundle, abi })))
 }
 
 /// The app's OpenAPI document, generated from the ABI of the bundle the app group runs
@@ -1503,6 +1777,9 @@ async fn app_openapi(
         return Err(ApiError::unsupported_engine());
     }
     let bundle = node.running_bundle(&app);
+    if node.sys(|s| s.pipelines_only_release(app.release.as_ref())) {
+        return Err(ApiError::not_found("this app's bundle embeds no ABI"));
+    }
     let wasm = node.bundle_wasm(&bundle).await?;
     let Some(abi) = crate::component::embedded_abi(&wasm) else {
         return Err(ApiError::not_found("this app's bundle embeds no ABI"));
@@ -1514,24 +1791,29 @@ async fn app_openapi(
         version: bundle,
         app: Some(app_id),
     };
-    Ok(Json(calimero_app_abi::openapi::document(&abi, &info)))
+    Ok(Json(json!(AppOpenApi(
+        match calimero_app_abi::openapi::document(&abi, &info) {
+            Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        }
+    ))))
 }
 
-/// One day of an app's usage book on the wire: every figure a decimal string (D20).
-/// `wallMs` is for information only; the quota counts fuel (D76).
-fn usage_day(day: u64, u: &crate::component::DayUsage) -> Value {
-    json!({
-        "date": crate::component::utc_date(day),
-        "runs": u.runs.to_string(),
-        "fuel": u.fuel.to_string(),
-        "wallMs": u.wall_ms.to_string(),
-        "writes": u.writes.to_string(),
-        "bytesWritten": u.bytes_written.to_string(),
-        "events": u.events.to_string(),
-    })
+/// One day of an app's usage book on the wire: every figure a decimal string.
+/// `wallMs` is for information only; the quota counts fuel.
+fn usage_day(day: u64, u: &crate::component::DayUsage) -> UsageDay {
+    UsageDay {
+        date: crate::component::utc_date(day),
+        runs: u.runs.to_string(),
+        fuel: u.fuel.to_string(),
+        wall_ms: u.wall_ms.to_string(),
+        writes: u.writes.to_string(),
+        bytes_written: u.bytes_written.to_string(),
+        events: u.events.to_string(),
+    }
 }
 
-/// What an app's runs used (Q20), for its owner and the admins of its organization
+/// What an app's runs used, for its owner and the admins of its organization
 /// only: `today` and `days`, the last 30 days before it (oldest first), each UTC on
 /// the node's app time; a day nothing ran is zeros, and so is every day of an app
 /// recorded before components (SDK 0.12, no longer run).
@@ -1553,10 +1835,34 @@ async fn app_usage(
     let today = crate::component::utc_day(node.app_clock().now_ms());
     let day = |d: u64| usage_day(d, &book.on(d));
     let first = today.saturating_sub(crate::component::USAGE_DAYS - 1);
-    Ok(Json(json!({
-        "today": day(today),
-        "days": (first..today).map(day).collect::<Vec<_>>(),
+    Ok(Json(json!(AppUsage {
+        today: day(today),
+        days: (first..today).map(day).collect(),
     })))
+}
+
+/// The outbound requests the instance's runs made, newest first, for its
+/// owner and the admins of its organization only: when, the method, host and path
+/// (no query), the status or why it failed, the secret names asked for, and the
+/// sizes; never a value, a body, a query string or a header. Each replica keeps
+/// what its own runs sent, in memory ([`calimero_outbound::OutboundAudit`]).
+async fn app_outbound_log(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(app_id): Path<String>,
+) -> ApiResult {
+    let app_id = node.canonical_app_id(&app_id);
+    let app = node.app(&app_id).await?;
+    let p = gate(&node, &headers, &app, "*", false).await?;
+    // After the gate: one who can't reach the app learns nothing of it (404).
+    if !manages_app(&node, &app, p.caller.account()) {
+        return Err(ApiError::forbidden(
+            "only the app's owner or an org admin reads its outbound log",
+        ));
+    }
+    Ok(Json(
+        serde_json::to_value(node.outbound_log(&app).await).unwrap_or_default(),
+    ))
 }
 
 /// This area's routes, merged into [`super::router`].
@@ -1616,8 +1922,12 @@ pub(crate) async fn delegation_plan(
     let source = node.app(source_id).await?;
     let target = node.app(target_id).await?;
     let account = account.to_owned();
-    let reaches =
-        node.sys(|s| s.may_reach(&source, Some(&account)) && s.may_reach(&target, Some(&account)));
+    // source and target share an org (checked below), so one lookup serves both.
+    let org = node.org_of(&source.org);
+    let reaches = node.sys(|s| {
+        s.may_reach(&source, Some(&account), org.as_ref())
+            && s.may_reach(&target, Some(&account), org.as_ref())
+    });
     if !reaches || source_id == target_id || source.org != target.org {
         return Err(ApiError::new(
             404,
@@ -1666,7 +1976,6 @@ pub(crate) async fn delegate(
 ) -> ApiResult {
     let account = p.account()?;
     let (_, _, methods) = delegation_plan(node, &account, source_id, target_id).await?;
-    node.require_features(&[Feature::Delegation]).await?;
     let args = crate::system::delegation_args(target_id, &methods);
     let consent = consent(node, p, source_id, "__delegate", &args, confirm).await?;
     let _ok = node
@@ -1678,9 +1987,11 @@ pub(crate) async fn delegate(
             consent,
         })
         .await?;
-    Ok(Json(
-        json!({ "source": source_id, "target": target_id, "methods": methods }),
-    ))
+    Ok(Json(json!(DelegationMade {
+        source: source_id.to_owned(),
+        target: target_id.to_owned(),
+        methods,
+    })))
 }
 
 /// Take back what the caller let `source` do on `target` as them: no passkey, as it only
@@ -1693,9 +2004,11 @@ async fn app_undelegate(
     let source_id = node.canonical_app_id(&source_id);
     let target_id = node.canonical_app_id(&target_id);
     let p = signed_in(&node, &headers).await?;
+    p.beyond_instance(&node)?;
     let account = p.account()?;
     let granted = node.sys(|s| {
-        s.delegations
+        s.apps
+            .delegations
             .get(&account)
             .and_then(|g| g.get(&source_id))
             .is_some_and(|t| t.contains_key(&target_id))
@@ -1707,7 +2020,6 @@ async fn app_undelegate(
             &format!("you let {source_id} do nothing on {target_id} as you"),
         ));
     }
-    node.require_features(&[Feature::Delegation]).await?;
     let _ok = node
         .sys_write(&SystemCmd::SetDelegation {
             account,
@@ -1731,14 +2043,21 @@ async fn app_delegations(
     let account = p.account()?;
     let source = node.app(&source_id).await?;
     p.within(&node, &source)?;
+    if !reaches(&node, &source, Some(&account)) {
+        return Err(ApiError::not_found("no such app"));
+    }
     let granted = node.sys(|s| {
-        s.delegations
+        s.apps
+            .delegations
             .get(&account)
             .and_then(|g| g.get(&source_id))
             .cloned()
             .unwrap_or_default()
     });
-    Ok(Json(json!({ "source": source_id, "delegations": granted })))
+    Ok(Json(json!(Delegations {
+        source: source_id,
+        delegations: granted,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1769,12 +2088,14 @@ async fn secrets_gate(
     } else {
         signed_in(node, headers).await?
     };
-    let app = node.app(&app_id).await?;
+    // As of a round of its organization's tenant group, the record read after it.
+    let app = node.app_caught_up(&app_id).await?;
     p.within(node, &app)?;
     if !manages_app(node, &app, p.caller.account()) {
-        return Err(ApiError::forbidden(
+        let refused = ApiError::forbidden(
             "only the app's owner, or whoever manages its organization's apps, handles its secrets",
-        ));
+        );
+        return Err(hidden_from(node, &app, p.caller.account(), refused));
     }
     let declared = node
         .release_of_app(&app)
@@ -1784,8 +2105,9 @@ async fn secrets_gate(
 }
 
 /// The secrets the release an instance runs declares, and for each whether the instance
-/// has its own value (`source: app`, with its fingerprint, who set it and when) or uses the
-/// operator's (`source: cluster`). Never a value.
+/// has its own value (`source: app`, with its fingerprint, who set it and when), its
+/// deployment's (`deployment`), the cluster operator's granted one (`operator`) or a node's
+/// (`cluster`). Never a value.
 async fn app_secrets(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -1793,55 +2115,86 @@ async fn app_secrets(
 ) -> ApiResult {
     let (p, app, declared) = secrets_gate(&node, &headers, &app_id, false).await?;
     let own = node
-        .view(&ViewRequest {
-            app_id: app.app_id.clone(),
-            method: crate::node::SECRETS_VIEW.to_owned(),
-            args: Value::Null,
-            caller: p.caller,
-            strong: true,
-            min_index: 0,
-            via: None,
-        })
+        .view(&ViewRequest::new(
+            app.app_id.clone(),
+            crate::node::SECRETS_VIEW.to_owned(),
+            Value::Null,
+            p.caller,
+        ))
         .await?
         .result;
-    // The names its deployment holds a value of: the instance's owner learns only that
-    // one is set there, never its fingerprint nor who set it.
+    // The names its deployment, or the operator through a grant, holds a value of: the
+    // instance's owner learns only that one is set there, never its fingerprint nor who set it.
     let package = node.release_of_app(&app).map(|r| r.at.package);
-    let from_deployment: std::collections::BTreeSet<String> = node.sys(|s| {
-        package
-            .as_deref()
-            .and_then(|p| s.deployment_secrets_of(&app.app_id, p))
+    let (from_deployment, from_operator, managed) = node.sys(|s| {
+        let Some(p) = package.as_deref() else {
+            return Default::default();
+        };
+        let deployment: BTreeSet<String> = s
+            .deployment_secrets_of(&app.app_id, p)
             .map(|h| h.keys().cloned().collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let Some(signer) = s.signer_of(p) else {
+            return (deployment, BTreeSet::new(), BTreeSet::new());
+        };
+        let operator: BTreeSet<String> = s
+            .operator_secrets_for(&app.app_id, (p, signer), &declared)
+            .map(|(name, _)| name.clone())
+            .collect();
+        let managed: BTreeSet<String> = (declared.keys())
+            .filter(|name| s.operator_covers(name, (p, signer)))
+            .cloned()
+            .collect();
+        (deployment, operator, managed)
     });
-    let secrets: serde_json::Map<String, Value> = declared
+    let secrets: BTreeMap<String, SecretView> = declared
         .into_iter()
         .map(|(name, d)| {
-            let mut row = json!({
-                "host": d.host, "paths": d.paths, "binding": d.describe(&name), "description": d.description,
-                "required": d.required, "source": "cluster",
-            });
-            for (key, value) in [
-                ("header", &d.header),
-                ("format", &d.format),
-                ("bodyField", &d.body_field),
-            ] {
-                if let Some(v) = value {
-                    row[key] = json!(v);
+            let mut row = SecretView {
+                host: d.host.clone(),
+                paths: d.paths.clone(),
+                binding: d.describe(&name),
+                description: d.description.clone(),
+                required: d.required,
+                source: "cluster".to_owned(),
+                header: d.header.clone(),
+                format: d.format.clone(),
+                body_field: d.body_field.clone(),
+                fingerprint: None,
+                set_by: None,
+                set_at: None,
+                managed: managed.contains(&name),
+            };
+            if row.managed {
+                if from_operator.contains(&name) {
+                    "operator".clone_into(&mut row.source);
                 }
-            }
-            if let Some(o) = own.get(&name).filter(|o| o.is_object()) {
-                row["source"] = json!("app");
-                row["fingerprint"] = o["fingerprint"].clone();
-                row["setBy"] = o["setBy"].clone();
-                row["setAt"] = o["setAt"].clone();
+            } else if let Some(o) = own.get(&name).filter(|o| o.is_object()) {
+                "app".clone_into(&mut row.source);
+                row.fingerprint = o["fingerprint"].as_str().map(str::to_owned);
+                row.set_by = o["setBy"].as_str().map(str::to_owned);
+                row.set_at = o["setAt"].as_u64();
             } else if from_deployment.contains(&name) {
-                row["source"] = json!("deployment");
+                "deployment".clone_into(&mut row.source);
+            } else if from_operator.contains(&name) {
+                "operator".clone_into(&mut row.source);
             }
             (name, row)
         })
         .collect();
-    Ok(Json(json!({ "secrets": secrets })))
+    Ok(Json(json!(AppSecrets { secrets })))
+}
+
+/// Whether the operator's secret `name` covers the release `app` runs
+/// ([`crate::system::SystemState::operator_covers`]).
+fn operator_covers(node: &Node, app: &crate::types::AppRecord, name: &str) -> bool {
+    let Some(package) = node.release_of_app(app).map(|r| r.at.package) else {
+        return false;
+    };
+    node.sys(|s| {
+        s.signer_of(&package)
+            .is_some_and(|signer| s.operator_covers(name, (&package, signer)))
+    })
 }
 
 /// Set the instance's own value of a secret its release declares, attached only where
@@ -1857,6 +2210,14 @@ async fn app_secret_set(
     if !declared.contains_key(&name) {
         return Err(ApiError::not_found(
             "the release this app runs declares no such secret",
+        ));
+    }
+    if operator_covers(&node, &app, &name) {
+        return Err(ApiError::new(
+            403,
+            "SECRET_MANAGED",
+            "the cluster operator's secret of this name covers the release this app runs: \
+             no value of the instance's own is used",
         ));
     }
     let value = crate::component::SecretValue(body.value);
@@ -1893,9 +2254,11 @@ async fn app_secret_set(
     if a.status != Status::Ok {
         return Err(ApiError::conflict(a.error.as_str().unwrap_or("refused")));
     }
-    Ok(Json(
-        json!({ "name": name, "fingerprint": fingerprint, "index": a.index }),
-    ))
+    Ok(Json(json!(SecretSet {
+        name,
+        fingerprint,
+        index: a.index,
+    })))
 }
 
 /// Remove the instance's own value of a secret: the operator's applies again. Same rules
@@ -1934,7 +2297,102 @@ async fn app_secret_clear(
             "this app holds no value of that secret",
         ));
     }
-    Ok(Json(json!({ "name": name, "index": a.index })))
+    Ok(Json(json!(SecretCleared {
+        name,
+        index: a.index,
+    })))
+}
+
+/// `GET /apps/{app}/pipeline-settings`: the app's owner or whoever manages its organization's
+/// apps; from the app's leader.
+async fn app_pipeline_settings(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(app_id): Path<String>,
+) -> ApiResult {
+    let (p, app) = pipeline_settings_gate(&node, &headers, &app_id, false).await?;
+    let held = node
+        .view(&ViewRequest::new(
+            app.app_id.clone(),
+            crate::node::PIPELINE_SETTINGS_VIEW.to_owned(),
+            Value::Null,
+            p.caller,
+        ))
+        .await?
+        .result;
+    Ok(Json(json!(PipelineSettings {
+        result_days: held["resultDays"].as_u64().unwrap_or_default(),
+    })))
+}
+
+/// `PUT /apps/{app}/pipeline-settings`: same rules as reading it, with a step-up over
+/// `{ resultDays }`.
+async fn app_pipeline_settings_set(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(app_id): Path<String>,
+    Json(mut body): Json<PipelineSettingsBody>,
+) -> ApiResult {
+    let (p, app) = pipeline_settings_gate(&node, &headers, &app_id, true).await?;
+    if !u32::try_from(body.result_days)
+        .is_ok_and(|d| crate::component::RESULT_DAYS_RANGE.contains(&d))
+    {
+        return Err(ApiError::bad_request(
+            "BAD_RESULT_DAYS",
+            "resultDays is a whole number of days from 1 to 90",
+        ));
+    }
+    let _consent = consent(
+        &node,
+        &p,
+        &app.app_id,
+        "__set_pipeline_settings",
+        &json!({ "resultDays": body.result_days }),
+        body.confirm.take(),
+    )
+    .await?;
+    let a = node
+        .call(&CallRequest {
+            sys_index: p.sys_index,
+            ..CallRequest::host(
+                app.app_id.clone(),
+                "__pipeline_settings",
+                json!({ "resultDays": body.result_days }),
+                p.caller,
+            )
+        })
+        .await?;
+    if a.status != Status::Ok {
+        return Err(ApiError::conflict(a.error.as_str().unwrap_or("refused")));
+    }
+    Ok(Json(json!(PipelineSettingsSet {
+        result_days: body.result_days,
+        index: a.index,
+    })))
+}
+
+/// The caller of the pipeline settings routes, who must manage `app_id`; `holder_only` for a write.
+async fn pipeline_settings_gate(
+    node: &Node,
+    headers: &HeaderMap,
+    app_id: &str,
+    holder_only: bool,
+) -> Result<(Principal, crate::types::AppRecord), ApiError> {
+    let app_id = node.canonical_app_id(app_id);
+    let p = if holder_only {
+        holder(node, headers).await?
+    } else {
+        signed_in(node, headers).await?
+    };
+    let app = node.app(&app_id).await?;
+    p.within(node, &app)?;
+    if !manages_app(node, &app, p.caller.account()) {
+        let refused = ApiError::forbidden(
+            "only the app's owner, or whoever manages its organization's apps, handles its pipeline settings",
+        );
+        return Err(hidden_from(node, &app, p.caller.account(), refused));
+    }
+    Ok((p, app))
 }
 
 /// The references of the release `app` runs (`uses` in its signed manifest), by name; none
@@ -1975,24 +2433,24 @@ fn link_row(
     name: &str,
     u: Option<&calimero_bundle::BundleUse>,
     linked: Option<&str>,
-) -> Value {
+) -> LinkRow {
     let release = linked
-        .and_then(|id| node.sys(|s| s.apps.get(id).cloned()))
+        .and_then(|id| node.sys(|s| s.apps.records.get(id).cloned()))
         .and_then(|a| node.release_of_app(&a))
         .map(|r| r.at);
     let fits = match (u, &release) {
         (Some(u), Some(r)) => Some(in_range(u, r)),
         _ => None,
     };
-    json!({
-        "name": name,
-        "package": u.map(|u| &u.package),
-        "range": u.map(|u| &u.range),
-        "mode": u.map(|u| u.mode),
-        "app": linked,
-        "version": release.map(|r| r.version),
-        "inRange": fits,
-    })
+    LinkRow {
+        name: name.to_owned(),
+        package: u.map(|u| u.package.clone()),
+        range: u.map(|u| u.range.clone()),
+        mode: u.map(|u| u.mode),
+        app: linked.map(str::to_owned),
+        version: release.map(|r| r.version),
+        in_range: fits,
+    }
 }
 
 /// An instance's links (`GET /apps/{app}/links`): each reference of the release it runs,
@@ -2013,7 +2471,7 @@ async fn app_links(
             .or_else(|| app.attached.get(name))
             .map(String::as_str)
     };
-    let mut rows: Vec<Value> = uses
+    let mut rows: Vec<LinkRow> = uses
         .iter()
         .map(|(name, u)| link_row(&node, name, Some(u), linked(name)))
         .collect();
@@ -2022,7 +2480,10 @@ async fn app_links(
             rows.push(link_row(&node, name, None, linked(name)));
         }
     }
-    Ok(Json(json!({ "app": app_id, "links": rows })))
+    Ok(Json(json!(AppLinkList {
+        app: app_id,
+        links: rows,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -2055,13 +2516,19 @@ async fn app_link(
     let target_id = node.canonical_app_id(&body.app);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    let app = node.app(&app_id).await?;
+    // As of a round of its organization's tenant group, the record read after it.
+    let app = node.app_caught_up(&app_id).await?;
     let target = node.app(&target_id).await?;
+    let aorg = node.org_of(&app.org);
+    let torg = node.org_of(&target.org);
     if !node.sys(|s| {
-        fresh_record(s, &app).is_some_and(|app| s.manages_app(app, &actor))
-            && fresh_record(s, &target).is_some_and(|target| s.manages_app(target, &actor))
+        fresh_record(s, &app).is_some_and(|app| s.manages_app(app, &actor, aorg.as_ref()))
+            && fresh_record(s, &target)
+                .is_some_and(|target| s.manages_app(target, &actor, torg.as_ref()))
     }) {
-        return Err(ApiError::forbidden(crate::system::ONLY_MANAGERS_LINK));
+        let refused = ApiError::forbidden(crate::system::ONLY_MANAGERS_LINK);
+        let refused = hidden_from(&node, &target, Some(&actor), refused);
+        return Err(hidden_from(&node, &app, Some(&actor), refused));
     }
     if target_id == app_id || target.org != app.org {
         return Err(ApiError::bad_request(
@@ -2092,7 +2559,6 @@ async fn app_link(
         ));
     }
     // Before the passkey step-up: a node that could not apply it refuses it anyway.
-    node.require_features(&[Feature::AttachApp]).await?;
     let args = crate::system::link_app_args(&name, Some(&target_id));
     let consent = consent(&node, &p, &app_id, "__link", &args, body.confirm).await?;
     let _ok = node
@@ -2104,7 +2570,12 @@ async fn app_link(
             consent,
         })
         .await?;
-    Ok(Json(link_row(&node, &name, Some(u), Some(&target_id))))
+    Ok(Json(json!(link_row(
+        &node,
+        &name,
+        Some(u),
+        Some(&target_id)
+    ))))
 }
 
 /// Detach the app attached under `name` (`SystemCmd::LinkApp` with no target): whoever
@@ -2119,9 +2590,16 @@ async fn app_unlink(
     let app_id = node.canonical_app_id(&app_id);
     let p = holder(&node, &headers).await?;
     let actor = p.account()?;
-    let app = node.app(&app_id).await?;
-    if !node.sys(|s| fresh_record(s, &app).is_some_and(|app| s.manages_app(app, &actor))) {
-        return Err(ApiError::forbidden(crate::system::ONLY_MANAGERS_LINK));
+    // As of a round of its organization's tenant group, the record read after it.
+    let app = node.app_caught_up(&app_id).await?;
+    if !{
+        let org = node.org_of(&app.org);
+        node.sys(|s| {
+            fresh_record(s, &app).is_some_and(|app| s.manages_app(app, &actor, org.as_ref()))
+        })
+    } {
+        let refused = ApiError::forbidden(crate::system::ONLY_MANAGERS_LINK);
+        return Err(hidden_from(&node, &app, Some(&actor), refused));
     }
     if !app.attached.contains_key(&name) {
         return Err(ApiError::new(
@@ -2130,7 +2608,6 @@ async fn app_unlink(
             &format!("no app is attached to {app_id} as {name}"),
         ));
     }
-    node.require_features(&[Feature::AttachApp]).await?;
     let args = crate::system::link_app_args(&name, None);
     let consent = consent(&node, &p, &app_id, "__link", &args, body.confirm).await?;
     let _ok = node
@@ -2145,6 +2622,192 @@ async fn app_unlink(
     Ok(Json(json!({})))
 }
 
+/// An instance's origin: never served, so no `served`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct AddAppOriginBody {
+    origin: String,
+    #[serde(default)]
+    rp_id: Option<String>,
+    #[serde(default)]
+    confirm: Option<ConfirmBody>,
+}
+
+/// Refuse unless `account` manages instance `app_id`, on fresh state: `404` for an
+/// instance it does not reach, `403` for one it reaches.
+async fn manages_instance(node: &Node, account: &str, app_id: &str) -> Result<(), ApiError> {
+    crate::node::require_caught_up(node.sys_fresh().await)?;
+    node.sys(|s| {
+        let Some(app) = s.apps.records.get(app_id) else {
+            return Err(ApiError::not_found("no such app"));
+        };
+        let org = s.orgs.records.get(&app.org);
+        if s.manages_app(app, account, org) {
+            return Ok(());
+        }
+        if s.may_reach(app, Some(account), org) {
+            return Err(ApiError::forbidden(
+                "only whoever manages the instance handles its origins: its owner or an admin of its organization",
+            ));
+        }
+        Err(ApiError::not_found("no such app"))
+    })
+}
+
+/// The origins registered for app instance `app`, for whoever manages it.
+async fn app_origins(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(app): Path<String>,
+) -> ApiResult<Json<AppOriginList>> {
+    let app = node.canonical_app_id(&app);
+    let account = holder(&node, &headers).await?.account()?;
+    manages_instance(&node, &account, &app).await?;
+    let origins = node.sys(|s| {
+        s.origins_of_app(&app)
+            .map(|(origin, o)| crate::origins::origin_json(origin, o))
+            .collect()
+    });
+    Ok(Json(AppOriginList { app, origins }))
+}
+
+/// `GET /apps/{app}/origins`: the origins registered for an instance.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct AppOriginList {
+    app: String,
+    origins: Vec<crate::origins::OriginView>,
+}
+
+/// Register an origin for app instance `app`, with a manager's passkey assertion over
+/// `{app} / __add_origin / { origin, rpId }` (the rp-id as the node resolves it): the
+/// sessions opened there reach that instance alone.
+async fn app_origin_add(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(app): Path<String>,
+    Json(body): Json<AddAppOriginBody>,
+) -> ApiResult {
+    let app = node.canonical_app_id(&app);
+    let p = holder(&node, &headers).await?;
+    let account = p.account()?;
+    let origin = body.origin;
+    let rp_id = super::origins::registrable(&node, &origin, body.rp_id.as_deref())?;
+    manages_instance(&node, &account, &app).await?;
+    node.sys(|s| {
+        match s.packages.package_origins.get(&origin) {
+            Some(o) if o.app.as_deref() != Some(app.as_str()) => {
+                return Err(super::origins::taken(
+                    "another package or app registered that origin",
+                ))
+            }
+            Some(_) => return Ok(()),
+            None => {}
+        }
+        if s.origins_of_app(&app).count() >= crate::origins::MAX_ORIGINS_PER_APP {
+            return Err(ApiError::new(
+                429,
+                "QUOTA_EXCEEDED",
+                &format!(
+                    "an instance registers at most {} origins",
+                    crate::origins::MAX_ORIGINS_PER_APP
+                ),
+            ));
+        }
+        if s.apps
+            .records
+            .get(&app)
+            .is_some_and(|r| s.org_origins_full(&r.org))
+        {
+            return Err(ApiError::new(
+                429,
+                "QUOTA_EXCEEDED",
+                &format!(
+                    "an organization's instances register at most {} origins",
+                    crate::origins::MAX_APP_ORIGINS_PER_ORG
+                ),
+            ));
+        }
+        if s.origins_full(true) {
+            return Err(ApiError::new(
+                429,
+                "QUOTA_EXCEEDED",
+                "this cluster holds as many origins as it takes",
+            ));
+        }
+        Ok(())
+    })?;
+    // Before the passkey step-up: a node that could not apply it refuses it anyway.
+    let consent = consent(
+        &node,
+        &p,
+        &app,
+        "__add_origin",
+        &crate::origins::add_args(&origin, &rp_id, false),
+        body.confirm,
+    )
+    .await?;
+    let out = node
+        .sys_write(&SystemCmd::AddAppOrigin {
+            app_id: app.clone(),
+            origin: origin.clone(),
+            rp_id: rp_id.clone(),
+            registration: crate::origins::new_registration(),
+            actor: account.clone(),
+            at: now_secs(),
+            consent,
+        })
+        .await?;
+    info!(%app, %origin, %rp_id, "registered an origin for an instance");
+    tracing::debug!(%app, %origin, %account, "the origin's registrant");
+    Ok(Json(out))
+}
+
+/// Remove an origin of app instance `app`, with a manager's passkey assertion over
+/// `{app} / __remove_origin / { origin }`. The sessions opened on it are refused from then on.
+async fn app_origin_remove(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(app): Path<String>,
+    Json(body): Json<super::origins::RemoveOriginBody>,
+) -> ApiResult {
+    let app = node.canonical_app_id(&app);
+    let p = holder(&node, &headers).await?;
+    let account = p.account()?;
+    manages_instance(&node, &account, &app).await?;
+    let origin = body.origin;
+    let held = node.sys(|s| {
+        s.packages
+            .package_origins
+            .get(&origin)
+            .is_some_and(|o| o.app.as_deref() == Some(app.as_str()))
+    });
+    if !held {
+        return Err(ApiError::not_found(
+            "that origin is not registered for this app",
+        ));
+    }
+    let consent = consent(
+        &node,
+        &p,
+        &app,
+        "__remove_origin",
+        &json!({ "origin": origin }),
+        body.confirm,
+    )
+    .await?;
+    let out = node
+        .sys_write(&SystemCmd::RemoveAppOrigin {
+            app_id: app.clone(),
+            origin: origin.clone(),
+            actor: account.clone(),
+            consent,
+        })
+        .await?;
+    info!(%app, %origin, "removed an origin of an instance");
+    tracing::debug!(%app, %origin, %account, "the origin's remover");
+    Ok(Json(out))
+}
+
 pub(super) fn routes() -> Router<Arc<Node>> {
     Router::new()
         .route("/apps", post(app_create).get(app_list))
@@ -2152,10 +2815,17 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/apps/{app}/metadata", post(app_metadata))
         .route("/apps/{app}/storage", get(app_storage))
         .route("/apps/{app}/usage", get(app_usage))
+        .route("/apps/{app}/outbound-log", get(app_outbound_log))
         .route("/apps/{app}/abi", get(app_abi))
         .route("/apps/{app}/openapi.json", get(app_openapi))
         .route("/apps/{app}/attestation", get(app_attestation))
         .route("/apps/{app}/access", post(app_access))
+        .route(
+            "/apps/{app}/origins",
+            get(app_origins)
+                .post(app_origin_add)
+                .delete(app_origin_remove),
+        )
         .route(
             "/apps/{app}/invites",
             post(app_invite_create).get(app_invite_list),
@@ -2171,9 +2841,254 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route("/apps/{app}/links", get(app_links))
         .route("/apps/{app}/links/{name}", put(app_link).delete(app_unlink))
         .route("/apps/{app}/xcalls", get(app_xcalls))
+        .route(
+            "/apps/{app}/pipeline-settings",
+            get(app_pipeline_settings).put(app_pipeline_settings_set),
+        )
         .route("/apps/{app}/secrets", get(app_secrets))
         .route(
             "/apps/{app}/secrets/{name}",
             put(app_secret_set).delete(app_secret_clear),
         )
+}
+
+/// `GET /apps/{app}/attestation`: the app, the cluster each replica's quote must bind, and
+/// each replica's receipt-key attestation (or why it could not be fetched).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AppAttestations {
+    app_id: String,
+    cluster: String,
+    replicas: Vec<ReplicaAttestation>,
+}
+
+/// One replica's receipt-key attestation, or the error fetching it.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum ReplicaAttestation {
+    /// The replica's attestation document.
+    Attested { node: u64, attestation: Value },
+    /// Why the replica's document could not be fetched.
+    Unreachable { node: u64, error: String },
+}
+
+/// What `POST /apps` answers: the new instance, its app group and replicas,
+/// whether its release ships a compute component, and the apps it created with it by name.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AppCreated {
+    app_id: String,
+    group: u64,
+    replicas: Vec<u64>,
+    compute: bool,
+    links: BTreeMap<String, String>,
+}
+
+/// `GET /apps`: the instances the caller reaches.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct AppList {
+    apps: Vec<AppEntry>,
+}
+
+/// An instance as `GET /apps` lists it: the release it runs (`null` for none known) and the
+/// deployment it came from.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AppEntry {
+    app_id: String,
+    name: String,
+    owner: String,
+    org: String,
+    bundle: String,
+    package: Option<String>,
+    version: Option<String>,
+    deployment: Option<String>,
+}
+
+/// What `DELETE /apps/{app}` answers: the app, and the members of its unit that went with it.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AppDeleted {
+    app_id: String,
+    deleted: bool,
+    members: Vec<String>,
+}
+
+/// What `POST /apps/{app}/invites` answers: the invite's token, shown once.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct AppInviteMade {
+    token: String,
+}
+
+/// `GET /apps/{app}/invites`: the instance's invites.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct AppInviteList {
+    invites: Vec<AppInviteView>,
+}
+
+/// An instance invite: its key, uses left, expiry, maker and the grant scope it carries.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AppInviteView {
+    invite_key: String,
+    uses_left: u32,
+    expires_at: u64,
+    expired: bool,
+    created_by: String,
+    created_at: u64,
+    scope: Option<Value>,
+}
+
+/// `GET /apps/{app}/storage`: keys, bytes, the bytes of its files, and when it last committed a
+/// write (Unix seconds; `null` before its first).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AppStorage {
+    keys: u64,
+    bytes: u64,
+    blob_bytes: u64,
+    last_write_at: Option<u64>,
+}
+
+/// `GET /apps/{app}/abi`: the bundle the app group runs and the ABI it embeds (`null`: none).
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct AppAbi {
+    bundle: String,
+    abi: Option<Value>,
+}
+
+/// `GET /apps/{app}/openapi.json`: the app's OpenAPI document, generated from its ABI.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(super) struct AppOpenApi(serde_json::Map<String, Value>);
+
+/// One day of an app's usage book: every figure a decimal string; `wallMs` is for
+/// information only.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct UsageDay {
+    date: String,
+    runs: String,
+    fuel: String,
+    wall_ms: String,
+    writes: String,
+    bytes_written: String,
+    events: String,
+}
+
+/// `GET /apps/{app}/usage`: today, and the 30 days before it, oldest first.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct AppUsage {
+    today: UsageDay,
+    days: Vec<UsageDay>,
+}
+
+/// What `PUT /apps/{app}/delegations/{target}` answers: the methods the caller let `source`
+/// call on `target` as them.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct DelegationMade {
+    source: String,
+    target: String,
+    methods: Vec<String>,
+}
+
+/// `GET /apps/{app}/delegations`: what the caller lets `source` do as them, by target.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Delegations {
+    source: String,
+    delegations: BTreeMap<String, Vec<String>>,
+}
+
+/// `GET /apps/{app}/secrets`: each secret the release declares, by name.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct AppSecrets {
+    secrets: BTreeMap<String, SecretView>,
+}
+
+/// A declared secret: where it goes, and whose value it takes (`app`: the instance's own,
+/// with its fingerprint; `deployment`; `operator`; `cluster`: the node's), and whether the
+/// operator's secret covers its release, so no own or deployment value of it is used.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SecretView {
+    host: String,
+    paths: Vec<String>,
+    binding: String,
+    description: String,
+    required: bool,
+    source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    header: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    set_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    set_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    managed: bool,
+}
+
+/// `PUT /apps/{app}/pipeline-settings`: how many days a pipeline run's final outputs are held.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PipelineSettingsBody {
+    result_days: u64,
+    #[serde(default)]
+    confirm: Option<ConfirmBody>,
+}
+
+/// What `GET /apps/{app}/pipeline-settings` answers.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PipelineSettings {
+    result_days: u64,
+}
+
+/// What `PUT /apps/{app}/pipeline-settings` answers: the days and the app log's entry.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PipelineSettingsSet {
+    result_days: u64,
+    index: u64,
+}
+
+/// What `PUT /apps/{app}/secrets/{name}` answers: the value's fingerprint and the app log's entry.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct SecretSet {
+    name: String,
+    fingerprint: String,
+    index: u64,
+}
+
+/// What `DELETE /apps/{app}/secrets/{name}` answers: the app log's entry.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct SecretCleared {
+    name: String,
+    index: u64,
+}
+
+/// `GET /apps/{app}/links`: each reference of the release the instance runs and what is linked.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct AppLinkList {
+    app: String,
+    links: Vec<LinkRow>,
+}
+
+/// One link of an instance: the reference (`null` fields for one its release no longer names),
+/// the app linked, its release and whether it is in the reference's range (`null`: nothing linked).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LinkRow {
+    name: String,
+    package: Option<String>,
+    range: Option<String>,
+    mode: Option<calimero_bundle::UseMode>,
+    app: Option<String>,
+    version: Option<String>,
+    in_range: Option<bool>,
 }

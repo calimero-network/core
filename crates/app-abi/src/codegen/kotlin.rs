@@ -8,11 +8,12 @@
 //! with a hand-written serializer (`Item.serializer()`, `Page.serializer(Item.serializer())`:
 //! no compiler plugin) that follows its serde tagging (external, internal, adjacent, untagged).
 //! Each is annotated `@Serializable(with = ..)`, naming that serializer, so kotlinx's
-//! `serializer<T>()` finds it: by reflection on the companion's `serializer()`, which kotlinx's
-//! bundled R8 rules keep for `@Serializable` classes, or, for a module that applies the
-//! kotlinx.serialization compiler plugin (`serialization_plugin`), by the plugin's intrinsic,
-//! with no reflection. The plugin writes `serializer()` itself for a `@Serializable` class, so
-//! with it the file declares none (a hand-written one would clash with the plugin's).
+//! `serializer<T>()` finds it: by reflection on the companion's `serializer()`, which the keep
+//! rules kotlinx ships for Android's code shrinker keep for `@Serializable` classes, or, for a
+//! module that applies the kotlinx.serialization compiler plugin (`serialization_plugin`), by
+//! the plugin's intrinsic, with no reflection. The plugin writes `serializer()` itself for a
+//! `@Serializable` class, so with it the file declares none (a hand-written one would clash
+//! with the plugin's).
 //! A type the ABI does not describe stays its JSON: `JsonElement`, under no name of its own (a
 //! top-level alias would clash with an app type of that name in the package).
 //!
@@ -21,11 +22,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use crate::abi::{AppAbi, EnumRepr, Field, Fields, Shape, TypeDef, VariantData};
-use crate::openapi::{all_events, pascal, Names};
+use crate::abi::{AppAbi, EnumRepr, Field, Fields, Shape, TypeDef, VariantData, Wire};
+use crate::names::{pascal, Names};
 use crate::ty::{Int, Type};
 
-use super::ident::{lower_first, sanitize, Scope};
+use super::ident::{escaped, lower_first, payloads, quoted, sanitize, Payload, Scope};
 
 /// Kotlin's hard keywords: an identifier spelled like one is written in backticks.
 const KEYWORDS: &[&str] = &[
@@ -118,6 +119,7 @@ const RESERVED_TYPES: &[&str] = &[
     "UShort",
     "Unit",
     "UnsupportedOperationException",
+    "ViewStream",
 ];
 
 /// Members of the client class besides the app's methods.
@@ -125,6 +127,9 @@ const MEMBERS: &[&str] = &[
     "invokeCall",
     "invokeView",
     "invokeConfirmed",
+    "invokeCallBody",
+    "invokeStream",
+    "invokePublicRead",
     "contract",
     "client",
     "app",
@@ -137,6 +142,40 @@ const MEMBERS: &[&str] = &[
     "hashCode",
     "equals",
 ];
+
+/// The senders of the byte methods, after the JSON ones: through a `CalimeroClient` alone, as a
+/// `confirm` method is.
+const BYTES_SENDERS: &str = r#"
+    private suspend fun <T> invokeCallBody(
+        method: String,
+        args: JsonObject,
+        data: ByteArray,
+        idempotencyKey: String?,
+        result: KSerializer<T>,
+    ): T {
+        val node = client ?: throw UnsupportedOperationException("$method sends a byte body, so a CalimeroClient")
+        val answer = node.callWithBody(app, method, args, data, idempotencyKey).result ?: JsonNull
+        return json.decodeFromJsonElement(result, answer)
+    }
+
+    private fun invokeStream(
+        method: String,
+        args: JsonObject,
+        minIndex: Long?,
+    ): ViewStream {
+        val node = client ?: throw UnsupportedOperationException("$method answers a stream, so a CalimeroClient")
+        return node.viewStream(app, method, args, minIndex)
+    }
+
+    private suspend fun invokePublicRead(
+        method: String,
+        args: JsonObject,
+        minIndex: Long?,
+    ): ByteArray {
+        val node = client ?: throw UnsupportedOperationException("$method is read from the public route, so a CalimeroClient")
+        return node.apps.publicViewRead(app, method, args.toString(), minIndex)
+    }
+"#;
 
 const IMPORTS: &str = "import com.calimero.mero.AppError
 import com.calimero.mero.CalimeroClient
@@ -228,6 +267,8 @@ const WIRE: &str = r#"
     }
 "#;
 
+/// The generator's state while it writes one Kotlin file: the names handed out and the types
+/// and helpers met so far, which the file declares after the client's methods.
 struct Kt<'a> {
     abi: &'a AppAbi,
     names: Names,
@@ -253,6 +294,20 @@ fn int_type(int: Int) -> &'static str {
         Int::I16 => "Short",
         Int::I32 | Int::Isize => "Int",
         Int::I64 | Int::I128 | Int::I64Number => "Long",
+    }
+}
+
+impl<'a> Kt<'a> {
+    fn new(abi: &'a AppAbi, names: Names, plugin: bool) -> Self {
+        Self {
+            abi,
+            names,
+            plugin,
+            described: BTreeMap::new(),
+            params: Vec::new(),
+            tuples: BTreeSet::new(),
+            helpers: BTreeSet::new(),
+        }
     }
 }
 
@@ -347,23 +402,6 @@ impl Kt<'_> {
     }
 }
 
-/// The types a shape names.
-fn shape_types(shape: &Shape) -> Vec<Type> {
-    let data = |d: &VariantData| match d {
-        VariantData::Unit => Vec::new(),
-        VariantData::Newtype(t) => vec![t.clone()],
-        VariantData::Tuple(ts) => ts.clone(),
-        VariantData::Record(fs) => fs.iter().map(|f| f.ty.clone()).collect(),
-    };
-    match shape {
-        Shape::Record(fs) => fs.iter().map(|f| f.ty.clone()).collect(),
-        Shape::Newtype(t) => vec![t.clone()],
-        Shape::Tuple(ts) => ts.clone(),
-        Shape::Unit => Vec::new(),
-        Shape::Enum { variants, .. } => variants.iter().flat_map(|v| data(&v.data)).collect(),
-    }
-}
-
 /// The serializer a generic declaration takes for parameter `param`: `T` → `tSerializer`.
 fn param_serializer(param: &str) -> String {
     format!("{}Serializer", lower_first(&sanitize(param)))
@@ -371,50 +409,21 @@ fn param_serializer(param: &str) -> String {
 
 /// An ABI name as a Kotlin identifier, in backticks when it is a keyword.
 fn ident(name: &str) -> String {
-    let name = sanitize(name);
-    if KEYWORDS.contains(&name.as_str()) {
-        return format!("`{name}`");
-    }
-    name
+    escaped(name, KEYWORDS)
 }
 
 fn string_literal(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '$' => out.push_str("\\$"),
-            '\n' => out.push_str("\\n"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+    quoted(s, &['$'])
 }
 
-/// One case of an event or error: its Kotlin name, ABI name and fields.
-struct Variant {
-    name: String,
-    wire: String,
-    fields: Vec<(String, String, Type)>,
-}
-
-fn variants(entries: &BTreeMap<String, Fields>, scope: &mut Scope) -> Vec<Variant> {
-    entries
-        .iter()
-        .map(|(wire, fields)| {
-            let mut field_scope = Scope::new(&[]);
-            Variant {
-                name: scope.take(sanitize(&pascal(wire))),
-                wire: wire.clone(),
-                fields: fields
-                    .iter()
-                    .map(|(f, t)| (field_scope.take(ident(f)), f.clone(), t.clone()))
-                    .collect(),
-            }
-        })
-        .collect()
+/// The app's events or errors as the cases of one enum, named distinct in `scope`.
+fn variants(entries: &BTreeMap<String, Fields>, scope: &mut Scope) -> Vec<Payload> {
+    payloads(
+        entries,
+        scope,
+        |scope, wire| scope.take(sanitize(&pascal(wire))),
+        ident,
+    )
 }
 
 impl Kt<'_> {
@@ -424,7 +433,7 @@ impl Kt<'_> {
         out: &mut String,
         parent: &str,
         what: &str,
-        variants: &[Variant],
+        variants: &[Payload],
     ) {
         for v in variants {
             let _ = writeln!(out, "        /** The {what} `{}`. */", v.wire);
@@ -449,7 +458,7 @@ impl Kt<'_> {
     }
 
     /// `Name(a = field(data, "a", ...), ...)` or `Name`.
-    fn construct(&mut self, v: &Variant, data: &str) -> String {
+    fn construct(&mut self, v: &Payload, data: &str) -> String {
         if v.fields.is_empty() {
             return v.name.clone();
         }
@@ -465,16 +474,6 @@ impl Kt<'_> {
             })
             .collect();
         format!("{}({})", v.name, args.join(", "))
-    }
-}
-
-/// How many values a variant carries.
-fn arity(data: &VariantData) -> usize {
-    match data {
-        VariantData::Unit => 0,
-        VariantData::Newtype(_) => 1,
-        VariantData::Tuple(ts) => ts.len(),
-        VariantData::Record(fs) => fs.len(),
     }
 }
 
@@ -641,7 +640,7 @@ impl Kt<'_> {
         strict: bool,
     ) -> (Vec<String>, String) {
         let mut lines = Vec::new();
-        if arity(data) == 0 {
+        if data.arity() == 0 {
             match data {
                 VariantData::Unit if strict => lines.push(format!(
                     "if ({element} !is JsonNull) throw SerializationException(\"{owner}: expected null\")"
@@ -865,18 +864,13 @@ impl Kt<'_> {
                 self.enumeration(&mut out, name, &params, repr, variants, taken);
             }
             shape => {
-                let data = match shape {
-                    Shape::Record(fields) => VariantData::Record(fields.clone()),
-                    Shape::Newtype(t) => VariantData::Newtype(t.clone()),
-                    Shape::Tuple(items) => VariantData::Tuple(items.clone()),
-                    _ => VariantData::Unit,
-                };
+                let data = shape.struct_data().unwrap_or(VariantData::Unit);
                 let encoded = self.encode_data(&data, None, "");
                 let serialize = format!(
                     "(encoder as JsonEncoder).encodeJsonElement(\n    {},\n)",
                     indent(&encoded, "    ")
                 );
-                let ctor = if arity(&data) == 0 || params.is_empty() {
+                let ctor = if data.arity() == 0 || params.is_empty() {
                     name.to_owned()
                 } else {
                     format!("{name}<{}>", params.join(", "))
@@ -888,7 +882,7 @@ impl Kt<'_> {
                     let _ = writeln!(deserialize, "{line}");
                 }
                 let _ = write!(deserialize, "return {made}");
-                if arity(&data) == 0 {
+                if data.arity() == 0 {
                     let _ = writeln!(out, "    @Serializable(with = {name}.Wire::class)");
                     let _ = writeln!(out, "    data object {name} {{");
                     self.serializer(&mut out, name, &[], &serialize, &deserialize, "        ");
@@ -967,7 +961,7 @@ impl Kt<'_> {
         let _ = writeln!(out, "    sealed interface {name}{out_params} {{");
         for c in &cases {
             let _ = writeln!(out, "        /** `{}`. */", c.wire);
-            if arity(c.data) == 0 {
+            if c.data.arity() == 0 {
                 let _ = writeln!(out, "        data object {} : {nothing}\n", c.name);
                 continue;
             }
@@ -984,7 +978,7 @@ impl Kt<'_> {
         for c in &cases {
             let pad = "        ";
             let element = match repr {
-                EnumRepr::External if arity(c.data) == 0 && matches!(c.data, VariantData::Unit) => {
+                EnumRepr::External if c.data.arity() == 0 && matches!(c.data, VariantData::Unit) => {
                     format!("JsonPrimitive({})", string_literal(c.wire))
                 }
                 EnumRepr::External => {
@@ -1038,7 +1032,7 @@ impl Kt<'_> {
         // deserialize
         let mut d = String::from("val data = (decoder as JsonDecoder).decodeJsonElement()\n");
         let ctor = |c: &Case<'_>| {
-            if generic && arity(c.data) > 0 {
+            if generic && c.data.arity() > 0 {
                 format!("{}{own}", c.name)
             } else {
                 c.name.clone()
@@ -1164,15 +1158,7 @@ pub(super) fn module(abi: &AppAbi, class: &str, package: &str, plugin: bool) -> 
         .flat_map(|n| [format!("Tuple{n}"), format!("Tuple{n}Serializer")])
         .collect();
     names.reserve(tuple_names.iter().map(String::as_str));
-    let mut kt = Kt {
-        abi,
-        names,
-        plugin,
-        described: BTreeMap::new(),
-        params: Vec::new(),
-        tuples: BTreeSet::new(),
-        helpers: BTreeSet::new(),
-    };
+    let mut kt = Kt::new(abi, names, plugin);
 
     let mut members = Scope::new(MEMBERS);
     let methods: Vec<_> = abi
@@ -1187,8 +1173,13 @@ pub(super) fn module(abi: &AppAbi, class: &str, package: &str, plugin: bool) -> 
 
     let mut body = String::new();
     for (method, name, m) in &methods {
+        let wire = m.wire();
         let view = m.runs_as_view();
-        let reserved: &[&str] = if view {
+        let reserved: &[&str] = if matches!(wire, Wire::ViewStream | Wire::PublicRead) {
+            &["minIndex"]
+        } else if wire == Wire::CallBody {
+            &["data", "idempotencyKey"]
+        } else if view {
             &["stale", "minIndex"]
         } else if m.confirm {
             &["passkey", "idempotencyKey"]
@@ -1211,7 +1202,12 @@ pub(super) fn module(abi: &AppAbi, class: &str, package: &str, plugin: bool) -> 
                 put
             });
         }
-        if view {
+        if matches!(wire, Wire::ViewStream | Wire::PublicRead) {
+            sig.push("minIndex: Long? = null".into());
+        } else if wire == Wire::CallBody {
+            sig.push("data: ByteArray".into());
+            sig.push("idempotencyKey: String? = null".into());
+        } else if view {
             sig.push("stale: Boolean = false".into());
             sig.push("minIndex: Long = 0".into());
         } else if m.confirm {
@@ -1231,7 +1227,13 @@ pub(super) fn module(abi: &AppAbi, class: &str, package: &str, plugin: bool) -> 
                     .join("\n")
             )
         };
-        let (helper, extra) = if view {
+        let (helper, extra) = if wire == Wire::ViewStream {
+            ("invokeStream", "minIndex")
+        } else if wire == Wire::PublicRead {
+            ("invokePublicRead", "minIndex")
+        } else if wire == Wire::CallBody {
+            ("invokeCallBody", "data,\n                idempotencyKey")
+        } else if view {
             ("invokeView", "stale,\n                minIndex")
         } else if m.confirm {
             (
@@ -1250,16 +1252,40 @@ pub(super) fn module(abi: &AppAbi, class: &str, package: &str, plugin: bool) -> 
         if m.public {
             doc.push_str("; public");
         }
+        if let Some(note) = wire.note() {
+            let _ = write!(doc, "; {note}");
+        }
         let _ = writeln!(body, "\n    /** {doc}. */");
-        let _ = writeln!(body, "    suspend fun {method}(");
+        let suspend = if wire == Wire::ViewStream {
+            ""
+        } else {
+            "suspend "
+        };
+        let _ = writeln!(body, "    {suspend}fun {method}(");
         for s in &sig {
             let _ = writeln!(body, "        {s},");
         }
+        let tail = if matches!(wire, Wire::ViewStream | Wire::PublicRead) {
+            String::new()
+        } else {
+            format!("\n                {result},")
+        };
         let invoke = format!(
-            "{helper}(\n                {},\n                {args},\n                {extra},\n                {result},\n            )",
+            "{helper}(\n                {},\n                {args},\n                {extra},{tail}\n            )",
             string_literal(name)
         );
-        if unit {
+        if matches!(wire, Wire::ViewStream | Wire::PublicRead) {
+            let ret = if wire == Wire::ViewStream {
+                "ViewStream"
+            } else {
+                "ByteArray"
+            };
+            let _ = writeln!(
+                body,
+                "    ): {ret} =\n        {}",
+                invoke.replace("\n    ", "\n")
+            );
+        } else if unit {
             let _ = writeln!(
                 body,
                 "    ) {{\n        {}\n    }}",
@@ -1276,7 +1302,7 @@ pub(super) fn module(abi: &AppAbi, class: &str, package: &str, plugin: bool) -> 
     }
 
     // Events and errors, as sealed interfaces nested in the client.
-    let events = all_events(abi);
+    let events = abi.all_events();
     let mut event_scope = Scope::new(&["Companion", "Event"]);
     let event_variants = variants(&events, &mut event_scope);
     let unknown_event = event_scope.take("Unknown".into());
@@ -1356,8 +1382,8 @@ pub(super) fn module(abi: &AppAbi, class: &str, package: &str, plugin: bool) -> 
         }
         for (name, def) in pending {
             kt.params.clone_from(&def.params);
-            for ty in shape_types(&def.shape) {
-                let _ = kt.ty(&ty);
+            for ty in def.shape.types() {
+                let _ = kt.ty(ty);
             }
             kt.params.clear();
             let _ = walked.insert(name);
@@ -1391,7 +1417,18 @@ pub(super) fn module(abi: &AppAbi, class: &str, package: &str, plugin: bool) -> 
         "// A thin typed layer over kotlin-sdk's mero-core: each method calls `CalimeroClient.apps.method`\n// (`POST /apps/{{app}}/methods/{{name}}`) or a `ContextContractCalling`, so it travels the sealed\n// channel with the SDK's retries. u64 and i64 are decimal strings and bytes base64url on the wire;\n// here they are `ULong`, `Long` and `ByteArray`.\n"
     );
     let _ = writeln!(out, "package {package}\n");
-    out.push_str(IMPORTS);
+    if abi
+        .client_methods()
+        .any(|(_, m)| m.wire() == Wire::ViewStream)
+    {
+        let after = "import com.calimero.mero.PasskeyProvider\n";
+        out.push_str(&IMPORTS.replace(
+            after,
+            &format!("{after}import com.calimero.mero.ViewStream\n"),
+        ));
+    } else {
+        out.push_str(IMPORTS);
+    }
     out.push('\n');
     let _ = writeln!(
         out,
@@ -1473,6 +1510,9 @@ class {class} private constructor(
         return json.decodeFromJsonElement(result, answer)
     }}"
     );
+    if abi.client_methods().any(|(_, m)| m.wire().moves_bytes()) {
+        out.push_str(BYTES_SENDERS);
+    }
     out.push_str(&nested);
     let _ = writeln!(
         out,
@@ -1547,185 +1587,6 @@ fn tuple(out: &mut String, n: usize) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn kt() -> Kt<'static> {
-        let abi: &'static AppAbi = Box::leak(Box::new(
-            AppAbi::from_json(&serde_json::json!({"abiVersion": 1, "methods": {}})).unwrap(),
-        ));
-        Kt {
-            abi,
-            names: Names::new(abi),
-            plugin: false,
-            described: BTreeMap::new(),
-            params: Vec::new(),
-            tuples: BTreeSet::new(),
-            helpers: BTreeSet::new(),
-        }
-    }
-
-    #[test]
-    fn types_and_their_serializers() {
-        let mut kt = kt();
-        let cases = [
-            ("u64", "ULong", "U64AsString"),
-            ("i64", "Long", "I64AsString"),
-            ("u32", "UInt", "UInt.serializer()"),
-            ("bytes", "ByteArray", "Base64Url"),
-            (
-                "[u8;32]",
-                "List<UByte>",
-                "ListSerializer(UByte.serializer())",
-            ),
-            ("option<u64>", "ULong?", "U64AsString.nullable"),
-            (
-                "option<option<string>>",
-                "String?",
-                "String.serializer().nullable",
-            ),
-            (
-                "list<string>",
-                "List<String>",
-                "ListSerializer(String.serializer())",
-            ),
-            (
-                "BTreeSet<u8>",
-                "List<UByte>",
-                "ListSerializer(UByte.serializer())",
-            ),
-            (
-                "BTreeMap<String,i64>",
-                "Map<String, Long>",
-                "MapSerializer(String.serializer(), I64AsString)",
-            ),
-            (
-                "tuple<u32, string>",
-                "Tuple2<UInt, String>",
-                "Tuple2Serializer(UInt.serializer(), String.serializer())",
-            ),
-            ("Item", "JsonElement", "JsonElement.serializer()"),
-            ("Page<Item>", "JsonElement", "JsonElement.serializer()"),
-            ("u64_number", "ULong", "ULong.serializer()"),
-            ("option<i64_number>", "Long?", "Long.serializer().nullable"),
-            (
-                "byte_list",
-                "List<UByte>",
-                "ListSerializer(UByte.serializer())",
-            ),
-            ("unit", "JsonElement", "JsonElement.serializer()"),
-        ];
-        for (abi, ty, ser) in cases {
-            let t = Type::parse(abi);
-            assert_eq!(kt.ty(&t), ty, "{abi}");
-            assert_eq!(kt.ser(&t), ser, "{abi}");
-        }
-        assert_eq!(kt.tuples, BTreeSet::from([2]));
-    }
-
-    #[test]
-    fn identifiers_and_literals() {
-        assert_eq!(ident("in"), "`in`");
-        assert_eq!(ident("0"), "_0");
-        assert_eq!(string_literal("a\"$b"), "\"a\\\"\\$b\"");
-    }
-
-    #[test]
-    fn an_app_type_named_like_a_kotlin_type_is_renamed() {
-        let mut kt = kt();
-        kt.names.reserve(RESERVED_TYPES.iter().copied());
-        let abi = AppAbi::from_json(&serde_json::json!({
-            "abiVersion": 1,
-            "methods": {},
-            "types": { "Flow": { "kind": "unit" }, "String2": { "kind": "unit" } },
-        }))
-        .unwrap();
-        kt.abi = Box::leak(Box::new(abi));
-        assert_eq!(kt.ty(&Type::parse("String2")), "String2");
-        assert_eq!(kt.ty(&Type::Named("Flow".into())), "FlowType");
-    }
-
-    /// Errors and events become cases with typed fields, named clear of keywords and of the
-    /// fallback case; a method named `events` moves the stream to `appEvents`.
-    #[test]
-    fn errors_events_and_names() {
-        let abi = AppAbi::from_json(&serde_json::json!({
-            "abiVersion": 1,
-            "methods": { "events": { "kind": "call", "params": [["in", "string"]] } },
-            "errors": { "NotFound": { "id": "u64" }, "Rejected": { "0": "string" }, "Unknown": {} },
-            "events": { "Default": { "blob": "option<bytes>" } },
-        }))
-        .unwrap();
-        let out = module(&abi, "AppClient", "calimero.generated.app", false);
-        for expected in [
-            r#"        data class NotFound(\n            val id: ULong,\n        ) : Refusal"#,
-            r#"        data class Rejected(\n            val _0: String,\n        ) : Refusal"#,
-            r#"        data object Unknown : Refusal"#,
-            r#"        data class Unknown_("#,
-            r#""Default" -> Default(blob = field(data, "blob", Base64Url.nullable))"#,
-            r#"fun appEvents(from: Long = 0)"#,
-            r#"    suspend fun events(\n        `in`: String,"#,
-        ] {
-            let expected = expected.replace("\\n", "\n");
-            assert!(out.contains(&expected), "{expected} not in\n{out}");
-        }
-    }
-
-    /// A described type is a nested data class or sealed interface with its own serializer
-    /// (generic where the Rust type is); a variant class does not shadow a type it names; a type
-    /// without a shape stays `JsonElement`.
-    #[test]
-    fn described_types_are_nested_types() {
-        let abi = AppAbi::from_json(&serde_json::json!({
-            "abiVersion": 1,
-            "methods": { "get": { "kind": "view", "params": [["page", "Page<Item>"], ["raw", "Raw"]], "returns": "Either" } },
-            "types": {
-                "Item": { "kind": "record", "fields": [["id", "u64"], ["raw", "Raw"]] },
-                "Page": { "kind": "record", "params": ["T"], "fields": [["items", "list<T>"]] },
-                "Either": { "kind": "enum", "untagged": true, "variants": [{ "name": "Item", "type": "Item" }, { "name": "String", "type": "string" }] },
-            },
-        }))
-        .unwrap();
-        let out = module(&abi, "AppClient", "calimero.generated.app", false);
-        for expected in [
-            "    @Serializable(with = Item.Companion.Wire::class)\n    data class Item(\n        val id: ULong,\n        val raw: JsonElement,\n    ) {",
-            "    @Serializable(with = Page.Companion.Wire::class)\n    data class Page<T>(",
-            "    @Serializable(with = Either.Companion.Wire::class)\n    sealed interface Either {",
-            "internal object Wire : KSerializer<Item>",
-            "internal class Wire<T>(",
-            r#"put("raw", encode(JsonElement.serializer(), value.raw))"#,
-            "    data class Page<T>(",
-            "fun <T> serializer(tSerializer: KSerializer<T>): KSerializer<Page<T>> = Wire(tSerializer)",
-            "        data class Item_(\n            val value: Item,\n        ) : Either",
-            "        data class String_(\n            val value: String,\n        ) : Either",
-            r#"put("page", encode(Page.serializer(Item.serializer()), page))"#,
-            "private fun <T> attempt(",
-        ] {
-            assert!(out.contains(expected), "{expected} not in\n{out}");
-        }
-        assert!(!out.contains("private fun external("), "{out}");
-        // No top-level alias that an app type of the same name in the package would clash with.
-        assert!(!out.contains("typealias"), "{out}");
-    }
-
-    /// An optional argument left `null` is not sent; a required one always is.
-    #[test]
-    fn unset_optional_arguments_are_left_out() {
-        let abi = AppAbi::from_json(&serde_json::json!({
-            "abiVersion": 1,
-            "methods": { "set": { "kind": "call", "params": [["id", "u64"], ["note", "option<string>"]] } },
-        }))
-        .unwrap();
-        let out = module(&abi, "AppClient", "calimero.generated.app", false);
-        assert!(
-            out.contains(r#"put("id", encode(U64AsString, id))"#),
-            "{out}"
-        );
-        assert!(
-            out.contains(
-                r#"if (note != null) put("note", encode(String.serializer().nullable, note))"#
-            ),
-            "{out}"
-        );
-    }
-}
+mod bytes_tests;
+#[cfg(test)]
+mod tests;

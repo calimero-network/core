@@ -456,7 +456,7 @@ CHECKSUM_PINNED=""
 release_sha256() {
   local sums="${RELEASE_SUMS_FILE:-$TMPDIR_RUN/SHA256SUMS}"
   if [ -z "${RELEASE_SUMS_FILE:-}" ] && [ ! -f "$sums" ] && [ ! -f "$sums.missing" ]; then
-    curl -fsSL --retry 3 -o "$sums" \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$sums" \
       "https://github.com/calimero-network/core/releases/download/$VERSION/SHA256SUMS" \
       || { rm -f "$sums"; : > "$sums.missing"; note "release $VERSION: no SHA256SUMS to read checksums from"; return 0; }
   fi
@@ -747,7 +747,7 @@ app_build_binary() {
   sum=$(release_sha256 "$asset")
   [ -n "$sum" ] || return 0
   mkdir -p "$dir"
-  curl -fsSL --retry 3 -o "$dir/$asset" \
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$dir/$asset" \
     "https://github.com/calimero-network/core/releases/download/$VERSION/$asset" || return 0
   got=$( (sha256sum "$dir/$asset" 2>/dev/null || shasum -a 256 "$dir/$asset") | awk '{ print $1 }')
   if [ "$got" != "$sum" ]; then

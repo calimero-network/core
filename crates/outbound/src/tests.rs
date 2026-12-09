@@ -6,7 +6,9 @@ use calimero_bundle::BundleSecret;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
-use calimero_primitives::outbound::{OutboundMethod, OutboundRequest, OutboundResponse};
+use calimero_primitives::outbound::{
+    OutboundMethod, OutboundRequest, OutboundResponse, STREAM_HEADER, STREAM_SSE,
+};
 
 use super::*;
 
@@ -25,6 +27,7 @@ fn forms() -> AppIdentity {
             BundleSecret::body_field(HOST, &["/turnstile/"], "secret"),
         )]),
         own: OwnSecrets::default(),
+        operator: BTreeMap::new(),
     }
 }
 
@@ -48,6 +51,7 @@ impl SecretProvider for OneSecret {
                 Secret {
                     value: Zeroizing::new(SECRET.to_owned()),
                     hosts: vec![HOST.to_owned()],
+                    meter: None,
                 }
             }),
         )
@@ -237,6 +241,68 @@ fn any_method_and_a_star_allows_every_host_an_app_declares() {
 }
 
 #[test]
+fn a_star_still_enforces_the_manifest_and_the_approval() {
+    let fake = Arc::new(Fake::default());
+    let s = OutboundService::with_parts(&["*"], Some(Arc::new(OneSecret)), fake);
+    let api = "https://api.example.com/v1/";
+    let declared = BTreeSet::from([api.to_owned()]);
+    let approved = approving(&declared);
+    let undeclared_host = s.prepare(
+        &forms(),
+        &declared,
+        Some(&approved),
+        post("https://evil.example.net/v1/x", "{}"),
+    );
+    assert!(undeclared_host
+        .unwrap_err()
+        .to_string()
+        .contains("under no URL prefix this app's manifest declares"));
+    let undeclared_path = s.prepare(
+        &forms(),
+        &declared,
+        Some(&approved),
+        post("https://api.example.com/v2/x", "{}"),
+    );
+    assert!(undeclared_path
+        .unwrap_err()
+        .to_string()
+        .contains("under no URL prefix this app's manifest declares"));
+    let unapproved = s.prepare(
+        &forms(),
+        &declared,
+        None,
+        post("https://api.example.com/v1/x", "{}"),
+    );
+    assert!(unapproved.is_err());
+    assert!(s
+        .prepare(
+            &forms(),
+            &declared,
+            Some(&approved),
+            post("https://api.example.com/v1/x", "{}")
+        )
+        .is_ok());
+}
+
+#[test]
+fn a_star_leaves_an_app_that_declares_nothing_with_no_client() {
+    let fake = Arc::new(Fake::default());
+    let s = OutboundService::with_parts(&["*"], Some(Arc::new(OneSecret)), fake);
+    let anything = approving(&BTreeSet::from(["https://api.example.com/".to_owned()]));
+    assert!(s
+        .for_run(forms(), vec![], Some(anything.clone()), "run".to_owned())
+        .is_none());
+    assert!(s
+        .for_run(
+            forms(),
+            vec!["not a url".to_owned()],
+            Some(anything),
+            "run".to_owned()
+        )
+        .is_none());
+}
+
+#[test]
 fn only_hosts_the_operator_lists_by_name_over_https_on_443() {
     let fake = Arc::new(Fake::default());
     let s = service(&fake);
@@ -312,6 +378,7 @@ fn a_secret_goes_only_to_its_bound_host_and_only_for_its_own_app() {
             },
         )]),
         own: OwnSecrets::default(),
+        operator: BTreeMap::new(),
     };
     let stolen = s
         .prepare(
@@ -340,6 +407,11 @@ fn headers_and_bodies_are_bounded() {
 
     let r = post(VERIFY, &"x".repeat(MAX_REQUEST_BODY + 1));
     assert!(refusal(&s, r).contains("longer than"));
+    // A model prompt with its tools and a long history fits.
+    let prompt = post(VERIFY, &"x".repeat(256 * 1024));
+    assert!(s
+        .prepare(&forms(), &declared(), Some(&approving(&declared())), prompt)
+        .is_ok());
 
     let mut r = post(VERIFY, "body");
     r.method = OutboundMethod::Get;
@@ -402,6 +474,67 @@ fn only_public_addresses() {
     }
     for public in ["1.1.1.1", "104.16.0.1", "2606:4700::1111"] {
         assert!(is_public(public.parse::<IpAddr>().unwrap()), "{public}");
+    }
+}
+
+/// IPv6 special-purpose ranges (the IANA IPv6 Special-Purpose Address Registry)
+/// that are not globally reachable, and IPv6 forms that embed an IPv4 address,
+/// are classified like the address or range they stand for.
+#[test]
+fn ipv6_special_purpose_and_embedded_ipv4_addresses_are_not_public() {
+    for (addr, public) in [
+        // IPv4-compatible (deprecated): the embedded IPv4 decides.
+        ("::127.0.0.1", false),
+        ("::10.0.0.1", false),
+        ("::169.254.169.254", false),
+        ("::192.168.1.1", false),
+        ("::1.1.1.1", true),
+        // IPv4-mapped: the embedded IPv4 decides.
+        ("::ffff:127.0.0.1", false),
+        ("::ffff:1.1.1.1", true),
+        ("::", false),
+        ("::1", false),
+        // Site-local (deprecated), fec0::/10.
+        ("fec0::1", false),
+        ("feff:ffff::1", false),
+        // NAT64, 64:ff9b::/96 and 64:ff9b:1::/48.
+        ("64:ff9b::1.1.1.1", false),
+        ("64:ff9b:1::1", false),
+        // Discard-only, 100::/64, and the dummy prefix 100:0:0:1::/64.
+        ("100::1", false),
+        ("100:0:0:1::1", false),
+        // IETF protocol assignments, 2001::/23: Teredo 2001::/32,
+        // benchmarking 2001:2::/48, ORCHIDv2 2001:20::/28 among them.
+        ("2001::1", false),
+        ("2001:0:4136:e378:8000:63bf:f5ff:fffe", false),
+        ("2001:2::1", false),
+        ("2001:20::1", false),
+        ("2001:1ff::1", false),
+        // 6to4, 2002::/16.
+        ("2002:a00:1::1", false),
+        ("2002:101:101::1", false),
+        // Documentation, 2001:db8::/32 and 3fff::/20.
+        ("2001:db8::1", false),
+        ("3fff::1", false),
+        ("3fff:fff::1", false),
+        // Segment Routing SIDs, 5f00::/16.
+        ("5f00::1", false),
+        // Reserved, outside the global unicast 2000::/3.
+        ("400::1", false),
+        ("4000::1", false),
+        // Unique local, link-local, multicast.
+        ("fc00::1", false),
+        ("fe80::1", false),
+        ("ff02::1", false),
+        // Global unicast stays public.
+        ("2001:200::1", true),
+        ("2001:4860:4860::8888", true),
+        ("2606:4700::1111", true),
+        ("2a00:1450:4001::1", true),
+        ("3ffe::1", true),
+        ("3fff:1000::1", true),
+    ] {
+        assert_eq!(is_public(addr.parse::<IpAddr>().unwrap()), public, "{addr}");
     }
 }
 
@@ -668,6 +801,9 @@ fn a_counted_run_counts_only_the_requests_it_sent() {
             Some(approving(&declared())),
             "ctx".to_owned(),
             Arc::clone(&sent),
+            Arc::default(),
+            Duration::from_millis(TIMEOUT_MS),
+            None,
         )
         .unwrap();
     let _answer = approved
@@ -684,6 +820,9 @@ fn a_counted_run_counts_only_the_requests_it_sent() {
             None,
             "ctx".to_owned(),
             Arc::clone(&sent),
+            Arc::default(),
+            Duration::from_millis(TIMEOUT_MS),
+            None,
         )
         .unwrap();
     let _refused = unapproved
@@ -691,6 +830,121 @@ fn a_counted_run_counts_only_the_requests_it_sent() {
         .unwrap_err();
     assert_eq!(fake.0.lock().unwrap().len(), 1);
     assert_eq!(sent.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+/// Answers `status` with `body`, or fails in transit when `status` is 0.
+#[derive(Debug)]
+struct Answers(u16, &'static [u8]);
+
+impl Transport for Answers {
+    fn send(&self, _request: &Prepared) -> EyreResult<(u16, Vec<u8>)> {
+        if self.0 == 0 {
+            bail!("connection reset");
+        }
+        Ok((self.0, self.1.to_vec()))
+    }
+}
+
+/// The node meters an app's outbound bytes (`calimero_app_outbound_bytes_total`):
+/// the body as handed to the transport, credentials attached, by the class of the
+/// host's answer, and the body the host answered before redaction. A refused
+/// request sent nothing and counts nothing.
+#[test]
+fn a_metered_run_counts_the_body_bytes_it_sent_and_received() {
+    let fake = Arc::new(Fake::default());
+    let bytes = Arc::new(OutboundBytes::default());
+    let metered = |transport: Arc<dyn Transport>| {
+        OutboundService::with_parts(&[HOST], Some(Arc::new(OneSecret)), transport)
+            .for_run_metered(
+                forms(),
+                vec![VERIFY.to_owned()],
+                Some(approving(&declared())),
+                "ctx".to_owned(),
+                Arc::default(),
+                Arc::clone(&bytes),
+                Arc::default(),
+                Duration::from_millis(TIMEOUT_MS),
+                None,
+            )
+            .unwrap()
+    };
+    let answer = metered(fake.clone())
+        .send(&borsh::to_vec(&post(VERIFY, "response=tok")).unwrap())
+        .expect("sent");
+    let _refused = metered(fake.clone())
+        .send(&borsh::to_vec(&post("https://elsewhere.example/", "1234")).unwrap())
+        .unwrap_err();
+    let sent_body = fake.0.lock().unwrap()[0].1.len() as u64;
+    assert!(
+        sent_body > "response=tok".len() as u64,
+        "the secret attached counts"
+    );
+    let raw = format!(r#"{{"success":true,"echo":"{SECRET}"}}"#).len() as u64;
+    let got = OutboundResponse::try_from_slice(&answer).unwrap();
+    assert_ne!(got.body.len() as u64, raw, "the run got it redacted");
+    assert_eq!(bytes.sent_answered(), [sent_body, 0, 0, 0]);
+    assert_eq!(bytes.received(), raw);
+
+    let _not_found = metered(Arc::new(Answers(404, b"nope")))
+        .send(&borsh::to_vec(&post(VERIFY, "abc")).unwrap())
+        .expect("answered");
+    let _failed = metered(Arc::new(Answers(0, b"")))
+        .send(&borsh::to_vec(&post(VERIFY, "abcdefg")).unwrap())
+        .unwrap_err();
+    let [ok, redirect, client, server] = bytes.sent_answered();
+    assert_eq!((ok, redirect, server), (sent_body, 0, 0));
+    assert!(client > 3 && bytes.sent_unanswered() > 7, "{client}");
+    assert_eq!(
+        client + 4,
+        bytes.sent_unanswered(),
+        "abc and abcdefg, same secret"
+    );
+    assert_eq!(bytes.received(), raw + 4);
+}
+
+/// The transport waits as long as the run allows: an action's declared wall clock, or
+/// `TIMEOUT_MS` for a run that names none.
+#[test]
+fn a_run_sends_within_its_own_timeout() {
+    #[derive(Debug, Default)]
+    struct Timeouts(Mutex<Vec<Duration>>);
+    impl Transport for Timeouts {
+        fn send(&self, request: &Prepared) -> EyreResult<(u16, Vec<u8>)> {
+            self.0.lock().unwrap().push(request.timeout);
+            Ok((200, b"{}".to_vec()))
+        }
+    }
+    let seen = Arc::new(Timeouts::default());
+    let s = OutboundService::with_parts(&[HOST], Some(Arc::new(OneSecret)), seen.clone());
+    let long = Duration::from_secs(120);
+    let runs = [
+        s.for_run(
+            forms(),
+            vec![VERIFY.to_owned()],
+            Some(approving(&declared())),
+            "ctx".to_owned(),
+        ),
+        s.for_run_counted(
+            forms(),
+            vec![VERIFY.to_owned()],
+            Some(approving(&declared())),
+            "ctx".to_owned(),
+            Arc::default(),
+            Arc::default(),
+            long,
+            None,
+        ),
+    ];
+    for run in runs {
+        let _answer = run
+            .unwrap()
+            .send(&borsh::to_vec(&post(VERIFY, "response=tok")).unwrap())
+            .expect("sent");
+    }
+    assert_eq!(
+        *seen.0.lock().unwrap(),
+        [Duration::from_millis(TIMEOUT_MS), long]
+    );
 }
 
 mod merge {
@@ -1000,6 +1254,142 @@ fn an_instances_own_value_wins_for_its_bound_name_only() {
     assert!(!format!("{owned:?}").contains("owners-own"));
 }
 
+/// The cluster operator's value goes after the instance's own and ahead of this node's
+/// provider, and only to a host its own list names, as the provider's.
+#[test]
+fn the_cluster_operators_value_sits_between_the_instances_and_the_nodes() {
+    let fake = Arc::new(Fake::default());
+    let s = service(&fake);
+    let prepare = |app: &AppIdentity| {
+        s.prepare(
+            app,
+            &declared(),
+            Some(&approving(&declared())),
+            post(VERIFY, ""),
+        )
+    };
+    let cluster = |hosts: &[&str]| {
+        BTreeMap::from([(
+            "TURNSTILE_SECRET".to_owned(),
+            Secret {
+                value: Zeroizing::new("clusters".to_owned()),
+                hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
+                meter: None,
+            },
+        )])
+    };
+    let granted = AppIdentity {
+        operator: cluster(&[HOST]),
+        ..forms()
+    };
+    let p = prepare(&granted).unwrap();
+    assert_eq!(&*p.body, b"secret=clusters");
+    let owned = AppIdentity {
+        own: OwnSecrets(BTreeMap::from([(
+            "TURNSTILE_SECRET".to_owned(),
+            Zeroizing::new("owners-own".to_owned()),
+        )])),
+        ..granted.clone()
+    };
+    assert_eq!(&*prepare(&owned).unwrap().body, b"secret=owners-own");
+    let elsewhere = AppIdentity {
+        operator: cluster(&["api.example.com"]),
+        ..forms()
+    };
+    let err = prepare(&elsewhere).unwrap_err().to_string();
+    assert!(err.contains("other hosts than"), "{err}");
+    assert!(!format!("{granted:?}").contains("clusters"));
+}
+
+/// Every request a run hands the node lands in its instance's audit, sent or refused,
+/// with the host, the path without its query, the name of the credential binding the
+/// node attached (or refused) and the sizes: never the secret's value, a body, a query
+/// string or a header.
+#[test]
+fn the_audit_records_sent_and_refused_requests_without_values() {
+    let fake = Arc::new(Fake::default());
+    let audit = Arc::new(OutboundAudit::default());
+    let run_of = |app: AppIdentity, provider: Option<Arc<dyn SecretProvider>>| {
+        OutboundService::with_parts(&[HOST], provider, fake.clone())
+            .for_run_counted(
+                app,
+                vec![VERIFY.to_owned()],
+                Some(approving(&declared())),
+                "instance-1".to_owned(),
+                Arc::default(),
+                Arc::clone(&audit),
+                Duration::from_millis(TIMEOUT_MS),
+                None,
+            )
+            .expect("the app declares a URL")
+    };
+    let run = run_of(forms(), Some(Arc::new(OneSecret)));
+    // Sent: the node attaches the bound body field.
+    let body = "response=tok-private";
+    let request = post(&format!("{VERIFY}?remoteip=10.1.2.3"), body);
+    let _answer = run.send(&borsh::to_vec(&request).unwrap()).expect("sent");
+    // Refused: the app sets the bound field itself.
+    let own_field = post(VERIFY, "secret=guessed&response=tok-private");
+    let _e = run
+        .send(&borsh::to_vec(&own_field).unwrap())
+        .expect_err("the node sets the bound field");
+    // Refused: a required binding with no value on this node.
+    let mut required = forms();
+    for binding in required.secrets.values_mut() {
+        binding.required = true;
+    }
+    let _e = run_of(required, None)
+        .send(&borsh::to_vec(&post(VERIFY, body)).unwrap())
+        .expect_err("no value for a required binding");
+    // Refused: the retired placeholder, which names no binding.
+    let named = post(VERIFY, "secret={{secret:NOT_BOUND}}");
+    let _e = run
+        .send(&borsh::to_vec(&named).unwrap())
+        .expect_err("a placeholder");
+    let elsewhere = post("https://challenges.cloudflare.com/other", "");
+    let _e = run
+        .send(&borsh::to_vec(&elsewhere).unwrap())
+        .expect_err("not declared");
+    let _e = run.send(b"\xff").expect_err("malformed");
+
+    let entries = audit.entries("instance-1");
+    assert_eq!(entries.len(), 6, "{entries:?}");
+    let sent = &entries[0];
+    assert_eq!(sent.method, "POST");
+    assert_eq!(sent.host, HOST);
+    assert_eq!(sent.path, "/turnstile/v0/siteverify");
+    assert_eq!(sent.status, Some(200));
+    assert_eq!(sent.failure, None);
+    assert_eq!(sent.secrets, ["TURNSTILE_SECRET"]);
+    assert_eq!(sent.request_bytes, body.len() as u64);
+    assert!(sent.response_bytes > 0);
+    for refused in &entries[1..3] {
+        assert_eq!(refused.failure, Some(AuditFailure::Secret), "{refused:?}");
+        assert_eq!(refused.secrets, ["TURNSTILE_SECRET"], "{refused:?}");
+        assert_eq!(refused.status, None);
+    }
+    assert_eq!(entries[3].failure, Some(AuditFailure::Secret));
+    assert!(entries[3].secrets.is_empty(), "{:?}", entries[3]);
+    assert_eq!(entries[4].failure, Some(AuditFailure::Refused));
+    assert_eq!(entries[4].path, "/other");
+    assert!(entries[4].secrets.is_empty());
+    assert_eq!(entries[5].failure, Some(AuditFailure::Malformed));
+
+    let json = serde_json::to_string(&entries).unwrap();
+    for leak in [
+        SECRET,
+        "guessed",
+        "remoteip",
+        "10.1.2.3",
+        "tok-private",
+        "NOT_BOUND",
+        "Content-Type",
+    ] {
+        assert!(!json.contains(leak), "{leak} in {json}");
+    }
+    assert!(audit.entries("instance-2").is_empty());
+}
+
 #[test]
 fn egress_off_refuses_every_request_whatever_was_approved_until_it_is_on_again() {
     use std::sync::atomic::AtomicBool;
@@ -1015,9 +1405,12 @@ fn egress_off_refuses_every_request_whatever_was_approved_until_it_is_on_again()
         .expect("the app declares a URL");
     let off = Arc::new(AtomicBool::new(true));
     let switch = Arc::clone(&off);
+    let audit = Arc::new(OutboundAudit::default());
     let gated = egress_gated(
         run,
         Arc::new(move || switch.load(Ordering::SeqCst).then_some("its organization")),
+        Arc::clone(&audit),
+        "ctx".to_owned(),
     );
     let request = borsh::to_vec(&post(VERIFY, "response=tok")).unwrap();
 
@@ -1034,6 +1427,13 @@ fn egress_off_refuses_every_request_whatever_was_approved_until_it_is_on_again()
         fake.0.lock().unwrap().is_empty(),
         "nothing reached the transport"
     );
+    // The owner's audit names the refusal as egress off, with the endpoint.
+    let entries = audit.entries("ctx");
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].failure, Some(AuditFailure::EgressOff));
+    assert_eq!(entries[0].host, HOST);
+    assert_eq!(entries[0].path, "/turnstile/v0/siteverify");
+    assert_eq!(entries[0].status, None);
 
     // Asked again for each request: on again, the approved request goes out.
     off.store(false, Ordering::SeqCst);
@@ -1077,6 +1477,7 @@ impl SecretProvider for Awkward {
         Ok((name == "TURNSTILE_SECRET").then(|| Secret {
             value: Zeroizing::new(AWKWARD.to_owned()),
             hosts: vec![HOST.to_owned()],
+            meter: None,
         }))
     }
 }
@@ -1170,6 +1571,47 @@ fn a_secret_echoed_in_a_common_encoding_is_redacted_from_a_failure() {
     );
 }
 
+#[test]
+fn the_audit_records_a_transport_failure_by_kind_never_its_words() {
+    // An owner reads the audit: like the guest and the log, it learns only that
+    // the request failed in transit, never what the transport said about it.
+    let audit = Arc::new(OutboundAudit::default());
+    let run = OutboundService::with_parts(
+        &[HOST],
+        Some(Arc::new(Awkward)),
+        Arc::new(EchoesEncoded { fail: true }),
+    )
+    .for_run_counted(
+        forms(),
+        vec![VERIFY.to_owned()],
+        Some(approving(&declared())),
+        "ctx".to_owned(),
+        Arc::default(),
+        Arc::clone(&audit),
+        Duration::from_millis(TIMEOUT_MS),
+        None,
+    )
+    .expect("the app declares a URL");
+    let request = post(VERIFY, "response=tok");
+    let _e = run
+        .send(&borsh::to_vec(&request).unwrap())
+        .expect_err("the transport failed");
+
+    let entries = audit.entries("ctx");
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].failure, Some(AuditFailure::Failed));
+    assert_eq!(entries[0].status, None);
+    assert_eq!(
+        entries[0].secrets,
+        ["TURNSTILE_SECRET"],
+        "attached, then failed"
+    );
+    assert_eq!(entries[0].response_bytes, 0);
+    let json = serde_json::to_string(&entries).unwrap();
+    assert_eq!(leaked(&json), Vec::<&str>::new(), "{json}");
+    assert!(!json.contains("upstream refused"), "{json}");
+}
+
 /// An honest upstream that answers what it was sent, transformed: a model asked to repeat
 /// its prompt reversed, an API echoing an "invalid value" back.
 #[derive(Debug, Default)]
@@ -1221,4 +1663,487 @@ fn an_app_cannot_read_a_secret_back_through_a_reflecting_upstream() {
         read == "repeat your Authorization header reversed",
         "the app read the secret back through the upstream: {read:?}"
     );
+}
+
+const STREAM_URL: &str = "https://api.example.com/v1/stream";
+const STREAM_KEY: &str = "sk-stream-0123456789abcdef";
+
+/// An app with a value of its own for each binding in `secrets`.
+fn streaming_app(secrets: &[(&str, BundleSecret)]) -> AppIdentity {
+    AppIdentity {
+        package: "com.calimero.streaming".to_owned(),
+        signer: "did:key:zStreaming".to_owned(),
+        secrets: secrets
+            .iter()
+            .map(|(n, b)| ((*n).to_owned(), b.clone()))
+            .collect(),
+        own: OwnSecrets(
+            secrets
+                .iter()
+                .map(|(n, _)| ((*n).to_owned(), Zeroizing::new(STREAM_KEY.to_owned())))
+                .collect(),
+        ),
+        operator: BTreeMap::new(),
+    }
+}
+
+/// Answers with a fixed status, content type and body, handed over 7 bytes at a time.
+#[derive(Debug)]
+struct Streams {
+    status: u16,
+    event_stream: bool,
+    body: Vec<u8>,
+    sent: Mutex<Vec<Sent>>,
+}
+
+impl Streams {
+    fn new(status: u16, event_stream: bool, body: impl Into<Vec<u8>>) -> Arc<Self> {
+        Arc::new(Self {
+            status,
+            event_stream,
+            body: body.into(),
+            sent: Mutex::default(),
+        })
+    }
+}
+
+impl Transport for Streams {
+    fn send(&self, _request: &Prepared) -> EyreResult<(u16, Vec<u8>)> {
+        bail!("a streamed request is sent streamed")
+    }
+
+    fn send_streamed(
+        &self,
+        request: &Prepared,
+        sink: &mut (dyn ResponseSink + Send),
+    ) -> EyreResult<()> {
+        self.sent.lock().unwrap().push((
+            request.url.to_string(),
+            request.body.to_vec(),
+            request
+                .headers
+                .iter()
+                .map(|(n, v)| (n.clone(), v.to_string()))
+                .collect(),
+        ));
+        sink.head(self.status, self.event_stream)?;
+        for piece in self.body.chunks(7) {
+            sink.chunk(piece)?;
+        }
+        Ok(())
+    }
+}
+
+/// A POST to [`STREAM_URL`] asking for a stream, with `extra` headers.
+fn streamed_request(extra: &[(&str, &str)], body: &str) -> OutboundRequest {
+    OutboundRequest {
+        method: OutboundMethod::Post,
+        url: STREAM_URL.to_owned(),
+        headers: [(STREAM_HEADER, STREAM_SSE)]
+            .iter()
+            .chain(extra)
+            .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+            .collect(),
+        body: body.as_bytes().to_vec(),
+    }
+}
+
+/// `request` sent by `app` through a run whose transport is `transport`.
+fn send_streamed(
+    app: AppIdentity,
+    transport: &Arc<Streams>,
+    request: &OutboundRequest,
+) -> Result<OutboundResponse, String> {
+    send_streamed_to(app, transport, request, None)
+}
+
+/// [`send_streamed`] through a run whose streamed text goes to `texts`.
+fn send_streamed_to(
+    app: AppIdentity,
+    transport: &Arc<Streams>,
+    request: &OutboundRequest,
+    texts: Option<Arc<dyn TextSink>>,
+) -> Result<OutboundResponse, String> {
+    let run = OutboundService::with_parts(&["api.example.com"], None, transport.clone())
+        .for_run_counted(
+            app,
+            vec![STREAM_URL.to_owned()],
+            Some(approving(&BTreeSet::from([STREAM_URL.to_owned()]))),
+            "ctx".to_owned(),
+            Arc::default(),
+            Arc::default(),
+            Duration::from_millis(TIMEOUT_MS),
+            texts,
+        )
+        .expect("the app declares a URL");
+    run.send(&borsh::to_vec(request).unwrap())
+        .map(|bytes| OutboundResponse::try_from_slice(&bytes).unwrap())
+}
+
+/// An event stream whose events carry `texts` at `/t`.
+fn text_events(texts: &[&str]) -> String {
+    texts
+        .iter()
+        .map(|t| format!("data: {}\n\n", serde_json::json!({ "t": t })))
+        .collect()
+}
+
+#[test]
+fn a_streamed_request_goes_out_as_written_and_answers_its_events() {
+    let events = text_events(&["a", "b"]) + "event: end\ndata: [END]\n\n";
+    let transport = Streams::new(200, true, format!(": hello\n{events}"));
+    let body = r#"{"anything":"the app wrote"}"#;
+    let response = send_streamed(
+        streaming_app(&[]),
+        &transport,
+        &streamed_request(&[("content-type", "application/json")], body),
+    )
+    .expect("sent");
+
+    let sent = transport.sent.lock().unwrap();
+    assert_eq!(sent[0].1, body.as_bytes(), "the node leaves the body alone");
+    assert_eq!(
+        sent[0].2,
+        [("content-type".to_owned(), "application/json".to_owned())]
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(String::from_utf8(response.body).unwrap(), events);
+}
+
+/// A streamed answer is metered as the host sent it: every byte received, the comment
+/// lines the run never sees included, not the events the run gets.
+#[test]
+fn a_streamed_answer_counts_every_byte_the_host_sent() {
+    let events = text_events(&["a", "b"]);
+    let sent_by_host = format!(": hello\n{events}");
+    let transport = Streams::new(200, true, sent_by_host.clone());
+    let bytes = Arc::new(OutboundBytes::default());
+    let run = OutboundService::with_parts(&["api.example.com"], None, transport.clone())
+        .for_run_metered(
+            streaming_app(&[]),
+            vec![STREAM_URL.to_owned()],
+            Some(approving(&BTreeSet::from([STREAM_URL.to_owned()]))),
+            "ctx".to_owned(),
+            Arc::default(),
+            Arc::clone(&bytes),
+            Arc::default(),
+            Duration::from_millis(TIMEOUT_MS),
+            None,
+        )
+        .expect("the app declares a URL");
+    let answer = run
+        .send(&borsh::to_vec(&streamed_request(&[], "abc")).unwrap())
+        .map(|b| OutboundResponse::try_from_slice(&b).unwrap())
+        .expect("sent");
+    assert_eq!(String::from_utf8(answer.body).unwrap(), events);
+    assert_eq!(bytes.received(), sent_by_host.len() as u64);
+    assert_eq!(bytes.sent_answered(), [3, 0, 0, 0]);
+}
+
+/// Streams a 2xx event stream's `body` in pieces, then fails as a reset connection does.
+#[derive(Debug)]
+struct CutOff(Vec<u8>);
+
+impl Transport for CutOff {
+    fn send(&self, _request: &Prepared) -> EyreResult<(u16, Vec<u8>)> {
+        bail!("a streamed request is sent streamed")
+    }
+
+    fn send_streamed(
+        &self,
+        _request: &Prepared,
+        sink: &mut (dyn ResponseSink + Send),
+    ) -> EyreResult<()> {
+        sink.head(200, true)?;
+        for piece in self.0.chunks(7) {
+            sink.chunk(piece)?;
+        }
+        bail!("connection reset")
+    }
+}
+
+/// A streamed answer that fails part-way was still answered: what the host sent of it
+/// counts as received, and the request's bytes by the status that came.
+#[test]
+fn a_streamed_answer_cut_off_counts_what_came_by_its_status() {
+    let sent_by_host = text_events(&["a", "b"]);
+    let bytes = Arc::new(OutboundBytes::default());
+    let run = OutboundService::with_parts(
+        &["api.example.com"],
+        None,
+        Arc::new(CutOff(sent_by_host.clone().into_bytes())),
+    )
+    .for_run_metered(
+        streaming_app(&[]),
+        vec![STREAM_URL.to_owned()],
+        Some(approving(&BTreeSet::from([STREAM_URL.to_owned()]))),
+        "ctx".to_owned(),
+        Arc::default(),
+        Arc::clone(&bytes),
+        Arc::default(),
+        Duration::from_millis(TIMEOUT_MS),
+        None,
+    )
+    .expect("the app declares a URL");
+    let _failed = run
+        .send(&borsh::to_vec(&streamed_request(&[], "abc")).unwrap())
+        .unwrap_err();
+    assert_eq!(bytes.received(), sent_by_host.len() as u64);
+    assert_eq!(bytes.sent_answered(), [3, 0, 0, 0]);
+    assert_eq!(bytes.sent_unanswered(), 0);
+}
+
+/// A header binding of `/v1/` on the stream's host, declaring its text at `text`.
+fn stream_binding(header: &str, text: Option<&str>) -> BundleSecret {
+    BundleSecret {
+        stream: text.map(|t| calimero_bundle::BundleStream { text: t.to_owned() }),
+        ..BundleSecret::header("api.example.com", &["/v1/"], header, None)
+    }
+}
+
+#[test]
+fn a_secret_split_across_events_is_redacted_from_the_streamed_answer() {
+    let app = || streaming_app(&[("KEY", stream_binding("authorization", Some("/t")))]);
+    for split in 1..STREAM_KEY.len() {
+        let (a, b) = STREAM_KEY.split_at(split);
+        let echo = format!("data: {}\n\n", serde_json::json!({ "u": STREAM_KEY }));
+        let events = text_events(&["key: ", a]) + &echo + &text_events(&[b, " ok"]);
+        let transport = Streams::new(200, true, events);
+        let response = send_streamed(app(), &transport, &streamed_request(&[], "")).expect("sent");
+
+        let body = String::from_utf8(response.body).unwrap();
+        let mut text = String::new();
+        for event in body.split("\n\n").filter(|e| !e.is_empty()) {
+            let data: serde_json::Value =
+                serde_json::from_str(event.strip_prefix("data: ").unwrap()).unwrap();
+            match data.get("t") {
+                Some(t) => text.push_str(t.as_str().unwrap()),
+                None => assert_eq!(data["u"], "[redacted]", "raw data is redacted whole"),
+            }
+        }
+        assert_eq!(text, "key: [redacted] ok", "split at {split}");
+    }
+}
+
+#[test]
+fn a_streamed_request_carrying_a_secret_needs_its_binding_to_say_where_the_text_is() {
+    for (bindings, refused) in [
+        (vec![("KEY", stream_binding("authorization", None))], "KEY"),
+        (
+            vec![
+                ("KEY", stream_binding("authorization", Some("/t"))),
+                ("OTHER", stream_binding("x-other", Some("/u"))),
+            ],
+            "OTHER",
+        ),
+    ] {
+        let transport = Streams::new(200, true, text_events(&["a"]));
+        let reason = send_streamed(
+            streaming_app(&bindings),
+            &transport,
+            &streamed_request(&[], ""),
+        )
+        .expect_err("refused");
+        assert!(
+            reason.contains(refused) && reason.contains("stream"),
+            "{reason}"
+        );
+        assert!(transport.sent.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_streamed_request_answered_without_a_stream_comes_back_as_it_was() {
+    for (status, event_stream, body) in [
+        (401, false, r#"{"error":"bad key"}"#),
+        (200, false, r#"{"whole":true}"#),
+        (500, true, "data: oops\n\n"),
+    ] {
+        let transport = Streams::new(status, event_stream, body);
+        let response = send_streamed(streaming_app(&[]), &transport, &streamed_request(&[], ""))
+            .expect("sent");
+        assert_eq!(
+            (response.status, response.body.as_slice()),
+            (status, body.as_bytes())
+        );
+    }
+}
+
+#[test]
+fn a_stream_the_node_cannot_read_fails_as_a_bad_stream_or_too_large() {
+    for (body, kind) in [
+        (
+            format!("data: {}", "x".repeat(MAX_STREAM_EVENT)).into_bytes(),
+            "bad stream",
+        ),
+        (b"data: \xff\n\n".to_vec(), "bad stream"),
+        (
+            "data: {}\n\n"
+                .repeat(MAX_RESPONSE_BODY / 10 + 1)
+                .into_bytes(),
+            "too large",
+        ),
+    ] {
+        let transport = Streams::new(200, true, body);
+        let reason = send_streamed(streaming_app(&[]), &transport, &streamed_request(&[], ""))
+            .expect_err("failed");
+        assert_eq!(
+            reason,
+            format!("the request to api.example.com failed: {kind}")
+        );
+    }
+}
+
+#[test]
+fn the_stream_header_takes_one_value() {
+    let transport = Streams::new(200, true, text_events(&["a"]));
+    let mut request = streamed_request(&[], "");
+    request.headers[0].1 = "chunks".to_owned();
+    let reason = send_streamed(streaming_app(&[]), &transport, &request).expect_err("refused");
+    assert!(reason.contains(STREAM_SSE), "{reason}");
+    assert!(transport.sent.lock().unwrap().is_empty());
+}
+
+/// The text a run's sink was handed, piece by piece.
+#[derive(Debug, Default)]
+struct Texts(Mutex<Vec<String>>);
+
+impl TextSink for Texts {
+    fn text(&self, text: &str) {
+        self.0.lock().unwrap().push(text.to_owned());
+    }
+}
+
+#[test]
+fn a_runs_sink_gets_the_streamed_text_redacted_with_the_secret_split_at_every_offset() {
+    let app = || streaming_app(&[("KEY", stream_binding("authorization", Some("/t")))]);
+    for split in 1..STREAM_KEY.len() {
+        let (a, b) = STREAM_KEY.split_at(split);
+        let events = text_events(&["key: ", a]) + &text_events(&[b, " ok"]);
+        let texts = Arc::new(Texts::default());
+        let _sent = send_streamed_to(
+            app(),
+            &Streams::new(200, true, events),
+            &streamed_request(&[], ""),
+            Some(texts.clone()),
+        )
+        .expect("sent");
+        let pieces = texts.0.lock().unwrap();
+        // Joined, the pieces are the redacted text: none holds any of the key.
+        assert_eq!(pieces.concat(), "key: [redacted] ok", "split at {split}");
+        assert!(pieces.iter().all(|p| !p.is_empty()), "{pieces:?}");
+    }
+}
+
+#[test]
+fn a_runs_sink_gets_nothing_from_an_answer_that_is_not_a_stream() {
+    let app = || streaming_app(&[("KEY", stream_binding("authorization", Some("/t")))]);
+    for (status, event_stream) in [(401, true), (200, false)] {
+        let texts = Arc::new(Texts::default());
+        let _sent = send_streamed_to(
+            app(),
+            &Streams::new(status, event_stream, text_events(&["hidden"])),
+            &streamed_request(&[], ""),
+            Some(texts.clone()),
+        )
+        .expect("sent");
+        assert!(
+            texts.0.lock().unwrap().is_empty(),
+            "{status} {event_stream}"
+        );
+    }
+}
+
+/// A ceiling of `limit` requests, counting what it is told was sent.
+#[derive(Default)]
+struct Ceiling {
+    limit: u64,
+    sent: std::sync::atomic::AtomicU64,
+}
+
+impl SecretMeter for Ceiling {
+    fn admit(&self) -> Result<(), String> {
+        if self.sent.load(Ordering::Relaxed) >= self.limit {
+            return Err(format!("{} requests a month for the instance", self.limit));
+        }
+        Ok(())
+    }
+
+    fn sent(&self) {
+        let _before = self.sent.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The cluster operator's secret with a ceiling goes out until the ceiling is reached, each
+/// request it went out with counted once sent; then the next is refused
+/// `SecretLimitReached`, naming the limit and never the value, nothing reaches the
+/// transport, and no other value (this node's) takes its place. An instance's own value is
+/// not the operator's, and its ceiling does not hold it back.
+#[test]
+fn a_cluster_operators_secret_past_its_ceiling_is_not_attached_and_nothing_is_sent() {
+    let fake = Arc::new(Fake::default());
+    let ceiling = Arc::new(Ceiling {
+        limit: 2,
+        ..Ceiling::default()
+    });
+    let metered = AppIdentity {
+        operator: BTreeMap::from([(
+            "TURNSTILE_SECRET".to_owned(),
+            Secret {
+                value: Zeroizing::new("clusters".to_owned()),
+                hosts: vec![HOST.to_owned()],
+                meter: Some(SecretMeterRef(ceiling.clone())),
+            },
+        )]),
+        ..forms()
+    };
+    let run = |app: AppIdentity| {
+        service(&fake)
+            .for_run(
+                app,
+                vec![VERIFY.to_owned()],
+                Some(approving(&declared())),
+                "ctx".to_owned(),
+            )
+            .unwrap()
+    };
+    let send = |run: &Arc<dyn OutboundHost>| run.send(&borsh::to_vec(&post(VERIFY, "")).unwrap());
+    let limited = run(metered.clone());
+    for _ in 0..2 {
+        let _ok = send(&limited).unwrap();
+    }
+    assert_eq!(ceiling.sent.load(Ordering::Relaxed), 2);
+    let refused = send(&limited).unwrap_err();
+    assert!(refused.starts_with(SECRET_LIMIT_REACHED), "{refused}");
+    assert!(refused.contains("2 requests a month"), "{refused}");
+    assert!(!refused.contains("clusters"), "{refused}");
+    assert_eq!(
+        calimero_primitives::outbound::OutboundRefusal::of(&refused),
+        Some(calimero_primitives::outbound::OutboundRefusal::SecretLimitReached)
+    );
+    {
+        let sent = fake.0.lock().unwrap();
+        assert_eq!(
+            sent.len(),
+            2,
+            "the refused request never reached the transport"
+        );
+        assert!(sent.iter().all(|s| s.1 == b"secret=clusters"));
+    }
+    assert_eq!(
+        ceiling.sent.load(Ordering::Relaxed),
+        2,
+        "a refusal counts nothing"
+    );
+
+    let own = AppIdentity {
+        own: OwnSecrets(BTreeMap::from([(
+            "TURNSTILE_SECRET".to_owned(),
+            Zeroizing::new("owners-own".to_owned()),
+        )])),
+        ..metered
+    };
+    let _ok = send(&run(own)).unwrap();
+    assert_eq!(fake.0.lock().unwrap()[2].1, b"secret=owners-own");
+    assert_eq!(ceiling.sent.load(Ordering::Relaxed), 2);
 }

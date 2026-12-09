@@ -3,12 +3,13 @@
 //!
 //! The node's own reader (`calimero_app_host::Abi`) keeps only what it enforces; this one
 //! keeps the free-form keys too (`params`, `returns`, `errors`, `events`, `types`), which
-//! describe the app to clients. Unknown keys are ignored, like the node does (Ruling 14).
+//! describe the app to clients. Unknown keys are ignored, like the node does.
 //!
-//! `types` (written by the SDK since `calimero-sdk` describes `#[derive(Record)]` and
-//! `#[derive(AbiType)]` types; see `calimero_sdk::abi`) holds each app type's shape: a
-//! [`TypeDef`]. An ABI without it, or a type it does not list, leaves the type unknown, as
-//! before; an entry this reader cannot read is left out the same way.
+//! `types` holds the shape of each app type the SDK describes (`#[derive(Record)]` and
+//! `#[derive(AbiType)]` types; see `calimero_sdk::abi`): a [`TypeDef`]. A type it does not list,
+//! or an entry this reader cannot read, stays unknown, and clients type it as any JSON.
+//!
+//! Spec: [App interface (ABI)](https://calimero-network.github.io/core/build/app-abi/)
 
 use std::collections::BTreeMap;
 
@@ -16,6 +17,9 @@ use eyre::{bail, eyre, Result as EyreResult};
 use serde_json::{Map, Value};
 
 use crate::ty::Type;
+
+mod wire;
+pub use wire::Wire;
 
 /// What a method is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +77,13 @@ pub struct Method {
     pub allow_action: bool,
     /// Receives a compute run's outcome; only the node calls it.
     pub compute_result: bool,
+    /// A view clients may watch for its answer to change.
+    pub subscribable: bool,
+    pub accepts_body: bool,   // a call that takes the request's byte body
+    pub public_view: bool,    // a view served to anyone at `GET /apps/{app}/public/{method}`
+    pub answers_stream: bool, // a view whose answer is a stream of file bytes, not a value
+    /// The most often a watch of it is sent a new answer, in milliseconds (set by the app).
+    pub watch_interval_ms: Option<u64>,
     /// A public method's rate limit (`"<n>/s"`, `"<n>/min"`, `"<n>/h"`).
     pub rate: Option<String>,
     /// A timer's interval.
@@ -149,6 +160,41 @@ pub enum VariantData {
     Record(Vec<Field>),
 }
 
+impl VariantData {
+    /// How many values it carries.
+    #[must_use]
+    pub fn arity(&self) -> usize {
+        match self {
+            Self::Unit => 0,
+            Self::Newtype(_) => 1,
+            Self::Tuple(ts) => ts.len(),
+            Self::Record(fs) => fs.len(),
+        }
+    }
+
+    /// The types it holds directly, in order.
+    #[must_use]
+    pub fn types(&self) -> Vec<&Type> {
+        match self {
+            Self::Unit => Vec::new(),
+            Self::Newtype(t) => vec![t],
+            Self::Tuple(ts) => ts.iter().collect(),
+            Self::Record(fs) => fs.iter().map(|f| &f.ty).collect(),
+        }
+    }
+
+    /// `unit`, `newtype`, `tuple` or `record`.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Unit => "unit",
+            Self::Newtype(_) => "newtype",
+            Self::Tuple(_) => "tuple",
+            Self::Record(_) => "record",
+        }
+    }
+}
+
 /// An enum's variant, by its JSON name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Variant {
@@ -171,6 +217,44 @@ pub enum Shape {
         repr: EnumRepr,
         variants: Vec<Variant>,
     },
+}
+
+impl Shape {
+    /// A struct shape's data, as an enum variant would carry it; `None` for an enum.
+    #[must_use]
+    pub fn struct_data(&self) -> Option<VariantData> {
+        Some(match self {
+            Self::Record(fs) => VariantData::Record(fs.clone()),
+            Self::Newtype(t) => VariantData::Newtype(t.clone()),
+            Self::Tuple(ts) => VariantData::Tuple(ts.clone()),
+            Self::Unit => VariantData::Unit,
+            Self::Enum { .. } => return None,
+        })
+    }
+
+    /// The types it holds directly (an enum's: every variant's), in order.
+    #[must_use]
+    pub fn types(&self) -> Vec<&Type> {
+        match self {
+            Self::Record(fs) => fs.iter().map(|f| &f.ty).collect(),
+            Self::Newtype(t) => vec![t],
+            Self::Tuple(ts) => ts.iter().collect(),
+            Self::Unit => Vec::new(),
+            Self::Enum { variants, .. } => variants.iter().flat_map(|v| v.data.types()).collect(),
+        }
+    }
+
+    /// `record`, `newtype`, `tuple`, `unit` or `enum`.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Record(_) => "record",
+            Self::Newtype(_) => "newtype",
+            Self::Tuple(_) => "tuple",
+            Self::Unit => "unit",
+            Self::Enum { .. } => "enum",
+        }
+    }
 }
 
 /// An entry of the ABI's `types`.
@@ -231,7 +315,7 @@ pub struct AppAbi {
     pub state: State,
     pub errors: BTreeMap<String, Fields>,
     pub events: BTreeMap<String, Fields>,
-    /// App types' shapes by name (`Booking`, `Page`); empty in an ABI written before them.
+    /// App types' shapes by name (`Booking`, `Page`); empty when the ABI has no `types`.
     pub types: BTreeMap<String, TypeDef>,
 }
 
@@ -286,6 +370,19 @@ impl AppAbi {
         self.methods.iter().filter(|(_, m)| m.client_callable())
     }
 
+    /// The events a subscriber can receive: the app's own, and the node's `ActionFailed` when
+    /// the app has actions and does not declare that name itself.
+    #[must_use]
+    pub fn all_events(&self) -> BTreeMap<String, Fields> {
+        let mut events = self.events.clone();
+        if self.has_actions() {
+            let _ = events
+                .entry("ActionFailed".to_owned())
+                .or_insert_with(action_failed_fields);
+        }
+        events
+    }
+
     /// Whether the app has actions, whose failures the node reports as `ActionFailed` events.
     #[must_use]
     pub fn has_actions(&self) -> bool {
@@ -293,9 +390,9 @@ impl AppAbi {
     }
 }
 
-/// The event the node itself emits when an action of the app fails (`ActionFailed`).
-#[must_use]
-pub fn action_failed_fields() -> Fields {
+/// The fields of `ActionFailed`, the event the node itself emits when an action of the app
+/// fails.
+fn action_failed_fields() -> Fields {
     ["actionId", "method", "reason"]
         .into_iter()
         .map(|k| (k.to_owned(), Type::String))
@@ -346,6 +443,11 @@ fn method(name: &str, json: &Value) -> EyreResult<Method> {
             .unwrap_or_default(),
         allow_action: flag(fields, "allowAction", name)?,
         compute_result: flag(fields, "computeResult", name)?,
+        subscribable: flag(fields, "subscribable", name)?,
+        accepts_body: flag(fields, "acceptsBody", name)?,
+        public_view: flag(fields, "publicView", name)?,
+        answers_stream: flag(fields, "answersStream", name)?,
+        watch_interval_ms: fields.get("watchIntervalMs").and_then(Value::as_u64),
         rate: text("rate"),
         every: text("every"),
         doc: text("doc"),
@@ -512,91 +614,4 @@ fn object<'v>(json: &'v Value, what: &str) -> EyreResult<&'v Map<String, Value>>
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn reads_the_node_answer_and_the_bare_abi() {
-        let abi = json!({
-            "abiVersion": 1,
-            "methods": { "get": { "kind": "view", "params": [["key", "string"]], "returns": "option<string>" } },
-        });
-        let bare = AppAbi::from_json(&abi).unwrap();
-        let wrapped = AppAbi::from_json(&json!({ "bundle": "ab", "abi": abi })).unwrap();
-        assert_eq!(bare, wrapped);
-        assert!(bare.methods["get"].runs_as_view());
-        assert!(AppAbi::from_json(&json!({ "bundle": "ab", "abi": null })).is_err());
-    }
-
-    #[test]
-    fn node_only_methods_are_not_client_methods() {
-        let abi = AppAbi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": {
-                "a": { "kind": "call", "params": [] },
-                "b": { "kind": "call", "params": [], "computeResult": true },
-                "c": { "kind": "call", "params": [], "allowAction": true },
-                "d": { "kind": "timer", "params": [], "every": "30s" },
-                "e": { "kind": "init", "params": [] },
-                "f": { "kind": "view", "params": [], "confirm": true },
-            },
-        }))
-        .unwrap();
-        let names: Vec<_> = abi.client_methods().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["a", "f"]);
-        assert!(!abi.methods["f"].runs_as_view());
-    }
-
-    #[test]
-    fn types_are_read_and_an_unreadable_entry_is_left_out() {
-        let abi = AppAbi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": { "page": { "kind": "view", "returns": "Page<Item>" } },
-            "types": {
-                "Item": { "kind": "record", "fields": [["id", "u64"], ["note", "option<string>", { "optional": true }]] },
-                "Page": { "kind": "record", "params": ["T"], "fields": [["items", "list<T>"]] },
-                "Status": {
-                    "kind": "enum", "tag": "type",
-                    "variants": [{ "name": "open" }, { "name": "at", "fields": [["t", "u32"]] }],
-                },
-                "Broken": { "kind": "record", "fields": "nope" },
-                "Future": { "kind": "intersection" },
-            },
-        }))
-        .unwrap();
-        assert_eq!(
-            abi.types.keys().collect::<Vec<_>>(),
-            ["Item", "Page", "Status"]
-        );
-        let (name, def, args) = abi.shape_of(&abi.methods["page"].returns).unwrap();
-        assert_eq!(name, "Page");
-        assert_eq!(
-            def.instantiate(&args),
-            Shape::Record(vec![Field {
-                name: "items".to_owned(),
-                ty: Type::List(Box::new(Type::Named("Item".to_owned()))),
-                optional: false,
-            }])
-        );
-        assert!(matches!(
-            &abi.types["Status"].shape,
-            Shape::Enum { repr: EnumRepr::Internal { tag }, variants } if tag == "type" && variants.len() == 2
-        ));
-        assert!(abi.types["Item"].shape != Shape::Unit);
-        // An ABI without `types` reads as before.
-        let old = AppAbi::from_json(&json!({ "abiVersion": 1, "methods": {} })).unwrap();
-        assert!(old.types.is_empty());
-    }
-
-    #[test]
-    fn a_wrong_shape_is_refused() {
-        let bad =
-            json!({ "abiVersion": 1, "methods": { "a": { "kind": "call", "params": [["x"]] } } });
-        assert!(AppAbi::from_json(&bad).is_err());
-        let bad =
-            json!({ "abiVersion": 1, "methods": { "a": { "kind": "call", "confirm": "yes" } } });
-        assert!(AppAbi::from_json(&bad).is_err());
-    }
-}
+mod tests;

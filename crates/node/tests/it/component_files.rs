@@ -7,6 +7,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use crate::common;
+use crate::common::ExportFile;
 use common::UploadBytes as _;
 
 use std::time::Duration;
@@ -18,30 +19,20 @@ use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Policy};
 use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::component::blobs::BlobRecord;
-use calimero_node::files::{unwrap_key, FileOpener};
 use calimero_node::node::{CallRequest, PeerBlobs, SEGMENT_GRACE};
 use calimero_node::types::Caller;
-use common::{signed_up, typed, wire, Cluster};
+use common::{signed_up, stream, typed, wire, Cluster};
 use serde_json::{json, Value};
 
+mod bytes_bodies;
+mod streamed_views;
+mod xcall_bytes;
+
 const MIB: usize = 1024 * 1024;
+const SLOW_SERVE_MS: u64 = 2_000; // a slow replica the pass waits on
+const STALLED_SERVE_MS: u64 = 5_000; // outlasts the test's 2 s peer timeout
 /// Not a multiple of the 64 KiB chunk, so the last chunk is a short one.
 const LEN: usize = 3 * MIB + MIB / 2 + 1000;
-
-/// The `len` bytes `putFile(len, seed)` writes: splitmix64 words, little endian.
-fn stream(len: usize, seed: u64) -> Vec<u8> {
-    let mut state = seed;
-    let mut out = Vec::with_capacity(len + 8);
-    while out.len() < len {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        out.extend_from_slice(&(z ^ (z >> 31)).to_le_bytes());
-    }
-    out.truncate(len);
-    out
-}
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(calimero_identity::sha256(bytes))
@@ -79,7 +70,7 @@ async fn start() -> Fixture {
 }
 
 async fn start_with(c: Cluster) -> Fixture {
-    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let (alice, pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
         .packages()
         .bundle_put(common::component("fixture-files"))
@@ -92,6 +83,36 @@ async fn start_with(c: Cluster) -> Fixture {
         .await
         .map(|a| a.app_id)
         .unwrap();
+    fixture(c, (alice, pk), app).await
+}
+
+/// A fixture whose release declares `bytes.egress` and whose owner turned it on, which is what
+/// lets its calls and views read file bytes.
+async fn start_reading() -> Fixture {
+    let c = Cluster::start_with(3, more_fuel).await;
+    let (alice, mut pk) = signed_up(&c, 0, "alice").await;
+    let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
+    let wasm = common::component("fixture-files");
+    let package = "com.test.reading-files";
+    let mpk = common::mpk_with_bytes_egress(package, "1.0.0", &wasm, &key);
+    let _ok = alice.packages().upload(mpk, None).await.unwrap();
+    let app = alice
+        .apps()
+        .create(typed(
+            json!({ "name": "files", "package": package, "version": "1.0.0" }),
+        ))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let _on = alice
+        .apps()
+        .bytes_egress_set(&app, true, Some(&mut pk))
+        .await
+        .unwrap();
+    fixture(c, (alice, pk), app).await
+}
+
+async fn fixture(c: Cluster, (alice, mut pk): (Client, SoftAuthenticator), app: String) -> Fixture {
     let mut clients = vec![alice];
     for i in 1..c.nodes.len() {
         let client = c.client(i);
@@ -139,8 +160,7 @@ impl Fixture {
         let found = (0..self.c.nodes.len())
             .filter(|i| self.c.nodes[*i].is_some())
             .find_map(|i| self.mark(i, id))
-            .and_then(|r| r.file)
-            .map(|f| f.segments);
+            .map(|r| r.file.segments);
         let mut seen = self.seen.lock().unwrap();
         match found {
             Some(segments) => {
@@ -214,13 +234,7 @@ impl Fixture {
 
     /// Waits until `holds` is true, or fails after a few seconds.
     async fn until(&self, what: &str, holds: impl Fn() -> bool) {
-        for _ in 0..200 {
-            if holds() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("{what}");
+        crate::harness::poll::until(crate::harness::poll::EVENTUALLY, what, holds).await;
     }
 
     /// Runs the segment sweep on every node now.
@@ -241,17 +255,20 @@ impl Fixture {
     }
 
     async fn wait_gone(&self, id: &str) {
-        for _ in 0..100 {
-            self.sweep_past_grace();
-            if self.holders_of_any(id).is_empty() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!(
-            "the bytes of {id} are still on {:?}",
-            self.holders_of_any(id)
-        );
+        crate::harness::poll::eventually(
+            crate::harness::poll::EVENTUALLY,
+            &format!("the bytes of {id} are gone from every node"),
+            || {
+                self.sweep_past_grace();
+                let holders = self.holders_of_any(id);
+                std::future::ready(if holders.is_empty() {
+                    Ok(())
+                } else {
+                    Err(holders)
+                })
+            },
+        )
+        .await;
     }
 }
 
@@ -339,15 +356,13 @@ async fn three_writers_hold_one_segment_each_and_store_the_rest() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_stored_bytes_are_ciphertext_that_only_the_marks_key_opens() {
+async fn a_file_is_stored_as_its_content_addressed_segments() {
     let f = start().await;
     let (id, sha, index) = f.put(LEN, 11).await;
     let plain = stream(LEN, 11);
-    let window = &plain[LEN / 2..LEN / 2 + 32];
     f.read_on(2, &id, index).await.unwrap();
 
     for i in f.holders(&id) {
-        let stored = f.stored(i, &id);
         let segments = f.segments_of(&id);
         let hashes: Vec<[u8; 32]> = segments
             .iter()
@@ -358,29 +373,12 @@ async fn the_stored_bytes_are_ciphertext_that_only_the_marks_key_opens() {
             hex::encode(calimero_node::files::file_id(&hashes)),
             "the id is the hash of the segment list"
         );
-        assert!(stored.len() > LEN);
-        assert!(
-            !stored.windows(window.len()).any(|w| w == window),
-            "node {i} stores plaintext"
-        );
-
+        // The TD's disk is encrypted, so a segment is the file's own bytes.
+        assert!(f.stored(i, &id) == plain, "node {i}");
         let record = f.mark(i, &id).unwrap();
-        let mark = record.file.as_ref().unwrap();
+        let mark = &record.file;
         assert_eq!(record.size, LEN as u64);
         assert_eq!(hex::encode(&mark.sha256.0), sha);
-        let file_key = f.node(i).app_file_key(&f.app);
-        let data_key = unwrap_key(&file_key, &f.app, &mark.wrapped_key.0).unwrap();
-        let mut opener = FileOpener::new(&data_key);
-        let mut opened = opener.push(&stored).unwrap();
-        opened.extend(
-            opener
-                .finish_expecting(record.size, mark.sha256.0.as_slice().try_into().unwrap())
-                .unwrap(),
-        );
-        assert_eq!(opened, plain, "node {i}");
-
-        assert!(unwrap_key(&[0; 32], &f.app, &mark.wrapped_key.0).is_err());
-        assert!(unwrap_key(&file_key, "another-app", &mark.wrapped_key.0).is_err());
     }
 }
 
@@ -407,19 +405,70 @@ async fn a_failing_call_stores_no_bytes_and_no_mark() {
     }
 }
 
+/// A file is named by its content: a failed run that wrote bytes a body already stored, and no
+/// entry has recorded yet, leaves the body's segment for its own call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failing_call_keeps_a_segment_another_writer_stored_first() {
+    let f = start().await;
+    let node = f.node(f.leader());
+    let app = node.sys(|s| s.apps.records[&f.app].clone());
+    let before = f.blob_counts();
+    // Empty, small and exactly one segment.
+    for len in [0, 100_000, calimero_node::files::PART_BYTES] {
+        let body = axum::body::Bytes::from(stream(len, 1));
+        let (mark, _hold) = node.store_body(&app, body, "other", None).await.unwrap();
+        let _failed = f.clients[0]
+            .apps()
+            .call(
+                &f.app,
+                "putAndFail",
+                Some(json!({ "len": len.to_string() })),
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+        for i in 0..3 {
+            let held = f.node(i).engine.get_segment(&mark.segments[0]).unwrap();
+            assert!(held.is_some(), "{len} bytes, node {i}");
+        }
+    }
+    // What the failed runs left goes with the sweep, and bytes stored anew are deleted at once.
+    f.until("the holds are over", || node.open_uploads() == 0)
+        .await;
+    f.sweep_past_grace();
+    assert_eq!(f.blob_counts(), before);
+    let _failed = f.clients[0]
+        .apps()
+        .call(
+            &f.app,
+            "putAndFail",
+            Some(json!({ "len": "100000" })),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(f.blob_counts(), before);
+}
+
 /// One hour and a little: past the idle time of a blob nothing refers to.
 const PAST_IDLE_MS: i64 = 3_700_000;
 
 impl Fixture {
     /// Advances every clock past the idle time and logs an entry, which forgets what is due.
     async fn pass_the_idle_time(&self) -> u64 {
+        // Eight bytes of their own each time (the stream is a bijection of its seed): the same
+        // bytes would be the file the last pass made.
+        static SEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(99);
+        let seed = SEED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.c.advance_all(PAST_IDLE_MS);
         let r = self.clients[0]
             .apps()
             .call(
                 &self.app,
                 "putUnkept",
-                Some(json!({ "len": "1", "seed": "99" })),
+                Some(json!({ "len": "8", "seed": seed.to_string() })),
                 None,
                 None,
             )
@@ -535,32 +584,6 @@ async fn a_file_no_replica_holds_cannot_be_read() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_call_and_a_view_cannot_open_a_sealed_file() {
-    let f = start().await;
-    let (id, _sha, _index) = f.put(100_000, 5).await;
-    let e = f.clients[0]
-        .apps()
-        .call(&f.app, "touchFile", Some(json!({ "id": id })), None, None)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("TRAP"), "{e}");
-    assert!(format!("{:?}", e.details()).contains("compute run"), "{e}");
-    let e = f.clients[0]
-        .apps()
-        .view(
-            &f.app,
-            "readFile",
-            Some(json!({ "id": id })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("TRAP"), "{e}");
-    assert!(format!("{:?}", e.details()).contains("compute run"), "{e}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_corrupt_copy_is_dropped_and_healed_from_a_replica() {
     let f = start_with(Cluster::start_with(3, more_time).await).await;
     let (id, sha, index) = f.put(LEN, 9).await;
@@ -648,6 +671,11 @@ async fn a_forwarded_call_that_cannot_store_its_files_is_attempted_once() {
     assert_eq!(f.node(leader).file_pushes(), pushes + 1);
 }
 
+/// State padding just under the run's 1 MiB of writes (room left for the run's other small
+/// writes): the run passes its cap, and its entry, which adds the call's fields, the outcome's
+/// and any file marks to what it wrote, does not fit the log's 1 MiB.
+const PAD: u32 = 1024 * 1024 - 200;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_entry_replaced_as_too_large_stores_no_files() {
     let f = start().await;
@@ -658,7 +686,7 @@ async fn an_entry_replaced_as_too_large_stores_no_files() {
         .call(
             &f.app,
             "putPadded",
-            Some(json!({ "len": "100000", "seed": "2", "pad": 800 * 1024 })),
+            Some(json!({ "len": "100000", "seed": "2", "pad": PAD })),
             None,
             None,
         )
@@ -678,7 +706,7 @@ async fn a_dropped_reference_in_an_entry_replaced_as_too_large_keeps_the_file() 
         .call(
             &f.app,
             "forgetPadded",
-            Some(json!({ "id": id, "pad": 800 * 1024 })),
+            Some(json!({ "id": id, "pad": PAD })),
             None,
             None,
         )
@@ -701,7 +729,7 @@ async fn open_file_bytes_are_bounded_across_runs_and_freed_with_the_reader() {
     let f = start().await;
     let (id, sha, index) = f.put(500_000, 8).await;
     let leader = f.leader();
-    // Room for the stored file only once at a time (500_000 bytes and 8 chunk tags).
+    // Room for the file only once at a time (500_000 bytes).
     f.node(leader).limit_open_file_bytes(500_128);
     for _ in 0..2 {
         assert_eq!(f.read_on(leader, &id, index).await.unwrap()["sha256"], sha);
@@ -741,97 +769,6 @@ async fn a_push_of_three_segments_to_two_replicas_holds_two_segments_at_most() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_plain_blob_with_a_segments_hash_never_takes_the_segment_with_it() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    let (id, _sha, _index) = f.put(20 * MIB, 71).await;
-    let segment = f.segments_of(&id)[0].clone();
-    let bytes = (f.node(f.leader()).engine.get_segment(&segment))
-        .unwrap()
-        .unwrap();
-    // The same bytes as a plain blob have the segment's hash as their id.
-    let blob = f.clients[0]
-        .apps()
-        .blob_upload(&f.app, bytes, None)
-        .await
-        .map(wire)
-        .unwrap();
-    assert_eq!(blob["id"].as_str().unwrap(), segment);
-    let _deleted = f.clients[0]
-        .apps()
-        .blob_delete(&f.app, &segment)
-        .await
-        .unwrap();
-    f.until("the blob is deleted everywhere", || {
-        (0..3).all(|i| f.node(i).engine.get_blob(&segment).unwrap().is_none())
-    })
-    .await;
-    for i in f.holders(&id) {
-        assert!(f.node(i).engine.get_segment(&segment).unwrap().is_some());
-    }
-    assert!(
-        f.node(f.leader())
-            .engine
-            .get_segment(&segment)
-            .unwrap()
-            .is_some(),
-        "the segment went with the blob"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn segments_no_app_lists_are_swept_after_the_grace_and_everything_else_stays() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    let (id, _sha, _index) = f.put(20 * MIB, 72).await;
-    let listed = f.segments_of(&id);
-    // What a leader that crashed mid-upload leaves: segments on every node no entry lists.
-    let orphan = vec![9u8; 5_000];
-    let orphan_hash = sha256_hex(&orphan);
-    for i in 0..3 {
-        f.node(i).engine.put_segment(&orphan_hash, &orphan).unwrap();
-    }
-    // A plain blob as old as the orphans.
-    let plain = f.clients[0]
-        .apps()
-        .blob_upload(&f.app, stream(3_000, 4), None)
-        .await
-        .map(wire)
-        .unwrap();
-    let plain = plain["id"].as_str().unwrap().to_owned();
-
-    let first = std::time::Instant::now();
-    for i in 0..3 {
-        f.node(i).sweep_segments_at(first);
-    }
-    let orphans_on = || {
-        (0..3)
-            .filter(|i| {
-                f.node(*i)
-                    .engine
-                    .get_segment(&orphan_hash)
-                    .unwrap()
-                    .is_some()
-            })
-            .count()
-    };
-    assert_eq!(orphans_on(), 3, "swept at first sight");
-    let later = first + SEGMENT_GRACE + Duration::from_secs(1);
-    for i in 0..3 {
-        f.node(i).sweep_segments_at(later);
-    }
-    assert_eq!(orphans_on(), 0, "the orphans outlived the grace");
-    assert!(f.holders(&id).len() >= 2, "a listed segment was swept");
-    for h in &listed {
-        assert!(f.node(f.leader()).engine.get_segment(h).unwrap().is_some());
-    }
-    assert!(f
-        .node(f.leader())
-        .engine
-        .get_blob(&plain)
-        .unwrap()
-        .is_some());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_segment_whose_pin_dropped_before_its_entry_applied_waits_out_the_grace() {
     let f = start_with(Cluster::start_with(3, more_time).await).await;
     let bytes = vec![6u8; 2_000];
@@ -847,6 +784,27 @@ async fn a_segment_whose_pin_dropped_before_its_entry_applied_waits_out_the_grac
     f.node(0)
         .sweep_segments_at(first + SEGMENT_GRACE + Duration::from_secs(2));
     assert!(!present(), "kept past the grace");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_segment_written_again_restarts_its_grace_on_every_write_path() {
+    let f = start_with(Cluster::start_with(3, more_time).await).await;
+    let bytes = vec![8u8; 2_000];
+    let hash = sha256_hex(&bytes);
+    let n = f.node(0);
+    n.keep_segment(&hash, bytes.clone()).await.unwrap();
+    let present = || n.engine.get_segment(&hash).unwrap().is_some();
+    let first = std::time::Instant::now();
+    n.sweep_segments_at(first);
+    // Written again a moment before its deadline, as a retried body is.
+    n.keep_segment(&hash, bytes.clone()).await.unwrap();
+    let second = first + SEGMENT_GRACE + Duration::from_secs(1);
+    n.sweep_segments_at(second);
+    assert!(present(), "deleted on the first write's clock");
+    n.sweep_segments_at(second + SEGMENT_GRACE - Duration::from_secs(1));
+    assert!(present(), "deleted before a grace from the second sight");
+    n.sweep_segments_at(second + SEGMENT_GRACE + Duration::from_secs(1));
+    assert!(!present(), "kept past a grace from the second write");
 }
 
 /// `sweep_past_grace` sweeps at now and again past the grace; a segment that became unlisted
@@ -906,6 +864,7 @@ async fn as_node(
             seen_release: Arc::default(),
         }),
         f.node(from).transport.static_key(),
+        f.node(from).sealed_peer_proof(),
     );
     let mut request = reqwest::Client::new()
         .request(method.clone(), format!("{}{path}", f.c.urls[to]))
@@ -1024,7 +983,7 @@ async fn a_reader_holds_one_segment_so_a_larger_file_opens_under_a_small_cap() {
     let f = start_with(Cluster::start_with(3, more_time).await).await;
     let (id, sha, index) = f.put(40 * MIB, 62).await;
     let leader = f.leader();
-    // A segment and its plaintext fit in 34 MiB, the whole file does not.
+    // A segment fits in 34 MiB, the whole file does not.
     f.node(leader).limit_run_open_bytes(34 * MIB);
     assert_eq!(f.read_on(leader, &id, index).await.unwrap()["sha256"], sha);
 }
@@ -1034,7 +993,7 @@ async fn one_run_cannot_hold_more_than_its_cap_open() {
     let f = start().await;
     let (id, _sha, _index) = f.put(500_000, 8).await;
     let leader = f.leader();
-    // Room for the file once (500_000 bytes and 8 chunk tags) in one run, not twice.
+    // Room for the file once (500_000 bytes) in one run, not twice.
     f.node(leader).limit_run_open_bytes(600_000);
     assert!(f.node(leader).read_sealed_file(&f.app, &id, 1).is_ok());
     let e = f.node(leader).read_sealed_file(&f.app, &id, 2).unwrap_err();
@@ -1084,7 +1043,7 @@ async fn a_call_through_a_node_that_hosts_no_replica_keeps_the_leaders_answer() 
         .as_ref()
         .unwrap()
         .node
-        .sys(|s| s.apps[&f.app].clone());
+        .sys(|s| s.apps.records[&f.app].clone());
     let outsider = (1..=4).find(|n| !app.replicas.contains(n)).unwrap() as usize - 1;
     // The outsider reaches the app through the first replica: make that one a follower.
     let first = app.replicas[0] as usize - 1;
@@ -1094,7 +1053,7 @@ async fn a_call_through_a_node_that_hosts_no_replica_keeps_the_leaders_answer() 
             break;
         }
         let g = f.node(second).hosted(&f.app).unwrap();
-        let _r = g.raft().trigger().elect().await;
+        let _r = g.raft().trigger().elect(false).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
     assert_ne!(f.leader(), first, "the first replica still leads");
@@ -1145,7 +1104,7 @@ async fn a_replica_move_hands_the_files_to_the_joining_node() {
         .as_ref()
         .unwrap()
         .node
-        .sys(|s| s.apps[&f.app].clone());
+        .sys(|s| s.apps.records[&f.app].clone());
     let spare = (1..=4).find(|n| !app.replicas.contains(n)).unwrap();
     let leader = f.leader() as u64 + 1;
     let target: Vec<u64> = app
@@ -1169,43 +1128,6 @@ async fn a_replica_move_hands_the_files_to_the_joining_node() {
     // The bundle at upload, then the bundle and the file handed over once: the second
     // hand-over sends nothing the node already holds.
     assert_eq!(joined.node.blob_puts_seen(), 3);
-}
-
-/// A move that takes the app's leader off ends with the new replicas still electing one: a
-/// file's info (a read as the leader answers it) asked the moment the move answered is served
-/// once they have, through the node that joined and through the one that left alike.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_file_is_read_the_moment_a_move_took_its_leader_off() {
-    let c = Cluster::start_with(4, more_fuel).await;
-    let f = start_with(c).await;
-    let (id, sha, _index) = f.put(150_000, 31).await;
-    let app = f.node(0).sys(|s| s.apps[&f.app].clone());
-    let spare = (1..=4).find(|n| !app.replicas.contains(n)).unwrap();
-    let leader = f.leader() as u64 + 1;
-    let target: Vec<u64> = app
-        .replicas
-        .iter()
-        .copied()
-        .filter(|r| *r != leader)
-        .chain([spare])
-        .collect();
-    let ops = f.c.client(leader as usize - 1);
-    ops.use_api_key("ops-secret").await;
-    let _moved = ops
-        .ops()
-        .set_replicas(&f.app, typed(json!(target)), Some(&common::operator_sign))
-        .await
-        .unwrap();
-    for (who, node) in [("joined", spare), ("left", leader)] {
-        let info = f.clients[node as usize - 1]
-            .apps()
-            .file_info(&f.app, &id)
-            .await
-            .map(wire)
-            .unwrap();
-        assert_eq!(info["size"], json!(150_000), "{who}");
-        assert_eq!(info["sha256"], json!(sha), "{who}");
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1281,116 +1203,10 @@ async fn a_snapshot_install_carries_the_marks() {
         .mark(lagging, &id)
         .expect("the mark came with the snapshot");
     assert_eq!(mark.size, 70_000);
-    assert!(mark.file.is_some());
     assert_eq!(f.mark(leader, &id), Some(mark));
     // The bytes were pushed while it was down: it fetches them.
     let read = f.read_on(lagging, &id, index).await.unwrap();
     assert_eq!(read["size"], "70000");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn blobs_info_answers_for_a_file_and_blobs_grant_refuses_it() {
-    let f = start().await;
-    let (id, sha, index) = f.put(100_000, 14).await;
-    for i in 0..3 {
-        let info = f.clients[i]
-            .apps()
-            .view(
-                &f.app,
-                "blobInfo",
-                Some(json!({ "id": id })),
-                Some(ViewsRequestConsistency::Stale),
-                Some(index),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            info.result,
-            json!({ "size": "100000", "sha256": sha, "mime": "" }),
-            "node {i}"
-        );
-    }
-    let e = f.clients[0]
-        .apps()
-        .view(
-            &f.app,
-            "shareFile",
-            Some(json!({ "id": id })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(e.code(), Some("TRAP"), "{e}");
-    let none = f.clients[0]
-        .apps()
-        .view(
-            &f.app,
-            "blobInfo",
-            Some(json!({ "id": "11".repeat(32) })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(none.result, Value::Null);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_blob_routes_refuse_a_file_id() {
-    let f = start().await;
-    let (id, _sha, _index) = f.put(100_000, 15).await;
-    let alice = &f.clients[0];
-    let refused = |e: calimero_client::Error, what: &str| {
-        assert_eq!(e.code(), Some("NOT_SUPPORTED"), "{what}: {e}");
-    };
-    refused(
-        alice
-            .apps()
-            .blob_download(&f.app, &id, None)
-            .await
-            .unwrap_err(),
-        "download",
-    );
-    // Another node's route answers the same.
-    refused(
-        f.clients[2]
-            .apps()
-            .blob_download(&f.app, &id, None)
-            .await
-            .unwrap_err(),
-        "download",
-    );
-    refused(
-        alice.apps().blob_delete(&f.app, &id).await.unwrap_err(),
-        "delete",
-    );
-    // The preimage of the id, uploaded as a blob, would claim the file's id.
-    let mut preimage = b"calimero.file.segments.v1\0".to_vec();
-    let hashes = f.segments_of(&id);
-    preimage.extend_from_slice(&u32::try_from(hashes.len()).unwrap().to_be_bytes());
-    for h in &hashes {
-        preimage.extend_from_slice(&hex::decode(h).unwrap());
-    }
-    assert_eq!(sha256_hex(&preimage), id);
-    refused(
-        alice
-            .apps()
-            .blob_upload(&f.app, preimage, None)
-            .await
-            .unwrap_err(),
-        "upload",
-    );
-    // The owner sees the file in the file listing and not in the blob listing.
-    let listed = alice.apps().files_list(&f.app).await.map(wire).unwrap();
-    assert_eq!(listed["files"].as_array().unwrap().len(), 1, "{listed}");
-    assert_eq!(
-        alice.apps().blob_list(&f.app).await.map(wire).unwrap()["blobs"],
-        json!([])
-    );
-    for i in 0..3 {
-        assert!(f.mark(i, &id).is_some_and(|r| r.file.is_some()), "node {i}");
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1462,9 +1278,24 @@ impl Fixture {
         len: usize,
         seed: u64,
     ) -> Result<Value, Box<calimero_client::Error>> {
-        let sent = self.clients[via]
-            .upload_bytes(&self.app, stream(len, seed))
-            .await;
+        // A file past one body is written by the app itself (`putBig`); a smaller one is sent.
+        let sent = if len > 16 << 20 {
+            let args = json!({ "len": len.to_string(), "seed": seed.to_string() });
+            let done = self.clients[via]
+                .apps()
+                .call(&self.app, "putBig", Some(args), None, None)
+                .await;
+            done.map(|c| {
+                use sha2::Digest;
+                let id = c.result["id"].clone();
+                let sha256 = hex::encode(sha2::Sha256::digest(stream(len, seed)));
+                json!({ "id": id, "blobId": id, "size": len, "sha256": sha256, "index": c.index })
+            })
+        } else {
+            self.clients[via]
+                .upload_bytes(&self.app, stream(len, seed))
+                .await
+        };
         if let Ok(up) = &sent {
             let _cached = self.find_segments(up["id"].as_str().unwrap());
         }
@@ -1505,130 +1336,44 @@ impl Fixture {
             .unwrap();
     }
 
-    /// The file records the replicas hold, summed.
+    /// The file records the replicas hold, summed: the app's replicas are three of the
+    /// cluster's nodes, whichever placement chose.
     fn marks(&self) -> usize {
-        (0..3)
-            .map(|i| {
-                let g = self.node(i).hosted(&self.app).unwrap();
-                g.read_local(|m, _| {
-                    (m.state.component.blobs.records.values())
-                        .filter(|r| r.file.is_some())
-                        .count()
-                })
+        let replicas = self
+            .node(0)
+            .sys(|s| s.apps.records[&self.app].replicas.clone());
+        replicas
+            .iter()
+            .map(|id| {
+                let g = self.node(*id as usize - 1).hosted(&self.app).unwrap();
+                g.read_local(|m, _| m.state.component.blobs.records.len())
             })
             .sum()
     }
 
     /// Waits for the quota's count of alice's file bytes to reach `bytes`.
     async fn until_charged(&self, bytes: u64) {
-        for _ in 0..200 {
-            if self.charged().await == bytes {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("charged {} instead of {bytes}", self.charged().await);
+        crate::harness::poll::eventually(
+            crate::harness::poll::EVENTUALLY,
+            &format!("charged {bytes}"),
+            || async {
+                let charged = self.charged().await;
+                if charged == bytes {
+                    Ok(())
+                } else {
+                    Err(charged)
+                }
+            },
+        )
+        .await;
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_uploaded_file_is_read_by_the_app_and_stored_sealed() {
-    let f = start().await;
-    let plain = stream(LEN, 21);
-    let up = f.upload(1, LEN, 21).await.unwrap();
-    let id = up["id"].as_str().unwrap().to_owned();
-    assert_eq!(up["size"], json!(LEN));
-    assert_eq!(up["sha256"], json!(sha256_hex(&plain)));
-    let index = up["index"].as_u64().unwrap();
-
-    for i in 0..3 {
-        let seen = f.read_on(i, &id, index).await.unwrap();
-        assert_eq!(
-            seen,
-            json!({ "size": LEN.to_string(), "sha256": sha256_hex(&plain) })
-        );
-    }
-    assert!(f.holders(&id).len() >= 2, "held by {:?}", f.holders(&id));
-    let window = &plain[LEN / 2..LEN / 2 + 32];
-    for i in f.holders(&id) {
-        let stored = f.stored(i, &id);
-        assert!(
-            !stored.windows(window.len()).any(|w| w == window),
-            "node {i}"
-        );
-        assert!(f.mark(i, &id).is_some_and(|r| r.file.is_some()));
-    }
-
-    let listed = f.clients[0]
-        .apps()
-        .files_list(&f.app)
-        .await
-        .map(wire)
-        .unwrap();
-    assert_eq!(listed["files"].as_array().unwrap().len(), 1, "{listed}");
-    assert_eq!(listed["files"][0]["id"], json!(id));
-    assert_eq!(listed["files"][0]["sha256"], json!(sha256_hex(&plain)));
-    assert_eq!(f.charged().await, LEN as u64);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_uploaded_file_answers_its_uploader_through_every_node_and_a_made_file_none() {
-    let f = start().await;
-    let alice = f.account().await;
-    let who = |id: String| {
-        let f = &f;
-        async move {
-            let r = f.clients[0]
-                .apps()
-                .view(
-                    &f.app,
-                    "uploaderOf",
-                    Some(json!({ "id": id })),
-                    Some(ViewsRequestConsistency::Strong),
-                    None,
-                )
-                .await
-                .unwrap();
-            r.result
-        }
-    };
-    let mut ids = Vec::new();
-    for via in 0..3 {
-        let up = f.upload(via, 5_000, 1).await.unwrap();
-        ids.push(up["id"].as_str().unwrap().to_owned());
-    }
-    ids.sort();
-    ids.dedup();
-    assert_eq!(
-        ids.len(),
-        3,
-        "each upload is sealed under a key of its own: three files"
-    );
-    for id in ids {
-        assert_eq!(who(id).await, json!(alice));
-    }
-    let (made, ..) = f.put(5_000, 2).await;
-    assert_eq!(who(made).await, Value::Null);
-    assert_eq!(who("ab".repeat(32)).await, Value::Null);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_file_is_not_downloadable() {
-    let f = start().await;
-    let up = f.upload(0, 1000, 1).await.unwrap();
-    let e = f.clients[0]
-        .apps()
-        .blob_download(&f.app, up["id"].as_str().unwrap(), None)
-        .await
-        .unwrap_err();
-    assert_eq!(status(e), (409, "NOT_SUPPORTED".to_owned()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_upload_through_a_node_that_hosts_no_replica_is_stored_on_the_replicas() {
     let c = Cluster::start_with(4, more_fuel).await;
     let f = start_with(c).await;
-    let app = f.node(0).sys(|s| s.apps[&f.app].clone());
+    let app = f.node(0).sys(|s| s.apps.records[&f.app].clone());
     let outsider = (1..=4).find(|n| !app.replicas.contains(n)).unwrap() as usize - 1;
     assert!(f.node(outsider).hosted(&f.app).is_none());
     // The outsider asks the first replica: make that one a follower, which names the leader.
@@ -1639,7 +1384,7 @@ async fn an_upload_through_a_node_that_hosts_no_replica_is_stored_on_the_replica
             break;
         }
         let g = f.node(second).hosted(&f.app).unwrap();
-        let _r = g.raft().trigger().elect().await;
+        let _r = g.raft().trigger().elect(false).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
     assert_ne!(f.leader(), first, "the first replica still leads");
@@ -1749,13 +1494,13 @@ async fn an_unreferenced_file_is_forgotten_after_the_idle_time_and_releases_its_
     assert_eq!(f.charged().await, 32_000);
     let _index = f.pass_the_idle_time().await;
     // The unreferenced upload is collected and released; the file a value refers to stays
-    // charged, and the run's own unreferenced file (1 byte) is not due yet.
+    // charged, and the run's own unreferenced file (8 bytes) is not due yet.
     f.until("a replica keeps the upload's record", || {
         !f.recorded_anywhere(&id)
     })
     .await;
     f.wait_gone(&id).await;
-    f.until_charged(2_000 + 1).await;
+    f.until_charged(2_000 + 8).await;
     assert!(f.mark(0, &kept).is_some());
     assert!(f.holders(&kept).len() >= 2);
 }
@@ -1784,13 +1529,13 @@ async fn each_collection_releases_only_what_it_collected() {
     let f = start().await;
     let first = f.upload(0, 30_000, 1).await.unwrap();
     let _index = f.pass_the_idle_time().await;
-    f.until_charged(1).await;
+    f.until_charged(8).await;
     assert!(!f.recorded_anywhere(first["id"].as_str().unwrap()));
-    // A later upload and collection leave the one-byte file of the run that is not due.
+    // A later upload and collection leave the eight-byte file of the run that is not due.
     let second = f.upload(0, 20_000, 2).await.unwrap();
-    f.until_charged(20_001).await;
+    f.until_charged(20_008).await;
     let _index = f.pass_the_idle_time().await;
-    f.until_charged(1).await;
+    f.until_charged(8).await;
     assert!(!f.recorded_anywhere(second["id"].as_str().unwrap()));
 }
 
@@ -1799,7 +1544,7 @@ async fn the_file_commands_are_not_methods_anyone_can_call() {
     let f = start().await;
     let _up = f.upload(0, 1_000, 9).await.unwrap();
     let before = (f.applied(), f.charged().await);
-    let mark = json!({ "id": "ab".repeat(32), "size": 5, "sha256": "", "wrappedKey": "" });
+    let mark = json!({ "id": "ab".repeat(32), "size": 5, "sha256": "" });
     let args = json!({ "mark": mark });
     let e = f.clients[0]
         .apps()
@@ -1857,326 +1602,6 @@ async fn an_upload_whose_commit_failed_after_it_applied_succeeds() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_upload_that_meets_a_recorded_answer_for_its_key_returns_it_and_undoes_its_own() {
-    let f = start().await;
-    f.node(f.leader()).fail_next_mark_commit(3);
-    let before: u64 = f.blob_counts().iter().sum();
-    let up = f.upload(f.leader(), 20_000, 1).await.unwrap();
-    let recorded = hex::encode(calimero_node::files::file_id(&[[0xab; 32]]));
-    assert_eq!(up["id"], json!(recorded), "the recorded answer");
-    f.until_charged(0).await;
-    f.until("the new file's bytes are removed", || {
-        f.sweep_past_grace();
-        f.blob_counts().iter().sum::<u64>() == before
-    })
-    .await;
-}
-
-/// An organization with a public app of its own, and a signed-up client of each role.
-struct Org {
-    app: String,
-    guest: Client,
-    member: Client,
-    stranger: Client,
-}
-
-async fn org_with_a_public_app(f: &Fixture) -> Org {
-    let alice = &f.clients[0];
-    let org = alice
-        .orgs()
-        .create("Docs", None, None)
-        .await
-        .map(wire)
-        .unwrap()["orgId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let bundle = alice
-        .packages()
-        .bundle_put(common::component("fixture-files"))
-        .await
-        .map(|b| b.hash)
-        .unwrap();
-    let app = alice
-        .apps().create(typed(json!({ "name": "open", "bundle": &bundle, "org": org, "grants": [{ "kind": "anyone" }] })))
-        .await.map(|a| a.app_id)
-        .unwrap();
-    let join = |role: &'static str, node: usize, name: &'static str| {
-        let org = org.clone();
-        async move {
-            let (c, _k) = signed_up(&f.c, node, name).await;
-            if role != "stranger" {
-                let token = alice
-                    .orgs()
-                    .invite_create(
-                        &org,
-                        typed(json!({ "role": role })),
-                        Some(&mut *f.passkey.lock().await),
-                    )
-                    .await
-                    .map(wire)
-                    .unwrap()["token"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned();
-                let _r = c.orgs().invite_redeem(&token).await.unwrap();
-            }
-            c
-        }
-    };
-    Org {
-        app,
-        guest: join("guest", 1, "gus").await,
-        member: join("member", 2, "mia").await,
-        stranger: join("stranger", 1, "sam").await,
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn only_members_and_above_upload_to_a_public_app_of_an_organization() {
-    let f = start().await;
-    let o = org_with_a_public_app(&f).await;
-    for (who, c) in [("guest", &o.guest), ("stranger", &o.stranger)] {
-        let e = c.upload_bytes(&o.app, stream(5_000, 1)).await.unwrap_err();
-        assert_eq!(status(e), (403, "FORBIDDEN".to_owned()), "{who}");
-    }
-    let _ok = o
-        .member
-        .upload_bytes(&o.app, stream(5_000, 2))
-        .await
-        .unwrap();
-    let _ok = f.clients[0]
-        .upload_bytes(&o.app, stream(5_000, 3))
-        .await
-        .unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn only_members_and_above_list_the_files_of_a_public_app_of_an_organization() {
-    let f = start().await;
-    let o = org_with_a_public_app(&f).await;
-    let plain = stream(5_000, 3);
-    let up = f.clients[0]
-        .upload_bytes(&o.app, plain.clone())
-        .await
-        .unwrap();
-    let id = up["id"].as_str().unwrap();
-
-    // A file's hash is the plaintext's: others may not list the files.
-    for (who, c) in [("guest", &o.guest), ("stranger", &o.stranger)] {
-        let e = c.apps().files_list(&o.app).await.unwrap_err();
-        assert_eq!(status(e), (403, "FORBIDDEN".to_owned()), "{who}");
-    }
-    for (who, c) in [("member", &o.member), ("owner", &f.clients[0])] {
-        let listed = c.apps().files_list(&o.app).await.map(wire).unwrap();
-        assert_eq!(listed["files"][0]["id"], json!(id), "{who}");
-        assert_eq!(
-            listed["files"][0]["sha256"],
-            json!(sha256_hex(&plain)),
-            "{who}"
-        );
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_info_of_a_file_is_its_size_and_hash_for_those_who_list_files_and_unknown_to_the_rest()
-{
-    let f = start().await;
-    let o = org_with_a_public_app(&f).await;
-    let plain = stream(5_000, 3);
-    let up = f.clients[0]
-        .upload_bytes(&o.app, plain.clone())
-        .await
-        .unwrap();
-    let id = up["id"].as_str().unwrap();
-    let raw = <[u8; 32]>::try_from(hex::decode(id).unwrap()).unwrap();
-    f.until("every replica applied the upload", || {
-        (0..f.c.nodes.len())
-            .filter_map(|i| f.node(i).hosted(&o.app))
-            .all(|g| g.read_local(|m, _| m.state.component.blobs.records.contains_key(&raw)))
-    })
-    .await;
-
-    for (who, c) in [("member", &o.member), ("owner", &f.clients[0])] {
-        let info = c.apps().file_info(&o.app, id).await.map(wire).unwrap();
-        assert_eq!(info["size"], json!(5_000), "{who}");
-        assert_eq!(info["sha256"], json!(sha256_hex(&plain)), "{who}");
-        // Never the key or any content.
-        let mut keys: Vec<_> = info.as_object().unwrap().keys().cloned().collect();
-        keys.sort();
-        assert_eq!(keys, ["blobId", "id", "sha256", "size"], "{who}");
-    }
-    // A caller who may call the app but not list its files may not ask for one either.
-    for (who, c) in [("guest", &o.guest), ("stranger", &o.stranger)] {
-        let e = c.apps().file_info(&o.app, id).await.unwrap_err();
-        assert_eq!(status(e), (403, "FORBIDDEN".to_owned()), "{who}");
-    }
-    let e = o
-        .member
-        .apps()
-        .file_info(&o.app, &"11".repeat(32))
-        .await
-        .unwrap_err();
-    assert_eq!(status(e), (404, "NOT_FOUND".to_owned()));
-    // Downloading it stays refused to everyone.
-    for c in [&o.member, &f.clients[0]] {
-        let e = c.apps().blob_download(&o.app, id, None).await.unwrap_err();
-        assert_eq!(status(e), (409, "NOT_SUPPORTED".to_owned()));
-    }
-}
-
-/// A replica restarted after an upload committed has not applied it yet; what blob info and the
-/// blob list read must still hold the upload, as the leader has it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_info_and_the_list_of_an_upload_are_read_from_the_leader() {
-    let mut f = start_with(
-        Cluster::start_with(3, |cfg| {
-            more_fuel(cfg);
-            cfg.raft.heartbeat_ms = 2_000;
-            cfg.raft.election_min_ms = 8_000;
-            cfg.raft.election_max_ms = 12_000;
-        })
-        .await,
-    )
-    .await;
-    let leader = f.leader();
-    let follower = (leader + 1) % 3;
-    f.c.stop(follower).await;
-    let owner = &f.clients[leader];
-    let plain = owner
-        .apps()
-        .blob_upload(&f.app, stream(2_000, 7), None)
-        .await
-        .map(wire)
-        .unwrap();
-    let file = owner.upload_bytes(&f.app, stream(4_000, 9)).await.unwrap();
-    let (plain, file) = (plain["id"].as_str().unwrap(), file["id"].as_str().unwrap());
-    f.c.restart(follower, |_| {}).await;
-    while f.node(follower).hosted(&f.app).is_none() {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-
-    let app = f.node(follower).sys(|s| s.apps[&f.app].clone());
-    let (plain, file) = (hex_id(plain), hex_id(file));
-    let local = f.node(follower).storage_stats(&app).await.unwrap();
-    assert!(
-        local.blobs.iter().all(|(id, _)| *id != plain),
-        "the replica already applied the blob"
-    );
-    let stats = f.node(follower).storage_stats_strong(&app).await.unwrap();
-    assert!(
-        stats.blobs.iter().any(|(id, _)| *id == plain),
-        "blob unseen"
-    );
-    assert!(
-        stats.files.iter().any(|(id, ..)| *id == file),
-        "file unseen"
-    );
-}
-
-/// Waits until node `i` hosts the app, then answers its group.
-async fn hosted_after_restart(f: &Fixture, i: usize) {
-    while f.node(i).hosted(&f.app).is_none() {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
-
-fn slow_raft(cfg: &mut calimero_node::Config) {
-    more_fuel(cfg);
-    cfg.raft.heartbeat_ms = 1_000;
-    cfg.raft.election_min_ms = 4_000;
-    cfg.raft.election_max_ms = 6_000;
-}
-
-fn listed(stats: &Value, id: &[u8; 32]) -> bool {
-    let id = hex::encode(id);
-    stats["blobs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|b| b[0] == json!(id))
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn internal_storage_answers_strongly_only_as_the_leader() {
-    let mut f = start_with(Cluster::start_with(3, slow_raft).await).await;
-    let leader = f.leader();
-    let follower = (leader + 1) % 3;
-    f.c.stop(follower).await;
-    let up = f.clients[leader]
-        .apps()
-        .blob_upload(&f.app, stream(2_000, 7), None)
-        .await
-        .map(wire)
-        .unwrap();
-    let id = hex_id(up["id"].as_str().unwrap());
-    f.c.restart(follower, |_| {}).await;
-    hosted_after_restart(&f, follower).await;
-
-    let addr = |i: usize| f.node(0).sys(|s| s.nodes[&(i as u64 + 1)].addr.clone());
-    let ask = |strong: Option<bool>| {
-        let mut body = json!({ "app": f.app });
-        if let Some(s) = strong {
-            body["strong"] = json!(s);
-        }
-        body
-    };
-    let from = f.node(leader);
-    let local = from
-        .peer_post(&addr(follower), "internal/storage", &ask(None))
-        .await
-        .unwrap();
-    assert!(!listed(&local, &id), "the replica already applied the blob");
-    let refused = from
-        .peer_post(&addr(follower), "internal/storage", &ask(Some(true)))
-        .await;
-    assert!(refused.is_err(), "a follower answered a strong read");
-    let strong = f
-        .node(follower)
-        .peer_post(&addr(leader), "internal/storage", &ask(Some(true)))
-        .await
-        .unwrap();
-    assert!(listed(&strong, &id), "{strong}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_node_that_hosts_no_replica_reads_the_upload_from_the_leader() {
-    let mut f = start_with(Cluster::start_with(4, slow_raft).await).await;
-    let app = f.node(0).sys(|s| s.apps[&f.app].clone());
-    let outsider = (1..=4).find(|n| !app.replicas.contains(n)).unwrap() as usize - 1;
-    // The outsider asks the replicas in order: make the first a lagging follower.
-    let first = app.replicas[0] as usize - 1;
-    let second = app.replicas[1] as usize - 1;
-    for _ in 0..30 {
-        if f.c.app_leader(&f.app).is_some_and(|l| l != first) {
-            break;
-        }
-        let g = f.node(second).hosted(&f.app).unwrap();
-        let _r = g.raft().trigger().elect().await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-    }
-    let leader = f.leader();
-    assert_ne!(leader, first, "the first replica still leads");
-    f.c.stop(first).await;
-    let up = f.clients[leader]
-        .apps()
-        .blob_upload(&f.app, stream(2_000, 7), None)
-        .await
-        .map(wire)
-        .unwrap();
-    let id = hex_id(up["id"].as_str().unwrap());
-    f.c.restart(first, |_| {}).await;
-    hosted_after_restart(&f, first).await;
-
-    let stats = f.node(outsider).storage_stats_strong(&app).await.unwrap();
-    assert!(stats.blobs.iter().any(|(b, _)| *b == id), "blob unseen");
-}
-
-fn hex_id(id: &str) -> [u8; 32] {
-    <[u8; 32]>::try_from(hex::decode(id).unwrap()).unwrap()
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_deleted_apps_sealed_files_leave_every_replica_and_the_quota() {
     let f = start().await;
     let up = f.upload(0, 30_000, 8).await.unwrap();
@@ -2191,720 +1616,14 @@ async fn a_deleted_apps_sealed_files_leave_every_replica_and_the_quota() {
     assert_eq!(f.charged().await, 0);
 }
 
-const PART: usize = 16 * MIB;
-
-/// The error an upload route answered: status, code and details.
-fn refusal(e: impl Into<Box<calimero_client::Error>>) -> (u16, String, Value) {
-    match *e.into() {
-        calimero_client::Error::Api {
-            status,
-            code,
-            details,
-            ..
-        } => (status, code, details),
-        other => panic!("{other:?}"),
-    }
-}
-
-type Answer = Result<Value, Box<calimero_client::Error>>;
-
-/// The upload session routes, as a client calls them through node `via`.
 impl Fixture {
-    async fn begin(&self, via: usize, size: usize) -> Answer {
-        self.clients[via]
-            .apps()
-            .upload_begin(&self.app, size as u64)
-            .await
-            .map(wire)
-            .map_err(Box::new)
-    }
-
-    async fn begun(&self, via: usize, size: usize) -> String {
-        let begun = self.begin(via, size).await.unwrap();
-        begun["uploadId"].as_str().unwrap().to_owned()
-    }
-
-    async fn put_part(&self, via: usize, upload: &str, k: usize, plain: &[u8]) -> Answer {
-        let part = &plain[(k * PART).min(plain.len())..((k + 1) * PART).min(plain.len())];
-        self.clients[via]
-            .apps()
-            .upload_part(&self.app, upload, &k.to_string(), part.to_vec())
-            .await
-            .map(wire)
-            .map_err(Box::new)
-    }
-
-    async fn put_all(&self, via: usize, upload: &str, plain: &[u8]) {
-        for k in 0..plain.len().div_ceil(PART).max(1) {
-            let answer = self.put_part(via, upload, k, plain).await.unwrap();
-            assert_eq!(answer, json!({ "next": k + 1 }));
-        }
-    }
-
-    async fn upload_status(&self, via: usize, upload: &str) -> Answer {
-        self.clients[via]
-            .apps()
-            .upload_status(&self.app, upload)
-            .await
-            .map(wire)
-            .map_err(Box::new)
-    }
-
-    async fn complete(&self, via: usize, upload: &str) -> Answer {
-        self.clients[via]
-            .apps()
-            .upload_complete(&self.app, upload)
-            .await
-            .map(wire)
-            .map_err(Box::new)
-    }
-
-    /// `complete`, sent again with the same upload after each `503 FILES_UNAVAILABLE` once its
-    /// `retryAfter` passed, as a client does; any other refusal, or none landing in 15 s, fails.
-    async fn complete_retrying(&self, via: usize, upload: &str) -> Value {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-        loop {
-            let e = match self.complete(via, upload).await {
-                Ok(done) => return done,
-                Err(e) => e,
-            };
-            let (status, code, details) = refusal(e);
-            assert_eq!((status, code.as_str()), (503, "FILES_UNAVAILABLE"));
-            let after = Duration::from_secs(details["retryAfter"].as_u64().unwrap());
-            assert!(
-                tokio::time::Instant::now() + after < deadline,
-                "complete still answers 503 after 15 s"
-            );
-            tokio::time::sleep(after).await;
-        }
-    }
-
-    async fn abort(&self, via: usize, upload: &str) -> Answer {
-        self.clients[via]
-            .apps()
-            .upload_abort(&self.app, upload)
-            .await
-            .map(wire)
-            .map_err(Box::new)
-    }
-
-    /// Every segment any running node stores.
-    fn stored_segments(&self) -> Vec<(usize, String)> {
-        let mut all = Vec::new();
-        for i in (0..self.c.nodes.len()).filter(|i| self.c.nodes[*i].is_some()) {
-            all.extend((self.node(i).engine.list_segments().unwrap().into_iter()).map(|h| (i, h)));
-        }
-        all
-    }
-
-    async fn until_no_segments(&self) {
-        self.until("no node keeps a segment", || {
-            self.sweep_past_grace();
-            self.stored_segments().is_empty()
-        })
-        .await;
-    }
-
     async fn until_leader_is_not(&self, old: usize) -> usize {
-        for _ in 0..200 {
-            if let Some(i) = self.c.app_leader(&self.app).filter(|i| *i != old) {
-                return i;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("no new leader");
+        crate::harness::poll::found(crate::harness::poll::EVENTUALLY, "a new leader", || {
+            self.c.app_leader(&self.app).filter(|i| *i != old)
+        })
+        .await
     }
 }
-
-/// An upload in three parts commits one file mark in one entry, and charges nothing before
-/// `complete`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_three_part_upload_commits_one_mark_at_one_index() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    let via = (f.leader() + 1) % 3;
-    let plain = stream(40 * MIB, 71);
-    let begun = f.begin(via, plain.len()).await.unwrap();
-    assert_eq!(begun["partBytes"], json!(PART));
-    assert_eq!(begun["parts"], json!(3));
-    assert!(begun["expiresAt"].is_number(), "{begun}");
-    let upload = begun["uploadId"].as_str().unwrap().to_owned();
-
-    f.put_all(via, &upload, &plain).await;
-    let status = f.upload_status(via, &upload).await.unwrap();
-    assert_eq!(status["next"], json!(3), "{status}");
-    assert_eq!(
-        (f.marks(), f.charged().await),
-        (0, 0),
-        "nothing before complete"
-    );
-
-    let done = f.complete(via, &upload).await.unwrap();
-    let id = done["id"].as_str().unwrap().to_owned();
-    assert_eq!(done["size"], json!(plain.len()));
-    assert_eq!(done["sha256"], json!(sha256_hex(&plain)));
-    let index = done["index"].as_u64().unwrap();
-    let _cached = f.find_segments(&id);
-    f.until("one mark on each replica", || f.marks() == 3).await;
-    assert_eq!(f.charged().await, plain.len() as u64);
-    assert_eq!(f.segments_of(&id).len(), 3);
-    assert!(f.holders(&id).len() >= 2, "{:?}", f.holders(&id));
-    assert_eq!(
-        f.read_on(via, &id, index).await.unwrap()["sha256"],
-        done["sha256"]
-    );
-
-    // A retried complete is the first answer, and marks nothing twice.
-    assert_eq!(f.complete(via, &upload).await.unwrap(), done);
-    assert_eq!(f.marks(), 3);
-    assert_eq!(f.charged().await, plain.len() as u64);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn parts_go_in_order_and_a_resent_part_replays_its_answer() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    let plain = stream(20 * MIB, 72);
-    let upload = f.begun(1, plain.len()).await;
-
-    let (status, code, details) = refusal(f.put_part(1, &upload, 1, &plain).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (409, "PART_OUT_OF_ORDER"));
-    assert_eq!(details["next"], json!(0));
-
-    assert_eq!(
-        f.put_part(1, &upload, 0, &plain).await.unwrap(),
-        json!({ "next": 1 })
-    );
-    assert_eq!(
-        f.put_part(2, &upload, 0, &plain).await.unwrap(),
-        json!({ "next": 1 })
-    );
-    let mut other = plain.clone();
-    other[100] ^= 1;
-    let (status, code, _) = refusal(f.put_part(1, &upload, 0, &other).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (409, "PART_CONFLICT"));
-    let (status, code, _) = refusal(f.put_part(1, &upload, 1, &plain[..PART]).await.unwrap_err());
-    assert_eq!(
-        (status, code.as_str()),
-        (400, "BAD_PART"),
-        "a last part of the wrong length"
-    );
-
-    let (status, code, details) = refusal(f.complete(1, &upload).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (409, "UPLOAD_INCOMPLETE"));
-    assert_eq!(details["next"], json!(1));
-
-    assert_eq!(
-        f.put_part(1, &upload, 1, &plain).await.unwrap(),
-        json!({ "next": 2 })
-    );
-    let done = f.complete(0, &upload).await.unwrap();
-    assert_eq!(done["sha256"], json!(sha256_hex(&plain)));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_aborted_upload_leaves_no_bytes_and_no_charge() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    let plain = stream(40 * MIB, 73);
-    let upload = f.begun(1, plain.len()).await;
-    for k in 0..2 {
-        let _next = f.put_part(1, &upload, k, &plain).await.unwrap();
-    }
-    assert!(
-        !f.stored_segments().is_empty(),
-        "parts are stored as they arrive"
-    );
-    assert_eq!(f.charged().await, 0);
-
-    assert_eq!(f.abort(2, &upload).await.unwrap(), json!({}));
-    f.until_no_segments().await;
-    assert_eq!((f.charged().await, f.marks()), (0, 0));
-    let (status, code, _) = refusal(f.upload_status(1, &upload).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (404, "UPLOAD_UNKNOWN"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_upload_id_that_is_not_one_begin_minted_is_unknown_on_every_route() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    let via = (f.leader() + 1) % 3;
-    let plain = stream(1_000, 91);
-    for id in ["..%2F..%2Fx", "a%2Fb", "short"] {
-        let answers = [
-            f.put_part(via, id, 0, &plain).await,
-            f.upload_status(via, id).await,
-            f.complete(via, id).await,
-            f.abort(via, id).await,
-        ];
-        for answer in answers {
-            let (status, code, _) = refusal(answer.unwrap_err());
-            assert_eq!((status, code.as_str()), (404, "UPLOAD_UNKNOWN"), "{id}");
-        }
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_failed_segment_store_ends_the_session_and_leaves_no_bytes() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    let plain = stream(40 * MIB, 77);
-    let upload = f.begun(1, plain.len()).await;
-    let _next = f.put_part(1, &upload, 0, &plain).await.unwrap();
-
-    // The session lives on the app's leader, whichever node the client asked.
-    f.node(f.leader()).fail_next_segment_store();
-    let (status, _, _) = refusal(f.put_part(1, &upload, 1, &plain).await.unwrap_err());
-    assert!(status >= 500, "{status}");
-    let (status, code, _) = refusal(f.put_part(1, &upload, 1, &plain).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (404, "UPLOAD_UNKNOWN"));
-    f.until_no_segments().await;
-    assert_eq!((f.charged().await, f.marks()), (0, 0));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_idle_upload_expires_and_leaves_no_bytes_and_no_charge() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    let plain = stream(20 * MIB, 74);
-    let upload = f.begun(1, plain.len()).await;
-    let _next = f.put_part(1, &upload, 0, &plain).await.unwrap();
-    assert!(!f.stored_segments().is_empty());
-
-    f.c.advance_all(15 * 60 * 1000 + 1_000);
-    f.until_no_segments().await;
-    assert_eq!(f.charged().await, 0);
-    let (status, code, _) = refusal(f.upload_status(1, &upload).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (404, "UPLOAD_UNKNOWN"));
-    let (status, code, _) = refusal(f.put_part(1, &upload, 1, &plain).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (404, "UPLOAD_UNKNOWN"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn complete_after_the_quota_filled_is_429_with_no_bytes_and_no_charge() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    f.set_file_quota(30 * MIB as u64).await;
-    let plain = stream(20 * MIB, 75);
-    let upload = f.begun(1, plain.len()).await;
-    f.put_all(1, &upload, &plain).await;
-
-    // Another file takes the room the session's begin saw.
-    let (other, _sha, _index) = f.put(15 * MIB, 76).await;
-    let kept = f.segments_of(&other);
-    let (status, code, _) = refusal(f.complete(1, &upload).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (429, "QUOTA_EXCEEDED"));
-    f.until("only the other file's segments remain", || {
-        f.sweep_past_grace();
-        f.stored_segments().iter().all(|(_, h)| kept.contains(h))
-    })
-    .await;
-    assert_eq!(f.charged().await, 15 * MIB as u64);
-    f.until("one file, marked on three replicas", || f.marks() == 3)
-        .await;
-    let (status, code, _) = refusal(f.upload_status(1, &upload).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (404, "UPLOAD_UNKNOWN"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_leader_change_mid_upload_ends_the_session() {
-    let mut f = start_with(Cluster::start_with(3, more_time).await).await;
-    let leader = f.leader();
-    let via = (leader + 1) % 3;
-    let plain = stream(40 * MIB, 77);
-    let upload = f.begun(via, plain.len()).await;
-    let _next = f.put_part(via, &upload, 0, &plain).await.unwrap();
-
-    f.c.stop(leader).await;
-    let _new = f.until_leader_is_not(leader).await;
-    let (status, code, _) = refusal(f.put_part(via, &upload, 1, &plain).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (404, "UPLOAD_UNKNOWN"));
-    let (status, code, _) = refusal(f.upload_status(via, &upload).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (404, "UPLOAD_UNKNOWN"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_complete_retried_after_a_leader_change_replays_its_answer() {
-    let mut f = start_with(Cluster::start_with(3, more_time).await).await;
-    let leader = f.leader();
-    let via = (leader + 1) % 3;
-    let plain = stream(20 * MIB, 78);
-    let upload = f.begun(via, plain.len()).await;
-    f.put_all(via, &upload, &plain).await;
-    let done = f.complete(via, &upload).await.unwrap();
-
-    f.c.stop(leader).await;
-    let _new = f.until_leader_is_not(leader).await;
-    assert_eq!(f.complete(via, &upload).await.unwrap(), done);
-    let payer = f.payer().await;
-    let mut charged = 0;
-    for _ in 0..100 {
-        charged = used(
-            &f.clients[via].auth().usage().await.map(wire).unwrap(),
-            &payer,
-        );
-        if charged == plain.len() as u64 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(charged, plain.len() as u64, "charged once");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_session_belongs_to_the_account_that_began_it() {
-    let f = start().await;
-    let o = org_with_a_public_app(&f).await;
-    let begun = f.clients[0]
-        .apps()
-        .upload_begin(&o.app, 1_000)
-        .await
-        .unwrap();
-    let upload = begun.upload_id;
-
-    let unknown = |e: calimero_client::Error| {
-        let (status, code, _) = refusal(e);
-        assert_eq!((status, code.as_str()), (404, "UPLOAD_UNKNOWN"));
-    };
-    unknown(
-        o.member
-            .apps()
-            .upload_status(&o.app, &upload)
-            .await
-            .unwrap_err(),
-    );
-    unknown(
-        o.member
-            .apps()
-            .upload_part(&o.app, &upload, "0", vec![1; 1_000])
-            .await
-            .unwrap_err(),
-    );
-    unknown(
-        o.member
-            .apps()
-            .upload_complete(&o.app, &upload)
-            .await
-            .unwrap_err(),
-    );
-    unknown(
-        o.member
-            .apps()
-            .upload_abort(&o.app, &upload)
-            .await
-            .unwrap_err(),
-    );
-    for (who, c) in [("guest", &o.guest), ("stranger", &o.stranger)] {
-        let e = c.apps().upload_begin(&o.app, 1_000).await.unwrap_err();
-        assert_eq!(refusal(e).0, 403, "{who}");
-    }
-    // Still the owner's, untouched.
-    let ok = f.clients[0]
-        .apps()
-        .upload_status(&o.app, &upload)
-        .await
-        .map(wire)
-        .unwrap();
-    assert_eq!(ok["next"], json!(0));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_app_holds_four_sessions_at_once() {
-    let f = start().await;
-    let mut open = Vec::new();
-    for _ in 0..4 {
-        open.push(f.begun(1, 1_000).await);
-    }
-    let (status, code, _) = refusal(f.begin(1, 1_000).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (429, "TOO_MANY_UPLOADS"));
-    let _gone = f.abort(1, &open[0]).await.unwrap();
-    let _again = f.begun(2, 1_000).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_session_is_refused_past_the_file_cap_and_a_single_request_past_one_part() {
-    let f = start().await;
-    let over = calimero_app_host::MAX_FILE_BYTES as usize + 1;
-    let (status, code, _) = refusal(f.begin(0, over).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (413, "TOO_LARGE"));
-    let e = f.clients[0]
-        .apps()
-        .files_upload(&f.app, stream(PART + 1, 79))
-        .await
-        .unwrap_err();
-    let (status, code, _) = refusal(e);
-    assert_eq!((status, code.as_str()), (413, "TOO_LARGE"));
-    let ok = f.upload(1, PART, 80).await.unwrap();
-    assert_eq!(ok["size"], json!(PART));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn files_are_listed_and_described_under_files_and_leave_the_blob_listing() {
-    let f = start().await;
-    let plain = stream(5_000, 81);
-    let file = f.clients[0]
-        .upload_bytes(&f.app, plain.clone())
-        .await
-        .unwrap();
-    let id = file["id"].as_str().unwrap();
-    let mut keys: Vec<_> = file.as_object().unwrap().keys().cloned().collect();
-    keys.sort();
-    assert_eq!(keys, ["blobId", "id", "index", "sha256", "size"]);
-    let blob = f.clients[0]
-        .apps()
-        .blob_upload(&f.app, vec![9; 300], None)
-        .await
-        .map(wire)
-        .unwrap();
-
-    let listed = f.clients[1]
-        .apps()
-        .files_list(&f.app)
-        .await
-        .map(wire)
-        .unwrap();
-    assert_eq!(listed["files"].as_array().unwrap().len(), 1, "{listed}");
-    assert_eq!(listed["files"][0]["id"], json!(id));
-    assert_eq!(listed["files"][0]["sha256"], json!(sha256_hex(&plain)));
-    let info = f.clients[2]
-        .apps()
-        .file_info(&f.app, id)
-        .await
-        .map(wire)
-        .unwrap();
-    assert_eq!(info["size"], json!(5_000));
-    assert_eq!(info["sha256"], json!(sha256_hex(&plain)));
-
-    let blobs = f.clients[0]
-        .apps()
-        .blob_list(&f.app)
-        .await
-        .map(wire)
-        .unwrap();
-    assert_eq!(blobs["blobs"].as_array().unwrap().len(), 1, "{blobs}");
-    assert_eq!(blobs["blobs"][0]["id"], blob["id"]);
-    let e = f.clients[0].apps().blob_info(&f.app, id).await.unwrap_err();
-    assert_eq!(status(e), (409, "NOT_SUPPORTED".to_owned()));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_sealed_query_is_refused_and_stores_nothing() {
-    let f = start().await;
-    let bytes = stream(5_000, 82);
-    let e = f.clients[0]
-        .apps()
-        .blob_upload(&f.app, bytes, Some(true))
-        .await
-        .unwrap_err();
-    assert_eq!(status(e), (400, "USE_FILES_API".to_owned()));
-    let blobs = f.clients[0]
-        .apps()
-        .blob_list(&f.app)
-        .await
-        .map(wire)
-        .unwrap();
-    assert_eq!(blobs["blobs"], json!([]));
-    let files = f.clients[0]
-        .apps()
-        .files_list(&f.app)
-        .await
-        .map(wire)
-        .unwrap();
-    assert_eq!(files["files"], json!([]));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_complete_whose_commit_failed_before_it_applied_undoes_the_upload() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    let leader = f.leader();
-    let plain = stream(20 * MIB, 83);
-    let upload = f.begun(leader, plain.len()).await;
-    f.put_all(leader, &upload, &plain).await;
-
-    f.node(leader).fail_next_mark_commit(1);
-    let (status, code, _) = refusal(f.complete(leader, &upload).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (503, "UNAVAILABLE"));
-    f.until_no_segments().await;
-    assert_eq!((f.charged().await, f.marks()), (0, 0));
-    let (status, code, _) = refusal(f.complete(leader, &upload).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (404, "UPLOAD_UNKNOWN"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_unknown_commit_that_never_landed_is_refunded_when_the_session_ends() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    let leader = f.leader();
-    let plain = stream(20 * MIB, 92);
-    let upload = f.begun(leader, plain.len()).await;
-    f.put_all(leader, &upload, &plain).await;
-
-    f.node(leader).fail_next_mark_commit(1);
-    f.node(leader).fail_next_barrier();
-    let (status, _, _) = refusal(f.complete(leader, &upload).await.unwrap_err());
-    assert_eq!(status, 503);
-    assert_eq!(
-        f.charged().await,
-        plain.len() as u64,
-        "charged until it ends"
-    );
-
-    assert_eq!(f.abort(leader, &upload).await.unwrap(), json!({}));
-    f.until_no_segments().await;
-    f.until_charged(0).await;
-    assert_eq!(f.marks(), 0);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_unknown_commit_that_landed_keeps_its_charge_and_segments_when_the_session_ends() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    let leader = f.leader();
-    let plain = stream(20 * MIB, 93);
-    let upload = f.begun(leader, plain.len()).await;
-    f.put_all(leader, &upload, &plain).await;
-
-    f.node(leader).fail_next_mark_commit(2);
-    f.node(leader).fail_next_barrier();
-    let (status, _, _) = refusal(f.complete(leader, &upload).await.unwrap_err());
-    assert_eq!(status, 503);
-
-    assert_eq!(f.abort(leader, &upload).await.unwrap(), json!({}));
-    f.until("the mark reaches every replica", || f.marks() == 3)
-        .await;
-    f.sweep_past_grace();
-    assert_eq!(f.charged().await, plain.len() as u64);
-    assert!(f.stored_segments().len() >= 3);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_complete_whose_commit_failed_after_it_applied_succeeds() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    let leader = f.leader();
-    let plain = stream(20 * MIB, 84);
-    let upload = f.begun(leader, plain.len()).await;
-    f.put_all(leader, &upload, &plain).await;
-
-    f.node(leader).fail_next_mark_commit(2);
-    let done = f.complete(leader, &upload).await.unwrap();
-    assert_eq!(done["sha256"], json!(sha256_hex(&plain)));
-    f.until("the mark reaches every replica", || f.marks() == 3)
-        .await;
-    assert_eq!(f.charged().await, plain.len() as u64);
-}
-
-/// How many of `hashes` node `i` stores.
-fn stored_of(f: &Fixture, i: usize, hashes: &[String]) -> usize {
-    let held = f.node(i).engine.list_segments().unwrap();
-    hashes.iter().filter(|h| held.contains(h)).count()
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn parts_are_answered_before_a_slow_replica_has_them_and_complete_waits_for_a_majority() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    let leader = f.leader();
-    let slow = (leader + 1) % 3;
-    f.node(slow).set_peer_blobs(PeerBlobs::Delay(3_000));
-    let plain = stream(40 * MIB, 85);
-    let upload = f.begun(leader, plain.len()).await;
-
-    f.put_all(leader, &upload, &plain).await;
-    assert_eq!(
-        f.node(slow).engine.list_segments().unwrap().len(),
-        0,
-        "the parts were answered before the slow replica took their segments"
-    );
-
-    let done = f.complete(leader, &upload).await.unwrap();
-    let id = done["id"].as_str().unwrap();
-    let _cached = f.find_segments(id);
-    assert!(f.holders(id).len() >= 2, "a majority holds every segment");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn with_the_window_full_the_next_parts_answer_waits_for_a_slot() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    let leader = f.leader();
-    let followers: Vec<usize> = (0..3).filter(|i| *i != leader).collect();
-    f.node(leader).set_upload_window(1);
-    // Both followers hold a put back, so no majority holds part 0 before the delay passed: a
-    // slot frees on a majority, never on a particular replica.
-    let delay = Duration::from_secs(3);
-    for i in &followers {
-        f.node(*i).set_peer_blobs(PeerBlobs::Delay(3_000));
-    }
-    let plain = stream(40 * MIB, 86);
-    let upload = f.begun(leader, plain.len()).await;
-
-    let started = std::time::Instant::now();
-    let _next = f.put_part(leader, &upload, 0, &plain).await.unwrap();
-    let first: Vec<String> = f.node(leader).engine.list_segments().unwrap();
-    assert_eq!(first.len(), 1);
-    for i in &followers {
-        assert_eq!(
-            stored_of(&f, *i, &first),
-            0,
-            "part 0 answered while it is on the way"
-        );
-    }
-
-    let _next = f.put_part(leader, &upload, 1, &plain).await.unwrap();
-    assert!(
-        started.elapsed() >= delay,
-        "part 1 was answered before part 0 could reach a majority"
-    );
-    let holding = (0..3).filter(|i| stored_of(&f, *i, &first) == 1).count();
-    assert!(
-        holding >= 2,
-        "part 1 was answered once part 0 was on a majority, not on {holding} nodes"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_upload_aborted_mid_pipeline_leaves_no_bytes_and_no_charge() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    let leader = f.leader();
-    let slow = (leader + 1) % 3;
-    f.node(slow).set_peer_blobs(PeerBlobs::Delay(2_000));
-    let plain = stream(40 * MIB, 87);
-    let upload = f.begun(leader, plain.len()).await;
-    for k in 0..2 {
-        let _next = f.put_part(leader, &upload, k, &plain).await.unwrap();
-    }
-
-    assert_eq!(f.abort(leader, &upload).await.unwrap(), json!({}));
-    f.until_no_segments().await;
-    assert_eq!((f.charged().await, f.marks()), (0, 0));
-    let (status, code, _) = refusal(f.upload_status(leader, &upload).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (404, "UPLOAD_UNKNOWN"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_failed_push_is_retried_and_complete_answers_503_until_it_lands() {
-    let f = start_with(Cluster::start_with(3, more_time).await).await;
-    let leader = f.leader();
-    // `complete` gives up on the refused pushes after 3 s here, not the 20 s a cluster waits.
-    f.node(leader)
-        .set_upload_complete_wait(Duration::from_secs(3));
-    for i in (0..3).filter(|i| *i != leader) {
-        f.node(i).set_peer_blobs(PeerBlobs::Refuse);
-    }
-    let plain = stream(20 * MIB, 88);
-    let upload = f.begun(leader, plain.len()).await;
-    f.put_all(leader, &upload, &plain).await;
-
-    let (status, code, _) = refusal(f.complete(leader, &upload).await.unwrap_err());
-    assert_eq!((status, code.as_str()), (503, "FILES_UNAVAILABLE"));
-    assert_eq!(
-        (f.charged().await, f.marks()),
-        (0, 0),
-        "nothing before every segment is on a majority"
-    );
-
-    for i in (0..3).filter(|i| *i != leader) {
-        f.node(i).set_peer_blobs(PeerBlobs::Accept);
-    }
-    // The pushes went on in the background with backoff (up to `PUSH_RETRY_MAX`, 5 s, longer
-    // than this 3 s wait): a `complete` can still answer 503 until the next attempt lands, so
-    // the client retries with the same key, as the 503 says.
-    let done = f.complete_retrying(leader, &upload).await;
-    assert_eq!(done["sha256"], json!(sha256_hex(&plain)));
-    f.until("one mark on each replica", || f.marks() == 3).await;
-    assert_eq!(f.charged().await, plain.len() as u64);
-}
-
-const ORDER_8: &str = "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_owner_exports_a_sealed_file_and_reads_exactly_its_plaintext() {
@@ -2921,160 +1640,273 @@ async fn an_owner_exports_a_sealed_file_and_reads_exactly_its_plaintext() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_export_answer_holds_only_ciphertext_hashes_and_a_wrapped_key() {
-    let f = start().await;
-    let up = f.upload(0, 5_000, 33).await.unwrap();
-    let id = up["id"].as_str().unwrap();
-    let (secret, public) = calimero_sealed::wrap::export_keypair();
-    let answer = f.clients[0]
-        .apps()
-        .exports_export(&f.app, id, &hex::encode(public))
-        .await
-        .map(wire)
-        .unwrap();
-    let mut keys: Vec<_> = answer.as_object().unwrap().keys().cloned().collect();
-    keys.sort();
-    assert_eq!(
-        keys,
-        [
-            "app",
-            "ephemeral",
-            "id",
-            "segments",
-            "sha256",
-            "size",
-            "wrapped"
-        ]
-    );
-    // The wrapped key opens only for the key pair it was made for, and is not the data key.
-    let seal = f.mark(0, id).unwrap().file.unwrap();
-    let data_key =
-        unwrap_key(&f.node(0).app_file_key(&f.app), &f.app, &seal.wrapped_key.0).unwrap();
-    let wrapped = hex::decode(answer["wrapped"].as_str().unwrap()).unwrap();
-    assert!(!wrapped.windows(32).any(|w| w == *data_key));
-    let ephemeral =
-        <[u8; 32]>::try_from(hex::decode(answer["ephemeral"].as_str().unwrap()).unwrap()).unwrap();
-    let wrap = calimero_sealed::wrap::ExportWrap {
-        app_id: &f.app,
-        file_id: id,
-    };
-    let opened = calimero_sealed::wrap::unwrap_export(&secret, &ephemeral, &wrap, &wrapped);
-    assert_eq!(*opened.unwrap(), *data_key);
-    let other = calimero_sealed::wrap::export_keypair().0;
-    assert!(calimero_sealed::wrap::unwrap_export(&other, &ephemeral, &wrap, &wrapped).is_err());
+/// The segments node `i` is missing, as its last repair pass left `/ops/metrics`.
+async fn segments_missing(f: &Fixture, i: usize) -> u64 {
+    let ops = f.c.client(i);
+    ops.use_api_key("ops-secret").await;
+    let text = ops.ops().metrics().await.unwrap();
+    text.lines()
+        .find_map(|l| l.strip_prefix("calimero_segments_missing "))
+        .expect("no calimero_segments_missing line")
+        .parse()
+        .unwrap()
+}
+
+fn forget_segments(f: &Fixture, i: usize, id: &str) {
+    for h in f.segments_of(id) {
+        f.node(i).engine.delete_segment(&h).unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stranger_on_a_public_app_cannot_export_or_fetch_segments() {
+async fn a_repair_pass_restores_the_segments_a_follower_lost_and_it_serves_the_file_alone() {
+    let mut f = start().await;
+    let (id, sha, index) = f.put(500_000, 5).await;
+    f.read_on(2, &id, index).await.unwrap();
+    forget_segments(&f, 2, &id);
+    assert!(!f.holders(&id).contains(&2));
+    f.node(2).repair_segments().await;
+    assert!(f.holders(&id).contains(&2), "the pass restored nothing");
+    f.c.stop(0).await;
+    f.c.stop(1).await;
+    let bytes = f.node(2).read_sealed_file(&f.app, &id, 1).unwrap();
+    assert_eq!(sha256_hex(&bytes), sha);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_that_applied_the_record_but_never_got_the_segments_is_repaired() {
     let f = start().await;
-    let o = org_with_a_public_app(&f).await;
-    let up = f.clients[0]
-        .upload_bytes(&o.app, stream(5_000, 3))
-        .await
-        .unwrap();
-    let id = up["id"].as_str().unwrap();
-    let recipient = hex::encode(calimero_sealed::wrap::export_keypair().1);
-    for (who, c) in [("guest", &o.guest), ("stranger", &o.stranger)] {
-        let e = c.export_file(&o.app, id).await.unwrap_err();
-        assert_eq!(status(e), (403, "FORBIDDEN".to_owned()), "{who} export");
-        let e = c
-            .apps()
-            .exports_export(&o.app, id, &recipient)
-            .await
-            .unwrap_err();
-        assert_eq!(status(e), (403, "FORBIDDEN".to_owned()), "{who} raw export");
-        let e = c.apps().exports_segment(&o.app, id, "0").await.unwrap_err();
-        assert_eq!(status(e), (403, "FORBIDDEN".to_owned()), "{who} segment");
+    let follower = (0..3).find(|i| *i != f.leader()).unwrap();
+    f.node(follower).set_peer_blobs(PeerBlobs::Refuse);
+    let (id, _sha, index) = f.put(500_000, 6).await;
+    applied_on(&f, follower, index).await;
+    f.node(follower).set_peer_blobs(PeerBlobs::Accept);
+    assert!(f.mark(follower, &id).is_some());
+    assert!(!f.holders(&id).contains(&follower), "the push got through");
+    f.node(follower).repair_segments().await;
+    assert!(f.holders(&id).contains(&follower));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_segment_no_replica_can_supply_stays_missing_and_is_counted_without_stalling_the_pass() {
+    let f = start().await;
+    let (id, _sha, index) = f.put(500_000, 7).await;
+    f.read_on(1, &id, index).await.unwrap();
+    for i in 0..3 {
+        forget_segments(&f, i, &id);
     }
-    for (who, c) in [("member", &o.member), ("owner", &f.clients[0])] {
+    let n = f.segments_of(&id).len() as u64;
+    for _ in 0..2 {
+        let pass = f.node(1).repair_segments();
+        tokio::time::timeout(Duration::from_secs(10), pass)
+            .await
+            .expect("the pass stalled");
+        assert!(!f.holders_of_any(&id).contains(&1));
+        assert_eq!(segments_missing(&f, 1).await, n);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_hosts_no_replica_fetches_nothing() {
+    let f = start_with(Cluster::start_with(4, more_fuel).await).await;
+    let app = f.node(0).sys(|s| s.apps.records[&f.app].clone());
+    let outsider = (1..=4).find(|n| !app.replicas.contains(n)).unwrap() as usize - 1;
+    let (_id, _sha, index) = f.put(500_000, 9).await;
+    applied_on(&f, f.leader(), index).await;
+    f.node(outsider).repair_segments().await;
+    assert!(f.node(outsider).engine.list_segments().unwrap().is_empty());
+    assert_eq!(segments_missing(&f, outsider).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_fetches_at_most_its_limit_and_the_next_one_continues() {
+    let f = start_with(Cluster::start_with(3, more_time).await).await;
+    let (id, _sha, index) = f.put(20 * MIB, 10).await;
+    f.read_on(2, &id, index).await.unwrap();
+    forget_segments(&f, 2, &id);
+    let all = f.segments_of(&id);
+    assert!(all.len() >= 2);
+    let held = || {
+        (all.iter())
+            .filter(|h| f.node(2).engine.get_segment(h).unwrap().is_some())
+            .count()
+    };
+    f.node(2).repair_segments_up_to(1).await;
+    assert_eq!(held(), 1);
+    assert_eq!(segments_missing(&f, 2).await, all.len() as u64 - 1);
+    f.node(2).repair_segments_up_to(1).await;
+    assert_eq!(held(), 2.min(all.len()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_missing_count_is_on_ops_metrics_and_returns_to_zero_after_repair() {
+    let f = start().await;
+    let (id, _sha, index) = f.put(500_000, 11).await;
+    f.read_on(2, &id, index).await.unwrap();
+    assert_eq!(segments_missing(&f, 2).await, 0);
+    forget_segments(&f, 2, &id);
+    f.node(2).repair_segments_up_to(0).await;
+    assert_eq!(
+        segments_missing(&f, 2).await,
+        f.segments_of(&id).len() as u64
+    );
+    f.node(2).repair_segments().await;
+    assert_eq!(segments_missing(&f, 2).await, 0);
+}
+
+impl Fixture {
+    /// Runs node `r`'s repair pass while `during` runs, the other replicas slow to serve a segment.
+    async fn repair_while(&self, r: usize, during: impl std::future::Future<Output = ()>) {
+        let others = || (0..3).filter(|i| *i != r);
+        for i in others() {
+            self.node(i)
+                .set_peer_blobs(PeerBlobs::DelayServe(SLOW_SERVE_MS));
+        }
+        tokio::join!(self.node(r).repair_segments(), async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            during.await;
+        });
+        for i in others() {
+            self.node(i).set_peer_blobs(PeerBlobs::Accept);
+        }
+    }
+
+    /// Forgets files `ids` and passes the idle time, until node `i` applied the collection.
+    async fn collect(&self, i: usize, ids: &[&str]) {
+        for id in ids {
+            let _forgot = self.clients[0]
+                .apps()
+                .call(
+                    &self.app,
+                    "forgetFile",
+                    Some(json!({ "id": id })),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        let index = self.pass_the_idle_time().await;
+        applied_on(self, i, index).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_collected_while_the_pass_fetches_leaves_its_segment_to_the_sweep() {
+    let f = start().await;
+    let r = (f.leader() + 1) % 3;
+    let (id, _sha, index) = f.put(200_000, 23).await;
+    f.read_on(r, &id, index).await.unwrap();
+    forget_segments(&f, r, &id);
+    f.repair_while(r, f.collect(r, &[&id])).await;
+    assert!(
+        f.holders_of_any(&id).contains(&r),
+        "the pass fetched nothing or deleted it"
+    );
+    let now = std::time::Instant::now();
+    f.node(r).sweep_segments_at(now);
+    f.node(r)
+        .sweep_segments_at(now + SEGMENT_GRACE - Duration::from_secs(1));
+    assert!(f.holders_of_any(&id).contains(&r), "swept before its grace");
+    f.node(r)
+        .sweep_segments_at(now + SEGMENT_GRACE + Duration::from_secs(1));
+    assert!(
+        !f.holders_of_any(&id).contains(&r),
+        "the sweep kept the segment of a collected file"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_collected_file_a_lagging_peer_still_serves_is_not_fetched_back() {
+    let f = start().await;
+    let leader = f.leader();
+    let (r, lagging) = ((leader + 1) % 3, (leader + 2) % 3);
+    let (id, _sha, index) = f.put(200_000, 24).await;
+    f.read_on(r, &id, index).await.unwrap();
+    f.read_on(lagging, &id, index).await.unwrap();
+    let url = f.node(lagging).config.public_url.clone();
+    let group = f.node(leader).sys(|s| s.apps.records[&f.app].group);
+    calimero_node::testing::hold_raft(&url, group, true);
+    f.collect(r, &[&id]).await;
+    assert!(f.mark(lagging, &id).is_some(), "the peer already collected");
+    forget_segments(&f, r, &id);
+    f.node(r).repair_segments().await;
+    calimero_node::testing::hold_raft(&url, group, false);
+    assert!(
+        !f.holders_of_any(&id).contains(&r),
+        "a collected file came back"
+    );
+}
+
+/// A client timeout well under `STALLED_SERVE_MS`, so a stalled peer fails inside the test.
+fn short_peer_timeout(cfg: &mut calimero_node::Config) {
+    more_fuel(cfg);
+    calimero_node::testing::shared_http_timeout(&cfg.data_dir, Duration::from_secs(2));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_that_stalls_does_not_keep_the_pass_from_asking_the_next() {
+    let f = start_with(Cluster::start_with(3, short_peer_timeout).await).await;
+    let r = (f.leader() + 1) % 3;
+    let (id, _sha, index) = f.put(200_000, 26).await;
+    f.read_on(r, &id, index).await.unwrap();
+    // Either peer may be asked first: each takes a turn at stalling.
+    for stalled in (0..3).filter(|i| *i != r) {
+        forget_segments(&f, r, &id);
+        f.node(stalled)
+            .set_peer_blobs(PeerBlobs::DelayServe(STALLED_SERVE_MS));
+        f.node(r).repair_segments().await;
+        f.node(stalled).set_peer_blobs(PeerBlobs::Accept);
         assert!(
-            c.export_file(&o.app, id).await.unwrap() == stream(5_000, 3),
-            "{who}"
+            f.holders(&id).contains(&r),
+            "peer {stalled} stalled and the pass gave up on the file"
         );
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn exporting_a_file_the_app_does_not_hold_answers_404() {
+async fn a_peer_that_answers_the_wrong_bytes_is_skipped_for_the_next() {
     let f = start().await;
-    let alice = &f.clients[0];
-    let blob = alice
-        .apps()
-        .blob_upload(&f.app, vec![7; 100], None)
-        .await
-        .map(wire)
-        .unwrap();
-    let up = f.upload(0, 5_000, 34).await.unwrap();
-    let real = up["id"].as_str().unwrap();
-    let missing = "11".repeat(32);
-    for id in [missing.as_str(), blob["id"].as_str().unwrap()] {
-        let e = alice.export_file(&f.app, id).await.unwrap_err();
-        assert_eq!(status(e), (404, "NOT_FOUND".to_owned()), "{id}");
-        let e = alice
-            .apps()
-            .exports_segment(&f.app, id, "0")
-            .await
-            .unwrap_err();
-        assert_eq!(status(e), (404, "NOT_FOUND".to_owned()), "{id} segment");
+    let r = (f.leader() + 1) % 3;
+    let (id, _sha, index) = f.put(200_000, 27).await;
+    f.read_on(r, &id, index).await.unwrap();
+    for wrong in (0..3).filter(|i| *i != r) {
+        forget_segments(&f, r, &id);
+        f.node(wrong).set_peer_blobs(PeerBlobs::ServeWrong);
+        f.node(r).repair_segments().await;
+        f.node(wrong).set_peer_blobs(PeerBlobs::Accept);
+        assert!(
+            f.holders(&id).contains(&r),
+            "peer {wrong} answered wrong bytes and the pass gave up on the file"
+        );
     }
-    let e = alice
-        .apps()
-        .exports_segment(&f.app, real, "1")
-        .await
-        .unwrap_err();
-    assert_eq!(status(e), (404, "NO_SUCH_SEGMENT".to_owned()));
-    let e = alice
-        .apps()
-        .exports_segment(&f.app, real, "x")
-        .await
-        .unwrap_err();
-    assert_eq!(status(e), (404, "NO_SUCH_SEGMENT".to_owned()));
+    let other = (0..3).filter(|i| *i != r);
+    other.for_each(|i| f.node(i).set_peer_blobs(PeerBlobs::ServeWrong));
+    forget_segments(&f, r, &id);
+    f.node(r).repair_segments().await;
+    assert!(!f.holders_of_any(&id).contains(&r), "wrong bytes were kept");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_bad_recipient_is_refused() {
+async fn a_stop_ends_a_pass_that_waits_on_a_slow_replica() {
     let f = start().await;
-    let up = f.upload(0, 5_000, 35).await.unwrap();
-    let one = format!("01{}", "00".repeat(31));
-    for bad in [
-        "".to_owned(),
-        "zz".repeat(32),
-        "ab".repeat(31),
-        "ab".repeat(33),
-        "00".repeat(32),
-        one,
-        ORDER_8.to_owned(),
-    ] {
-        let e = f.clients[0]
-            .apps()
-            .exports_export(&f.app, up["id"].as_str().unwrap(), &bad)
-            .await
-            .unwrap_err();
-        assert_eq!(status(e), (400, "BAD_RECIPIENT".to_owned()), "{bad}");
+    let r = (f.leader() + 1) % 3;
+    let (id, _sha, index) = f.put(200_000, 25).await;
+    f.read_on(r, &id, index).await.unwrap();
+    forget_segments(&f, r, &id);
+    for i in (0..3).filter(|i| *i != r) {
+        f.node(i).set_peer_blobs(PeerBlobs::DelayServe(8_000));
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn exports_are_rate_limited() {
-    let f = start().await;
-    let up = f.upload(0, 5_000, 36).await.unwrap();
-    let recipient = hex::encode(calimero_sealed::wrap::export_keypair().1);
-    let mut refused = None;
-    for n in 0..60 {
-        match f.clients[0]
-            .apps()
-            .exports_export(&f.app, up["id"].as_str().unwrap(), &recipient)
-            .await
-        {
-            Ok(_) => {}
-            Err(e) => {
-                refused = Some((n, status(e)));
-                break;
-            }
-        }
-    }
-    let (n, refusal) = refused.expect("a loop of exports is stopped");
-    assert_eq!(refusal, (429, "TOO_MANY_EXPORTS".to_owned()));
-    assert!((20..=45).contains(&n), "stopped after {n}");
+    let stop = tokio_util::sync::CancellationToken::new();
+    let later = stop.clone();
+    drop(tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        later.cancel();
+    }));
+    let began = std::time::Instant::now();
+    f.node(r).repair_segments_until(&stop).await;
+    assert!(
+        began.elapsed() < Duration::from_secs(3),
+        "the pass ignored the stop"
+    );
 }

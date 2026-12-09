@@ -66,7 +66,8 @@ class ClusterAppTest {
 
     /**
      * What the node's consent page does on *Approve* (`POST /consent/{id}/approve`, in the clear):
-     * the route's `412` over the frozen request, then the passkey's assertion as `confirm`.
+     * the route's `412` over the frozen request, then the passkey's assertion as `confirm`. Like the
+     * page's script in a browser, it says it is same-origin; with no `Origin` the node refuses `403`.
      */
     private suspend fun approveOnPage(
         started: ConsentStarted,
@@ -79,6 +80,8 @@ class ClusterAppTest {
                 Request
                     .Builder()
                     .url(url)
+                    // The page's own fetch: the node takes a decision only from a same-origin request.
+                    .header("Sec-Fetch-Site", "same-origin")
                     .post(body.toString().toRequestBody("application/json".toMediaType()))
                     .build()
             return http.newCall(request).execute().use { r -> r.code to Json.parseToJsonElement(r.body!!.string()).jsonObject }
@@ -160,7 +163,7 @@ class ClusterAppTest {
             asBob.setMemberName(org, "Bob")
             assertEquals("Bob", asAlice.listMembers(org).first { it.identity == bobId }.name)
 
-            // Names, events (resumed by id), blobs.
+            // Names, events (resumed by id).
             asAlice.setGroupName(general, "General")
             assertEquals("General", asAlice.groupMetadata(general)?.name)
             asAlice.setContextName(general, channel, "Chat")
@@ -170,8 +173,6 @@ class ClusterAppTest {
             assertEquals(2, seen.size)
             val resumed = withTimeout(10_000) { bob.events(channel, after = seen[0].id!!).first() }
             assertEquals(seen[1].id, resumed.id)
-            val blob = asBob.uploadBlob(channel, "hi".toByteArray())
-            assertTrue("hi".toByteArray().contentEquals(asAlice.getBlob(blob.blobId, channel)))
 
             // Roles and removal are passkey step-ups; without one the backend sends nothing.
             refused<PasskeyRequired> { CalimeroAppBackend(alice, PKG, aliceId).setMemberRole(org, bobId, GovernanceMemberRole.ReadOnly) }

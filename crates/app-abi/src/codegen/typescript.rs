@@ -8,18 +8,24 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::abi::{AppAbi, EnumRepr, Field, Fields, Kind, Shape, TypeDef, VariantData};
-use crate::openapi::{all_events, args_name, error_name, event_name, Names};
+use crate::names::{args_name, error_name, event_name, Names};
 use crate::ty::Type;
+
+mod bytes;
 
 /// The names every module declares, kept from app types.
 const OWN_NAMES: &[&str] = &[
+    "AppBytesTransport",
     "AppCallTransport",
     "AppErrorCode",
     "AppEvent",
     "AppTransport",
+    "BodyCallOptions",
     "CallAnswer",
     "CallOptions",
     "ClientOptions",
+    "StreamOptions",
+    "StreamedView",
     "ViewAnswer",
     "ViewOptions",
 ];
@@ -35,6 +41,7 @@ enum Side {
     Output,
 }
 
+/// The generator's state while it writes one TypeScript module.
 struct Ts<'a> {
     abi: &'a AppAbi,
     names: Names,
@@ -67,7 +74,8 @@ impl<'a> Ts<'a> {
                 let items: Vec<String> = items.iter().map(|t| self.ty(t)).collect();
                 format!("[{}]", items.join(", "))
             }
-            Type::Map(_, value) => format!("Record<string, {}>", self.ty(value)),
+            // An index signature, not `Record`: a type alias may recur through it (`Json`).
+            Type::Map(_, value) => format!("{{ [key: string]: {} }}", self.ty(value)),
             Type::Named(text) if self.params.contains(text) => text.clone(),
             Type::Named(text) => {
                 if let Some((entry, def, args)) = self.abi.shape_of(ty) {
@@ -420,7 +428,7 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
             codes.join(" | ")
         }
     );
-    let events = all_events(abi);
+    let events = abi.all_events();
     for (event, fields) in &events {
         ts.interface(
             &mut body,
@@ -445,11 +453,15 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
     );
 
     body.push_str(PRELUDE);
+    if abi.client_methods().any(|(_, m)| m.wire().moves_bytes()) {
+        body.push_str(bytes::PRELUDE);
+    }
     // The methods alone, so a caller's test double can stand in for the class.
     let mut iface = String::new();
     let mut raw_iface = String::new();
     let mut raw_fields = String::new();
     let mut class_body = String::new();
+    let mut has_bytes = false;
     for (name, m) in abi.client_methods() {
         let ret = ts.ty(&m.returns);
         let method = property(name);
@@ -465,6 +477,26 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
         }
         if m.public {
             doc.push_str("; public");
+        }
+        if let Some(note) = m.wire().note() {
+            let _ = write!(doc, "; {note}");
+        }
+        if let Some((declared, written)) = bytes::method(
+            m,
+            &bytes::Method {
+                class,
+                name,
+                lit: &lit,
+                ret: &ret,
+                args_param: &args_param,
+                args_value: &args_value,
+                doc: &doc,
+            },
+        ) {
+            let _ = writeln!(iface, "{declared}");
+            class_body.push_str(&written);
+            has_bytes = true;
+            continue;
         }
         let (send, options, answer) = if m.runs_as_view() {
             ("view", "ViewOptions", "ViewAnswer")
@@ -516,6 +548,9 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
         "\n/**\n * The app's methods, over a signed-in `CalimeroClient`, `Pick<CalimeroClient, 'apps'>` or any\n * {{@link AppCallTransport}}; `{stream}()` needs an {{@link AppTransport}}.\n */\nexport class {class}<T extends AppCallTransport = AppTransport> implements {api} {{\n  readonly #client: T;\n  readonly #app: string;\n  readonly #after: ClientOptions['after'];\n  /**\n   * The same methods answering whole: `{{ result, index, events }}` for a call, `{{ result, index }}`\n   * for a view.\n   */\n  readonly {raw}: {raw_api};\n\n  constructor(client: T, app: string, options: ClientOptions = {{}}) {{\n    this.#client = client;\n    this.#app = app;\n    this.#after = options.after;\n    this.{raw} = {{\n{raw_fields}    }};\n  }}\n"
     );
     body.push_str(SENDERS);
+    if has_bytes {
+        body.push_str(&bytes::SENDERS.replace("{class}", class));
+    }
     body.push_str(&class_body);
     let _ = writeln!(
         body,
@@ -563,66 +598,6 @@ pub(super) fn module(abi: &AppAbi, class: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn an_app_type_named_like_the_module_s_own_is_renamed() {
-        let abi = AppAbi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": { "get": { "kind": "view", "params": [], "returns": "CallOptions" } },
-        }))
-        .unwrap();
-        let ts = module(&abi, "AppClient");
-        assert!(
-            ts.contains("export type CallOptionsType = unknown;"),
-            "{ts}"
-        );
-        assert!(ts.contains("Promise<CallOptionsType>"), "{ts}");
-        assert_eq!(ts.matches("export interface CallOptions ").count(), 1);
-    }
-
-    #[test]
-    fn a_method_named_raw_keeps_its_name_and_the_whole_answers_move() {
-        let abi = AppAbi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": { "raw": { "kind": "view", "params": [], "returns": "string" } },
-        }))
-        .unwrap();
-        let ts = module(&abi, "AppClient");
-        assert!(
-            ts.contains("  async raw(options: ViewOptions = {}): Promise<string> {"),
-            "{ts}"
-        );
-        assert!(ts.contains("  readonly rawAnswers: AppRawApi;"), "{ts}");
-        assert!(ts.contains("this.rawAnswers = {"), "{ts}");
-    }
-
-    #[test]
-    fn init_args_are_declared_only_when_init_takes_some() {
-        let none = AppAbi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": { "init": { "kind": "init", "params": [] } },
-        }))
-        .unwrap();
-        assert!(!module(&none, "AppClient").contains("InitArgs"));
-        let some = AppAbi::from_json(&json!({
-            "abiVersion": 1,
-            "methods": {
-                "init": { "kind": "init", "params": [["limit", "u64"], ["note", "option<string>"]] },
-                "get": { "kind": "view", "params": [], "returns": "InitArgs" },
-            },
-        }))
-        .unwrap();
-        let ts = module(&some, "AppClient");
-        assert!(
-            ts.contains(
-                "export interface InitArgs {\n  limit: string;\n  note?: string | null;\n}"
-            ),
-            "{ts}"
-        );
-        assert!(ts.contains("export type InitArgsType = unknown;"), "{ts}");
-    }
-}
+mod bytes_tests;
+#[cfg(test)]
+mod tests;

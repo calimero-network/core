@@ -23,11 +23,11 @@ turned them on, for its hosts or for any host an app declares.
 | --- | --- |
 | `[outbound] enabled = true`, and the request's host is in `hosts` (or `hosts` holds `"*"`: any host an installed app declares) | The cluster's operator |
 | The request's URL is under a prefix in the app's signed release manifest (`outbound`): the same host, and the prefix's path or one below it at a `/`, with any query string | The app's publisher |
-| A prefix covering the URL is approved for the app's publisher | Whoever holds `MANAGE_APPLICATION` org-wide in the app's organization (its owner and admins; a member granted it), its personal organization included; the operator where the cluster was deployed with `--outbound-approvals operator` |
+| A prefix covering the URL is approved for the app's publisher | Whoever holds `MANAGE_APPLICATION` org-wide in the app's organization (its owner and admins; a member granted it); the operator where the cluster was deployed with `--outbound-approvals operator` |
 | Egress is on for the app: neither its organization nor the instance turned it off. Off overrides every approval | The organization's owner or an admin ([Egress off](#egress-off)) |
 | The run is a call that writes: not a view, an `init`, a migration, or a call by a read-only member | The node |
 | One request per run; `GET`, `POST`, `PUT`, `PATCH` or `DELETE`; `https` on port 443 to a DNS name that resolves only to public addresses; no fragment; no redirect followed; no proxy | The node |
-| Request body ≤ 64 KiB, URL ≤ 2 KiB, ≤ 8 headers of ≤ 1 KiB, response body ≤ 1 MiB (a longer one is refused, not cut), 10 s for the whole request | The node (`calimero_primitives::outbound`) |
+| Request body ≤ 256 KiB, URL ≤ 2 KiB, ≤ 8 headers of ≤ 1 KiB, response body ≤ 1 MiB (a longer one is refused, not cut), 10 s for the whole request (an action's declared wall clock, up to 300 s) | The node (`calimero_primitives::outbound`) |
 | `Host`, `Cookie`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Proxy-*` and `X-Forwarded-*` headers are refused | The node |
 
 A refusal is an `AppError` with code `Fetch` and a `message` field. A refusal
@@ -43,9 +43,14 @@ for a missing approval starts with a stable word an app can match on:
   off: nothing leaves the cluster for this app, whatever was approved. Tell the
   user their organization chose that; there is nothing to approve.
 
-A run with no outbound client at all (outbound is off, the app is not a signed
-release declaring a prefix, or the run is not a writing call) and a second
-request in one run trap the run.
+A run with no outbound client answers `Fetch` with the plain reason, as the
+`message` and with no wrapper around it:
+
+- `this node's operator has not turned on outbound requests`
+- `this app runs no signed release`
+- `its signed release declares no outbound prefix`
+
+A run that is not a writing call, and a second request in one run, trap the run.
 
 ## Secrets
 
@@ -110,6 +115,7 @@ install (`400 BAD_SECRETS`):
 - a header that is not lowercase `a-z0-9-`, or one the node sets itself (`host`,
   `cookie`, `content-type`, a hop-by-hop or `proxy-` header);
 - a `format` without exactly one `{}`;
+- a `stream.text` that is not a JSON Pointer (`/`, then printable ASCII with `~` only as `~0` or `~1`, at most 256 bytes);
 - two secrets bound to the same place on one host on a path both cover;
 - more than 16 secrets.
 
@@ -157,8 +163,12 @@ by a release that one references in its `uses` (for the apps an instance creates
 with it). The value is kept in the system group's state and read by the outbound
 gate on the node that runs the request.
 
-A request gets the instance's own value, else its deployment's, else the
-operator's, each only for a name the release binds and only where it binds it.
+A request gets the instance's own value, else its deployment's, else a node's
+operator value, each only for a name the release binds and only where it binds it.
+A secret of the cluster operator's whose scope covers the release takes the place
+of the first two: granted to the instance, its value goes; else neither the own
+nor the deployment's value does
+([The cluster operator's secrets](/protocol/secrets/#the-cluster-operators-secrets)).
 The deployment's applies only to a release of a package the deployment offers.
 An instance's `GET /apps/{app}/secrets` then says `source: deployment`, nothing
 more of it. See [Deployments](/protocol/governance/#deployments).
@@ -239,6 +249,32 @@ The request runs once, on the app's leader, which runs the call. The other
 replicas apply the diff the call wrote; they never repeat the request and never
 see its response. Store the decision, not the response.
 </Aside>
+
+## Streamed answers
+
+An API that streams its answer as server-sent events (`text/event-stream`) can be read that way: the request carries the header `calimero-stream: sse`, and the body asks the API for a stream however that API takes it.
+The node takes the header off, sends the body as the app wrote it, and reads a 2xx `text/event-stream` answer by the SSE framing: `data:`, `event:` and `id:` fields, `:` comments, lines ended by CR, LF or CRLF, and a blank line ending each event.
+The app still gets one response: the events, each written back as its `event:`, `id:` and `data:` lines (comments and `retry:` are dropped, and so is a last event the stream never ended).
+Any other status or content type comes back as it came.
+One event over 64 KiB, or one that is not UTF-8, fails as `bad stream`; the whole stream is bounded by the 1 MiB response limit.
+
+A request that carries a secret may ask for a stream only when the binding says where each event carries the answer's text, as a JSON Pointer into the event's `data` JSON:
+
+```toml
+[package.metadata.calimero.secrets.API_KEY]
+host = "api.example.com"
+paths = ["/v1/generate"]
+header = "authorization"
+format = "Bearer {}"
+stream = { text = "/output/0/text" }
+```
+
+A model can echo a key a few characters at a time across events, where no one event holds it.
+So the node runs one redaction over the text at that pointer across all events, holding back what could still begin a secret and writing it into a later event, and also redacts each event's data whole.
+Every binding the request carries must declare the same pointer; without one the request is refused.
+A release with a binding that declares `stream` installs only on a cluster at 1.0.0-rc.40 or later.
+The node knows no API's events: a [connector](/build/guides/connectors/) declares its API's pointer, asks for the stream, and reads the events.
+In an action, the account that started it can watch the redacted text arrive on `GET /apps/{app}/actions/{id}/stream` ([Watching an action](/protocol/execution/#watching-an-action)).
 
 ## Approving the prefixes
 
@@ -353,6 +389,8 @@ the key may delete). Scope it to the signers you trust and give it the least
 privilege that works; for an app you do not trust, let its owner supply their
 own key (`PUT /apps/{app}/secrets/{name}`).
 
+The cluster operator can also keep a value once for the whole cluster, with the ops token and the operator key's signature (`PUT /ops/secrets/{name}`), scoped the same way and sent only to the instances or organizations it grants (`PUT /ops/secrets/{name}/grants/{grantee}`); see [The cluster operator's secrets](/protocol/secrets/#the-cluster-operators-secrets).
+
 Instead of `env_secrets`, a node can ask a secrets service beside it
 (exclusive with `env_secrets`):
 
@@ -413,11 +451,12 @@ scenario sees exactly what left the node. The node's cluster tests use it
 this way: `actions_run_on_the_leader_and_reach_only_declared_approved_hosts`
 (declared and approved prefixes, secrets, redaction) and
 `a_call_checks_a_turnstile_token_through_a_captcha_service` (a call's
-`env::fetch` through `apps/fixture-captcha`), both in
-`crates/node/tests/it/component_cluster.rs`:
+`env::fetch` through `apps/fixture-captcha`), in
+`crates/node/tests/it/component_cluster/outbound.rs` and
+`crates/node/tests/it/component_cluster/xcalls.rs`:
 
 ```bash
-cargo test -p calimero-node --test it component_cluster::actions_run_on_the_leader_and_reach_only_declared_approved_hosts
+cargo test -p calimero-node --test it component_cluster::outbound::actions_run_on_the_leader_and_reach_only_declared_approved_hosts
 ```
 
 ## Retries and actions
@@ -435,7 +474,7 @@ Protocol detail:
 For work that needs several requests, or a request that should not hold up the
 call, an `#[app::action]` runs outside the log on the leader: it fetches with
 `ctx.fetch`, reads the app with `ctx.view` and writes through `ctx.call` to an
-`#[app::allow(action)]` method. A call or timer starts one with
+`#[app::allow(action)]` method. A call, timer or delivered xcall starts one with
 `env::start_action(method, &args)`
 ([Timers and actions](/build/guides/timers-and-actions/)).
 
@@ -459,6 +498,51 @@ call, an `#[app::action]` runs outside the log on the leader: it fetches with
     { from: 1, to: 1, label: 'one log entry: call, request, response, diff' },
     { from: 1, to: 0, label: 'result + receipt', dashed: true },
   ]} />
+
+## What the owner sees
+
+Every request a run hands its node is recorded in the instance's **outbound
+audit**, sent or refused, so its owner can tell a release that calls
+`/v1/refunds` from one that calls `/v1/charges`. The instance's owner and its
+organization's admins read it; anyone else is refused (`403`, or `404` to one
+who does not reach the instance):
+
+```bash
+meroctl instance outbound-log my-instance     # GET /apps/{app}/outbound-log
+```
+
+```json
+{ "entries": [
+    { "atMs": 1764000000000, "method": "GET", "host": "api.example.com",
+      "path": "/v1/customers/cus_123", "pathTruncated": false,
+      "status": 200, "secrets": ["EXAMPLE_KEY"],
+      "requestBytes": 0, "responseBytes": 412 },
+    { "atMs": 1763999990000, "method": "POST", "host": "api.example.com",
+      "path": "/v1/refunds", "pathTruncated": false,
+      "failure": "notApproved", "secrets": [],
+      "requestBytes": 38, "responseBytes": 0 } ],
+  "partial": false }
+```
+
+| An entry holds | It never holds |
+| --- | --- |
+| When (`atMs`, the node's clock), the method, the host, and `secrets`: the names of the credential bindings the node attached (for a `secret` refusal, the binding refused) | A secret's value |
+| The path, as sent, cut at 128 bytes (`pathTruncated`) | The query string or fragment, or a full URL |
+| The host's `status`, or the `failure`: `malformed`, `refused` (a gate: host, prefix, size, header), `notApproved`, `awaitingApproval`, `egressOff` (egress was off for the instance or its organization), `secret` (a credential not attached: a required binding with no value, a bound header or field the request set itself, or a `{{secret:` placeholder), `failed` (connection, timeout, response too large) | A body, request or response |
+| The request body's size before any credential is attached, the response's after redaction | A header, name or value |
+
+The path is kept as the app sent it, id-like segments included: the endpoint is
+what an owner needs to see, and a rule that guessed at ids would blur it. Do not
+put what you would not show the instance's admins in a path; put it in the body.
+
+Each node keeps the requests its own runs made, in memory: at most 100 per
+instance and none older than 7 days ([Limits](/protocol/limits/#node-limits)).
+It is not replicated and does not survive a restart; the route merges what the
+instance's replicas hold, newest first, and says `partial: true` when a replica
+did not answer. A request a run never reached the gate with (outbound off on the
+node, a release declaring no prefix, a view) is not recorded: nothing could
+leave. The audit is served by this route alone: it is not written to the node's
+log or `/ops/metrics`.
 
 ## Where it stops
 

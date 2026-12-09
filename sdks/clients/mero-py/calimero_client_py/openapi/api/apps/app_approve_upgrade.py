@@ -8,7 +8,7 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.app_approve_upgrade_body import AppApproveUpgradeBody
-from ...models.app_approve_upgrade_response_200 import AppApproveUpgradeResponse200
+from ...models.approval_logged import ApprovalLogged
 from ...models.error import Error
 from typing import cast
 
@@ -37,9 +37,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[AppApproveUpgradeResponse200, Error]]:
+) -> Optional[Union[ApprovalLogged, Error]]:
     if response.status_code == 200:
-        response_200 = AppApproveUpgradeResponse200.from_dict(response.json())
+        response_200 = ApprovalLogged.from_dict(response.json())
 
         return response_200
 
@@ -73,6 +73,16 @@ def _parse_response(
 
         return response_412
 
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 415:
+        response_415 = Error.from_dict(response.json())
+
+        return response_415
+
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
 
@@ -86,7 +96,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[AppApproveUpgradeResponse200, Error]]:
+) -> Response[Union[ApprovalLogged, Error]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -100,7 +110,7 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: AppApproveUpgradeBody,
-) -> Response[Union[AppApproveUpgradeResponse200, Error]]:
+) -> Response[Union[ApprovalLogged, Error]]:
     """Approve a red update first, for a second approver to apply
 
      Where the app's policy asks for a second approver (`409 ONE_APPROVAL` otherwise, and for a green
@@ -109,10 +119,7 @@ def sync_detailed(
     (the class the classifier gives now, over the unit with `unit`). Another owner or admin then applies
     it with `POST /apps/{app}/upgrade` (or `/upgrade-unit` for a unit's approval), which until then
     answers `409 SECOND_APPROVAL_REQUIRED`. One waits per app, for a week at most; a newer one replaces
-    it, and another approver's of the same update is `409 APPROVAL_PENDING` (apply it instead). `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34, and for an update the log cannot classify (a
-    part's release no longer installed: class `red` with `unclassified` reasons) below 1.0.0-rc.35,
-    before the step-up.
+    it, and another approver's of the same update is `409 APPROVAL_PENDING` (apply it instead).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -127,7 +134,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppApproveUpgradeResponse200, Error]]
+        Response[Union[ApprovalLogged, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -147,7 +154,7 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: AppApproveUpgradeBody,
-) -> Optional[Union[AppApproveUpgradeResponse200, Error]]:
+) -> Optional[Union[ApprovalLogged, Error]]:
     """Approve a red update first, for a second approver to apply
 
      Where the app's policy asks for a second approver (`409 ONE_APPROVAL` otherwise, and for a green
@@ -156,10 +163,7 @@ def sync(
     (the class the classifier gives now, over the unit with `unit`). Another owner or admin then applies
     it with `POST /apps/{app}/upgrade` (or `/upgrade-unit` for a unit's approval), which until then
     answers `409 SECOND_APPROVAL_REQUIRED`. One waits per app, for a week at most; a newer one replaces
-    it, and another approver's of the same update is `409 APPROVAL_PENDING` (apply it instead). `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34, and for an update the log cannot classify (a
-    part's release no longer installed: class `red` with `unclassified` reasons) below 1.0.0-rc.35,
-    before the step-up.
+    it, and another approver's of the same update is `409 APPROVAL_PENDING` (apply it instead).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -174,7 +178,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppApproveUpgradeResponse200, Error]
+        Union[ApprovalLogged, Error]
     """
 
     return sync_detailed(
@@ -189,7 +193,7 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: AppApproveUpgradeBody,
-) -> Response[Union[AppApproveUpgradeResponse200, Error]]:
+) -> Response[Union[ApprovalLogged, Error]]:
     """Approve a red update first, for a second approver to apply
 
      Where the app's policy asks for a second approver (`409 ONE_APPROVAL` otherwise, and for a green
@@ -198,10 +202,7 @@ async def asyncio_detailed(
     (the class the classifier gives now, over the unit with `unit`). Another owner or admin then applies
     it with `POST /apps/{app}/upgrade` (or `/upgrade-unit` for a unit's approval), which until then
     answers `409 SECOND_APPROVAL_REQUIRED`. One waits per app, for a week at most; a newer one replaces
-    it, and another approver's of the same update is `409 APPROVAL_PENDING` (apply it instead). `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34, and for an update the log cannot classify (a
-    part's release no longer installed: class `red` with `unclassified` reasons) below 1.0.0-rc.35,
-    before the step-up.
+    it, and another approver's of the same update is `409 APPROVAL_PENDING` (apply it instead).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -216,7 +217,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppApproveUpgradeResponse200, Error]]
+        Response[Union[ApprovalLogged, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -234,7 +235,7 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: AppApproveUpgradeBody,
-) -> Optional[Union[AppApproveUpgradeResponse200, Error]]:
+) -> Optional[Union[ApprovalLogged, Error]]:
     """Approve a red update first, for a second approver to apply
 
      Where the app's policy asks for a second approver (`409 ONE_APPROVAL` otherwise, and for a green
@@ -243,10 +244,7 @@ async def asyncio(
     (the class the classifier gives now, over the unit with `unit`). Another owner or admin then applies
     it with `POST /apps/{app}/upgrade` (or `/upgrade-unit` for a unit's approval), which until then
     answers `409 SECOND_APPROVAL_REQUIRED`. One waits per app, for a week at most; a newer one replaces
-    it, and another approver's of the same update is `409 APPROVAL_PENDING` (apply it instead). `409
-    FEATURE_NOT_ACTIVE` below cluster version 1.0.0-rc.34, and for an update the log cannot classify (a
-    part's release no longer installed: class `red` with `unclassified` reasons) below 1.0.0-rc.35,
-    before the step-up.
+    it, and another approver's of the same update is `409 APPROVAL_PENDING` (apply it instead).
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -261,7 +259,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppApproveUpgradeResponse200, Error]
+        Union[ApprovalLogged, Error]
     """
 
     return (

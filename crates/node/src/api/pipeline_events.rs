@@ -17,7 +17,7 @@ use calimero_client::pipeline_events::{PipelineEvent, RunProgress};
 use serde_json::json;
 
 use super::pipelines::component_app;
-use super::{gate, still_admitted, Principal};
+use super::{pipeline_gate, still_admitted, Principal};
 use crate::error::ApiError;
 use crate::node::{Node, ViewRequest, PIPELINE_VIEW};
 
@@ -134,19 +134,17 @@ pub(super) async fn events(
 ) -> Result<Response, ApiError> {
     let app_id = node.canonical_app_id(&app_id);
     let app = component_app(&node, &app_id).await?;
-    let p = gate(&node, &headers, &app, "*", false).await?;
+    let p = pipeline_gate(&node, &headers, &app, false).await?;
     let slot = Subscriber::take(&node, &app_id)?;
-    let req = ViewRequest {
+    let req = ViewRequest::new(
         app_id,
-        method: PIPELINE_VIEW.to_owned(),
-        args: json!({ "run": run, "files": false, "items": false }),
-        caller: p.caller.clone(),
-        strong: true,
-        min_index: 0,
-        via: None,
-    };
+        PIPELINE_VIEW.to_owned(),
+        json!({ "run": run, "files": false, "items": false }),
+        p.caller.clone(),
+    );
     let first = node.view(&req).await?;
-    if first.result.is_null() {
+    let name = first.result["pipeline"].as_str();
+    if !name.is_some_and(|name| p.runs_pipeline(name)) {
         return Err(ApiError::not_found("no such pipeline run"));
     }
     let watch = Watch {

@@ -7,12 +7,14 @@ import time
 
 from upgrade_deep import (DeepCase, anyone, check, decisions, eq, fixture, install, kv_wasm, people, person,
                           refused, same_decisions)
+from upgrade_deep import not_covered
 from upgrade_path import case
 
 
 @case
 class Passkeys(DeepCase):
     name = "account-passkeys"
+    since = "1.0.0-rc.42"
     area = "Accounts"
     seeds = "an account with three passkeys: one labelled, one removed"
     verifies = ("the passkey list and labels; every kept passkey signs in on each node, the removed one is "
@@ -60,6 +62,7 @@ def _tok(sess, field):
 @case
 class Sessions(DeepCase):
     name = "account-sessions"
+    since = "1.0.0-rc.42"
     area = "Accounts"
     seeds = "sessions opened on old nodes, one revoked; an account signed out everywhere"
     verifies = ("a refresh token an old node issued refreshes on every node; its session token is accepted "
@@ -119,6 +122,7 @@ class Sessions(DeepCase):
 @case
 class Activity(DeepCase):
     name = "account-activity"
+    since = "1.0.0-rc.42"
     area = "Accounts"
     seeds = "sign-ins and passkey approvals (an API key made, a confirm method called)"
     verifies = "every seeded activity entry is still listed; an approval and a sign-in on the new release add theirs"
@@ -137,6 +141,13 @@ class Activity(DeepCase):
         log = person(w, "ann").get("auth/activity")["activity"]
         have = {json.dumps(e, sort_keys=True) for e in log}
         lost = [e for e in s["log"] if json.dumps(e, sort_keys=True) not in have]
+        # A sign-in with the passkey of the newest entry, itself a sign-in, moves that entry's time instead of
+        # adding one (`types::record_activity`): a later sign-in on a node without a session (one the roll
+        # added, or another the five-node run sent a request to) does that to the newest seeded entry.
+        if lost and lost[0] is s["log"][0] and lost[0]["kind"] == "signIn":
+            same = {k: v for k, v in lost[0].items() if k != "at"}
+            if any({k: v for k, v in e.items() if k != "at"} == same and e["at"] >= lost[0]["at"] for e in log):
+                lost = lost[1:]
         check(not lost, f"activity entries lost: {lost[:3]}")
 
     def exercise(self, w, s):
@@ -154,6 +165,7 @@ class Activity(DeepCase):
 @case
 class RecoveryCode(DeepCase):
     name = "account-recovery-code"
+    since = "1.0.0-rc.42"
     area = "Accounts"
     seeds = "an account recovery code made on the old release"
     verifies = ("`recoveryCode` stays set; the code begins a recovery on every node and a wrong code is "
@@ -190,6 +202,7 @@ class RecoveryCode(DeepCase):
 @case
 class ApiKeys(DeepCase):
     name = "api-keys"
+    since = "1.0.0-rc.42"
     area = "Keys"
     seeds = "API keys: read-only for one app, one method of one app, with a TTL, revoked; an alias"
     verifies = ("each key allowed and refused exactly as before (reads, writes, its method, its app, another "
@@ -258,6 +271,7 @@ class ApiKeys(DeepCase):
 @case
 class UpgradeKeys(DeepCase):
     name = "upgrade-keys"
+    since = "1.0.0-rc.42"
     area = "Keys"
     seeds = "an upgrade key (an API key that may only move one app to releases of its package)"
     verifies = ("the key still cannot call or read the app; on the new release it upgrades the app to the "
@@ -291,7 +305,9 @@ class UpgradeKeys(DeepCase):
     def exercise(self, w, s):
         uma = person(w, "uma")
         _, v2 = w.registry.publish(fixture(w, "kv-u-1.1.0.mpk"))
-        uma.raw("post", "packages/install", {"package": s["package"], "version": v2})
+        # An install names its organization once an account may be in several: the app's.
+        org = uma.get(f"apps/{s['app']}")["org"]
+        uma.raw("post", "packages/install", {"package": s["package"], "version": v2, "org": org})
         refused(("FORBIDDEN", "NOT_FOUND", "REJECTED"),
                 lambda: uma.http("POST", f"apps/{s['other']}/upgrade", {"version": v2}, key=s["key"]),
                 "the upgrade key on another app")
@@ -300,3 +316,50 @@ class UpgradeKeys(DeepCase):
         check(v2 in json.dumps(app), f"the app after the key's upgrade: {app}")
         eq(uma.result(s["app"], "get", {"key": "k"}), "kept", "data across the key's upgrade")
 
+
+# What no case in this file seeds yet, and why (the matrix lists it as not covered).
+
+not_covered("Keys", "An API key made with follow-ups (`POST /auth/apikeys { then }`): confirm calls approved by the "
+            "key's one passkey prompt",
+            "it adds no stored shape: the key's record is unchanged and each follow-up is an ordinary call entry of its "
+            "app with the key's consent. "
+            "`tests/it/key_follow_ups.rs` and `system::tests::accounts::credentials_need_the_accounts_own_passkey` cover it on one build")
+
+not_covered("Accounts", ("A session bound to a browser's holder key (`login/begin { holderKey }`, `refresh "
+                         "{ holderProof }`, `RefreshRecord::holder`): refreshed only with the key's proof, 7 days"),
+            "the proof is an ECDSA P-256 signature, which the suite's standard-library Python cannot make, and "
+            "meroctl binds no session to a holder key; a session without one is the `account-sessions` case's, and `tests/it/refresh.rs` covers binding, "
+            "proofs and exchange on one build")
+
+not_covered("Accounts", "Account recovery started and finished with a new passkey",
+            "the start takes a WebAuthn registration made outside a session, which neither meroctl nor the "
+            "suite's standard-library Python can make (P-256); the cluster tests cover it on one build. The "
+            "recovery code (`account-recovery-code`) is covered")
+
+not_covered("Accounts", "Finishing a sign-up with a cluster sign-up invite (`register/finish { invite }`, which spends a use)",
+            "the finish carries a WebAuthn registration made by a new P-256 passkey, which the suite's standard-library "
+            "Python cannot make; meroctl's `login --dev-passkey` registers a new file but takes no invite, and the "
+            "release's meroctl is the one that seeds. Issuing, listing and revoking an invite and the node's refusal or "
+            "acceptance of a token at `register/begin` are covered (`sign-up-invites`); "
+            "`tests/sign_up.rs` covers the finish and the spent use on one build")
+
+not_covered("Accounts", ("Consent-page approvals (`/consent/requests`: release, upgrade and outbound approvals; the "
+                         "organization kinds `createOrg`, `createInvite`, `acceptInvite`, `leaveOrg`, `removeMember`, "
+                         "`setMemberRole`, `setMemberTeams`, `removeMemberTeams`, `revokeInvite`, `renameOrg`, "
+                         "`deleteOrg`, `setCapabilities`, `setAllApps`, `setEgress`) and the page's verifier link"),
+            "a consent request is approved in a browser on the node's consent page; the cluster tests "
+            "in `consent_page/` cover every kind on one build. What an approval writes is the same log entry as "
+            "the API's route, which the organization and team cases cover; a `createOrg` asked from an app's "
+            "frontend also makes that app's team in the same `CreateOrg`, the organization and team `ScopeApps` "
+            "makes, which `app-teams` covers. The verifier link is a startup setting "
+            "(`--attestation-verifier-url`) that stores nothing")
+
+not_covered("Accounts", "A sign-up name past `MAX_ACCOUNT_NAME_CHARS`, or a passkey ceremony body past "
+            "`MAX_PASSKEY_CEREMONY_BYTES`, refused at `register/begin`",
+            "a refusal before any ceremony is held stores nothing, so an upgrade has nothing to carry; "
+            "`tests/it/sessions.rs` covers it on one build")
+
+not_covered("Accounts", "A node's pace of sign-ups (`SIGN_UPS_PER_MINUTE`, `--sign-ups-per-minute`): past it `register/begin` "
+            "and `register/finish` are refused `429 RATE_LIMITED` with `Retry-After`",
+            "the bucket is node-local memory, never stored or logged, so an upgrade has nothing to carry; "
+            "`tests/it/sign_up.rs` covers it on one build")

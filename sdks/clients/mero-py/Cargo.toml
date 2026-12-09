@@ -1,6 +1,6 @@
 [package]
 name = "mero-py"
-version = "1.0.0-rc.37"
+version = "1.0.0-rc.44"
 edition = "2021"
 authors = ["Calimero Limited <info@calimero.network>"]
 description = "Python client library for Calimero 1.0"
@@ -69,6 +69,12 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 # Core's TDX attestation (`tdx_workload_attestation`, `tdx-linux`) links
 # OpenSSL on Linux. The manylinux images the wheels build in ship no OpenSSL
 # headers, so build it from source there.
+[dev-dependencies]
+# A mock node on the sealed channel, for the streamed view's test.
+axum = "0.8"
+tower = "0.5"
+tokio = { version = "1.0", features = ["macros", "net", "rt-multi-thread"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 openssl = { version = "0.10", features = ["vendored"] }
 

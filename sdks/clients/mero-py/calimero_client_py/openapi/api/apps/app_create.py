@@ -8,7 +8,7 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.app_create_body import AppCreateBody
-from ...models.app_create_response_200 import AppCreateResponse200
+from ...models.app_created import AppCreated
 from ...models.error import Error
 from typing import cast
 
@@ -34,9 +34,9 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[AppCreateResponse200, Error]]:
+) -> Optional[Union[AppCreated, Error]]:
     if response.status_code == 200:
-        response_200 = AppCreateResponse200.from_dict(response.json())
+        response_200 = AppCreated.from_dict(response.json())
 
         return response_200
 
@@ -59,6 +59,11 @@ def _parse_response(
         response_409 = Error.from_dict(response.json())
 
         return response_409
+
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
 
     if response.status_code == 421:
         response_421 = Error.from_dict(response.json())
@@ -88,7 +93,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[AppCreateResponse200, Error]]:
+) -> Response[Union[AppCreated, Error]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -101,7 +106,7 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     body: AppCreateBody,
-) -> Response[Union[AppCreateResponse200, Error]]:
+) -> Response[Union[AppCreated, Error]]:
     """Create an app instance
 
      From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an
@@ -110,13 +115,11 @@ def sync_detailed(
     `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into
     `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION`
     with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks,
-    else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. Below cluster
-    version 1.0.0-rc.32 an instance naming none goes to the caller's personal organization, and `newOrg`
-    is `409 FEATURE_NOT_ACTIVE`. `grants` say who reaches it (#Grant; absent: the organization; empty:
-    the owner alone; any grant needs cluster version 1.0.0-rc.33, `409 FEATURE_NOT_ACTIVE`; the single
-    `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go
-    to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init`
-    committed; `compute` says whether the app has a compute component.
+    else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who
+    reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of
+    earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
+    `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed;
+    `compute` says whether the app has a compute component.
 
     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 
@@ -128,7 +131,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppCreateResponse200, Error]]
+        Response[Union[AppCreated, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -146,7 +149,7 @@ def sync(
     *,
     client: AuthenticatedClient,
     body: AppCreateBody,
-) -> Optional[Union[AppCreateResponse200, Error]]:
+) -> Optional[Union[AppCreated, Error]]:
     """Create an app instance
 
      From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an
@@ -155,13 +158,11 @@ def sync(
     `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into
     `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION`
     with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks,
-    else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. Below cluster
-    version 1.0.0-rc.32 an instance naming none goes to the caller's personal organization, and `newOrg`
-    is `409 FEATURE_NOT_ACTIVE`. `grants` say who reaches it (#Grant; absent: the organization; empty:
-    the owner alone; any grant needs cluster version 1.0.0-rc.33, `409 FEATURE_NOT_ACTIVE`; the single
-    `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go
-    to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init`
-    committed; `compute` says whether the app has a compute component.
+    else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who
+    reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of
+    earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
+    `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed;
+    `compute` says whether the app has a compute component.
 
     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 
@@ -173,7 +174,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppCreateResponse200, Error]
+        Union[AppCreated, Error]
     """
 
     return sync_detailed(
@@ -186,7 +187,7 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     body: AppCreateBody,
-) -> Response[Union[AppCreateResponse200, Error]]:
+) -> Response[Union[AppCreated, Error]]:
     """Create an app instance
 
      From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an
@@ -195,13 +196,11 @@ async def asyncio_detailed(
     `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into
     `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION`
     with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks,
-    else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. Below cluster
-    version 1.0.0-rc.32 an instance naming none goes to the caller's personal organization, and `newOrg`
-    is `409 FEATURE_NOT_ACTIVE`. `grants` say who reaches it (#Grant; absent: the organization; empty:
-    the owner alone; any grant needs cluster version 1.0.0-rc.33, `409 FEATURE_NOT_ACTIVE`; the single
-    `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go
-    to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init`
-    committed; `compute` says whether the app has a compute component.
+    else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who
+    reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of
+    earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
+    `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed;
+    `compute` says whether the app has a compute component.
 
     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 
@@ -213,7 +212,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[AppCreateResponse200, Error]]
+        Response[Union[AppCreated, Error]]
     """
 
     kwargs = _get_kwargs(
@@ -229,7 +228,7 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     body: AppCreateBody,
-) -> Optional[Union[AppCreateResponse200, Error]]:
+) -> Optional[Union[AppCreated, Error]]:
     """Create an app instance
 
      From a release (`package`, `version`, `service`), a deployment's offer (`deployment`), or an
@@ -238,13 +237,11 @@ async def asyncio(
     `newOrg.name`, else the instance's), and naming `org` is `400 STANDALONE_INSTANCE`; `org` goes into
     `org`, else the caller's only organization (`400 ORG_REQUIRED` with several, `409 NO_ORGANIZATION`
     with none; `newOrg` is `400 ORG_INSTANCE`); `either` goes into `org`, a new one when `newOrg` asks,
-    else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. Below cluster
-    version 1.0.0-rc.32 an instance naming none goes to the caller's personal organization, and `newOrg`
-    is `409 FEATURE_NOT_ACTIVE`. `grants` say who reaches it (#Grant; absent: the organization; empty:
-    the owner alone; any grant needs cluster version 1.0.0-rc.33, `409 FEATURE_NOT_ACTIVE`; the single
-    `access` mode of earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go
-    to the app's `init` and `metadata` is kept as given (both free-form JSON). Answers once `init`
-    committed; `compute` says whether the app has a compute component.
+    else the caller's only one, else (none) a new one, `400 ORG_REQUIRED` with several. `grants` say who
+    reaches it (#Grant; absent: the organization; empty: the owner alone; the single `access` mode of
+    earlier releases is `400 ACCESS_REMOVED`, never read as no grants). `initArgs` go to the app's
+    `init` and `metadata` is kept as given (both free-form JSON). Answers once `init` committed;
+    `compute` says whether the app has a compute component.
 
     **Who:** an installer (an account holder, or an unscoped API key that is not read-only).
 
@@ -256,7 +253,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[AppCreateResponse200, Error]
+        Union[AppCreated, Error]
     """
 
     return (

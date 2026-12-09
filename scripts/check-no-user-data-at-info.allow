@@ -30,7 +30,6 @@ crates/node/src/lib.rs | "recovery disk write failed" | io errors writing the re
 crates/node/src/node/segments.rs | "the stored segments could not be listed" | io errors of the segment store
 crates/node/src/node/segments.rs | "segment not deleted" | io errors of the segment store; the segment is named by its hash
 crates/node/src/node/component/files.rs | "file bytes not deleted" | io errors of the segment store; the segment is named by its hash
-crates/node/src/node.rs | "file bytes not deleted" | io errors of the segment store; the segment is named by its hash
 crates/node/src/node.rs | "blob not deleted" | io errors of the blob store; the blob is named by its hash
 crates/node/src/node/restore_points.rs | "could not drop a restore point" | io errors; the file name is the node's (app id and index)
 crates/node/src/component/search.rs | "a search writer not released" | tantivy's index-writer and io errors; no document text
@@ -42,8 +41,8 @@ crates/node/src/rollback.rs | "--accept-rollback: starting on a store mero-kms h
 # --- calimero-node: cluster membership, attestation, peers ---------------------
 crates/node/src/api/internal.rs | "could not deliver the cluster key" | the sealed channel's attestation or transport error to a node's registered address; the peer's answer is reduced to its status
 crates/node/src/cluster_key.rs | "no cluster key yet" | cluster_key::ask: transport/attestation errors and the peer's status and error code (never its message)
-crates/node/src/node.rs | "could not attest a calling peer" | quote verification and transport errors for a node's registered address
-crates/node/src/node.rs | "could not attest a session issuer" | quote verification and transport errors for a node's registered address
+crates/node/src/node/peers.rs | "could not attest a calling peer" | quote verification and transport errors for a node's registered address
+crates/node/src/node/peers.rs | "could not attest a session issuer" | quote verification and transport errors for a node's registered address
 crates/node/src/node.rs | "{why}" | `why` is one of two literals; the error is attestation/transport to a registered node address
 crates/node/src/node.rs | "a registered node could not join yet" | openraft membership errors: node ids and addresses
 crates/node/src/node.rs | "could not promote learners to system voters yet" | openraft membership errors: node ids
@@ -73,17 +72,13 @@ crates/node/src/node/component.rs | target: "app_log" | an app's own lines, prin
 # --- merod and the attestation crates: no user is involved ---------------------
 crates/merod/src/main.rs | "not reporting the data disk's KMS: {e:#}" | reading the node's own disk-key evidence file at startup
 crates/tee-attestation/src/generate.rs | "Failed to generate TDX quote" | the TDX quote driver's own error
-crates/tee-attestation/src/generate.rs | "Failed to parse generated TDX quote" | dcap-qvl's parse error of the node's own quote
-crates/tee-attestation/src/generate.rs | "Failed to convert TDX quote to serializable format" | the node's own quote
-crates/tee-attestation/src/verify.rs | "Collateral endpoint is not usable" | Intel PCS/PCCS collateral endpoint; a URL the operator configured
-crates/tee-attestation/src/verify.rs | "Failed to fetch collateral" | Intel PCS/PCCS collateral fetch error
-crates/tee-attestation/src/verify.rs | "Could not read tcbEvaluationDataNumber from collateral" | Intel collateral parse error
+crates/tee-attestation/src/generate.rs | "The TDX module answered with no usable quote" | the parse or conversion error of the node's own quote
+crates/tee-attestation/src/collateral.rs | "Collateral endpoint is not usable" | Intel PCS/PCCS collateral endpoint; a URL the operator configured
+crates/tee-attestation/src/collateral.rs | "Failed to fetch collateral" | Intel PCS/PCCS collateral fetch error
+crates/tee-attestation/src/collateral.rs | "Could not read tcbEvaluationDataNumber from collateral" | Intel collateral parse error
 crates/tee-attestation/src/verify.rs | "Failed to parse TDX quote" | dcap-qvl's parse error of a node's quote
-crates/tee-attestation/src/verify.rs | "Failed to get current time" | SystemTime error
 crates/tee-attestation/src/verify.rs | "Quote cryptographic verification: FAILED" | dcap-qvl's verification error
-crates/tee-attestation/src/verify.rs | "Failed to convert TDX quote to serializable format" | a node's quote
 crates/tee-release/src/fetch.rs | "transient release asset fetch failure, retrying" | GitHub release asset fetch status; no user input
 crates/tee-release/src/sigstore_verify.rs | "Skipping unsupported Rekor key from Sigstore trust root" | Sigstore's public trust root
 crates/bundle/src/archive.rs | "Failed to read tar archive entries (possible corruption): {}" | TODO(F6): a tar error of a signed bundle being unpacked; io/format only, but the bundle is an app developer's
 crates/bundle/src/archive.rs | "Failed to read tar entry {}: {}" | TODO(F6): as above
-crates/app-downloader/src/downloader.rs | "failed to release a rejected blob" | blob store io error; the blob is named by its hash

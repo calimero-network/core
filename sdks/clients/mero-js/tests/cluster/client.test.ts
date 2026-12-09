@@ -55,8 +55,11 @@ describe('Calimero 1.0 cluster', () => {
     const r = await alice.apps.call({ app, method: 'set', args: { key: 'a', value: '1' }, idempotencyKey: 'k1' });
     expect(r.index).toBeGreaterThan(0);
     expect(r.events).toHaveLength(1);
-    const replay = await alice.apps.call({ app, method: 'set', args: { key: 'a', value: 'other' }, idempotencyKey: 'k1' });
+    const replay = await alice.apps.call({ app, method: 'set', args: { key: 'a', value: '1' }, idempotencyKey: 'k1' });
     expect(replay.index).toBe(r.index);
+    // The key spent on other arguments is refused.
+    await expect(alice.apps.call({ app, method: 'set', args: { key: 'a', value: 'other' }, idempotencyKey: 'k1' }))
+      .rejects.toMatchObject({ code: 'IDEMPOTENCY_KEY_REUSED' });
 
     expect((await again.apps.view({ app, method: 'get', args: { key: 'a' } })).result).toBe('1');
     expect((await again.apps.view({ app, method: 'get', args: { key: 'a' }, consistency: { stale: true, minIndex: r.index }.stale ? 'stale' : undefined, minIndex: { stale: true, minIndex: r.index }.minIndex })).result).toBe('1');
@@ -90,6 +93,51 @@ describe('Calimero 1.0 cluster', () => {
     expect(fresh.sessionToken).not.toBe(s.sessionToken);
   });
 
+  it('watches a subscribable view: a write on another node reaches the watcher', async () => {
+    const [alice, pk] = await person(0, 'alice-watch');
+    const bundle = await (await alice.packages.bundlePut({ body: new Uint8Array(readFileSync(KV_STORE_WASM)), contentType: 'application/wasm' })).hash;
+    const app = await (await alice.apps.create({ name: 'kv-watch', bundle })).appId;
+    const writer = client(2);
+    await writer.signIn(pk);
+
+    // Every view read the watcher makes: the answers must come from the stream, not from these.
+    let reads = 0;
+    const view = alice.apps.view.bind(alice.apps);
+    (alice.apps as { view: typeof view }).view = (...args: Parameters<typeof view>) => {
+      reads += 1;
+      return view(...args);
+    };
+
+    const answers: unknown[] = [];
+    let wake: () => void = () => undefined;
+    const next = () => new Promise<void>((resolve) => (wake = resolve));
+    const first = next();
+    const watch = alice.watchView(app, 'get', { key: 'a' }, {
+      onAnswer: (answer) => {
+        answers.push(answer);
+        wake();
+      },
+    });
+    await first;
+    expect(answers).toEqual([null]);
+
+    const changed = next();
+    const sent = Date.now();
+    await writer.apps.call({ app, method: 'set', args: { key: 'a', value: 'live' } });
+    await changed;
+    expect(answers.at(-1)).toBe('live');
+    expect(Date.now() - sent).toBeLessThan(3_000);
+    // The first answer came with the add and this one was pushed: no read.
+    expect(reads).toBe(0);
+
+    // A key the view does not read sends nothing.
+    await writer.apps.call({ app, method: 'set', args: { key: 'b', value: 'other' } });
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(answers).toEqual([null, 'live']);
+    expect(reads).toBe(0);
+    watch.close();
+  });
+
   it('organizations gate apps and removal cuts access off', async () => {
     const [alice, alicePk] = await person(0, 'alice-org');
     const [bob] = await person(1, 'bob-org');
@@ -108,19 +156,6 @@ describe('Calimero 1.0 cluster', () => {
     await alice.orgs.removeMember({ org, account: bobId }, { confirm: passkeyConfirm(alicePk) });
     await new Promise((r) => setTimeout(r, 300));
     await expect(bob.apps.call({ app, method: 'set', args: { key: 'x', value: 'y' } })).rejects.toMatchObject({ code: 'NOT_FOUND' });
-  });
-
-  it('stores an app\'s blobs and serves them only to that app', async () => {
-    const [alice] = await person(0, 'alice-blobs');
-    const bundle = await (await alice.packages.bundlePut({ body: new Uint8Array(readFileSync(KV_STORE_WASM)), contentType: 'application/wasm' })).hash;
-    const app = await (await alice.apps.create({ name: 'files', bundle })).appId;
-    const other = await (await alice.apps.create({ name: 'other', bundle })).appId;
-    const data = new TextEncoder().encode('%PDF-1.7 '.repeat(500));
-    const up = await alice.apps.blobUpload({ app, body: data });
-    expect(up.size).toBe(data.length);
-    expect(await alice.downloadBlob(app, up.blobId)).toEqual(data);
-    expect(await alice.downloadBlob(app, up.id)).toEqual(data);
-    await expect(alice.downloadBlob(other, up.blobId)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
   it('installs signed packages, refuses unsigned ones, upgrades by version, uninstalls and deletes', async () => {
@@ -306,7 +341,7 @@ describe('Calimero 1.0 cluster', () => {
     await tab.orgs.releaseApproval({ org, version: '2.3.200', approved: true }, { confirm: passkeyConfirm(pk) });
 
     // The account's own apps were its personal organization's, made at sign-up
-    // (core #5015, 1.0.0-rc.20, until 1.0.0-rc.32, whose sign-up makes none); a merod
+    // (1.0.0-rc.20, until 1.0.0-rc.32, whose sign-up makes none); a merod
     // without one skips this, and its account routes are no longer in the client.
     const mine = (await tab.auth.me()).orgs.find((o) => o.personal)?.orgId;
     if (mine) {
@@ -324,7 +359,7 @@ describe('Calimero 1.0 cluster', () => {
     expect(bobId).toBeTruthy();
   });
 
-  it("dates the account's passkeys, lists its sessions and ends one, on a node that has them (core #4894)", async () => {
+  it("dates the account's passkeys, lists its sessions and ends one, on a node that has them", async () => {
     const [laptop, pk] = await person(0, 'alice-sessions');
     const me = await laptop.auth.me();
     const mine = me.passkeys?.find((p) => p.id === me.passkeyId);
@@ -363,7 +398,7 @@ describe('Calimero 1.0 cluster', () => {
     expect((await laptop.auth.me()).accountId).toBe(me.accountId);
   });
 
-  it("shows an organization's admins their members' lockout risk, on a node that has it (core #4902)", async () => {
+  it("shows an organization's admins their members' lockout risk, on a node that has it", async () => {
     const [alice, alicePk] = await person(0, 'alice-security');
     const [bob] = await person(1, 'bob-security');
     const org = await (await alice.orgs.create({ name: 'Lockout Co' })).orgId;
@@ -373,7 +408,7 @@ describe('Calimero 1.0 cluster', () => {
     try {
       members = await (await alice.orgs.members({ org, detail: 'security' })).members;
     } catch (error) {
-      // merod before core #4902: no `GET /orgs/{org}/members` (a bare `404`).
+      // merod without it: no `GET /orgs/{org}/members` (a bare `404`).
       if (!(error instanceof CalimeroError && (error.status === 404 || error.status === 405)) || error instanceof NotFound) {
         throw error;
       }
@@ -394,14 +429,14 @@ describe('Calimero 1.0 cluster', () => {
     expect((await (await alice.orgs.members({ org, detail: 'security' })).members).map((m) => m.account)).not.toContain(bobId);
   });
 
-  it("lists the account's sign-ins and approvals, on a node that has them (core #4901)", async () => {
+  it("lists the account's sign-ins and approvals, on a node that has them", async () => {
     const [laptop, pk] = await person(0, 'alice-activity');
     const me = await laptop.auth.me();
     let activity;
     try {
       activity = await (await laptop.auth.activityList({})).activity;
     } catch (error) {
-      // merod before core #4901: no `/auth/activity` (a bare `404`).
+      // merod without it: no `/auth/activity` (a bare `404`).
       if (!(error instanceof CalimeroError && error.status === 404) || error instanceof NotFound) throw error;
       return;
     }
@@ -451,12 +486,6 @@ describe('Calimero 1.0 cluster', () => {
     await alice.apps.call({ app, method: 'set', args: { key: 'a', value: '1' } });
     expect(await alice.apps.storage({ app })).toHaveProperty('keys');
     expect(await alice.apps.abi({ app })).toHaveProperty('bundle');
-
-    const up = await alice.apps.blobUpload({ app, body: new TextEncoder().encode('hello blob') });
-    expect((await (await alice.apps.blobList({ app })).blobs).map((b) => b.id)).toContain(up.id);
-    expect(await alice.apps.blobInfo({ app, id: up.blobId })).toMatchObject({ id: up.id, size: 10 });
-    await alice.apps.blobDelete({ app, id: up.blobId });
-    await expect(alice.apps.blobInfo({ app, id: up.blobId })).rejects.toMatchObject({ status: 404 });
 
     await alice.apps.presencePublish({ app, seq: 1, state: presenceState(new Uint8Array([1, 2, 3])) });
     expect(await (await alice.apps.presenceGet({ app })).present).toContainEqual(expect.objectContaining({ state: '010203' }));

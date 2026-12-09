@@ -3,15 +3,17 @@
 //!
 //! The leader makes the key when it builds a run; apply never recomputes it. Every entry holds
 //! its outputs (one reference each) for its life, and entries leave oldest first, by count and by
-//! the timestamps of the entries applied, never a node's clock.
+//! the timestamps of the entries applied, never a node's clock. The entries are the app table
+//! `stepCache` (`super::tables::StepCache`), indexed by age: each write or use gives an entry the
+//! next `seq`, so the oldest is the first of the index.
 
 use calimero_log::{Bytes, StateTx};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::app::AppMachine;
+
 use super::runs::RunInputRef;
-use super::{get_json, put_json};
-use crate::app::{rows, AppMachine};
 
 /// Entries per app; past it the oldest go.
 pub const MAX_CACHE_ENTRIES: usize = if cfg!(test) { 6 } else { 4096 };
@@ -31,6 +33,10 @@ pub struct CacheEntry {
     /// When the entry was written or last used, by the entry that did it.
     pub ts_ms: u64,
     pub source_run: String,
+    /// Its place in the cache's age order: the head's `cache_seq` when it was written or last
+    /// used.
+    #[serde(default)]
+    pub seq: u64,
 }
 
 /// A run of a step decision answered from the cache instead of started.
@@ -67,12 +73,7 @@ impl AppMachine {
     /// The cache entry under `key`, as the group holds it.
     #[must_use]
     pub fn cache_entry(&self, key: &str) -> Option<CacheEntry> {
-        let raw = self
-            .state
-            .kv
-            .group()?
-            .get_hidden(rows::CCACHE, key.as_bytes())?;
-        serde_json::from_slice(&raw).ok()
+        self.state.component.tables.step_cache().get(key)
     }
 
     /// Whether `key` has an entry whose outputs are all still held files of the app.
@@ -91,18 +92,12 @@ impl AppMachine {
     }
 
     /// Makes `key` the newest entry, stamped `ts_ms`.
-    pub(super) fn touch_cache(
-        &mut self,
-        tx: &mut StateTx<'_>,
-        key: &str,
-        mut entry: CacheEntry,
-        ts_ms: u64,
-    ) {
+    pub(super) fn touch_cache(&mut self, key: &str, mut entry: CacheEntry, ts_ms: u64) {
         entry.ts_ms = entry.ts_ms.max(ts_ms);
-        put_json(tx, rows::CCACHE, key, &entry);
-        let order = &mut self.state.component.head.step_cache;
-        order.retain(|k| k != key);
-        order.push_back(key.to_owned());
+        let c = &mut self.state.component;
+        entry.seq = c.head.cache_seq;
+        c.head.cache_seq += 1;
+        let _new = c.tables.step_cache().insert(key.to_owned(), entry);
     }
 
     /// A done step run's outputs and result under its key, held until the entry goes. A key that
@@ -114,41 +109,42 @@ impl AppMachine {
         entry: CacheEntry,
         ts_ms: u64,
     ) {
-        if let Some(old) = get_json::<CacheEntry>(tx, rows::CCACHE, key) {
-            self.touch_cache(tx, key, old, ts_ms);
+        if let Some(old) = self.state.component.tables.step_cache().get(key) {
+            self.touch_cache(key, old, ts_ms);
             return;
         }
         self.pin_files(tx, entry.outputs.iter().map(|o| &o.id), 1, ts_ms);
-        self.touch_cache(tx, key, entry, ts_ms);
-        while self.state.component.head.step_cache.len() > MAX_CACHE_ENTRIES {
-            let Some(oldest) = self.state.component.head.step_cache.front().cloned() else {
+        self.touch_cache(key, entry, ts_ms);
+        while self.state.component.tables.step_cache().len() > MAX_CACHE_ENTRIES {
+            let Some((oldest, entry)) = self.oldest_cache_entry() else {
                 break;
             };
-            self.cache_drop(tx, &oldest, ts_ms);
+            self.cache_drop(tx, &oldest, entry, ts_ms);
         }
     }
 
-    /// Removes the entry under `key`, releasing its holds.
-    fn cache_drop(&mut self, tx: &mut StateTx<'_>, key: &str, ts_ms: u64) {
-        self.state.component.head.step_cache.retain(|k| k != key);
-        if let Some(entry) = get_json::<CacheEntry>(tx, rows::CCACHE, key) {
-            self.pin_files(tx, entry.outputs.iter().map(|o| &o.id), -1, ts_ms);
-            tx.delete_hidden(rows::CCACHE, key.as_bytes());
-        }
+    /// The oldest entry: the first of the cache's age index, one index entry and its record read.
+    #[must_use]
+    pub(super) fn oldest_cache_entry(&self) -> Option<(String, CacheEntry)> {
+        self.state.component.tables.step_cache().first("age", &[])
+    }
+
+    /// Removes `entry`, the entry under `key`, releasing its holds.
+    fn cache_drop(&mut self, tx: &mut StateTx<'_>, key: &str, entry: CacheEntry, ts_ms: u64) {
+        let _gone = self.state.component.tables.step_cache().remove(key);
+        self.pin_files(tx, entry.outputs.iter().map(|o| &o.id), -1, ts_ms);
     }
 
     /// Drops the entries older than [`CACHE_TTL_MS`] at `now_ms`, oldest first.
     pub(super) fn expire_step_cache(&mut self, tx: &mut StateTx<'_>, now_ms: u64) {
         for _ in 0..CACHE_EXPIRY_STEP {
-            let Some(oldest) = self.state.component.head.step_cache.front().cloned() else {
+            let Some((oldest, entry)) = self.oldest_cache_entry() else {
                 return;
             };
-            let due = get_json::<CacheEntry>(tx, rows::CCACHE, &oldest)
-                .is_none_or(|e| e.ts_ms.saturating_add(CACHE_TTL_MS) <= now_ms);
-            if !due {
+            if entry.ts_ms.saturating_add(CACHE_TTL_MS) > now_ms {
                 return;
             }
-            self.cache_drop(tx, &oldest, now_ms);
+            self.cache_drop(tx, &oldest, entry, now_ms);
         }
     }
 }

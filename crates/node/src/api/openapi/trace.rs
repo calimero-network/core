@@ -129,9 +129,18 @@ impl<'de> Deserializer<'de> for Rec<'_> {
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(
         self,
-        _name: &'static str,
+        name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Error> {
+        // `serde_json`'s `RawValue` (a body's `args`, kept as the bytes sent) reads its text
+        // as the one entry of a map under this token; it holds no struct to trace.
+        const RAW_VALUE: &str = "$serde_json::private::RawValue";
+        if name == RAW_VALUE {
+            let text = self.value.to_string();
+            return visitor.visit_map(de::value::MapDeserializer::new(std::iter::once((
+                RAW_VALUE, text,
+            ))));
+        }
         visitor.visit_newtype_struct(self)
     }
 

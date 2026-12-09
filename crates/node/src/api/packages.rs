@@ -8,7 +8,15 @@ use super::*;
 
 const MAX_SERVICE_QUERY_BYTES: usize = 128; // a service name in `?service=`
 
-async fn bundle_put(State(node): State<Arc<Node>>, headers: HeaderMap, body: Body) -> ApiResult {
+/// The largest raw development bundle `POST /bundles` takes
+/// ([Limits](https://calimero-network.github.io/core/protocol/limits/#node-limits)).
+const MAX_RAW_BUNDLE_BYTES: usize = 16 * 1024 * 1024;
+
+async fn bundle_put(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Json<BundleStored>> {
     let account = installer(&node, &headers).await?.account()?;
     node.refuse_undeployable(&account).await?;
     if !node.config.allow_unsigned_bundles {
@@ -16,7 +24,7 @@ async fn bundle_put(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bod
             "this node takes signed packages only (POST /packages); raw WASM is for development",
         ));
     }
-    if body.len() > 16 * 1024 * 1024 {
+    if body.len() > MAX_RAW_BUNDLE_BYTES {
         return Err(ApiError::new(
             413,
             "TOO_LARGE",
@@ -27,11 +35,11 @@ async fn bundle_put(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bod
     // Refuse what no app could run before replicating it: a core module (an SDK
     // 0.12 app) is `400 UNSUPPORTED_BUNDLE`; a component must pass the engine's
     // prepare, else `400 BAD_BUNDLE`.
-    if crate::types::Executor::of(&body) != crate::types::Executor::Component {
+    if crate::types::executor_of(&body) != crate::types::Executor::Component {
         return Err(ApiError::unsupported_bundle());
     }
     let _prepared = node
-        .compile(crate::compile::Engine::App, &hash, body.to_vec())
+        .compile(crate::compile::Engine::App, &account, &hash, body.to_vec())
         .await?;
     node.replicate_bundle(&hash, &body).await?;
     let _ok = node
@@ -42,19 +50,20 @@ async fn bundle_put(State(node): State<Arc<Node>>, headers: HeaderMap, body: Bod
             at: now_secs(),
         })
         .await?;
-    Ok(Json(json!({ "hash": hash })))
+    Ok(Json(BundleStored { hash }))
 }
 
 /// Install an uploaded, signed `.mpk`.
 async fn package_upload(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
+    Query(q): Query<UploadQuery>,
     body: Body,
-) -> ApiResult {
+) -> ApiResult<Json<crate::packages::PackageInstalled>> {
     let account = installer(&node, &headers).await?.account()?;
     uploads_allowed(&node)?;
     Ok(Json(
-        node.install_upload(Arc::from(body.to_vec()), &account)
+        node.install_upload(Arc::from(body.to_vec()), &account, q.org.as_deref())
             .await?,
     ))
 }
@@ -78,16 +87,34 @@ pub(super) struct InstallBody {
     version: String,
 }
 
+/// `POST /packages/install`: an account names the organization it installs for.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AccountInstallBody {
+    package: String,
+    version: String,
+    #[serde(default)]
+    org: Option<String>,
+}
+
+/// `POST /packages?org=`: the organization an upload is private to.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct UploadQuery {
+    #[serde(default)]
+    org: Option<String>,
+}
+
 /// Install `package@version` from the registry: verified here, then fetched
 /// and verified again by every node that runs it.
 async fn package_install(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
-    Json(body): Json<InstallBody>,
-) -> ApiResult {
+    Json(body): Json<AccountInstallBody>,
+) -> ApiResult<Json<crate::packages::PackageInstalled>> {
     let account = installer(&node, &headers).await?.account()?;
     Ok(Json(
-        node.install_from_registry(&body.package, &body.version, &account)
+        node.install_from_registry(&body.package, &body.version, &account, body.org.as_deref())
             .await?,
     ))
 }
@@ -95,19 +122,16 @@ async fn package_install(
 /// `p` as `who` (an account, or `system::OPERATOR`) may see it: only the
 /// releases [`SystemState::sees_release`] lets them see, `None` when that is
 /// none, so a package they may not use is not listed and answers `404`.
-/// `frontend`: `who` came through `p`'s own frontend, public by name, and
-/// sees every release of it.
+/// `frontend`: `who` came through `p`'s own frontend
+/// ([`SystemState::sees_release_from`]).
 pub(super) fn package_json(
     s: &SystemState,
     p: &crate::system::PackageRecord,
     who: &str,
     frontend: bool,
 ) -> Option<PackageAnswer> {
-    let mut versions: Vec<&crate::system::PackageVersion> = p
-        .versions
-        .values()
-        .filter(|v| frontend || s.sees_release(v, who))
-        .collect();
+    let mut versions: Vec<&crate::system::PackageVersion> =
+        s.releases_used(&p.name, who, frontend).collect();
     if versions.is_empty() {
         return None;
     }
@@ -120,6 +144,17 @@ pub(super) fn package_json(
         versions: versions
             .iter()
             .map(|v| PackageVersionView {
+                visibility: v.visibility_shown(),
+                orgs: if v.visibility_shown() == Some(crate::system::Visibility::Private) {
+                    s.release_orgs_of(v, who)
+                        .map(|o| ReleaseOrg {
+                            org_id: o.org_id.clone(),
+                            name: o.name.clone(),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                },
                 version: v.version.clone(),
                 mpk: v.mpk.clone(),
                 size: v.mpk_size,
@@ -160,16 +195,34 @@ pub(super) struct PackageVersionView {
     outbound: Vec<String>,
     installed_by: String,
     installed_at: u64,
+    /// Left out for a release recorded before the node kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    visibility: Option<crate::system::Visibility>,
+    /// Of a private release's organizations, only those the caller is a member of.
+    #[serde(default)]
+    orgs: Vec<ReleaseOrg>,
+}
+
+/// An organization a private [`PackageVersionView`] is for.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ReleaseOrg {
+    org_id: String,
+    name: String,
 }
 
 /// The packages the caller may see (`package_json`): on a cluster several
 /// organizations share, one organization's releases are not another's to list.
-async fn package_list(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
+async fn package_list(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<PackageList>> {
     let principal = signed_in(&node, &headers).await?;
     let account = principal.account()?;
     node.sys_fresh_from(principal.sys_index).await;
     let packages: Vec<PackageAnswer> = node.sys(|s| {
         s.packages
+            .records
             .values()
             .filter_map(|p| {
                 package_json(
@@ -181,7 +234,7 @@ async fn package_list(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiR
             })
             .collect()
     });
-    Ok(Json(json!({ "packages": packages })))
+    Ok(Json(PackageList { packages }))
 }
 
 async fn package_get(
@@ -193,9 +246,16 @@ async fn package_get(
     let account = principal.account()?;
     let frontend = principal.bound_app() == Some(package.as_str());
     node.sys_fresh_from(principal.sys_index).await;
-    node.sys(|s| package_json(s, s.packages.get(&package)?, &account, frontend))
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found("no such package"))
+    node.sys(|s| {
+        package_json(
+            s,
+            s.package_used(&package, &account, frontend)?,
+            &account,
+            frontend,
+        )
+    })
+    .map(Json)
+    .ok_or_else(|| ApiError::not_found("no such package"))
 }
 
 /// A release's registered pipelines: name to hash, worst-case fuel and canonical JSON.
@@ -210,11 +270,90 @@ async fn package_pipelines(
     node.sys_fresh_from(principal.sys_index).await;
     let refs = node
         .sys(|s| {
-            let v = s.packages.get(&package)?.versions.get(&version)?;
-            (frontend || s.sees_release(v, &account)).then(|| v.pipelines.clone())
+            s.releases_used(&package, &account, frontend)
+                .find(|v| v.version == version)
+                .map(|v| v.pipelines.clone())
         })
         .ok_or_else(|| ApiError::not_found("no such package version"))?;
-    Ok(Json(node.release_pipelines(&refs).await?))
+    Ok(Json(json!(node.release_pipelines(&refs).await?)))
+}
+
+/// A release's recipes: name to source and hash, read from the signed package.
+async fn package_recipes(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path((package, version)): Path<(String, String)>,
+) -> ApiResult {
+    let principal = signed_in(&node, &headers).await?;
+    let account = principal.account()?;
+    let frontend = principal.bound_app() == Some(package.as_str());
+    node.sys_fresh_from(principal.sys_index).await;
+    let release = node
+        .sys(|s| {
+            s.releases_used(&package, &account, frontend)
+                .find(|v| v.version == version)
+                .cloned()
+        })
+        .ok_or_else(|| ApiError::not_found("no such package version"))?;
+    Ok(Json(json!(node.release_recipes(&package, &release).await?)))
+}
+
+/// The longest package name `GET /packages/{package}/{version}/frontend` looks up; a longer
+/// one is no package.
+const MAX_FRONTEND_PACKAGE_BYTES: usize = 256;
+
+/// `GET /packages/{package}/{version}/frontend`: what the release's frontend is, file by file.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct FrontendDigests {
+    package: String,
+    version: String,
+    /// The entry's path, relative to the frontend root (`index.html`).
+    entry: String,
+    /// Every file the node serves for this release, by path.
+    files: Vec<FrontendFileDigest>,
+}
+
+/// One frontend file: its path relative to the frontend root (served at
+/// `/{version}/{path}`), its SHA-256 (lowercase hex) and its size in bytes.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct FrontendFileDigest {
+    path: String,
+    sha256: String,
+    size: u64,
+}
+
+/// A release's frontend files and their digests, for a client that checks the page it was
+/// served against what this attested node verified at install (the publisher's signature over
+/// every file): the browser extension of mero-tee's frontend verification. Public, as the files
+/// themselves are (`app_host`): anyone may load a package's page, so anyone may check it.
+async fn package_frontend(
+    State(node): State<Arc<Node>>,
+    Path((package, version)): Path<(String, String)>,
+) -> ApiResult<Json<FrontendDigests>> {
+    if package.len() > MAX_FRONTEND_PACKAGE_BYTES
+        || version.len() > crate::system::MAX_RELEASE_VERSION_BYTES
+    {
+        return Err(ApiError::not_found("no such frontend"));
+    }
+    let frontend = node
+        .frontend(&package, &version)
+        .await?
+        .ok_or_else(|| ApiError::not_found("no such frontend"))?;
+    Ok(Json(FrontendDigests {
+        entry: frontend.entry().to_owned(),
+        files: frontend
+            .digests()
+            .map(|(path, sha256, size)| FrontendFileDigest {
+                path: path.to_owned(),
+                sha256: sha256.to_owned(),
+                size,
+            })
+            .collect(),
+        package,
+        version,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -230,7 +369,7 @@ async fn package_capabilities(
     headers: HeaderMap,
     Path((package, version)): Path<(String, String)>,
     Query(q): Query<CapabilitiesQuery>,
-) -> ApiResult {
+) -> ApiResult<Json<CapabilityCard>> {
     let principal = signed_in(&node, &headers).await?;
     if q.service
         .as_ref()
@@ -246,11 +385,12 @@ async fn package_capabilities(
     node.sys_fresh_from(principal.sys_index).await;
     let release = node
         .sys(|s| {
-            let v = s.packages.get(&package)?.versions.get(&version)?;
-            (frontend || s.sees_release(v, &account)).then(|| v.clone())
+            s.releases_used(&package, &account, frontend)
+                .find(|v| v.version == version)
+                .cloned()
         })
         .ok_or_else(|| ApiError::not_found("no such package version"))?;
-    let mut card =
+    let card =
         crate::consent_page::release_capabilities(&node, &package, &release, q.service.as_deref())
             .await?;
     // Where an instance of it could send data: the release and every app its `uses`
@@ -263,17 +403,44 @@ async fn package_capabilities(
     };
     // A member release that is not installed here (`409 USES_NOT_INSTALLED` at create)
     // leaves the unit unknown: `null`, never a card the release alone would mislead with.
-    let described = match crate::egress::release_unit(&node, &at).await {
-        Ok(unit) => crate::egress::describe(&crate::egress::Placed {
-            unit,
-            apps: std::collections::BTreeMap::new(),
-        }),
-        Err(_) => json!({ "destinations": null, "members": null }),
-    };
-    for key in ["destinations", "members"] {
-        card[key] = described[key].clone();
-    }
+    let described = crate::egress::release_unit(&node, &at, (&account, None))
+        .await
+        .ok()
+        .map(|unit| {
+            crate::egress::describe(&crate::egress::Placed {
+                unit,
+                apps: std::collections::BTreeMap::new(),
+            })
+        });
+    let mut card: CapabilityCard =
+        serde_json::from_value(card).map_err(|e| ApiError::internal(&e.to_string()))?;
+    card.destinations = described.as_ref().map(|d| d.destinations.clone());
+    card.members = described.map(|d| d.members);
     Ok(Json(card))
+}
+
+/// Refuses, as apply refuses a missing one, an uninstall of releases `account` may not use:
+/// `version`, or with none, every release of `package`.
+async fn refuse_unusable(
+    node: &Node,
+    p: &Principal,
+    package: &str,
+    version: Option<&str>,
+) -> Result<String, ApiError> {
+    let account = p.account()?;
+    node.sys_fresh_from(p.sys_index).await;
+    let refusal = node.sys(|s| {
+        if s.package_used(package, &account, false).is_none() {
+            return Some("no such package");
+        }
+        version
+            .is_some_and(|v| s.release_used(package, v, &account).is_none())
+            .then_some("no such version")
+    });
+    match refusal {
+        Some(why) => Err(crate::node::rejected(why)),
+        None => Ok(account),
+    }
 }
 
 async fn package_uninstall(
@@ -281,7 +448,8 @@ async fn package_uninstall(
     headers: HeaderMap,
     Path(package): Path<String>,
 ) -> ApiResult {
-    let account = holder(&node, &headers).await?.account()?;
+    let p = holder(&node, &headers).await?;
+    let account = refuse_unusable(&node, &p, &package, None).await?;
     Ok(Json(
         node.sys_write(&SystemCmd::UninstallPackage {
             package,
@@ -297,7 +465,8 @@ async fn package_version_uninstall(
     headers: HeaderMap,
     Path((package, version)): Path<(String, String)>,
 ) -> ApiResult {
-    let account = holder(&node, &headers).await?.account()?;
+    let p = holder(&node, &headers).await?;
+    let account = refuse_unusable(&node, &p, &package, Some(&version)).await?;
     Ok(Json(
         node.sys_write(&SystemCmd::UninstallPackage {
             package,
@@ -314,11 +483,11 @@ async fn ops_package_upload(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     body: Body,
-) -> ApiResult {
+) -> ApiResult<Json<crate::packages::PackageInstalled>> {
     operator(&node, &headers)?;
     uploads_allowed(&node)?;
     Ok(Json(
-        node.install_upload(Arc::from(body.to_vec()), crate::system::OPERATOR)
+        node.install_upload(Arc::from(body.to_vec()), crate::system::OPERATOR, None)
             .await?,
     ))
 }
@@ -328,27 +497,31 @@ async fn ops_package_install(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Json(body): Json<InstallBody>,
-) -> ApiResult {
+) -> ApiResult<Json<crate::packages::PackageInstalled>> {
     operator(&node, &headers)?;
     Ok(Json(
-        node.install_from_registry(&body.package, &body.version, crate::system::OPERATOR)
+        node.install_from_registry(&body.package, &body.version, crate::system::OPERATOR, None)
             .await?,
     ))
 }
 
 /// The releases the operator installed: publisher metadata, no app data, and
 /// nothing an account installed.
-async fn ops_package_list(State(node): State<Arc<Node>>, headers: HeaderMap) -> ApiResult {
+async fn ops_package_list(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<PackageList>> {
     operator(&node, &headers)?;
     // An install committed through another node is listed (read index).
     node.sys_fresh().await;
     let packages: Vec<PackageAnswer> = node.sys(|s| {
         s.packages
+            .records
             .values()
             .filter_map(|p| package_json(s, p, crate::system::OPERATOR, false))
             .collect()
     });
-    Ok(Json(json!({ "packages": packages })))
+    Ok(Json(PackageList { packages }))
 }
 
 /// The operator uninstalls a package it installed.
@@ -411,10 +584,10 @@ async fn org_publisher(
     let p = holder(&node, &headers).await?;
     let account = p.account()?;
     node.sys_fresh_from(p.sys_index).await;
-    let (member, holds, generation) = node.sys(|s| {
+    let (member, holds, generation) = node.sys_with_org(&org, |s, o| {
         (
-            s.orgs.get(&org).is_some_and(|o| o.role(&account).is_some()),
-            s.holds_approve_releases(&org, &account),
+            o.is_some_and(|o| o.role(&account).is_some()),
+            s.holds_approve_releases_at(o, &account),
             s.binding_generation(&body.signer_id),
         )
     });
@@ -466,17 +639,26 @@ async fn publisher_binding(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(signer): Path<String>,
-) -> ApiResult {
+) -> ApiResult<Json<PublisherBinding>> {
     let _p = signed_in(&node, &headers).await?;
     node.sys_fresh().await;
-    Ok(Json(node.sys(|s| {
-        json!({
-            "signerId": signer,
-            "cluster": node.config.cluster,
-            "generation": s.binding_generation(&signer),
-            "bound": s.publisher_of_signer(&signer).is_some(),
-        })
+    Ok(Json(node.sys(|s| PublisherBinding {
+        generation: s.binding_generation(&signer),
+        bound: s.publisher_of_signer(&signer).is_some(),
+        signer_id: signer.clone(),
+        cluster: node.config.cluster.clone(),
     })))
+}
+
+/// `GET /publishers/{signer}`: whether a package signing key is bound to an organization here
+/// (never which), and its binding generation (`0`: never bound).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PublisherBinding {
+    signer_id: String,
+    cluster: String,
+    generation: u64,
+    bound: bool,
 }
 
 /// This area's routes, merged into [`super::router`].
@@ -498,8 +680,16 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             get(package_pipelines),
         )
         .route(
+            "/packages/{package}/{version}/recipes",
+            get(package_recipes),
+        )
+        .route(
             "/packages/{package}/{version}/capabilities",
             get(package_capabilities),
+        )
+        .route(
+            "/packages/{package}/{version}/frontend",
+            get(package_frontend),
         )
         .route("/orgs/{org}/publishers", post(org_publisher))
         .route("/publishers/{signer}", get(publisher_binding))
@@ -513,4 +703,54 @@ pub(super) fn routes() -> Router<Arc<Node>> {
             "/ops/packages/{package}/{version}",
             delete(ops_package_version_uninstall),
         )
+}
+
+/// `POST /bundles`: the stored WASM's hash (development only).
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct BundleStored {
+    hash: String,
+}
+
+/// The packages the caller may see.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct PackageList {
+    packages: Vec<PackageAnswer>,
+}
+
+/// `GET /packages/{package}/{version}/capabilities`: a release's capability card (the release,
+/// its signer, outbound prefixes, the origins its page may connect to, secrets, `uses` and ABI, as the consent page shows each side
+/// of an upgrade), and where an instance of it could send data (`null`: a member release is
+/// not installed here).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CapabilityCard {
+    package: String,
+    version: String,
+    service: Option<String>,
+    bundle: String,
+    mpk: String,
+    manifest_hash: String,
+    signer: String,
+    name: Option<String>,
+    author: Option<String>,
+    outbound: Vec<String>,
+    /// Left out when the release's page connects nowhere else, as a node before it sends it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    connect: Vec<String>,
+    secret_bindings: Vec<String>,
+    secrets: Value,
+    uses: Value,
+    abi: Value,
+    /// `true` when the manifest declares `bytes.egress`: its views may stream bytes to callers
+    /// outside the owner and the organization's members, once the owner turns that on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    bytes_egress: bool,
+    /// The views the release marks `public_view`, which anyone reads once egress is on; left out
+    /// when it has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    public_views: Vec<String>,
+    #[serde(default)]
+    destinations: Option<Vec<String>>,
+    #[serde(default)]
+    members: Option<std::collections::BTreeMap<String, crate::egress::UnitMember>>,
 }

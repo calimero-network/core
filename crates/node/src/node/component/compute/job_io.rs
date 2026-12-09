@@ -13,9 +13,7 @@ use zeroize::Zeroizing;
 use super::{run_path, Drive};
 use crate::component::blobs::Blobs;
 use crate::component::{Attempt, RunRecord};
-use crate::files::{
-    noise_seed, run_token, unwrap_key, wrap_for_job_derived, JobWrap, WrapKind, SEGMENT_BYTES,
-};
+use crate::files::{noise_seed, run_token, wrap_for_job_derived, JobWrap, WrapKind, SEGMENT_BYTES};
 use crate::job_node::{NEED_BUNDLE, TOKEN_HEADER, UNKNOWN_RUN};
 use crate::job_wire::{
     assignment_digest, hash_bytes, verify_report, Assignment, Report, RunBudget, RunInput,
@@ -26,11 +24,6 @@ use crate::node::job::{
 };
 use crate::node::{JobPeer, Node};
 use crate::types::AppRecord;
-
-#[derive(Deserialize)]
-struct OutputKey {
-    key: String,
-}
 
 /// What a job node says about an attempt.
 #[derive(Deserialize)]
@@ -122,7 +115,7 @@ impl Node {
         peer: &JobPeer,
         blobs: &Blobs,
     ) -> eyre::Result<Assignment> {
-        let file_key = crate::backup::file_key(&self.cluster_key, &app.app_id);
+        let file_key = Zeroizing::new(crate::backup::file_key(&self.cluster_key, &app.app_id));
         let wrap = |kind, index| JobWrap {
             app_id: &app.app_id,
             run_id: &rec.run,
@@ -131,25 +124,17 @@ impl Node {
             index,
         };
         let mut inputs = Vec::with_capacity(rec.inputs.len());
-        for (i, input) in rec.inputs.iter().enumerate() {
+        for input in &rec.inputs {
             let seal = <[u8; 32]>::try_from(hex::decode(&input.id)?)
                 .ok()
                 .and_then(|id| blobs.get(&id))
-                .and_then(|record| record.file.as_ref())
+                .map(|record| &record.file)
                 .ok_or_else(|| eyre::eyre!("input {} is no longer a file", input.id))?;
-            let data_key = unwrap_key(&file_key, &app.app_id, &seal.wrapped_key.0)?;
-            let index = u32::try_from(i)?;
             inputs.push(RunInput {
                 id: input.id.clone(),
                 size: input.size,
                 sha256: input.sha256.clone(),
                 segments: seal.segments.clone(),
-                wrapped: wrap_for_job_derived(
-                    &file_key,
-                    &peer.transport_key,
-                    &wrap(WrapKind::FileKey, index),
-                    &data_key,
-                )?,
             });
         }
         let bundle = rec
@@ -188,7 +173,10 @@ impl Node {
 
 impl Drive<'_> {
     fn token(&self, attempt: u32) -> String {
-        let file_key = crate::backup::file_key(&self.node.cluster_key, &self.app.app_id);
+        let file_key = Zeroizing::new(crate::backup::file_key(
+            &self.node.cluster_key,
+            &self.app.app_id,
+        ));
         hex::encode(run_token(&file_key, &self.rec.run, attempt))
     }
 
@@ -414,14 +402,24 @@ impl Drive<'_> {
         report: &Report,
         signature: &str,
     ) -> bool {
+        report.log.is_none() && self.report_is_signed(attempt, report, signature)
+    }
+
+    /// Whether `attempt`'s job node signed `report` for this run and assignment: its word, the
+    /// usage in it included, whether or not the report holds up otherwise.
+    pub(super) fn report_is_signed(
+        &self,
+        attempt: &Attempt,
+        report: &Report,
+        signature: &str,
+    ) -> bool {
         let (Ok(key), Ok(digest)) = (
             hash_bytes(&attempt.job_key),
             hash_bytes(&attempt.assignment_digest),
         ) else {
             return false;
         };
-        report.log.is_none()
-            && report.app == self.app.app_id
+        report.app == self.app.app_id
             && report.run == self.rec.run
             && report.attempt == attempt.attempt
             && verify_report(&key, &digest, report, signature)
@@ -439,34 +437,6 @@ impl Drive<'_> {
         self.rec
             .attempt(attempt)
             .is_some_and(|a| a.node == peer.id && self.report_is_valid(a, report, signature))
-    }
-
-    /// The data key of output `i`, fetched from the job node.
-    pub(super) async fn fetch_key(
-        &self,
-        peer: &JobPeer,
-        attempt: u32,
-        i: usize,
-    ) -> eyre::Result<Zeroizing<[u8; 32]>> {
-        let token = self.token(attempt);
-        let path = format!("{}/outputs/{i}/key", self.path(attempt));
-        let key = self
-            .node
-            .job_call(
-                peer,
-                Method::GET,
-                &path,
-                &[(TOKEN_HEADER, token.as_str())],
-                Vec::new(),
-                MAX_JOB_STATUS_BYTES,
-            )
-            .await?;
-        let key: OutputKey = key.json()?;
-        let key: [u8; 32] = Zeroizing::new(hex::decode(key.key)?)
-            .as_slice()
-            .try_into()
-            .map_err(|_| eyre::eyre!("an output key is 32 bytes"))?;
-        Ok(Zeroizing::new(key))
     }
 
     /// Segment `k` of output `i`, at most one segment, fetched from the job node.
@@ -560,6 +530,8 @@ mod tests {
                 kms: None,
                 job_key: None,
                 cluster_identity: None,
+                interval: None,
+                scratch: None,
             },
             channel: Arc::new(calimero_sealed::client::SealedTransport::with_key(
                 url.parse().unwrap(),

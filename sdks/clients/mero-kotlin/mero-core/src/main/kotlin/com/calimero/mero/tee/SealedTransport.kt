@@ -1,5 +1,6 @@
 package com.calimero.mero.tee
 
+import com.calimero.mero.crypto.Hex
 import com.calimero.mero.crypto.concat
 import com.calimero.mero.crypto.sha256
 import com.calimero.mero.http.PlainJsonHttp
@@ -12,6 +13,8 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import okhttp3.Headers
@@ -95,6 +98,18 @@ private const val MAX_HANDSHAKE_REPLY = 1024L
 private const val RENEW_BEFORE_MS = 60_000L
 private const val DEFAULT_BUSY_WAIT_MS = 1_000L
 private const val MAX_RETRY_AFTER_SECS = 5.0
+
+/**
+ * The inner header that marks a resend after `unknown_session` and names the request it
+ * repeats, so the node runs it only if the original cannot have run. Core's
+ * `calimero_sealed::RESEND_OF_HEADER`; see
+ * [The sealed channel](https://calimero-network.github.io/core/protocol/networking/#the-sealed-channel).
+ */
+internal const val RESEND_OF_HEADER = "x-calimero-sealed-resend-of"
+private val RESEND_LABEL = "calimero.sealed.resend.v1\u0000".encodeToByteArray()
+
+/** The nonce index a resend proof uses: no request or frame does. */
+private const val RESEND_INDEX = -1
 private const val TRANSPORT_BINDING_DOMAIN = "calimero.tee-attest.transport-key.v1"
 private val NULL_BODY_STATUSES = setOf(101, 204, 205, 304)
 private val SEALED_MEDIA = SEALED_CONTENT_TYPE.toMediaType()
@@ -150,7 +165,10 @@ fun transportKeyBinding(
  *
  * One session serves every request, concurrent ones included, and is renewed a minute before
  * the node would drop it; a session the node no longer knows (`unknown_session`) is replaced
- * and the request sent again, which is safe because nothing inside it ran.
+ * and the request sent again, once, marked as a resend of the original ([RESEND_OF_HEADER]):
+ * that refusal comes in the clear, so a relay can forge it after the node ran the request, and
+ * the node runs the resend only if the original cannot have run. A request whose session may
+ * have lapsed is not sent again at all.
  *
  * The response handed back is the node's own, opened frame by frame as it streams. It is built
  * here, so OkHttp's [okhttp3.Authenticator] and redirect handling do not see it: a `401` or a
@@ -216,16 +234,29 @@ class SealedTransport private constructor(
         val head = requestHead(request, encodedPath.removePrefix(basePath) + (url.encodedQuery?.let { "?$it" } ?: ""))
 
         val open = currentSession(carrier)
-        val response =
-            try {
-                send(carrier, open, head, body, request)
-            } catch (e: SealedTransportException) {
-                // The node refused the envelope before running anything in it, so the request
-                // can be sent again safely under a new session.
-                if (e.code != "unknown_session") throw e
-                send(carrier, renew(carrier, open), head, body, request)
+        val sealed = sealRequest(open, head, body)
+        return try {
+            send(carrier, open, sealed, request)
+        } catch (e: SealedTransportException) {
+            if (e.code != "unknown_session") throw e
+            // The node forgot the session (it restarted, or dropped it to make room), so the
+            // request did not run. But that refusal travels in the clear: a relay can forge it
+            // after the node ran the request. So the resend names the request it repeats, and
+            // the node runs it only if the original cannot have run; and once the original
+            // session's lifetime may be over, when the node keeps nothing of it, it is not sent
+            // again at all.
+            if (System.currentTimeMillis() >= open.expiresAt) {
+                throw SealedTransportException(
+                    "The sealed session lapsed with a request in it, which may have run; it was not sent again",
+                    status = e.status,
+                    code = e.code,
+                    cause = e,
+                )
             }
-        return response
+            val resent = withHeader(head, RESEND_OF_HEADER, open.resendOf(sealed.requestId))
+            val renewed = renew(carrier, open)
+            send(carrier, renewed, sealRequest(renewed, resent, body), request)
+        }
     }
 
     /** Forget the session (and an attested key), so the next request opens a fresh one. For tests. */
@@ -239,11 +270,9 @@ class SealedTransport private constructor(
     private fun send(
         carrier: OkHttpClient,
         open: Session,
-        head: JsonObject,
-        body: ByteArray,
+        sealed: SealedRequest,
         original: Request,
     ): Response {
-        val sealed = sealRequest(open, head, body)
         val response =
             carrier
                 .newCall(
@@ -322,6 +351,7 @@ class SealedTransport private constructor(
     ): Session {
         if (transportKey.size != 32) throw SealedTransportException("transportPublicKey must be 32 bytes")
         val noise = NoiseInitiator.initiate(transportKey, PROLOGUE)
+        val sentAt = System.currentTimeMillis()
         val request =
             Request
                 .Builder()
@@ -330,9 +360,9 @@ class SealedTransport private constructor(
                 .build()
         carrier.newCall(request).execute().use { response ->
             if (response.header("content-type") != SEALED_CONTENT_TYPE) throw envelopeRefusal(response)
-            val source = response.body?.source() ?: return sessionFrom(noise, ByteArray(0))
+            val source = response.body?.source() ?: return sessionFrom(noise, ByteArray(0), sentAt = sentAt)
             if (source.request(MAX_HANDSHAKE_REPLY + 1)) throw SealedTransportException("The handshake reply is malformed: it is too long")
-            return sessionFrom(noise, source.readByteArray())
+            return sessionFrom(noise, source.readByteArray(), sentAt = sentAt)
         }
     }
 
@@ -347,6 +377,25 @@ class SealedTransport private constructor(
             val contentType = request.body?.contentType()
             if (contentType != null && headers.none { it.first == "content-type" }) headers += "content-type" to contentType.toString()
             return head(request.method, path, headers)
+        }
+
+        /** [head] with the header [name] set to [value], any it had of that name dropped. */
+        fun withHeader(
+            head: JsonObject,
+            name: String,
+            value: String,
+        ): JsonObject {
+            val kept =
+                head
+                    .getValue("headers")
+                    .jsonArray
+                    .filter { pair -> pair.jsonArray[0].jsonPrimitive.content != name }
+            val added =
+                buildJsonArray {
+                    add(name)
+                    add(value)
+                }
+            return JsonObject(head + ("headers" to JsonArray(kept.plusElement(added))))
         }
 
         fun head(
@@ -377,10 +426,18 @@ internal class Session(
     val responseKey: ByteArray,
     private val sessionId: ByteArray,
     val renewAt: Long,
+    /** No later than the node ends the session's lifetime (ms since the epoch). */
+    val expiresAt: Long,
 ) {
     private val nextRequestId = AtomicLong(1)
 
     fun nextId(): Long = nextRequestId.getAndIncrement()
+
+    /** The [RESEND_OF_HEADER] value of a resend of [requestId], sent in this session. */
+    fun resendOf(requestId: Long): String {
+        val tag = AesGcm.seal(requestKey, frameNonce(requestId, RESEND_INDEX), concat(RESEND_LABEL, sessionId), ByteArray(0))
+        return "${Hex.encode(sessionId)}.$requestId.${Hex.encode(tag)}"
+    }
 
     fun header(requestId: Long): ByteArray {
         val header = ByteArray(HEADER_LEN)
@@ -391,12 +448,13 @@ internal class Session(
     }
 }
 
-/** Finish the handshake with the node's [reply]. */
+/** Finish the handshake with the node's [reply], sent at [sentAt]: the node's lifetime for the session starts no earlier. */
 @Suppress("ThrowsCount")
 internal fun sessionFrom(
     noise: NoiseInitiator,
     reply: ByteArray,
     now: Long = System.currentTimeMillis(),
+    sentAt: Long = now,
 ): Session {
     if (reply.isEmpty() || reply[0].toInt() != VERSION) throw SealedTransportException("The handshake reply is malformed")
     val finished =
@@ -408,7 +466,13 @@ internal fun sessionFrom(
     val payload = finished.payload
     if (payload.size != SESSION_ID_LEN + 4) throw SealedTransportException("The handshake reply is malformed")
     val lifetimeSecs = (0 until 4).fold(0L) { acc, i -> (acc shl 8) or (payload[SESSION_ID_LEN + i].toLong() and 0xff) }
-    return Session(finished.split.first, finished.split.second, payload.copyOfRange(0, SESSION_ID_LEN), now + lifetimeSecs * 1000 - RENEW_BEFORE_MS)
+    return Session(
+        finished.split.first,
+        finished.split.second,
+        payload.copyOfRange(0, SESSION_ID_LEN),
+        renewAt = now + lifetimeSecs * 1000 - RENEW_BEFORE_MS,
+        expiresAt = sentAt + lifetimeSecs * 1000,
+    )
 }
 
 internal class SealedRequest(
