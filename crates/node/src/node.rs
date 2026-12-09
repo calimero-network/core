@@ -95,7 +95,6 @@ pub struct JobReceiptSigner {
     node: u64,
     key: ed25519_dalek::SigningKey,
     app: String,
-    owner: String,
 }
 
 impl JobReceiptSigner {
@@ -109,11 +108,8 @@ impl JobReceiptSigner {
         source: &crate::component::job_receipts::JobReceiptSource,
     ) -> Result<SignedJobReceipt, ApiError> {
         use ed25519_dalek::Signer;
-        let receipt = crate::api::job_receipt::build_job_receipt(
-            version,
-            (&self.cluster, &self.app, &self.owner),
-            source,
-        );
+        let receipt =
+            crate::api::job_receipt::build_job_receipt(version, &self.cluster, &self.app, source);
         let receipt =
             serde_json::to_value(&receipt).map_err(|e| ApiError::internal(&e.to_string()))?;
         let message = calimero_client::receipt::job_receipt_message(&receipt);
@@ -3571,9 +3567,6 @@ impl Node {
             node: self.config.node_id,
             key: self.receipt_key.clone(),
             app: app.to_owned(),
-            owner: self
-                .sys(|s| s.apps.records.get(app).map(|a| a.owner.clone()))
-                .unwrap_or_default(),
         }
     }
 

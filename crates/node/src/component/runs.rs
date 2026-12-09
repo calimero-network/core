@@ -549,14 +549,20 @@ impl host::Runs for NodeRuns {
 
 impl Outcome {
     /// Names the owner of the app for the runs this outcome starts, and its release for the jobs
-    /// it submits.
+    /// it submits, with the owner they were submitted under.
     pub fn name_app(&mut self, owner: &str, release: &str) {
         for start in &mut self.compute_starts {
             owner.clone_into(&mut start.owner);
         }
         for change in &mut self.job_changes {
-            if let super::jobs::JobChange::Submit { release: named, .. } = change {
+            if let super::jobs::JobChange::Submit {
+                release: named,
+                owner: named_owner,
+                ..
+            } = change
+            {
                 release.clone_into(named);
+                owner.clone_into(named_owner);
             }
         }
     }

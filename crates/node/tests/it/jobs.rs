@@ -825,6 +825,47 @@ async fn a_jobs_attempt_names_the_apps_owner_when_it_is_assigned() {
     assert_eq!(run_of(node, &app, &tick).attempt(1).unwrap().owner, to);
 }
 
+/// A receipt names the owner the job was submitted under, so it still verifies once the app is
+/// handed on and its new owner reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_receipt_still_verifies_once_the_app_is_handed_on() {
+    let OrgJob {
+        c,
+        owner,
+        mut pk,
+        member,
+        app,
+        job,
+        ..
+    } = org_job().await;
+    let _job_node = with_job_node(&c).await;
+    let node: &Node = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
+    crate::harness::poll::until(WAIT, "the job ended", || {
+        job_of(node, &app, &job).state != JobState::Running
+    })
+    .await;
+    let to = member.auth().me().await.map(wire).unwrap()["accountId"].clone();
+    let to = to.as_str().unwrap().to_owned();
+    owner
+        .apps()
+        .transfer(&app, &to, Some(&mut pk))
+        .await
+        .unwrap();
+    let answer = receipt_as(&member, &app, &job, Some(2)).await.unwrap();
+    let receipt = verify_signed_job_receipt(
+        &answer,
+        &receipt_key(&c, answer.node).await,
+        &JobExpect {
+            app: &app,
+            job: &job,
+            min_version: 2,
+        },
+    )
+    .unwrap();
+    assert_ne!(receipt.owner, to, "the receipt names the submit-time owner");
+    verify_job_runs(&receipt).unwrap();
+}
+
 /// Whom a job receipt is read by: its status and code, or the receipt.
 async fn receipt_as(
     who: &Client,

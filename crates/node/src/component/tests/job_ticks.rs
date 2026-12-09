@@ -1027,6 +1027,7 @@ fn submit_pinned(w: &mut World, runner: &str, modules: Vec<JobPin>) {
         submission,
         methods,
         release,
+        owner,
         ..
     } = submit_of("j0-1-0", s)
     else {
@@ -1037,6 +1038,7 @@ fn submit_pinned(w: &mut World, runner: &str, modules: Vec<JobPin>) {
         submission,
         methods,
         release,
+        owner,
         modules,
         charged: 0,
     };

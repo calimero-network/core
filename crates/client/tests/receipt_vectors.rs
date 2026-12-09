@@ -703,6 +703,15 @@ fn tick1_assignment() -> JobAssignment {
 /// The version 2 receipt of a finished job: a tick and a step signed by job node 4, a step the
 /// leader ended as lost on node 5, and a second tick.
 fn job_run_receipt() -> Value {
+    job_run_receipt_of("owner-account")
+}
+
+/// [`job_run_receipt`] of an app whose owner at submit was `owner`.
+fn job_run_receipt_of(owner: &str) -> Value {
+    let owned = |a: JobAssignment| JobAssignment {
+        owner: owner.into(),
+        ..a
+    };
     let identity = [0x21; 32];
     let node = 4;
     let doc = job_doc(public(0x41), identity, node);
@@ -721,7 +730,7 @@ fn job_run_receipt() -> Value {
         "state": "finished",
         "createdTsMs": 1_700_000_000_000u64,
         "submitter": hx([5, 0, 0, 0, 3, 0xab, 0xcd, 0xef]),
-        "owner": "owner-account",
+        "owner": owner,
         "yaml": {"id": hx([1; 32]), "size": 64, "sha256": hx([2; 32])},
         "inputs": [
             {"id": hx([3; 32]), "size": 7, "sha256": hx([4; 32])},
@@ -734,10 +743,10 @@ fn job_run_receipt() -> Value {
             {"index": 2, "name": "\u{1}\"\\\u{7f}\u{2028}\u{8}\u{c}\n\r\t\u{1f600}", "file": {"id": hx([11; 32]), "size": 2, "sha256": hx([12; 32])}},
         ],
         "runs": [
-            job_proof("j7-3-0:t0", "", 0, 0x41, node, "t0", &tick0_assignment()),
-            job_proof("j7-3-0:s0.0", "load", 0, 0x41, node, "s00", &step_assignment()),
+            job_proof("j7-3-0:t0", "", 0, 0x41, node, "t0", &owned(tick0_assignment())),
+            job_proof("j7-3-0:s0.0", "load", 0, 0x41, node, "s00", &owned(step_assignment())),
             lost,
-            job_proof("j7-3-0:t1", "", 1, 0x41, node, "t1", &tick1_assignment()),
+            job_proof("j7-3-0:t1", "", 1, 0x41, node, "t1", &owned(tick1_assignment())),
         ],
         "usage": {"fuel": "100000", "wallMs": "2000"},
         "jobAttestations": {hx(public(0x41)): doc},
@@ -1121,6 +1130,10 @@ async fn build() -> Value {
     assert!(surrogate_text.contains("\\ud800"));
     assert!(serde_json::from_str::<ReceiptAnswer>(&surrogate_text).is_err());
 
+    let surrogate_node_text = answer_text("0").replace("\"node\":1", "\"node\":\"\\ud800\"");
+    assert!(surrogate_node_text.contains("\\ud800"));
+    assert!(serde_json::from_str::<ReceiptAnswer>(&surrogate_node_text).is_err());
+
     let reports: Vec<Value> = reports().iter().map(Report::vector).collect();
 
     let receipt = job_receipt();
@@ -1148,6 +1161,11 @@ async fn build() -> Value {
     assert_eq!(keys.get(&job_key), Some(&4));
     let run_doc = job_run_attestation(&parsed, CLUSTER, &job_key, 4).unwrap();
     verify_job_key(run_doc, &JOB_NONCE, &mock).await.unwrap();
+    // The owner the job was submitted under is the receipt's, whoever owns the app by now.
+    let handed_on = sign_job(&job_run_receipt_of("former-owner-account"), 1, NODE_1_SEED);
+    let parsed = verify_signed_job_receipt(&handed_on, &node1, &held).unwrap();
+    assert_eq!(parsed.owner, "former-owner-account");
+    verify_job_runs(&parsed).unwrap();
     let base = serde_json::to_value(&run_answer).unwrap();
     let refused: Vec<Value> = job_run_refusals(&run_receipt, &run_answer)
         .iter()
@@ -1184,6 +1202,7 @@ async fn build() -> Value {
         "floatAnswerText": float_text,
         "bigNumberAnswerText": big_text,
         "loneSurrogateAnswerText": surrogate_text,
+        "loneSurrogateNodeAnswerText": surrogate_node_text,
         "reportMessages": reports,
         "assignmentMessages": assignment_messages(),
         "jobKeyBindings": job_binding_vectors(),
@@ -1198,6 +1217,7 @@ async fn build() -> Value {
             "jobNonce": hx(JOB_NONCE),
             "expect": expect,
             "answer": run_answer,
+            "handedOnAnswer": handed_on,
             "refused": refused,
         },
     })

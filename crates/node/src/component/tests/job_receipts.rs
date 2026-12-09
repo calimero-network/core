@@ -175,7 +175,7 @@ fn a_receipt_names_the_component_hash_of_the_app_and_of_each_package_the_job_pin
         pin("com.test.load", false, &"ef".repeat(32)),
         pin("com.test.bad", true, ""),
     ];
-    let r = crate::api::job_receipt::build_job_receipt(2, (&"ab".repeat(32), "app", "bob"), &got);
+    let r = crate::api::job_receipt::build_job_receipt(2, &"ab".repeat(32), "app", &got);
     assert_eq!(
         r.modules,
         BTreeMap::from([
@@ -289,7 +289,7 @@ fn a_job_still_recorded_running_has_no_receipt_even_with_no_run_going() {
 fn signed(w: &World, key: &ed25519_dalek::SigningKey) -> ReceiptAnswer {
     let got = source(w, true).unwrap();
     let cluster = hex::encode([0xab; 32]);
-    let receipt = crate::api::job_receipt::build_job_receipt(2, (&cluster, "app", "bob"), &got);
+    let receipt = crate::api::job_receipt::build_job_receipt(2, &cluster, "app", &got);
     let receipt = serde_json::to_value(&receipt).unwrap();
     ReceiptAnswer {
         signature: hex::encode(key.sign(&job_receipt_message(&receipt)).to_bytes()),
