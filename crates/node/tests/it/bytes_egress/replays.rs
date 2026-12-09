@@ -34,16 +34,14 @@ async fn a_view_whose_row_cannot_be_written_is_not_answered() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_members_call_on_the_apps_own_page_is_logged_and_one_from_the_console_is_not() {
+async fn a_members_call_is_not_logged_on_the_apps_own_page_or_on_the_console() {
     let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
     set(&mut w, true).await;
     let (page, console) = member_on_page(&mut w).await;
     assert_eq!(read_call(&w, &console).await.unwrap(), read_ok(), "console");
     assert!(log(&w).await.is_empty());
     assert_eq!(read_call(&w, &page).await.unwrap(), read_ok(), "page");
-    let rows = log(&w).await;
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0].refs, [w.file.clone()]);
+    assert!(log(&w).await.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -64,16 +62,14 @@ async fn a_console_calls_saved_answer_is_not_replayed_to_the_same_accounts_page(
                     None,
                 )
                 .await;
-            got.unwrap().result
+            got.unwrap()
         }
     };
-    assert_eq!(call(console).await, read_ok(), "console");
-    assert!(log(&w).await.is_empty());
-    assert_eq!(call(page).await, read_ok(), "page");
-    let rows = log(&w).await;
-    assert_eq!(
-        rows.len(),
-        1,
-        "the page's call ran and was logged: {rows:?}"
+    let (console, page) = (call(console).await, call(page).await);
+    assert_eq!(console.result, read_ok(), "console");
+    assert_eq!(page.result, read_ok(), "page");
+    assert_ne!(
+        console.index, page.index,
+        "the page's call ran, not replayed"
     );
 }

@@ -93,9 +93,9 @@ pub struct Holder {
 }
 
 impl Holder {
-    /// Whether the session is bound to an app's own page.
-    pub(crate) fn on_own_page(&self) -> bool {
-        self.session.as_ref().is_some_and(|s| s.app.is_some())
+    /// The origin registration the session was opened under, if a registered origin opened it.
+    pub(crate) fn site(&self) -> Option<crate::origins::SiteSession> {
+        crate::api::site_of(self.session.as_ref()?)
     }
 
     /// Whether `other` holds the same credential: the same caller through the same session

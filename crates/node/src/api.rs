@@ -882,12 +882,7 @@ impl Principal {
 
     /// The origin registration this session was opened under, if a registered origin opened it.
     pub(crate) fn site(&self) -> Option<crate::origins::SiteSession> {
-        let c = self.session.as_ref()?;
-        Some(crate::origins::SiteSession {
-            origin: c.origin.clone()?,
-            package: c.app.clone(),
-            registration: c.registration.clone(),
-        })
+        site_of(self.session.as_ref()?)
     }
 
     /// Whether the caller is an upgrade key ([`ApiKeyRecord::upgrades`]).
@@ -2641,6 +2636,48 @@ fn may_handle_files(node: &Node, app: &crate::types::AppRecord, account: Option<
                 .as_ref()
                 .is_some_and(|o| o.role(a).is_some_and(|r| r >= OrgRole::Member))
     })
+}
+
+/// The origin registration `claims` were opened under, if a registered origin opened them.
+pub(crate) fn site_of(claims: &SessionClaims) -> Option<crate::origins::SiteSession> {
+    Some(crate::origins::SiteSession {
+        origin: claims.origin.clone()?,
+        package: claims.app.clone(),
+        registration: claims.registration.clone(),
+    })
+}
+
+/// Whether the grants of `app` admit `account`, or a `site` session, right now: judged on the
+/// app's and the organization's own records ([`Node::authoritative_app`]), not root's mirror.
+/// Guest lists, site registrations and `anyone` live on root, so a caller reads them after a
+/// root and tenant round (`Node::org_fresh_from`).
+fn grants_admit(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    account: Option<&str>,
+    site: Option<&crate::origins::SiteSession>,
+) -> bool {
+    if !tuned!(node, GRANTS_INSIDE, true) {
+        return false;
+    }
+    let Some(app) = node.authoritative_app(&app.app_id) else {
+        return false;
+    };
+    let org = node.org_of(&app.org);
+    node.sys(|s| {
+        s.may_reach(&app, account, org.as_ref()) || site.is_some_and(|x| s.site_reaches(&app, x))
+    })
+}
+
+/// Whether a caller is inside `app` for bytes egress: whoever may handle its files
+/// ([`may_handle_files`]) or whom its grants admit ([`grants_admit`]).
+fn inside_app(
+    node: &Node,
+    app: &crate::types::AppRecord,
+    account: Option<&str>,
+    site: Option<&crate::origins::SiteSession>,
+) -> bool {
+    may_handle_files(node, app, account) || grants_admit(node, app, account, site)
 }
 
 /// Whether `account` may manage `app`'s data (its owner, of an organization's

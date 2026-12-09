@@ -323,6 +323,16 @@ pub fn egress_starts_per_minute(data_dir: &std::path::Path, per_minute: u32) {
     EGRESS_STARTS.set(data_dir, per_minute);
 }
 
+/// Whether callers the app's grants reach count as inside for bytes egress.
+pub(crate) static GRANTS_INSIDE: PerNode<bool> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` judge a caller the grants reach as inside
+/// (the default) or, with `false`, as outside like a link visitor, so the outside path can be
+/// driven by a signed-in account.
+pub fn grants_inside(data_dir: &std::path::Path, inside: bool) {
+    GRANTS_INSIDE.set(data_dir, inside);
+}
+
 /// The egress log writes that fail next on a node, so a row that cannot be written is testable.
 pub(crate) static EGRESS_LOG_FAILS: PerNode<u32> = PerNode::new();
 

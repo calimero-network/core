@@ -179,7 +179,7 @@ async fn serve(
             ..ViewRequest::new(app.app_id.clone(), method.to_owned(), args, Caller::Public)
         })
         .await?;
-    node.egress_reads(&app.app_id, &Caller::Public, false, &a.opened, true)
+    node.egress_reads(&app.app_id, &Caller::Public, None, &a.opened, true)
         .await?;
     if let Some(e) = component_failure(a.index, &a.status, &a.error, a.timeout) {
         return Err(e);

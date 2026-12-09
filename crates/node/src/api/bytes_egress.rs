@@ -6,11 +6,10 @@
 //! - `GET /apps/{app}/egress/bytes`: they read the switch and whether the release declares it;
 //!   a member of the organization reads only whether it is on.
 //! - `GET /apps/{app}/egress/bytes/log`: they read the log of every stream to a caller outside
-//!   the owner and the organization's members, and of every stream on the app's own page.
+//!   the owner, the organization's members and the callers the instance's grants admit.
 //!
-//! A member's session on the app's own page streams once the release declares `bytes.egress`,
-//! switch or no switch: that page is the release's signed bundle, held by the node's CSP to the
-//! origins its manifest names, and the organization approved the release that declared it.
+//! A caller inside the instance streams with no declaration and no switch, on the app's own page
+//! too, and is neither logged nor limited.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -26,7 +25,8 @@ use tokio::task::JoinHandle;
 
 use super::files::Logged;
 use super::{
-    consent, holder, manages_app, may_handle_files, reaches, ApiResult, FEATURE_NOT_ACTIVE,
+    consent, grants_admit, holder, inside_app, manages_app, may_handle_files, reaches, ApiResult,
+    FEATURE_NOT_ACTIVE,
 };
 use crate::app::Status;
 use crate::component::blobs::{
@@ -35,6 +35,7 @@ use crate::component::blobs::{
 use crate::component::{parse_hex32, Egressed};
 use crate::error::ApiError;
 use crate::node::{require_caught_up, CallRequest, Node, Opened};
+use crate::origins::SiteSession;
 use crate::system::cluster_version::Feature;
 use crate::types::{AppRecord, Caller};
 
@@ -70,7 +71,7 @@ pub struct EgressBody {
 pub struct BytesEgress {
     /// Whether the app's release declares `bytes.egress`.
     declared: bool,
-    /// Whether callers outside the organization may receive the app's bytes: declared and on.
+    /// Whether callers outside the instance's grants may receive the app's bytes: declared and on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     on: Option<bool>,
     /// The switch as last set; none while it never was (off), and none for a member.
@@ -173,8 +174,8 @@ fn reads_switch(node: &Node, app: &AppRecord, account: Option<&str>) -> bool {
         || (may_handle_files(node, app, account) && reaches(node, app, account))
 }
 
-/// Whether callers outside the organization may receive the app's bytes (`on`), for the owner,
-/// admins and members, who stream regardless; the switch itself only for the owner and admins.
+/// Whether callers outside the instance's grants may receive the app's bytes (`on`), for the
+/// owner, admins and members, who stream regardless; the switch itself only for the owner and admins.
 pub(super) async fn bytes_egress_read(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
@@ -211,24 +212,24 @@ pub(super) async fn bytes_egress_log(
     Ok(Json(BytesEgressLog { rows, totals }))
 }
 
-/// A logged stream asking, off its send loop, whether egress is still open for its app (as
-/// [`Node::egress_open_for`] judges it) and for the apps its bytes came from: a definite no cuts
-/// it at once, a check that cannot be answered only once none was for [`EGRESS_GRACE`].
+/// A stream asking, off its send loop, whether egress is still open for its app (unless the
+/// caller is `inside`) and for the apps its bytes came from: a definite no cuts it at once, a
+/// check that cannot be answered only once none was for [`EGRESS_GRACE`].
 pub(crate) struct EgressWatch {
     app: AppRecord,
     sources: Vec<String>,
-    member_on_page: bool,
+    inside: bool,
     confirmed: Instant,
     asked: Instant,
     check: Option<JoinHandle<Result<bool, ApiError>>>,
 }
 
 impl EgressWatch {
-    pub(crate) fn new(app: AppRecord, sources: Vec<String>, member_on_page: bool) -> Self {
+    pub(crate) fn new(app: AppRecord, sources: Vec<String>, inside: bool) -> Self {
         Self {
             app,
             sources,
-            member_on_page,
+            inside,
             confirmed: Instant::now(),
             asked: Instant::now(),
             check: None,
@@ -249,9 +250,9 @@ impl EgressWatch {
         if self.check.is_none() && self.asked.elapsed() >= EGRESS_RECHECK {
             self.asked = Instant::now();
             let (node, app) = (Arc::clone(node), self.app.clone());
-            let (sources, member_on_page) = (self.sources.clone(), self.member_on_page);
+            let (sources, inside) = (self.sources.clone(), self.inside);
             self.check = Some(tokio::spawn(async move {
-                Ok(node.egress_open_for(&app, member_on_page).await?
+                Ok((inside || node.egress_open_now(&app).await?)
                     && node.sources_open(&sources).await?)
             }));
         }
@@ -349,22 +350,6 @@ impl Node {
         self.egress_open_strong(app).await
     }
 
-    /// Whether the app's bytes may leave on a logged stream: for a member or the owner on the
-    /// app's own page (`member_on_page`), the running release declares `bytes.egress` on a
-    /// caught-up system state, the owner's switch aside; for anyone else,
-    /// [`Self::egress_open_now`]. `503` when it cannot say.
-    pub(crate) async fn egress_open_for(
-        &self,
-        app: &AppRecord,
-        member_on_page: bool,
-    ) -> Result<bool, ApiError> {
-        if !member_on_page {
-            return self.egress_open_now(app).await;
-        }
-        require_caught_up(self.caught_up_within_read_wait(&app.org).await)?;
-        Ok(self.declares_bytes_egress(&app.app_id, &app.bundle))
-    }
-
     /// [`Self::egress_open`] as the app's leader holds the switch; `503` when it cannot say.
     pub(crate) async fn egress_open_strong(&self, app: &AppRecord) -> Result<bool, ApiError> {
         let state = self.bytes_egress_strong(app, false).await?;
@@ -451,27 +436,30 @@ impl Node {
         Ok(())
     }
 
-    /// Lets a stream of `refs` (hex) and `bytes` start to a non-member `caller`, or to a member
-    /// on the app's own page (`member_on_page`), once the app's leader logged it, while egress
-    /// is open for the app ([`Self::egress_open_for`]) and for each of `sources`, the apps the
-    /// refs' bytes came from; otherwise `404`, `429` past the caller's starts of the minute, or
-    /// `503` when it was not logged.
+    /// Lets a stream of `refs` (hex) and `bytes` start to an outside `caller` once the app's
+    /// leader logged it, while egress is open for the app ([`Self::egress_open_now`]) and for
+    /// each of `sources`, the apps the refs' bytes came from; an `inside` caller needs only the
+    /// sources, and is neither logged nor limited. Otherwise `404`, `429` past the caller's
+    /// starts of the minute, or `503` when it was not logged.
     pub(crate) async fn egress_stream(
         &self,
         app: &AppRecord,
         caller: &Caller,
         (refs, sources): (Vec<String>, &[String]),
         bytes: u64,
-        member_on_page: bool,
+        inside: bool,
     ) -> Result<(), ApiError> {
-        if !self.egress_open_for(app, member_on_page).await? || !self.sources_open(sources).await? {
+        if (!inside && !self.egress_open_now(app).await?) || !self.sources_open(sources).await? {
             return Err(ApiError::not_found("no such stream"));
+        }
+        if inside {
+            return Ok(());
         }
         self.egress_log(app, caller, refs, bytes, true).await
     }
 
-    /// Whether a call by `req`'s caller is one whose opened files are logged: a client outside
-    /// the organization or on the app's own page.
+    /// Whether a call by `req`'s caller is one whose opened files are logged: a client the
+    /// organization and the instance's grants do not make inside.
     pub(crate) fn call_is_logged(&self, app: &AppRecord, req: &CallRequest) -> bool {
         let client = matches!(
             req.caller,
@@ -480,12 +468,11 @@ impl Node {
                 | Caller::Visitor { .. }
                 | Caller::Public
         );
-        client && (req.own_page || !may_handle_files(self, app, req.caller.account()))
+        client && !inside_app(self, app, req.caller.account(), req.site.as_ref())
     }
 
     /// The row a call's entry carries for the files its run opened (hex id and size), when the
-    /// caller is outside the organization or on the app's own page; none for any other caller
-    /// and for a run that opened nothing.
+    /// caller is outside; none for any other caller and for a run that opened nothing.
     pub(crate) fn egressed_by_call(
         &self,
         app: &AppRecord,
@@ -508,31 +495,37 @@ impl Node {
     }
 
     /// Logs the files a view's run for `caller` opened (hex id and size) before its answer goes
-    /// out, when the caller is outside the organization or on the app's own page (`own_page`);
-    /// any other caller, and a run that opened nothing, passes. `limited` counts it among the
-    /// caller's starts of the minute.
+    /// out, when the caller is outside; an inside caller who may not handle files (`site` is the
+    /// origin its session opened under) passes only while the apps its files came from have
+    /// egress open, and is not logged. Any other caller, and a run that opened nothing, passes.
+    /// `limited` counts it among the caller's starts of the minute.
     pub(crate) async fn egress_reads(
         &self,
         app_id: &str,
         caller: &Caller,
-        own_page: bool,
+        site: Option<&SiteSession>,
         opened: &[(String, u64)],
         limited: bool,
     ) -> Result<(), ApiError> {
-        let Some((app, refs, bytes)) = self.egress_files(app_id, caller, own_page, opened).await?
+        let Some((app, inside, refs, bytes)) =
+            self.egress_files(app_id, caller, site, opened).await?
         else {
             return Ok(());
         };
         let sources = self.sources_of(&app, &refs).await?;
-        if !self.egress_open_now(&app).await? || !self.sources_open(&sources).await? {
+        if (!inside && !self.egress_open_now(&app).await?) || !self.sources_open(&sources).await? {
             return Err(ApiError::not_found("no such stream"));
+        }
+        if inside {
+            return Ok(());
         }
         self.egress_log(&app, caller, refs, bytes, limited).await
     }
 
     /// Judges again, after its entry committed, a call's answer that opened files for a caller
-    /// outside the organization: it goes only when the entry carries the row and egress is still
-    /// open for the app and the apps its files came from; nothing is logged or counted. An answer
+    /// who may not handle files: it goes only when the apps its files came from have egress
+    /// open and, for an outside caller, the entry carries the row and egress is open for the app;
+    /// nothing is logged or counted. An answer
     /// the rules of this release did not judge (a leader or a record of the previous release)
     /// goes only when it names an empty `opened`, else `409 FEATURE_NOT_ACTIVE`. The previous
     /// release omits an empty `opened`, so its leader's answer is always refused here.
@@ -540,13 +533,13 @@ impl Node {
         &self,
         app_id: &str,
         caller: &Caller,
-        own_page: bool,
+        site: Option<&SiteSession>,
         opened: &Opened,
     ) -> Result<(), ApiError> {
         #[cfg(feature = "testing")]
         crate::testing::park_call_answer(&self.config.data_dir).await;
         if !opened.judged {
-            if self.egress_gate(app_id, caller, own_page).await?.is_none()
+            if self.egress_gate(app_id, caller, site).await?.is_none()
                 || opened.files.as_ref().is_some_and(Vec::is_empty)
             {
                 return Ok(());
@@ -556,11 +549,10 @@ impl Node {
         let Some(sources) = &opened.from else {
             return Ok(());
         };
-        let Some(app) = self.egress_gate(app_id, caller, own_page).await? else {
+        let Some((app, inside)) = self.egress_gate(app_id, caller, site).await? else {
             return Ok(());
         };
-        if !opened.logged
-            || !self.egress_open_now(&app).await?
+        if (!inside && (!opened.logged || !self.egress_open_now(&app).await?))
             || !self.sources_open(sources).await?
         {
             return Err(ApiError::not_found("no such stream"));
@@ -581,36 +573,37 @@ impl Node {
         })
     }
 
-    /// The app, hex refs and total size of `opened` when `caller` needs them logged to receive
-    /// them, after a caught-up read of the organization; none when it needs nothing.
+    /// The app, whether `caller` is inside it, and the hex refs and total size of `opened` when
+    /// `caller` needs them judged to receive them, after a caught-up read of the organization;
+    /// none when it needs nothing.
     async fn egress_files(
         &self,
         app_id: &str,
         caller: &Caller,
-        own_page: bool,
+        site: Option<&SiteSession>,
         opened: &[(String, u64)],
-    ) -> Result<Option<(AppRecord, Vec<String>, u64)>, ApiError> {
+    ) -> Result<Option<(AppRecord, bool, Vec<String>, u64)>, ApiError> {
         if opened.is_empty() {
             return Ok(None);
         }
-        let Some(app) = self.egress_gate(app_id, caller, own_page).await? else {
+        let Some((app, inside)) = self.egress_gate(app_id, caller, site).await? else {
             return Ok(None);
         };
         let refs: Vec<String> = opened.iter().map(|(id, _)| id.clone()).collect();
         let bytes = opened
             .iter()
             .fold(0, |sum: u64, (_, size)| sum.saturating_add(*size));
-        Ok(Some((app, refs, bytes)))
+        Ok(Some((app, inside, refs, bytes)))
     }
 
-    /// The app, when `caller` needs what it received logged and judged: a client outside the
-    /// organization or on the app's own page, after a caught-up read of the organization.
+    /// The app and whether `caller` is inside it, when `caller` is a client who may not handle
+    /// its files, after a caught-up read of root and of the organization.
     async fn egress_gate(
         &self,
         app_id: &str,
         caller: &Caller,
-        own_page: bool,
-    ) -> Result<Option<AppRecord>, ApiError> {
+        site: Option<&SiteSession>,
+    ) -> Result<Option<(AppRecord, bool)>, ApiError> {
         let client = matches!(
             caller,
             Caller::Account { .. }
@@ -622,11 +615,12 @@ impl Node {
             return Ok(None);
         }
         let app = self.app(app_id).await?;
-        require_caught_up(self.org_fresh(&app.org).await)?;
-        if !own_page && may_handle_files(self, &app, caller.account()) {
+        require_caught_up(self.org_fresh_from(None, &app.org).await)?;
+        if may_handle_files(self, &app, caller.account()) {
             return Ok(None);
         }
-        Ok(Some(app))
+        let inside = grants_admit(self, &app, caller.account(), site);
+        Ok(Some((app, inside)))
     }
 
     /// Counts a start by `caller` among its starts of the minute on `app_id`; `429` past them.

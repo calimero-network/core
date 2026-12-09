@@ -113,6 +113,25 @@ pub async fn open_with(declared: bool, configure: impl Fn(&mut calimero_node::Co
 
 /// [`open`] on cluster `c`, which has at least three nodes.
 pub async fn open_in(c: Cluster, declared: bool) -> World {
+    let mut w = open_inside_in(c, declared).await;
+    w.outside_grants();
+    w
+}
+
+/// [`open`] where a signed-in account the grants reach is inside, as on a live cluster.
+pub async fn open_inside(declared: bool) -> World {
+    open_inside_with(declared, |_| {}).await
+}
+
+/// [`open_inside`] on a cluster whose nodes `configure` changes.
+pub async fn open_inside_with(
+    declared: bool,
+    configure: impl Fn(&mut calimero_node::Config),
+) -> World {
+    open_inside_in(Cluster::start_with(3, configure).await, declared).await
+}
+
+async fn open_inside_in(c: Cluster, declared: bool) -> World {
     let held = |cfg: &calimero_node::Config| {
         calimero_node::testing::advertised_cluster_version(&cfg.public_url).is_some()
     };
@@ -172,6 +191,16 @@ pub async fn open_in(c: Cluster, declared: bool) -> World {
         bob_id,
         carol,
         carol_pk,
+    }
+}
+
+impl World {
+    /// Judges every signed-in account the grants reach as outside, like a link visitor, so the
+    /// tests of the outside path (declaration, switch, log) can use carol.
+    fn outside_grants(&mut self) {
+        for cfg in &self.c.configs {
+            calimero_node::testing::grants_inside(&cfg.data_dir, false);
+        }
     }
 }
 
@@ -325,6 +354,30 @@ pub async fn member_on_page(w: &mut World) -> (Client, Client) {
     join(&w.alice, &mut w.alice_pk, &w.org, "member", &dave).await;
     let _s = dave.sign_in(&mut dave_pk).await;
     (on_own_page(&w.c, 0, &dave_pk).await, dave)
+}
+
+/// A guest of the world's organization, signed in on node 0, with its passkey and account id.
+pub async fn guest(w: &mut World, name: &str) -> (Client, SoftAuthenticator, String) {
+    let (who, mut pk) = signed_up(&w.c, 0, name).await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "guest", &who).await;
+    let _s = who.sign_in(&mut pk).await;
+    let id = s(&who.auth().me().await.map(wire).unwrap()["accountId"]);
+    (who, pk, id)
+}
+
+/// Points the world at a new app of its package open to `grants`, holding the same file.
+pub async fn with_grants(w: &mut World, grants: Value) {
+    let body = json!({
+        "name": "granted", "org": w.org, "package": PACKAGE, "version": "1.0.0", "grants": grants
+    });
+    let app = s(&w.alice.apps().create(typed(body)).await.map(wire).unwrap()["appId"]);
+    let put = w
+        .alice
+        .call_with_body(&app, "putBody", &json!({}), None, file_bytes())
+        .await
+        .unwrap();
+    applied_everywhere(&w.c, &app, put.index).await;
+    (w.app, w.file) = (app, s(&put.result));
 }
 
 pub async fn big_file(w: &World) -> String {

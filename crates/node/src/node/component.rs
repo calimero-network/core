@@ -4133,7 +4133,7 @@ impl calimero_app_host::ActionHost for NodeAction {
         // The files it opened are logged for the action's caller before the action sees them.
         let ran = self.wait(async move {
             let a = node.view(&req).await?;
-            node.egress_reads(&app_id, &caller, false, &a.opened, true)
+            node.egress_reads(&app_id, &caller, None, &a.opened, true)
                 .await?;
             Ok::<_, ApiError>(a)
         });
@@ -4163,8 +4163,7 @@ impl calimero_app_host::ActionHost for NodeAction {
         let ran = self.wait(async move {
             let (a, opened) = node.call_component_reading(&req).await?;
             if a.status.carries_app_data() {
-                node.egress_recheck(&app_id, &caller, false, &opened)
-                    .await?;
+                node.egress_recheck(&app_id, &caller, None, &opened).await?;
             }
             Ok::<_, ApiError>(a)
         });

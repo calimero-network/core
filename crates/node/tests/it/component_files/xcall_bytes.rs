@@ -129,6 +129,9 @@ async fn build(
     configure: impl Fn(&mut calimero_node::Config),
 ) -> World {
     let c = Cluster::start_with(3, configure).await;
+    for cfg in &c.configs {
+        calimero_node::testing::grants_inside(&cfg.data_dir, false);
+    }
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
     let (carol, _carol_pk) = signed_up(&c, 2, "carol").await;
@@ -663,6 +666,35 @@ async fn a_received_ref_leaves_to_a_non_member_only_while_its_origin_has_egress_
     assert_eq!(w.public_parts(&peer, &id).await.0, 404);
 }
 
+/// A non-member the grants admit is inside: it streams a received ref with no switch on the
+/// holder, only while the app it came from has egress open; a member streams it whatever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_inside_non_member_streams_a_received_ref_only_while_its_origin_has_egress_open() {
+    let w = world(true, true).await;
+    for cfg in &w.c.configs {
+        calimero_node::testing::grants_inside(&cfg.data_dir, true);
+    }
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    w.assert_carol_refused(&peer, &id).await;
+    assert_eq!(
+        w.stream_by(&w.bob, &peer, &id).await.unwrap(),
+        w.bytes,
+        "a member"
+    );
+
+    w.egress(&sender, true).await;
+    assert_eq!(w.stream_by(&w.carol, &peer, &id).await.unwrap(), w.bytes);
+
+    w.egress(&sender, false).await;
+    w.assert_carol_refused(&peer, &id).await;
+    assert_eq!(
+        w.stream_by(&w.bob, &peer, &id).await.unwrap(),
+        w.bytes,
+        "a member"
+    );
+}
+
 /// A non-member's call that read a received ref is not answered when the app it came from
 /// closes after the run, though the holder stays open.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -760,16 +792,16 @@ async fn refs_a_receiver_held_before_it_declared_egress_do_not_leave_until_their
     assert_eq!(w.stream_by(&w.carol, &peer, &id).await.unwrap(), w.bytes);
 }
 
-/// A member on the receiver's own page streams the receiver's own files under its declaration
-/// alone, but a received ref still needs egress open, switch included, at the app it came from.
+/// A member on the receiver's own page streams its own files and a received ref like anywhere:
+/// members do not look at origins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_member_on_the_receivers_own_page_streams_a_received_ref_only_once_its_origin_is_open() {
+async fn a_member_on_the_receivers_own_page_streams_a_received_ref_whatever_its_origin() {
     let w = world_with(true, true, |cfg| {
         more_fuel(cfg);
         cfg.apps_domain = Some("localhost".into());
     })
     .await;
-    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    let (peer, id) = (w.peer.clone(), w.id.clone());
     w.hand_over(&peer, &id).await;
     let own_bytes = stream(LEN, 9);
     let own = w.own(own_bytes.clone()).await;
@@ -784,19 +816,8 @@ async fn a_member_on_the_receivers_own_page_streams_a_received_ref_only_once_its
     .await;
     let _s = dave.sign_in(&mut dave_pk).await;
     let page = on_page_of(&w.c, 0, &dave_pk, PEER_PACKAGE).await;
-    assert_eq!(
-        w.stream_by(&page, &peer, &own).await.unwrap(),
-        own_bytes,
-        "the receiver's own file, every switch off"
-    );
-    let e = w.stream_by(&page, &peer, &id).await.unwrap_err();
-    assert_eq!(e.code(), Some("NOT_FOUND"), "the origin's switch off: {e}");
-    w.egress(&sender, true).await;
-    assert_eq!(
-        w.stream_by(&page, &peer, &id).await.unwrap(),
-        w.bytes,
-        "the origin's switch on, the receiver's still off"
-    );
+    assert_eq!(w.stream_by(&page, &peer, &own).await.unwrap(), own_bytes);
+    assert_eq!(w.stream_by(&page, &peer, &id).await.unwrap(), w.bytes);
 }
 
 /// `bytes.open` of a received ref in a view follows the sender's switch as well as the holder's.
