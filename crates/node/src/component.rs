@@ -2178,7 +2178,7 @@ impl AppMachine {
             Ok(ComponentCmd::JobCancel { job, ts_ms }) => {
                 let head = &mut self.state.component.head;
                 head.last_ts_ms = head.last_ts_ms.max(ts_ms);
-                let refused = self.cancel_running(&job).err();
+                let refused = self.cancel_running(&job, ts_ms).err();
                 host_answer(index, refused.is_none(), refused.unwrap_or_default())
             }
             Ok(ComponentCmd::JobDeliveryDone {

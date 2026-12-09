@@ -288,7 +288,8 @@ fn delivery_refusal(m: &AppMachine, req: &CallRequest) -> Option<ApiError> {
     let Some((args, copy)) = m.delivery_call(from) else {
         return Some(ApiError::conflict("the delivery is not pending"));
     };
-    let exact = req.args == args && req.refs == [copy] && req.xcall.is_none() && req.body.is_none();
+    let refs: Vec<CallBody> = copy.into_iter().collect();
+    let exact = req.args == args && req.refs == refs && req.xcall.is_none() && req.body.is_none();
     (!exact).then(|| ApiError::bad_request("BAD_BODY", "not the delivery's call"))
 }
 
@@ -3868,6 +3869,7 @@ impl Node {
                 (None, _) => Settled::Dead(NO_DELIVERY_METHOD),
                 (_, None) => Settled::Dead(FILE_GONE),
                 (Some(method), Some((args, copy))) => {
+                    let refs = copy.into_iter().collect();
                     let req = CallRequest {
                         idempotency_key: Some(format!(
                             "{}job-deliver-{}-{}",
@@ -3876,7 +3878,7 @@ impl Node {
                             from.index
                         )),
                         delivery: Some(from.clone()),
-                        refs: vec![copy],
+                        refs,
                         ..CallRequest::new(app_id.to_owned(), method, args, Caller::System)
                     };
                     let ran = self.call_component(&req).await.map(|a| a.timeout);
