@@ -1,6 +1,6 @@
 //! The node's own records in a component app's group, as `calimero-collections` tables over the
-//! group's hidden rows: actions, the xcall outbox and dead letters, compute runs, pipeline runs
-//! with their keys, step items, proofs, reports and job attestations, the step cache, and jobs.
+//! group's hidden rows: actions, the xcall outbox and dead letters, compute runs, job
+//! attestations, and jobs.
 //!
 //! Spec: [An app group's tables](https://calimero-network.github.io/core/protocol/storage/#an-app-groups-tables)
 //!
@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use calimero_client::receipt::{JobEvidence, StepRunProof};
+use calimero_client::receipt::StepRunProof;
 use calimero_collections::encoding::key::KeyPart;
 use calimero_collections::table::FieldSet;
 use calimero_log::{GroupState, StateTx};
@@ -22,9 +22,7 @@ use calimero_log::{GroupState, StateTx};
 use super::action::ActionRecord;
 use super::job_receipts::SealedFile;
 use super::jobs::{Delivery, Job, JobPin, StepRow};
-use super::pipelines::{ItemRow, PipelineRun};
 use super::runs::RunRecord;
-use super::step_cache::CacheEntry;
 use super::xcall::{DeadLetter, Outgoing};
 use crate::app::rows;
 use crate::attest::AttestationDoc;
@@ -58,24 +56,8 @@ table!(
     DeadLetters, "deadLetters", u64, DeadLetter
 );
 table!(
-    /// Pipeline run records, without their steps' item rows, by pipeline run id.
-    Pipelines, "pipelines", String, PipelineRun
-);
-table!(
-    /// The pipeline run a keyed start made, by the key's hash; dropped with the run.
-    PipelineKeys, "pipelineKeys", String, String
-);
-table!(
-    /// What a step run made, by `(pipeline run, step, index)`: a step's rows are one key range.
-    StepItems, "stepItems", (String, String, u32), ItemRow
-);
-table!(
-    /// The proof of each step run that ran, by step run id.
-    StepProofs, "stepProofs", String, StepRunProof
-);
-table!(
-    /// What each step run's job report signs beyond its proof, by step run id.
-    JobReports, "jobReports", String, JobEvidence
+    /// Compute run records, active or among the last finished, by run id.
+    Runs, "runs", String, RunRecord
 );
 /// Jobs, open or ended, by job id; its `slim` index lists them by when a sweep drops them, the
 /// first due, the unslimmed last (an index entry exists for a null part too, ahead of the rest).
@@ -171,10 +153,6 @@ table!(
     /// The files a job's receipt names, by `(job, kind, index)`: its pipeline file, inputs and deliveries.
     JobReceiptFiles, "jobReceiptFiles", (String, u32, u32), SealedFile
 );
-table!(
-    /// The attestation of each job node a pipeline run's steps ran on, by `(pipeline run, job key)`.
-    JobAttestations, "jobAttestations", (String, String), AttestationDoc
-);
 
 /// The files jobs hold, by file id, each naming its job; its `job` index each job's, so an
 /// ended job's are released a bounded step at a time.
@@ -214,47 +192,6 @@ impl Collection for JobRuns {
     }
 }
 
-/// Compute run records, active or among the last finished, by run id, indexed by the pipeline
-/// run and step a run belongs to (none for a run a call started): a pipeline run's runs, or one
-/// step's, are a range of the `pipeline` index.
-pub struct Runs;
-
-impl Collection for Runs {
-    const NAME: &'static str = "runs";
-    type Key = String;
-    type Value = RunRecord;
-    const INDEXES: &'static [FieldSet] = &[("pipeline", &["pipeline", "step"])];
-
-    fn field(value: &RunRecord, field: &str) -> KeyPart {
-        let Some(link) = &value.pipeline else {
-            return KeyPart::None;
-        };
-        match field {
-            "pipeline" => KeyPart::Str(link.run.clone()),
-            "step" => KeyPart::Str(link.step.clone()),
-            _ => KeyPart::None,
-        }
-    }
-}
-
-/// The pipeline step cache, by cache key, indexed by age (`seq`, rising with each write or use):
-/// the oldest entry is the first of the `age` index.
-pub struct StepCache;
-
-impl Collection for StepCache {
-    const NAME: &'static str = "stepCache";
-    type Key = String;
-    type Value = CacheEntry;
-    const INDEXES: &'static [FieldSet] = &[("age", &["seq"])];
-
-    fn field(value: &CacheEntry, field: &str) -> KeyPart {
-        match field {
-            "seq" => KeyPart::Int(i128::from(value.seq)),
-            _ => KeyPart::None,
-        }
-    }
-}
-
 /// Every table of an app group with the version of its layout this release reads and writes.
 /// A table's layout changes by raising its version here, with a step that brings its rows
 /// forward.
@@ -263,13 +200,6 @@ pub const VERSIONS: &[(&str, u32)] = &[
     (Outbox::NAME, Outbox::VERSION),
     (DeadLetters::NAME, DeadLetters::VERSION),
     (Runs::NAME, Runs::VERSION),
-    (Pipelines::NAME, Pipelines::VERSION),
-    (PipelineKeys::NAME, PipelineKeys::VERSION),
-    (StepItems::NAME, StepItems::VERSION),
-    (StepProofs::NAME, StepProofs::VERSION),
-    (JobReports::NAME, JobReports::VERSION),
-    (JobAttestations::NAME, JobAttestations::VERSION),
-    (StepCache::NAME, StepCache::VERSION),
     (Jobs::NAME, Jobs::VERSION),
     (KeptJobs::NAME, KeptJobs::VERSION),
     (JobReleasing::NAME, JobReleasing::VERSION),
@@ -345,34 +275,6 @@ impl AppTables {
     }
 
     pub fn runs(&self) -> Rows<Runs> {
-        Rows::over(self.store.clone())
-    }
-
-    pub fn pipelines(&self) -> Rows<Pipelines> {
-        Rows::over(self.store.clone())
-    }
-
-    pub fn pipeline_keys(&self) -> Rows<PipelineKeys> {
-        Rows::over(self.store.clone())
-    }
-
-    pub fn step_items(&self) -> Rows<StepItems> {
-        Rows::over(self.store.clone())
-    }
-
-    pub fn step_proofs(&self) -> Rows<StepProofs> {
-        Rows::over(self.store.clone())
-    }
-
-    pub fn job_reports(&self) -> Rows<JobReports> {
-        Rows::over(self.store.clone())
-    }
-
-    pub fn job_attestations(&self) -> Rows<JobAttestations> {
-        Rows::over(self.store.clone())
-    }
-
-    pub fn step_cache(&self) -> Rows<StepCache> {
         Rows::over(self.store.clone())
     }
 

@@ -15,7 +15,7 @@ const names = readdirSync(VECTORS)
 
 describe('verifyPackage on the conformance vectors', () => {
   it('finds the vectors', () => {
-    expect(names.length).toBeGreaterThanOrEqual(17);
+    expect(names.length).toBeGreaterThanOrEqual(15);
   });
 
   it.each(names)('%s', async (name) => {

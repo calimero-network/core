@@ -185,7 +185,7 @@ Every generated method, by group (`?` marks an optional argument):
 | `aliasGet({ alias })` | `GET auth/aliases/{alias}` |
 | `aliasList()` | `GET auth/aliases` |
 | `aliasSet({ alias, app })` | `PUT auth/aliases/{alias}` |
-| `apikeyCreate({ label?, apps?, methods?, pipelines?, readOnly?, allowConfirm?, ttlSecs?, upgrades? })` (step-up) | `POST auth/apikeys` |
+| `apikeyCreate({ label?, apps?, methods?, readOnly?, allowConfirm?, ttlSecs?, upgrades? })` (step-up) | `POST auth/apikeys` |
 | `apikeyList()` | `GET auth/apikeys` |
 | `apikeyRevoke({ key })` (step-up) | `DELETE auth/apikeys/{key}` |
 | `loginBegin({ origin? })` | `POST auth/passkey/login/begin` |
@@ -358,16 +358,6 @@ generated client sends through. `options` takes `query`, a JSON `body` or raw
 `signal`. `routePath('orgs/{org}', { org })` encodes the path's segments.
 `new CalimeroClient(transport)` builds a client on a `NodeTransport` made
 elsewhere.
-
-## Pipeline receipts
-
-`client.pipelineReceipt(app, run)` fetches the signed receipt of an ended pipeline run as version 2, and
-`client.verifyPipelineReceipt(app, run, answer)` checks it as core's `Client::verify_receipt` does.
-It attests every replica of the app under the client's policy, checks the answering node's signature and that the
-receipt is for that app and run, then proves each job's report: the job key signed what the proof says, and a job node's
-quote binds that key to its node, the cluster and the cluster identity.
-A version 1 receipt is refused.
-The test vectors come from core (`pnpm refresh:vectors`).
 
 ## Not covered
 

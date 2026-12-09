@@ -84,24 +84,10 @@ pub fn segments_of_row(row: &calimero_log::PortableRow) -> EyreResult<Vec<String
         {
             let record = crate::stored::read::<BlobRecord>(value)
                 .map_err(|e| eyre::eyre!("blob record {} does not read: {e}", hex::encode(key)))?;
-            Ok(if record.file.scope.is_none() {
-                record.file.segments
-            } else {
-                Vec::new()
-            })
+            Ok(record.file.segments)
         }
         _ => Ok(Vec::new()),
     }
-}
-
-/// Whether a recovery file carries `row`: every row but a run scope, so a restored run-scoped
-/// file reads as lost, as its bytes are not on the disk either.
-#[must_use]
-pub fn on_disk(row: &calimero_log::PortableRow) -> bool {
-    !matches!(
-        row,
-        calimero_log::PortableRow::Hidden { tag, .. } if *tag == crate::app::rows::CRUNSCOPE
-    )
 }
 
 /// What the writer keeps between passes.
@@ -265,13 +251,7 @@ impl Node {
                         group,
                         &snapshot_id,
                         &file,
-                        |r| {
-                            if on_disk(&r) {
-                                disk::write_row(out, &r)
-                            } else {
-                                Ok(())
-                            }
-                        },
+                        |r| disk::write_row(out, &r),
                     )
                 })
             })?;
@@ -285,9 +265,7 @@ impl Node {
                     .blobs
                     .records
                     .values()
-                    .map(|r| &r.file)
-                    .filter(|f| f.scope.is_none())
-                    .flat_map(|f| f.segments.clone())
+                    .flat_map(|r| r.file.segments.clone())
                     .collect()
             });
             let file_key = crate::backup::file_key(&self.cluster_key, &app_id);
@@ -487,7 +465,7 @@ mod segment_tests {
         );
     }
 
-    fn blob_row(scope: Option<&str>) -> calimero_log::PortableRow {
+    fn blob_row() -> calimero_log::PortableRow {
         let record = crate::component::blobs::BlobRecord {
             size: 1,
             mime: String::new(),
@@ -501,7 +479,6 @@ mod segment_tests {
                 held: false,
                 final_refs: 0,
                 uploader: None,
-                scope: scope.map(str::to_owned),
                 content_type: None,
                 sources: Vec::new(),
             },
@@ -515,26 +492,7 @@ mod segment_tests {
     }
 
     #[test]
-    fn a_run_scope_is_not_written_to_a_recovery_file_and_every_other_row_is() {
-        let hidden = |tag| calimero_log::PortableRow::Hidden {
-            tag,
-            key: b"run-1".to_vec(),
-            value: b"v".to_vec(),
-        };
-        assert!(!on_disk(&hidden(rows::CRUNSCOPE)));
-        assert!(on_disk(&hidden(rows::TABLES)));
-        assert!(on_disk(&hidden(rows::CBLOB)));
-        assert!(on_disk(&calimero_log::PortableRow::Plain {
-            key: b"h".to_vec(),
-            value: b"v".to_vec(),
-        }));
-    }
-
-    #[test]
-    fn a_run_scoped_file_has_no_segments_to_copy() {
-        assert_eq!(segments_of_row(&blob_row(None)).unwrap().len(), 1);
-        assert!(segments_of_row(&blob_row(Some("run-1")))
-            .unwrap()
-            .is_empty());
+    fn a_blob_row_names_the_segments_of_its_file() {
+        assert_eq!(segments_of_row(&blob_row()).unwrap().len(), 1);
     }
 }

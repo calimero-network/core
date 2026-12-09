@@ -123,7 +123,6 @@ fn sealed(plain: &[u8]) -> (Vec<Vec<u8>>, FileMark) {
         size: done.size,
         sha256: calimero_log::Bytes(done.sha256.to_vec()),
         segments: done.segments.iter().map(hex::encode).collect(),
-        scope: None,
     };
     (segments, mark)
 }
@@ -139,7 +138,6 @@ fn read_all(segments: Vec<Vec<u8>>, mark: &FileMark) -> Result<Vec<u8>, ReadErro
         held: false,
         final_refs: 0,
         uploader: None,
-        scope: None,
         sources: Vec::new(),
     };
     let held: HashMap<String, Vec<u8>> = mark.segments.iter().cloned().zip(segments).collect();
@@ -292,21 +290,11 @@ fn a_held_file_some_run_hands_out_is_seen_and_a_plain_one_too() {
 }
 
 #[test]
-fn a_log_file_and_a_run_scoped_file_are_not_sent_and_a_plain_one_is() {
+fn a_log_file_is_no_file_of_the_apps_and_neither_is_a_held_one() {
     let (mut files, id) = files_with(false, 0);
-    assert_eq!(files.may_send_ref(&id), Ok(()));
     let raw = parse_blob_id(&id).unwrap();
-    fn seal<'a>(files: &'a mut NodeFiles, raw: &[u8; 32]) -> &'a mut FileSeal {
-        let records = Arc::make_mut(&mut files.blobs);
-        &mut records.get_mut(raw).unwrap().file
-    }
-    seal(&mut files, &raw).scope = Some("run-1".to_owned());
-    assert_eq!(
-        files.may_send_ref(&id),
-        Err(calimero_app_host::XCALL_REF_SCOPED.to_owned())
-    );
-    seal(&mut files, &raw).scope = None;
-    seal(&mut files, &raw).log = true;
+    let records = Arc::make_mut(&mut files.blobs);
+    records.get_mut(&raw).unwrap().file.log = true;
     assert!(files.info(&id).is_none(), "a log is no file of the app's");
     let (held, id) = files_with(true, 0);
     assert!(held.info(&id).is_none(), "a held file is not either");

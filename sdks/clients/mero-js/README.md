@@ -3,7 +3,7 @@
 Your app's whole backend, like Firebase. Except nobody can read your data, not even us.
 [Calimero](https://calimero-network.github.io/core/) gives an app auth (passkeys,
 sessions, scoped API keys), a database (replicated app state), functions (Rust app
-methods, compute jobs, timers, pipelines), realtime (events, presence), sealed file
+methods, compute jobs, timers), realtime (events, presence), sealed file
 and blob storage, hosting for its frontend and typed clients, all running
 inside attested Intel TDX hardware. Clients check a node's attestation against
 Sigstore-signed releases before they send it anything, then talk to it over a sealed
@@ -22,7 +22,7 @@ What you can do with it:
 - Install packages, create app instances, and call and view their methods.
 - Follow an app's events and presence as streams.
 - Manage organizations, teams, invites, deployments and every other route of the node, through methods generated from core's OpenAPI document.
-- Build and sign a compute-only pipeline package (`.mpk`).
+- Build and sign a compute package (`.mpk`).
 
 > **From version 27 this is the Calimero 1.0 client only.** The v1 SDK for merod 0.x nodes
 > (`MeroJs`, the admin and auth API clients, JSON-RPC, contexts and namespaces)

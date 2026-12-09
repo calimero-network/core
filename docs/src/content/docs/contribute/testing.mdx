@@ -486,8 +486,7 @@ the latest published one, against this tree:
    read back as exports (`POST /apps/{app}/export/{ref}`).
    This tree's `merod` and `meroctl` build in the background meanwhile
    (`scripts/upgrade-path.sh`), since the seed needs only the release; the
-   roll waits for that build (and the pipeline case, which seeds from this
-   tree's package, in its own seed), and a failed build fails the job with its
+   roll waits for that build, and a failed build fails the job with its
    cargo output.
 3. **Roll forward**, as mdma's rollout does it (`rollout.py`): the operator
    approves the new release (`POST /ops/releases`), three nodes on this tree's
@@ -529,8 +528,7 @@ scripts/fetch-release.sh 1.0.0 target/upgrade-from
 scripts/build-release-fixtures.sh 1.0.0 target/upgrade-from
 python3 -I crates/node/tests/fault/upgrade_path.py --from-dir target/upgrade-from \
   --to-merod target/release/merod --to-meroctl target/release/meroctl \
-  --kv-next target/upgrade-path-fixtures/kv-next.mpk \
-  --pipelines-mpk target/upgrade-path-fixtures/pipelines.mpk --only kv-package,blobs
+  --kv-next target/upgrade-path-fixtures/kv-next.mpk --only kv-package,blobs
 ```
 
 **The rule.** A change that turns the upgrade path red has broken every
@@ -671,8 +669,7 @@ functionality. To add one:
    scripts/build-upgrade-deep-fixtures.sh target/upgrade-from   # after build-release-fixtures.sh
    python3 -I crates/node/tests/fault/upgrade_path.py --from-dir target/upgrade-from \
      --to-merod target/release/merod --to-meroctl target/release/meroctl \
-     --kv-next target/upgrade-path-fixtures/kv-next.mpk \
-     --pipelines-mpk target/upgrade-path-fixtures/pipelines.mpk --only <name>
+     --kv-next target/upgrade-path-fixtures/kv-next.mpk --only <name>
    ```
 
 </Steps>

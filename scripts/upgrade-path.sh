@@ -71,8 +71,7 @@ fi
 # test waits for them before the roll.
 BUILD_LOG="$TARGET/upgrade-path-build.log"
 BUILD_STATUS="$TARGET/upgrade-path-build.status"
-RELEASE_FIXTURES_DONE="$TARGET/upgrade-path-release-fixtures.done"
-rm -f "$BUILD_STATUS" "$RELEASE_FIXTURES_DONE"
+rm -f "$BUILD_STATUS"
 
 build_this_tree() {
   cargo build --release -p merod -p meroctl
@@ -81,34 +80,23 @@ build_this_tree() {
   "$MEROCTL" app build apps/fixture-kv --out "$TARGET/app-components/kv.wasm"
   "$MEROCTL" app pack --wasm "$TARGET/app-components/kv.wasm" \
     --package com.calimero.kv-store --app-version 2.0.0 --out "$TARGET/upgrade-path-fixtures/kv-next.mpk"
-  until [ -e "$RELEASE_FIXTURES_DONE" ]; do sleep 1; done
-  # The pipeline cases' package, installed on the old release: the compute component the
-  # release's own tools built from its tag (build-release-fixtures.sh), so it imports no
-  # calimero:app version newer than that release knows, and the release's fanout pipeline.
-  # An older release keeps its test fixtures under apps/v2-fixtures/.
-  FANOUT="$FROM_DIR/src/apps/fixture-compute/pipelines/fanout.yaml"
-  [ -e "$FANOUT" ] || FANOUT="$FROM_DIR/src/apps/v2-fixtures/compute/pipelines/fanout.yaml"
-  "$MEROCTL" app pack --compute "$FROM_DIR/compute-compute.wasm" \
-    --pipeline "$FANOUT" \
-    --package com.calimero.upgrade.pipelines --app-version 1.0.0 --out "$TARGET/upgrade-path-fixtures/pipelines.mpk"
 }
 
 # The exit trap leaves the build's exit status where the test looks for it.
 ( trap 'echo $? >"$BUILD_STATUS"' EXIT; build_this_tree ) >"$BUILD_LOG" 2>&1 &
 BUILD_PID=$!
-# A failure below ends the script: stop waiting for the fixtures it never made.
+# A failure below ends the script: stop the build.
 trap 'kill "$BUILD_PID" 2>/dev/null || true' EXIT
 
 scripts/build-release-fixtures.sh "$FROM" "$FROM_DIR"
 # The deep cases' components and packages, from the same tag and tools.
 scripts/build-upgrade-deep-fixtures.sh "$FROM_DIR"
-touch "$RELEASE_FIXTURES_DONE"
 
 status=0
 python3 -I crates/node/tests/fault/upgrade_path.py --governance "${GOVERNANCE:-open}" --nodes "${NODES:-3}" \
   --from-dir "$FROM_DIR" \
   --to-merod "$TARGET/release/merod" --to-meroctl "$TARGET/release/meroctl" \
-  --kv-next "$TARGET/upgrade-path-fixtures/kv-next.mpk" --pipelines-mpk "$TARGET/upgrade-path-fixtures/pipelines.mpk" \
+  --kv-next "$TARGET/upgrade-path-fixtures/kv-next.mpk" \
   --build-status "$BUILD_STATUS" \
   --workdir "$TARGET/upgrade-path" --json "$TARGET/upgrade-path.json" || status=$?
 

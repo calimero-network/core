@@ -778,38 +778,8 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         )
         .route("/apps/{app}/runs", get(app_runs))
         .route("/apps/{app}/runs/{run}", get(app_run))
-        .route("/pipelines/validate", post(pipelines::validate))
-        .route("/apps/{app}/pipelines/{name}/runs", post(pipelines::start))
-        .route(
-            "/apps/{app}/pipelines/{name}/inputs",
-            post(pipelines::add_input).layer(axum::extract::DefaultBodyLimit::max(
-                crate::files::PART_BYTES,
-            )),
-        )
-        .route(
-            "/apps/{app}/pipelines/{name}/estimate",
-            post(pipelines::estimate_run),
-        )
-        .route("/apps/{app}/pipeline-runs", get(pipelines::list))
-        .route("/apps/{app}/pipeline-runs/{run}", get(pipelines::get))
-        .route(
-            "/apps/{app}/pipeline-runs/{run}/cancel",
-            post(pipelines::cancel),
-        )
         .route("/apps/{app}/jobs/{job}/cancel", post(jobs::cancel))
         .route("/apps/{app}/jobs/{job}/receipt", get(job_receipt::receipt))
-        .route(
-            "/apps/{app}/pipeline-runs/{run}/receipt",
-            get(pipeline_receipt::receipt),
-        )
-        .route(
-            "/apps/{app}/pipeline-runs/{run}/events",
-            get(pipeline_events::events),
-        )
-        .route(
-            "/apps/{app}/pipeline-runs/{run}/retry",
-            post(pipelines::retry),
-        )
         .route(
             "/apps/{app}/presence",
             get(presence_get).post(presence_publish),

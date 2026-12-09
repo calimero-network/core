@@ -57,10 +57,7 @@ type Record = (u64, FileSeal);
 /// The size and record of `app`'s file `id` as its leader holds it, else 404.
 async fn record_of(node: &Node, app: &AppRecord, id: &str) -> Result<Record, ApiError> {
     let raw = parse_blob_id(id)?;
-    sealed_file(node, app, &raw, |seal| {
-        !seal.log && seal.leaves() && !(seal.scope.is_some() && node.scope_lost(&app.app_id, seal))
-    })
-    .await
+    sealed_file(node, app, &raw, |seal| !seal.log && seal.leaves()).await
 }
 
 /// The bytes `pieces` load beyond the `size` sent, or `422` past the slack. A segment loads again
@@ -103,42 +100,13 @@ fn charge_loads(node: &Node, app: &str, excess: u64) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Whether a test made every file of the node's streams run-scoped.
-fn scope_forced(node: &Node) -> bool {
-    #[cfg(feature = "testing")]
-    return crate::testing::VIEW_STREAM_SCOPE
-        .get(&node.config.data_dir)
-        .is_some();
-    #[cfg(not(feature = "testing"))]
-    return {
-        let _ = node;
-        false
-    };
-}
-
-/// Whether `seal`'s run scope is gone for `app` on this node.
-fn scope_gone(node: &Node, app: &str, seal: &FileSeal) -> bool {
-    #[cfg(feature = "testing")]
-    if let Some(lost) = crate::testing::VIEW_STREAM_SCOPE.update(&node.config.data_dir, |left| {
-        let lost = *left == 0;
-        *left = left.saturating_sub(1);
-        lost
-    }) {
-        return lost;
-    }
-    node.scope_lost(app, seal)
-}
-
-/// The segments of the run-scoped files a stream reads, with the record that names the scope.
-type Scoped = HashMap<String, Arc<FileSeal>>;
-
-/// What the stream sends, in order: every part's pieces, and the run-scoped files among them.
+/// What the stream sends, in order: every part's pieces.
 /// Refused before any byte if a ref is not one the app holds or the answer loads too much.
 async fn plan(
     node: &Node,
     app: &AppRecord,
     parts: &[Part],
-) -> Result<(StreamRecord, Scoped, Option<String>, Vec<String>), ApiError> {
+) -> Result<(StreamRecord, Option<String>, Vec<String>), ApiError> {
     let ids: Vec<String> = parts
         .iter()
         .map(|(id, _)| id.clone())
@@ -162,16 +130,6 @@ async fn plan(
     }
     let size = pieces.iter().map(|p| p.len).sum();
     charge_loads(node, &app.app_id, excess_loads(&pieces, size)?)?;
-    let mut scoped = Scoped::new();
-    let forced = scope_forced(node);
-    for (_, seal) in (records.values()).filter(|(_, s)| forced || s.scope.is_some()) {
-        let shared = Arc::new(seal.clone());
-        scoped.extend(
-            seal.segments
-                .iter()
-                .map(|h| (h.clone(), Arc::clone(&shared))),
-        );
-    }
     let content_type = parts
         .first()
         .and_then(|(id, _)| records[id].1.content_type.clone());
@@ -184,7 +142,6 @@ async fn plan(
             pieces,
             manifest: None,
         },
-        scoped,
         content_type,
         sources.into_iter().collect(),
     ))
@@ -210,9 +167,7 @@ pub(crate) fn streams() -> EventStreams {
 /// client left or its reader stalled.
 struct Sending {
     node: Arc<Node>,
-    app: String,
     peers: Vec<String>,
-    scoped: Scoped,
     head: Option<Vec<u8>>,
     pieces: VecDeque<StreamPiece>,
     rest: Bytes,
@@ -242,9 +197,7 @@ impl Sending {
     ) -> Self {
         Self {
             node: Arc::clone(node),
-            app: app.app_id.clone(),
             peers: node.other_replicas(app),
-            scoped: Scoped::new(),
             head,
             pieces: pieces.into(),
             rest: Bytes::new(),
@@ -309,19 +262,8 @@ async fn next(mut s: Sending) -> Option<(Result<Bytes, io::Error>, Sending)> {
     Some((Ok(chunk), s))
 }
 
-/// Whether `segment` belongs to a run-scoped file whose scope `lost` says is gone.
-fn scope_cut(scoped: &Scoped, segment: &str, lost: impl Fn(&FileSeal) -> bool) -> bool {
-    scoped.get(segment).is_some_and(|seal| lost(seal.as_ref()))
-}
-
-/// The segment `piece` names: the one the last piece loaded, else read, checked and kept. A scoped
-/// file's scope is judged for every piece, a cached segment's too.
+/// The segment `piece` names: the one the last piece loaded, else read, checked and kept.
 async fn segment(s: &mut Sending, piece: &StreamPiece) -> Result<Bytes, &'static str> {
-    if scope_cut(&s.scoped, &piece.segment, |seal| {
-        scope_gone(&s.node, &s.app, seal)
-    }) {
-        return Err("the run scope of a file of the stream is gone");
-    }
     if let Some((hash, bytes)) = &s.last {
         if *hash == piece.segment {
             return Ok(bytes.clone());
@@ -497,7 +439,7 @@ async fn answer(
     if !inside && !node.declares_bytes_egress(&app.app_id, &app.bundle) {
         return Err(ApiError::not_found("no such stream"));
     }
-    let (record, scoped, content_type, sources) = plan(node, app, parts).await?;
+    let (record, content_type, sources) = plan(node, app, parts).await?;
     let origins_free = member && !via.page;
     let egress = !inside || (!origins_free && !sources.is_empty());
     if egress {
@@ -517,7 +459,6 @@ async fn answer(
     };
     let size = record.size;
     let mut sending = Sending::new(node, app, slot, head, record.pieces);
-    sending.scoped = scoped;
     sending.raw = raw;
     sending.egress = egress.then(|| EgressWatch::new(app.clone(), sources, inside));
     let body = launch(sending, limits);
@@ -588,7 +529,7 @@ pub(crate) async fn head(
     parts: &[Part],
 ) -> Result<Response, ApiError> {
     require_caught_up(node.org_fresh(&app.org).await)?;
-    let (record, _, content_type, sources) = plan(node, app, parts).await?;
+    let (record, content_type, sources) = plan(node, app, parts).await?;
     if !node.sources_open(&sources).await? {
         return Err(ApiError::not_found("no such stream"));
     }

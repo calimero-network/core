@@ -12,7 +12,7 @@ with the same names: `CalimeroClient` verifies a node's TDX attestation, seals e
 (`calimero/sealed-http/v2`, Noise NK), signs people in with **passkeys** (Android Credential
 Manager) and machines with API keys, manages **organizations and teams**, calls apps' **intents**
 and **views**, streams their **events** as a `Flow`, uploads and exports **sealed files**, and
-verifies **pipeline receipts**. `mero-compose` adds the signed-in app
+verifies **job receipts**. `mero-compose` adds the signed-in app
 session, the consent page in a Custom Tab and a theme; `mero-testkit` an in-memory backend for
 tests. It is the Android twin of [`calimero-network/swift-sdk`](https://github.com/calimero-network/swift-sdk).
 

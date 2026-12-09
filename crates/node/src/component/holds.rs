@@ -1,5 +1,5 @@
-//! The file holds of compute runs: which files a run may name as inputs, and the pins, holds
-//! and final-output counts its inputs and outputs keep on the app's sealed files.
+//! The file holds of compute runs: the pins its inputs keep on the app's sealed files, and when
+//! a sweep is due.
 
 use std::collections::BTreeMap;
 
@@ -8,9 +8,9 @@ use calimero_log::StateTx;
 use super::parse_hex32;
 use super::runs::RunInputRef;
 use crate::app::AppMachine;
-use crate::types::Caller;
 
 impl AppMachine {
+    #[allow(dead_code)] // the compute-run start reads its inputs through it
     /// The marks of `ids` as the app's sealed files hold them; none when one is not held.
     pub(super) fn file_refs<'a>(
         &self,
@@ -30,6 +30,7 @@ impl AppMachine {
             .collect()
     }
 
+    #[allow(dead_code)] // a run's inputs are pinned through it
     /// Adds `delta` references to each distinct file in `ids`.
     pub(super) fn pin_files<'a>(
         &mut self,
@@ -45,42 +46,26 @@ impl AppMachine {
         self.state.component.blobs.count(tx, &deltas, ts_ms);
     }
 
-    /// Holds each of the app's sealed files `ids` names ([`crate::component::blobs::FileSeal::held`]).
-    pub(super) fn hold_files<'a>(
-        &mut self,
-        tx: &mut StateTx<'_>,
-        ids: impl Iterator<Item = &'a String>,
-    ) {
-        for id in ids.filter_map(|id| parse_hex32(id)) {
-            self.state.component.blobs.hold(tx, &id);
+    /// The least time from the last sweep to the next.
+    #[must_use]
+    pub fn sweep_every_ms(&self) -> u64 {
+        if !self.has_releasing() {
+            super::SWEEP_EVERY_MS
+        } else {
+            super::RELEASE_EVERY_MS
         }
     }
 
-    /// Whether `caller` may name the sealed file `id` as an input of a new run
-    /// ([`crate::component::blobs::FileSeal::named_by`]). A key's uploads carry its name and,
-    /// for a key that acts as the person, the account's; apply cannot tell the two apart, so the
-    /// API (which can) holds a pipeline key to its own.
-    pub(super) fn may_name_input(&self, id: &str, caller: &Caller, own_outputs: bool) -> bool {
-        let keyed = match caller {
-            Caller::ApiKey { key, account } => Some(crate::node::key_uploader(account, key)),
-            _ => None,
-        };
-        let names: Vec<&str> = keyed
-            .as_deref()
-            .into_iter()
-            .chain(caller.account())
-            .collect();
-        let blobs = &self.state.component.blobs.records;
-        parse_hex32(id)
-            .and_then(|id| blobs.get(&id))
-            .is_some_and(|r| r.file.named_by(&names, own_outputs))
-    }
-
-    /// Adds `delta` to the final-output count of the file `id`; whether the app holds it.
-    pub(super) fn count_final(&mut self, tx: &mut StateTx<'_>, id: &str, delta: i64) -> bool {
-        let Some(id) = parse_hex32(id) else {
-            return false;
-        };
-        self.state.component.blobs.count_final(tx, &id, delta)
+    /// Whether a sweep at `now_ms` would release an idle blob or an open job's life whose time came, a job's rows or a slimmed job row,
+    /// and the last sweep was
+    /// [`super::SWEEP_EVERY_MS`] ago, or [`super::RELEASE_EVERY_MS`] while ended jobs are left to release.
+    #[must_use]
+    pub fn sweep_due(&self, now_ms: u64) -> bool {
+        let c = &self.state.component;
+        c.head.last_sweep_ms.saturating_add(self.sweep_every_ms()) <= now_ms
+            && (c.blobs.idle_due(now_ms)
+                || self.job_expiry_due(now_ms)
+                || self.has_releasing()
+                || (c.tables.jobs().first("slim", &[])).is_some_and(|(_, j)| j.slim_due(now_ms)))
     }
 }

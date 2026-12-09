@@ -12,7 +12,7 @@ use super::{mark_of, room, Session, State, UploadOp};
 use crate::component::{parse_hex32, FileMark};
 use crate::error::ApiError;
 use crate::files::PART_BYTES;
-use crate::node::component::files::{files_unavailable, owner_of, FILES_UNAVAILABLE};
+use crate::node::component::files::{files_unavailable, FILES_UNAVAILABLE};
 use crate::node::Node;
 use crate::types::AppRecord;
 
@@ -178,10 +178,7 @@ impl Node {
         if st.segments.is_empty() {
             return;
         }
-        let key = (
-            session.app_id.clone(),
-            owner_of(&session.account).to_owned(),
-        );
+        let key = (session.app_id.clone(), session.account.clone());
         let now = self.app_clock().now_ms();
         let mut unused =
             (self.uploads.unused.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -220,7 +217,7 @@ impl Node {
     /// What `account`'s bodies no file kept add up to on `app_id` now (feature `testing`).
     #[cfg(feature = "testing")]
     pub fn unused_body_bytes(&self, app_id: &str, account: &str) -> u64 {
-        let key = (app_id.to_owned(), owner_of(account).to_owned());
+        let key = (app_id.to_owned(), account.to_owned());
         self.unused_now(&key, self.app_clock().now_ms()).0
     }
 
@@ -233,9 +230,9 @@ impl Node {
         account: &str,
         (size, now): (u64, u64),
     ) -> Result<(), ApiError> {
-        let owner = owner_of(account);
+        let owner = account;
         let bodies = || open.values().filter(|s| s.app_id == app.app_id);
-        let mine = || bodies().filter(|s| owner_of(&s.account) == owner);
+        let mine = || bodies().filter(|s| s.account == owner);
         let (count, bytes) = mine().fold((0, 0), |(n, b), s| (n + 1, b + s.size));
         let max_bodies = self.sys(|s| s.fleet.quotas.max_bodies_per_account) as usize;
         body_room(count, bytes, size, max_bodies)?;

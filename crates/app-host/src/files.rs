@@ -40,8 +40,6 @@ pub const FILE_FAILED: &str = "file write failed";
 pub const FILE_TOO_MANY_NEW: &str = "too many new files";
 /// `xcall.send-with-bytes` to a target the provider does not let the app's bytes reach.
 pub const XCALL_BYTES_REFUSED: &str = "these bytes cannot be sent to that app";
-/// `xcall.send-with-bytes` of a file that goes with a pipeline run, which no other app may hold.
-pub const XCALL_REF_SCOPED: &str = "a run-scoped file cannot be sent";
 /// The bytes of a file cannot be had now (a view's soft error; a logged run is aborted).
 pub const FILE_UNAVAILABLE: &str = "file bytes are not available";
 /// The reason of the trap a corrupt or truncated file ends the run with; never a soft error.
@@ -173,11 +171,7 @@ pub trait Files: Send + Sync {
     fn may_send_to(&self, _target: &str) -> Result<(), String> {
         Err(XCALL_BYTES_REFUSED.to_owned())
     }
-    /// Whether the app may send the file `id` with an xcall: a soft error when it may not.
-    fn may_send_ref(&self, _id: &str) -> Result<(), String> {
-        Ok(())
-    }
-    /// Whether file `id` goes with a pipeline run's scope, which only that run's steps read.
+    /// Whether file `id` is scoped to one run, which no job may take as input.
     fn scoped(&self, _id: &str) -> bool {
         false
     }

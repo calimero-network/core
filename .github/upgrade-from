@@ -11,4 +11,4 @@
 # cutover: replace the version line with `hard-cutover: <PR> <why>` in that PR, title
 # it with `!`, and add it to mdma's release_compat CUTOVERS. The job then
 # reports the cutover instead of running, until the next release puts a version back.
-hard-cutover: 6008 receipt v2 changes the digest a job node signs its report over, which a job node of an earlier release does not match
+hard-cutover: 6008, 6009 receipt v2 changes the digest a job node signs its report over, which a job node of an earlier release does not match; the in-node pipeline engine is removed, so old pipeline log entries, tables, routes and package manifests are not read

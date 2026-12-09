@@ -94,7 +94,7 @@ pub struct ClusterRecords {
     pub quotas: Quotas,
     pub org_quotas: BTreeMap<String, OrgQuotas>,
     pub pools: BTreeMap<String, PoolConfig>,
-    pub price_table: Option<calimero_pipeline::PriceTable>,
+    pub price_table: Option<super::PriceTable>,
     pub removed_nodes: BTreeSet<u64>,
     pub governance: Option<Governance>,
     pub operator_key: Option<crate::proof::OperatorKey>,

@@ -788,7 +788,7 @@ async fn ops_pools_set(
 
 #[derive(Deserialize)]
 pub(super) struct PricesBody {
-    table: calimero_pipeline::PriceTable,
+    table: crate::system::PriceTable,
     #[serde(default, rename = "operatorProof")]
     operator_proof: Option<OperatorProofBody>,
 }
@@ -1506,7 +1506,7 @@ pub(super) struct PriceTableView {
 }
 
 impl PriceTableView {
-    fn of(t: calimero_pipeline::PriceTable) -> Self {
+    fn of(t: crate::system::PriceTable) -> Self {
         Self {
             version: Some(t.version),
             fuel_per_vcpu_second: Some(t.fuel_per_vcpu_second),

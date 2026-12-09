@@ -472,7 +472,6 @@ pub fn mpk_parts(
         wasm,
         compute,
         min_runtime,
-        &[],
         false,
         None,
         None,
@@ -495,7 +494,6 @@ pub fn mpk_declaring_file_grants(
         Some(wasm),
         None,
         "0.1.0",
-        &[],
         false,
         files,
         None,
@@ -518,7 +516,6 @@ pub fn mpk_with_bytes_egress(
         Some(wasm),
         None,
         "0.1.0",
-        &[],
         false,
         None,
         bytes,
@@ -542,7 +539,6 @@ pub fn mpk_with_bytes_egress_for_guests(
         Some(wasm),
         None,
         "0.1.0",
-        &[],
         false,
         None,
         bytes,
@@ -551,32 +547,17 @@ pub fn mpk_with_bytes_egress_for_guests(
     )
 }
 
-/// [`mpk_parts`] shipping `pipelines` (file name, YAML source) as well.
-pub fn mpk_with_pipelines(
-    package: &str,
-    version: &str,
-    wasm: Option<&[u8]>,
-    compute: Option<&[u8]>,
-    pipelines: &[(&str, &str)],
-    key: &ed25519_dalek::SigningKey,
-) -> Vec<u8> {
-    mpk_build(
-        package, version, wasm, compute, "0.1.0", pipelines, false, None, None, None, key,
-    )
-}
-
-/// [`mpk_with_pipelines`] with the app, compute component and pipelines declared by one named service.
+/// A signed `.mpk` with the app and compute component declared by one named service.
 pub fn mpk_named_service(
     package: &str,
     version: &str,
     wasm: &[u8],
     compute: &[u8],
-    pipelines: &[(&str, &str)],
     key: &ed25519_dalek::SigningKey,
 ) -> Vec<u8> {
     let (wasm, compute) = (Some(wasm), Some(compute));
     mpk_build(
-        package, version, wasm, compute, "0.1.0", pipelines, true, None, None, None, key,
+        package, version, wasm, compute, "0.1.0", true, None, None, None, key,
     )
 }
 
@@ -587,7 +568,6 @@ fn mpk_build(
     wasm: Option<&[u8]>,
     compute: Option<&[u8]>,
     min_runtime: &str,
-    pipelines: &[(&str, &str)],
     named_service: bool,
     files: Option<serde_json::Value>,
     bytes: Option<calimero_bundle::BundleBytes>,
@@ -626,10 +606,6 @@ fn mpk_build(
         secrets: None,
         uses: None,
         services: None,
-        pipelines: pipelines
-            .iter()
-            .map(|(name, yaml)| artifact(name, yaml.as_bytes()))
-            .collect(),
         files,
         bytes,
         recipes: Vec::new(),
@@ -641,7 +617,6 @@ fn mpk_build(
             wasm: manifest.wasm.take().unwrap(),
             abi: None,
             compute: manifest.compute.take(),
-            pipelines: std::mem::take(&mut manifest.pipelines),
         }]);
     }
     let mut manifest = serde_json::to_value(&manifest).unwrap();
@@ -653,7 +628,6 @@ fn mpk_build(
     let mut entries = vec![("manifest.json", serde_json::to_vec(&manifest).unwrap())];
     entries.extend(wasm.map(|w| ("app.wasm", w.to_vec())));
     entries.extend(compute.map(|c| ("compute.wasm", c.to_vec())));
-    entries.extend(pipelines.iter().map(|(n, y)| (*n, y.as_bytes().to_vec())));
     for (name, bytes) in entries {
         let mut header = tar::Header::new_gnu();
         header.set_path(name).unwrap();

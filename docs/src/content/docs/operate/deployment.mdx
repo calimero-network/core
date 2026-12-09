@@ -27,7 +27,7 @@ and the file in [Configuration](/operate/config/).
 | Nodes | `merod run` in TDX mode (no `--dev`), one per TD. Each serves the node API on `--listen` and is reached at its `--public-url`. |
 | mero-kms | Releases each node's storage key after verifying its quote against the signed release policy. |
 | Package registry | Where nodes fetch signed `.mpk` releases (`--registry-url`). Optional if every release is uploaded. |
-| Job nodes | Optional: `merod run --job-node --cluster-identity HEX`, TDs that only run compute (pipelines) for the cluster's apps; no store, vote or cluster key. Registered with `meroctl ops add-node ID URL --role job`. |
+| Job nodes | Optional: `merod run --job-node --cluster-identity HEX`, TDs that only run compute for the cluster's apps; no store, vote or cluster key. Registered with `meroctl ops add-node ID URL --role job`. |
 | Backup storage | A directory (`--backup-dir`) that receives sealed snapshots of the apps and the system group, opened only with the cluster key. |
 | Recovery disk | A second disk (`--recovery-dir`) that receives backups sealed to each app's holder's backup key, which outlive every mero-kms ([Backups and the recovery disk](#backups-and-the-recovery-disk)). |
 | Operator keys | Kept off the nodes: the ops token (only its hash on the nodes), the operator's Ed25519 key (`--operator-key` takes its public half) and, where the operator upgrades apps, its X25519 backup key. |

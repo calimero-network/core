@@ -284,7 +284,7 @@ pub struct JobPeer {
     pub job_key: [u8; 32],
     /// The mero-tee release its attestation named.
     pub release: String,
-    /// The attestation it was admitted on, which a pipeline receipt carries for its job key.
+    /// The attestation it was admitted on, which a job receipt carries for its job key.
     pub doc: AttestationDoc,
     /// The sealed channel pinned to `transport_key`.
     pub channel: Arc<SealedTransport>,
