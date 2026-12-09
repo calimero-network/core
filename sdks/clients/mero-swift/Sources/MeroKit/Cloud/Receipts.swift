@@ -27,7 +27,7 @@ public struct ReceiptError: Error, LocalizedError, Sendable, Equatable, CustomSt
 }
 
 /// A file named by id, size and plaintext SHA-256 (hex). (== mero-js `FileRef`.)
-public struct ReceiptFileRef: Codable, Sendable, Equatable {
+public struct ReceiptFileRef: Codable, Sendable, Equatable, Hashable {
     public var id: String
     public var size: UInt64
     public var sha256: String
@@ -56,13 +56,32 @@ public struct JobOutput: Codable, Sendable, Equatable {
     }
 }
 
+/// What a job run's assignment digest hashes besides the app, run and attempt
+/// its proof names: every field of the assignment but the run token and the
+/// wrapped noise seed. The argument bytes are given by hash, and `caller` is the
+/// assignment's encoding of the caller, in lowercase hex. (== mero-js `JobAssignment`.)
+public struct JobAssignment: Codable, Sendable, Equatable {
+    public var method: String
+    public var argsSha256: String
+    public var bundle: String
+    public var caller: String
+    public var owner: String
+    public var startTsMs: String
+    public var fuel: String
+    public var memoryMib: UInt32
+    public var wallSecs: UInt32
+    public var inputs: [ReceiptFileRef]
+}
+
 /// The rest of what a job's report signs: the result's hash, the failure
-/// text, each output's segment hashes, the module log. (== mero-js `JobEvidence`.)
+/// text, each output's segment hashes, the module log, and what its assignment
+/// digest hashes. (== mero-js `JobEvidence`.)
 public struct JobEvidence: Codable, Sendable, Equatable {
     public var resultSha256: String
     public var message: String?
     public var segments: [[String]]
     public var log: JobOutput?
+    public var assignment: JobAssignment?
 }
 
 /// What one step run's proof records: which job node ran which assignment,
@@ -233,6 +252,7 @@ private let pipelineReceiptDomain = Data("calimero.pipeline.receipt.v1\0".utf8)
 private let jobReceiptDomain = Data("calimero.job.receipt.v1\0".utf8)
 private let jobReportDomain = Data("calimero.compute.report.v1\0".utf8)
 private let jobReportLogDomain = Data("calimero.compute.report.log.v1\0".utf8)
+private let jobAssignmentDomain = Data("calimero.compute.assignment.digest.v1\0".utf8)
 private let jobKeyDomain = Data("calimero.tee-attest.job-key.v1".utf8)
 private let receiptKeyDomain = Data("calimero.tee-attest.receipt-key.v3".utf8)
 private let receiptVersionSigned: UInt32 = 1
@@ -349,6 +369,26 @@ public func reportMessage(_ f: ReportFields) throws -> Data {
     for output in f.outputs { out += try outputBytes(output) }
     for n in f.usage { out += BigEndian.u64(try decimal(n)) }
     if let log = f.log { out += jobReportLogDomain + (try outputBytes(log)) }
+    return out
+}
+
+/// The bytes whose SHA-256 is a job run's assignment digest (core's
+/// `job_assignment_message`): the domain, the length-prefixed app and run, the
+/// attempt, the length-prefixed method, the hashes as their 32 bytes, the
+/// length-prefixed caller bytes and owner, the clock and budget big-endian, then
+/// the inputs (id, size, SHA-256) behind their count. (== mero-js `jobAssignmentMessage`.)
+public func jobAssignmentMessage(app: String, run: String, attempt: UInt32, _ a: JobAssignment) throws -> Data {
+    guard a.caller.utf8.count % 2 == 0, a.caller.utf8.allSatisfy(Hex.isLowerHexDigit),
+        let caller = try? Hex.decodeUnsized(a.caller, label: "caller")
+    else { throw ReceiptError("the caller is not lowercase hex") }
+    var out = jobAssignmentDomain + prefixed(app) + prefixed(run) + BigEndian.u32(attempt)
+    out += prefixed(a.method) + (try hashBytes(a.argsSha256)) + (try hashBytes(a.bundle))
+    out += BigEndian.u32(UInt32(caller.count)) + caller + prefixed(a.owner)
+    out += BigEndian.u64(try decimal(a.startTsMs)) + BigEndian.u64(try decimal(a.fuel))
+    out += BigEndian.u32(a.memoryMib) + BigEndian.u32(a.wallSecs) + BigEndian.u32(UInt32(a.inputs.count))
+    for input in a.inputs {
+        out += try hashBytes(input.id) + BigEndian.u64(input.size) + hashBytes(input.sha256)
+    }
     return out
 }
 
@@ -632,9 +672,33 @@ public func verifyJobReports(_ receipt: PipelineReceipt) throws -> [String: UInt
     return keys
 }
 
+/// What a run's job-signed report binds, held to the job (core's
+/// `check_assignment`): its assignment evidence hashes to the digest the report
+/// names, runs a module the receipt pins and reads only files the receipt names
+/// as an input, the yaml or an output of an earlier run (`known`).
+private func checkAssignment(_ receipt: JobReceipt, _ known: Set<ReceiptFileRef>, _ p: StepRunProof) throws {
+    guard let a = p.job?.assignment else { throw ReceiptError("\(p.run) has no assignment evidence") }
+    let hashed: Data
+    do {
+        hashed = try jobAssignmentMessage(app: receipt.app, run: p.run, attempt: p.attempt, a)
+    } catch {
+        throw ReceiptError("\(p.run): \(message(error))")
+    }
+    guard Hex.encode(sha256(hashed)) == p.assignmentDigest else {
+        throw ReceiptError("\(p.run): the assignment evidence does not hash to the digest the job signed")
+    }
+    guard receipt.modules.values.contains(a.bundle) else {
+        throw ReceiptError("\(p.run) ran a module the receipt does not pin")
+    }
+    if let input = a.inputs.first(where: { !known.contains($0) }) {
+        throw ReceiptError("\(p.run) read file \(input.id), which is no input of the job nor output of an earlier run")
+    }
+}
+
 /// Checks every run of a version 2 job receipt (core's `verify_job_runs`): each
 /// is one of the job's own runs, listed once in start order, and carries what its
-/// job node signed (`checkReport`). Answers each job key that signed a report
+/// job node signed (`checkReport`) over an assignment that ran a pinned module on
+/// files of the job (`checkAssignment`). Answers each job key that signed a report
 /// with its node; a key named on two nodes is refused. Whose key each is
 /// (``verifyJobRunAttestation``) is for the caller to verify.
 public func verifyJobRuns(_ receipt: JobReceipt) throws -> [String: UInt64] {
@@ -645,6 +709,7 @@ public func verifyJobRuns(_ receipt: JobReceipt) throws -> [String: UInt64] {
     }
     var keys: [String: UInt64] = [:]
     var last: (UInt32, UInt32)?
+    var known = Set([receipt.yaml] + receipt.inputs)
     for p in receipt.runs {
         guard let at = jobRunPosition(receipt.job, p.run) else {
             throw ReceiptError("\(p.run) is no run of job \(receipt.job)")
@@ -656,7 +721,9 @@ public func verifyJobRuns(_ receipt: JobReceipt) throws -> [String: UInt64] {
         guard p.index == (isTick ? at.0 : at.1 - 1), !isTick || p.step.isEmpty else {
             throw ReceiptError("the proof of \(p.run) names the wrong step or index")
         }
+        defer { known.formUnion(p.outputs) }
         guard let proved = try checkReport(receipt.app, p) else { continue }
+        try checkAssignment(receipt, known, p)
         if let other = keys[proved.key], other != proved.node {
             throw ReceiptError("job key \(proved.key) is named on two nodes")
         }
@@ -967,8 +1034,13 @@ enum ReceiptSchema {
 
     static let fileRef = structure(["id": str, "size": u64, "sha256": str])
     static let jobOutput = structure(["id": str, "size": u64, "sha256": str, "segments": list(str)])
+    static let jobAssignment = structure([
+        "method": str, "argsSha256": str, "bundle": str, "caller": str, "owner": str, "startTsMs": str, "fuel": str,
+        "memoryMib": u32, "wallSecs": u32, "inputs": list(fileRef),
+    ])
     static let jobEvidence = structure(
-        ["resultSha256": str, "segments": list(list(str))], optional: ["log": jobOutput], defaulted: ["message": str])
+        ["resultSha256": str, "segments": list(list(str))], optional: ["log": jobOutput, "assignment": jobAssignment],
+        defaulted: ["message": str])
     static let attestationDoc = structure(
         [
             "quote": str, "transportKey": str, "appHash": str, "nonce": str,

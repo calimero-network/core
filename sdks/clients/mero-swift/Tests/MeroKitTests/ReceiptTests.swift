@@ -462,6 +462,39 @@ final class ReceiptTests: XCTestCase {
         }
     }
 
+    func testRebuildsEveryAssignmentDigestMessageCoreHashes() throws {
+        let messages = v["assignmentMessages"]?.arrayValue ?? []
+        XCTAssertFalse(messages.isEmpty)
+        for m in messages {
+            let a = try MeroJSON.convert(m["assignment"] ?? .null, to: JobAssignment.self)
+            let message = try jobAssignmentMessage(
+                app: m["app"]?.stringValue ?? "", run: m["run"]?.stringValue ?? "",
+                attempt: UInt32(m["attempt"]?.doubleValue ?? 0), a)
+            XCTAssertEqual(Hex.encode(message), m["messageHex"]?.stringValue)
+            XCTAssertEqual(Hex.encode(sha256(message)), m["sha256"]?.stringValue)
+        }
+    }
+
+    func testRefusesAnAssignmentItCannotWrite() throws {
+        let m = v["assignmentMessages"]?.arrayValue?[0] ?? .null
+        let good = try MeroJSON.convert(m["assignment"] ?? .null, to: JobAssignment.self)
+        let app = m["app"]?.stringValue ?? ""
+        let run = m["run"]?.stringValue ?? ""
+        let edits: [(String, (inout JobAssignment) -> Void)] = [
+            ("lowercase hex", { $0.caller = "AB" }),
+            ("lowercase hex", { $0.caller = "abc" }),
+            ("not a decimal integer", { $0.startTsMs = "18446744073709551616" }),
+            ("lowercase hex digits", { $0.bundle = String(repeating: "AB", count: 32) }),
+        ]
+        for (fragment, edit) in edits {
+            var a = good
+            edit(&a)
+            XCTAssertThrowsError(try jobAssignmentMessage(app: app, run: run, attempt: 1, a)) {
+                XCTAssertTrue("\($0)".contains(fragment), "\($0)")
+            }
+        }
+    }
+
     func testRefusesANumberOrAHashItCannotWrite() throws {
         let good = try MeroJSON.convert(v["reportMessages"]?.arrayValue?[0] ?? .null, to: ReportFields.self)
         for usage in [["18446744073709551616", "0", "0"], ["+1", "0", "0"], ["1", "0", ""]] {

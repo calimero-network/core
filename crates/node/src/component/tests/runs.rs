@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use super::*;
 use crate::job_wire::{
-    sign_report, FailReason, OutputRef, Report, ReportStatus, ReportUsage, MAX_RUN_LOG_BYTES,
+    assignment_digest, sign_report, Assignment, FailReason, OutputRef, Report, ReportStatus,
+    ReportUsage, RunBudget, RunInput, MAX_RUN_LOG_BYTES,
 };
 
 pub(super) const DIGEST: [u8; 32] = [9; 32];
@@ -68,6 +69,54 @@ impl World {
     pub(super) fn assign(&mut self, run: &str, signer: &SigningKey) -> Applied {
         let n = u32::try_from(self.record(run).attempts.len()).unwrap() + 1;
         self.push(&attempt(run, n, signer, DIGEST))
+    }
+
+    /// The next attempt of `run`, committing the digest a leader computes for the assignment it
+    /// builds from the run's record and blobs, as `build_assignment` does; answers it.
+    pub(super) fn assign_as_leader(
+        &mut self,
+        run: &str,
+        signer: &SigningKey,
+    ) -> (Applied, [u8; 32]) {
+        let rec = self.record(run);
+        let n = u32::try_from(rec.attempts.len()).unwrap() + 1;
+        let blobs = &self.r.machine.state.component.blobs.records;
+        let inputs = (rec.inputs.iter())
+            .map(|i| {
+                let file = &blobs[&crate::component::parse_hex32(&i.id).unwrap()].file;
+                RunInput {
+                    id: file.content_id().unwrap(),
+                    size: i.size,
+                    sha256: i.sha256.clone(),
+                    segments: file.segments.clone(),
+                }
+            })
+            .collect();
+        let assignment = Assignment {
+            app: self.r.machine.app_id.to_string(),
+            run: run.to_owned(),
+            attempt: n,
+            method: rec.method.clone(),
+            args: rec.args.0.clone(),
+            bundle: rec
+                .compute_bundle
+                .clone()
+                .unwrap_or_else(|| "00".repeat(32)),
+            caller: rec.caller.clone(),
+            owner: "bob".to_owned(),
+            start_ts_ms: rec.start_ts_ms,
+            budget: RunBudget {
+                fuel: rec.caps.fuel,
+                memory_mib: rec.caps.memory_mib,
+                wall_secs: rec.caps.wall_secs,
+            },
+            inputs,
+            seed: vec![1, 2, 3],
+            token: "ab".repeat(32),
+            signature: String::new(),
+        };
+        let digest = assignment_digest(&assignment).unwrap();
+        (self.push(&attempt(run, n, signer, digest)), digest)
     }
 
     /// A valid job final of `run`'s latest attempt, to edit.

@@ -182,7 +182,7 @@ The wrapped seed travels only in the assignment, never in the log, and the wrap'
 <li>**The run.** The job node calls the compute component's `run` export deterministically, with no network, and writes its outputs as new files, cut into segments.</li>
 <li>**Heartbeats by polling.** The leader polls `GET /job/runs/{app}/{run}/{attempt}` every `JOB_POLL` (2 s) with a token any replica can derive.
 The answer is the heartbeat and carries progress (percent and step), which the leader keeps in memory and serves from `GET /apps/{app}/runs/{run}`.</li>
-<li>**Signed report.** When the run ends, the job node signs a report with its job key over the app, run, attempt, status, result hash, every output (id, size, hash, segment hashes), usage and the digest of the assignment it ran.
+<li>**Signed report.** When the run ends, the job node signs a report with its job key over the app, run, attempt, status, result hash, every output (id, size, hash, segment hashes), usage and the digest of the assignment it ran (SHA-256 of `job_assignment_message`: the assignment's fields but its token and wrapped seed).
 The leader checks the signature, then charges the outputs to the file quota (a refusal ends the run as failed with reason `quota`).
 It then fetches each output segment by segment over the attested channel, checks each segment's hash and the file id against the report and the whole against the reported size and hash, and stores the file on a majority of the replicas.</li>
 <li>**Final entry.** The leader runs the result method inside the final entry, as `kind = call` with the system as caller, and proposes `computeFinal` carrying the report, the signature, the outputs, the usage and the result method's outcome in one atomic entry.
@@ -361,7 +361,7 @@ Only the app's owner, signed in with a passkey session, reads it over HTTP (`403
 `?version=1` (the default) leaves out evidence; `?version=2` adds each run's `JobEvidence` and the attestation of every job key that ran a tick or a step, else `400 BAD_VERSION`.
 
 The body names the job, the app and its release, the runner's and each step module's pinned component hash, the content id of the yaml, of each input and of each delivered file (by delivery index and name), one proof per run (ticks and steps, in start order), the total usage, the end state and its reason code.
-Each run's proof is the one a pipeline step has (`StepRunProof`), and a job-signed report in it is checked as a pipeline's is, so a receipt proves what each job node signed.
+Each run's proof is the one a pipeline step has (`StepRunProof`), and a job-signed report in it is checked as a pipeline's is, so a receipt proves what each job node signed, and with the run's `job.assignment` which module and files it ran over.
 The delivered-file list, the content ids and a leader-ended run are the signing replica's word: they are sealed at apply into `jobReceiptFiles` and `jobReceiptProofs`, never read from live records, which a job drops as it settles.
 A job's receipt rows and its pins (cut to their hashes when its record is slimmed) go with that record, after the app's result days, so its receipt is read for as long as `jobs.status` answers.
 A job node's failure message is kept only in `jobReceiptProofs`, because the report's signature covers it; it leaves the node only with `?version=2`, and an export never carries it.
@@ -369,15 +369,19 @@ A client checks it with `calimero_client::receipt::verify_signed_job_receipt` an
 The signature check takes the app and job the caller asked for and the lowest version it accepts, and refuses a receipt of another job or app, of a lower version, or of a version other than 1 or 2, so a receipt of one job is never taken for another's.
 The runs check refuses a proof whose `index` is not the one its run id names (a tick's is its tick number, a step's its place in its tick's starts) and a tick's whose `step` is not empty.
 A step's `step` name is the runner's and is not checked against its run id.
+The runs check also refuses a run with no `job.assignment`, one that does not hash to the digest its report names, one whose component hash is not in `modules`, and one that reads a file it has no right to (the files a run may read are the yaml, the job's inputs and the outputs of runs listed before it).
 
 **What a receipt proves.**
 A run's outputs, usage, attempt and result hash are signed by the job node that ran it, once the job key's attestation is checked.
-Everything else is the signing replica's word, and a verifier trusts it exactly as far as it trusts the cluster's leader and its TEE:
+So is the assignment it ran: each run's `job.assignment` (version 2) is what its assignment digest hashes, namely the method, the component hash, the files it read (id, size, SHA-256), the budget, the clock, the caller, the owner and the SHA-256 of its arguments.
+The verifier rebuilds the digest from it and refuses the run unless it equals the digest the job node's report names; it also refuses a run whose component is none of the receipt's `modules`, and one that reads a file that is neither an input of the job, its yaml, nor an output of an earlier run.
+So the module and the inputs of each run are proven, as far as the job key is.
+The rest is the signing replica's word, and a verifier trusts it exactly as far as it trusts the cluster's leader and its TEE:
 - the end state and its reason, the usage in all, and a run the leader ended (its node and key);
 - `deliveries`, which lists the files the runner queued for delivery, not files the app received;
-- `inputs`, `yaml` and `modules`, which are copied from the job's own record, and not proof of what any run read or ran.
+- `inputs`, `yaml` and `modules`, which are copied from the job's own record: they name what the job held, and a run is proven to have used them only through its assignment.
 
-A run proves only an assignment digest, not which inputs or module hashes the run used.
+The digest leaves out the run token and the wrapped noise seed, which stay with the cluster, and takes each input by its id (the hash of its segment list) and the arguments by hash (`job_assignment_message` in `calimero-client`).
 `answer.node` is unsigned: it names the replica that answered, and only the key a client checks the signature under counts.
 
 ## Pipeline runs
@@ -675,6 +679,7 @@ Each row is one decision and the reason for it.
 | CA33 | Install prepares the compute component on the compute engine only and requires its ABI to be the compute world's and to list exactly the app ABI's compute methods with the same caps (`400 BAD_BUNDLE`, `400 COMPUTE_ABI_MISMATCH`). Both come from one signed release. | The two components cannot drift: the app's result methods, caps and the compute methods a job node runs always describe the same methods. |
 | CA34 | A run pins the compute component of the release the app was running when its start was logged (`RunRecord.compute_bundle`, filled by the leader into the entry, never read at apply). An app with no compute component cannot start a run (`no compute component`), so a raw single `.wasm` upload cannot start runs. | Every replica records the same hash, and a restart on another job node, or after an upgrade, runs the same component. |
 | CA35 | The leader sends a job node only the run's compute component as `Assignment.bundle`, and the job node refuses an app component. Billing and the result method stay on the app component, and the compute usage series carry `app`, `org` and `developer`. | A job node never receives code that could reach state, and the organization is billed against the release that started the run. |
+| CA36 | The digest a report binds is the SHA-256 of `job_assignment_message`: the assignment's public fields, the arguments by hash and each input by its id, size and hash, with no token and no wrapped seed. The leader and the job node both build it from the `Assignment`, and each replica rebuilds it from the run's record when it applies the final, to keep it in the job's receipt. | A receipt must show what a run ran without handing out the run's capability token, and the cluster signs the whole assignment (`assignment_message`) apart from the digest, so the job node still refuses an assignment the cluster did not sign. |
 
 ## In `calimero-node`
 
@@ -789,7 +794,7 @@ Each needs the run token in `x-run-token` (constant-time compare), and a wrong t
 - `calimero_app_engine_wasmtime::ending_of` classifies a trap, and `exec::classify` maps it onto `FailReason`; a `Timeout` is a lost attempt.
 - A trap or app-error report carries the text in `Report::message` (signed, at most `MAX_REPORT_MESSAGE_BYTES`).
 - `Report` usage is integers: `cpuMicros` (thread CPU), `gibMicros` (peak memory times wall) and `fuel`.
-- The job key signs `"calimero.compute.report.v1\0"`, the SHA-256 of the assignment message and the length-prefixed fields (`report_message`).
+- The job key signs `"calimero.compute.report.v1\0"`, the assignment digest (`assignment_digest`) and the length-prefixed fields (`report_message`).
 - One encoding only: ids and hashes are lowercase 64 hex, a done report has no reason, and a failed one has a reason and neither result nor outputs.
 - `verify_report(job_key, assignment_digest, report, signature)` is the one check the leader uses.
 - `Assignment`'s `Debug` hides the token and the wrapped seed; the seed lives in `Zeroizing`, except the seed copy in the host core's `Invocation`.

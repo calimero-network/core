@@ -1,7 +1,7 @@
 //! The signed receipt of a finished pipeline run: what the node states and the one message it
 //! signs, shared by the node that signs it and the client that checks it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use ed25519_dalek::Verifier;
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,9 @@ pub const RECEIPT_VERSION_JOBS: u32 = 2;
 pub const JOB_REPORT_DOMAIN: &[u8] = b"calimero.compute.report.v1\0";
 /// Tags the module log a report carries, after everything else it signs.
 pub const JOB_REPORT_LOG_DOMAIN: &[u8] = b"calimero.compute.report.log.v1\0";
+
+/// What the assignment digest a job's report binds is the SHA-256 of, before the assignment.
+pub const JOB_ASSIGNMENT_DOMAIN: &[u8] = b"calimero.compute.assignment.digest.v1\0";
 /// The reasons a job's own report gives for a failed run.
 pub const JOB_FAIL_REASONS: &[&str] = &[
     "fuel",
@@ -47,7 +50,7 @@ pub const LEADER_FAIL_REASONS: &[&str] = &[
 pub const SIGNED_LEADER_REASONS: &[&str] = &["timeout"];
 
 /// A file named by id, size and plaintext SHA-256 (hex).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FileRef {
     pub id: String,
@@ -106,6 +109,32 @@ pub struct JobOutput {
     pub segments: Vec<String>,
 }
 
+/// What a job run's assignment digest hashes besides the app, run and attempt its proof names:
+/// every field of the assignment but the run token and the wrapped noise seed, which stay with
+/// the cluster, and the argument bytes and each input's segment list, which the digest takes by
+/// hash (an input's id is the hash of its segment list).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JobAssignment {
+    pub method: String,
+    /// SHA-256 of the method's argument bytes, hex.
+    pub args_sha256: String,
+    /// The compute component's hash, hex.
+    pub bundle: String,
+    /// The caller as the assignment encodes it (a tag byte, then length-prefixed fields), hex.
+    pub caller: String,
+    /// The app's owner the assignment names.
+    pub owner: String,
+    /// The run's fixed clock, a decimal.
+    pub start_ts_ms: String,
+    /// The run's fuel budget, a decimal.
+    pub fuel: String,
+    pub memory_mib: u32,
+    pub wall_secs: u32,
+    /// The files the run read, in the order the assignment lists them.
+    pub inputs: Vec<FileRef>,
+}
+
 /// The rest of what a job's report signs, so a verifier rebuilds the exact message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -119,6 +148,9 @@ pub struct JobEvidence {
     pub segments: Vec<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<JobOutput>,
+    /// What the proof's assignment digest hashes (a job receipt's runs only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<JobAssignment>,
 }
 
 /// A run answered from the step cache: it ran nothing, so it has no proof.
@@ -370,6 +402,43 @@ fn push_output(m: &mut Vec<u8>, output: &JobOutput) -> eyre::Result<()> {
         m.extend_from_slice(&hash_bytes(segment)?);
     }
     Ok(())
+}
+
+/// The bytes whose SHA-256 is a job run's assignment digest: [`JOB_ASSIGNMENT_DOMAIN`], the
+/// length-prefixed app and run, the attempt, the length-prefixed method, the hashes as their 32
+/// bytes, the length-prefixed caller bytes and owner, the clock and budget big-endian, then the
+/// inputs (id, size, SHA-256) behind their count.
+pub fn job_assignment_message(
+    app: &str,
+    run: &str,
+    attempt: u32,
+    a: &JobAssignment,
+) -> eyre::Result<Vec<u8>> {
+    let mut m = JOB_ASSIGNMENT_DOMAIN.to_vec();
+    push_prefixed(&mut m, app.as_bytes())?;
+    push_prefixed(&mut m, run.as_bytes())?;
+    m.extend_from_slice(&attempt.to_be_bytes());
+    push_prefixed(&mut m, a.method.as_bytes())?;
+    m.extend_from_slice(&hash_bytes(&a.args_sha256)?);
+    m.extend_from_slice(&hash_bytes(&a.bundle)?);
+    let caller = hex::decode(&a.caller)
+        .ok()
+        .filter(|bytes| hex::encode(bytes) == a.caller)
+        .ok_or_else(|| eyre::eyre!("the caller is not lowercase hex"))?;
+    push_prefixed(&mut m, &caller)?;
+    push_prefixed(&mut m, a.owner.as_bytes())?;
+    m.extend_from_slice(&decimal(&a.start_ts_ms)?.to_be_bytes());
+    m.extend_from_slice(&decimal(&a.fuel)?.to_be_bytes());
+    m.extend_from_slice(&a.memory_mib.to_be_bytes());
+    m.extend_from_slice(&a.wall_secs.to_be_bytes());
+    let count = u32::try_from(a.inputs.len()).map_err(|_| eyre::eyre!("too many inputs"))?;
+    m.extend_from_slice(&count.to_be_bytes());
+    for input in &a.inputs {
+        m.extend_from_slice(&hash_bytes(&input.id)?);
+        m.extend_from_slice(&input.size.to_be_bytes());
+        m.extend_from_slice(&hash_bytes(&input.sha256)?);
+    }
+    Ok(m)
 }
 
 /// The bytes a job node signs for one report: [`JOB_REPORT_DOMAIN`], the assignment digest, the
@@ -638,6 +707,9 @@ pub fn verify_job_runs(receipt: &JobReceipt) -> eyre::Result<BTreeMap<String, u6
     }
     let mut keys = BTreeMap::new();
     let mut last = None;
+    let mut known: HashSet<&FileRef> = std::iter::once(&receipt.yaml)
+        .chain(&receipt.inputs)
+        .collect();
     for p in &receipt.runs {
         let at = job_run_position(&receipt.job, &p.run)
             .ok_or_else(|| eyre::eyre!("{} is no run of job {}", p.run, receipt.job))?;
@@ -655,12 +727,48 @@ pub fn verify_job_runs(receipt: &JobReceipt) -> eyre::Result<BTreeMap<String, u6
         }
         last = Some(at);
         if let Some((key, node)) = check_report(&receipt.app, p)? {
+            check_assignment(receipt, &known, p)?;
             if *keys.entry(key.clone()).or_insert(node) != node {
                 eyre::bail!("job key {key} is named on two nodes");
             }
         }
+        known.extend(&p.outputs);
     }
     Ok(keys)
+}
+
+/// What a run's job-signed report binds, held to the job: its assignment preimage hashes to the
+/// digest the report names, runs a module the receipt pins and reads only files the receipt
+/// names as an input, the yaml or an output of an earlier run. `known` holds those files.
+fn check_assignment(
+    receipt: &JobReceipt,
+    known: &HashSet<&FileRef>,
+    p: &StepRunProof,
+) -> eyre::Result<()> {
+    let a = p
+        .job
+        .as_ref()
+        .and_then(|j| j.assignment.as_ref())
+        .ok_or_else(|| eyre::eyre!("{} has no assignment evidence", p.run))?;
+    let message = job_assignment_message(&receipt.app, &p.run, p.attempt, a)
+        .map_err(|e| eyre::eyre!("{}: {e}", p.run))?;
+    if p.assignment_digest.as_deref() != Some(&hex::encode(sha2::Sha256::digest(&message))) {
+        eyre::bail!(
+            "{}: the assignment evidence does not hash to the digest the job signed",
+            p.run
+        );
+    }
+    if !receipt.modules.values().any(|m| *m == a.bundle) {
+        eyre::bail!("{} ran a module the receipt does not pin", p.run);
+    }
+    if let Some(input) = a.inputs.iter().find(|i| !known.contains(i)) {
+        eyre::bail!(
+            "{} read file {}, which is no input of the job nor output of an earlier run",
+            p.run,
+            input.id
+        );
+    }
+    Ok(())
 }
 
 /// Where `run` falls in job `job`'s start order, `(tick, 0)` for the tick `<job>:t<tick>` and
@@ -880,6 +988,7 @@ mod tests {
                 message: message.to_owned(),
                 segments: outputs.iter().map(|o| o.segments.clone()).collect(),
                 log,
+                assignment: None,
             }),
         }))];
         r
@@ -1225,8 +1334,35 @@ mod tests {
         }
     }
 
+    /// The assignment a job run is signed for: the job's own module, its yaml as the one input.
+    fn assignment() -> JobAssignment {
+        JobAssignment {
+            method: "run".into(),
+            args_sha256: "55".repeat(32),
+            bundle: "12".repeat(32),
+            caller: "05".into(),
+            owner: "owner".into(),
+            start_ts_ms: "1700000000000".into(),
+            fuel: "1000".into(),
+            memory_mib: 64,
+            wall_secs: 5,
+            inputs: vec![file(1)],
+        }
+    }
+
     /// The proof a job node signed for run `run`, ended `reason` (none for done).
     fn signed_proof(run: &str, seed: u8, node: u64, reason: Option<&str>) -> StepRunProof {
+        signed_proof_of(run, seed, node, reason, assignment())
+    }
+
+    /// [`signed_proof`] for a run of `assignment`.
+    fn signed_proof_of(
+        run: &str,
+        seed: u8,
+        node: u64,
+        reason: Option<&str>,
+        assignment: JobAssignment,
+    ) -> StepRunProof {
         let sk = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
         let outputs: Vec<JobOutput> = if reason.is_some() {
             vec![]
@@ -1234,8 +1370,11 @@ mod tests {
             vec![job_output(0x10)]
         };
         let result_sha256 = [0x33; 32];
+        let digest: [u8; 32] =
+            sha2::Sha256::digest(job_assignment_message("app-1", run, 1, &assignment).unwrap())
+                .into();
         let bytes = report_message(&ReportFields {
-            assignment: &[0x44; 32],
+            assignment: &digest,
             app: "app-1",
             run,
             attempt: 1,
@@ -1262,7 +1401,7 @@ mod tests {
             attempt: 1,
             node: Some(node),
             job_key: Some(hex::encode(sk.verifying_key().to_bytes())),
-            assignment_digest: Some("44".repeat(32)),
+            assignment_digest: Some(hex::encode(digest)),
             report_sha256: Some(hex::encode(sha2::Sha256::digest(&bytes))),
             signature: Some(hex::encode(sk.sign(&bytes).to_bytes())),
             outputs: outputs
@@ -1283,6 +1422,7 @@ mod tests {
                 message: String::new(),
                 segments: outputs.iter().map(|o| o.segments.clone()).collect(),
                 log: None,
+                assignment: Some(assignment),
             }),
         }
     }
@@ -1513,6 +1653,60 @@ mod tests {
             verify_job_runs(&r).is_err(),
             "a report moved to another run"
         );
+    }
+
+    #[test]
+    fn a_job_run_is_held_to_the_assignment_its_digest_names() {
+        let wrong_module = JobAssignment {
+            bundle: "99".repeat(32),
+            ..assignment()
+        };
+        let swapped_input = JobAssignment {
+            inputs: vec![file(40)],
+            ..assignment()
+        };
+        for (what, assignment) in [
+            ("a module the receipt does not pin", wrong_module),
+            ("a swapped input", swapped_input),
+        ] {
+            let mut r = job_receipt();
+            r.runs[1] = signed_proof_of("j1-3-0:s0.0", 8, 5, None, assignment);
+            assert!(verify_job_runs(&r).is_err(), "{what}");
+        }
+        for (what, edit) in [
+            (
+                "no assignment evidence",
+                (|p: &mut StepRunProof| p.job.as_mut().unwrap().assignment = None)
+                    as fn(&mut StepRunProof),
+            ),
+            ("evidence that is not what was hashed", |p| {
+                p.job.as_mut().unwrap().assignment.as_mut().unwrap().method = "other".into()
+            }),
+            ("a digest the evidence does not hash to", |p| {
+                p.assignment_digest = Some("45".repeat(32))
+            }),
+        ] {
+            let mut r = job_receipt();
+            edit(&mut r.runs[1]);
+            assert!(verify_job_runs(&r).is_err(), "{what}");
+        }
+        let mut r = job_receipt();
+        r.modules.clear();
+        assert!(verify_job_runs(&r).is_err(), "no module pinned");
+    }
+
+    #[test]
+    fn a_run_may_read_an_earlier_runs_output_and_no_later_ones() {
+        let reads = |file: FileRef| JobAssignment {
+            inputs: vec![file],
+            ..assignment()
+        };
+        let mut r = job_receipt();
+        let earlier = r.runs[0].outputs[0].clone();
+        r.runs[1] = signed_proof_of("j1-3-0:s0.0", 8, 5, None, reads(earlier.clone()));
+        assert!(verify_job_runs(&r).is_ok());
+        r.runs[0] = signed_proof_of("j1-3-0:t0", 7, 4, None, reads(earlier));
+        assert!(verify_job_runs(&r).is_err(), "a run reading its own output");
     }
 
     #[test]

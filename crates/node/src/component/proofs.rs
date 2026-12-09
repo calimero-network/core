@@ -1,11 +1,13 @@
 //! What the node keeps of each pipeline step run when it ends, so a receipt can show later which
 //! job node ran which assignment and what came out, after the run's own record is gone.
 
-use calimero_client::receipt::{FileRef, JobEvidence, ProofUsage, StepRunProof};
+use calimero_client::receipt::{
+    job_assignment_message, FileRef, JobAssignment, JobEvidence, ProofUsage, StepRunProof,
+};
 
 use crate::app::AppMachine;
 use crate::attest::AttestationDoc;
-use crate::job_wire::report_message;
+use crate::job_wire::{caller_bytes, report_message};
 
 use super::parse_hex32;
 use super::pipelines::{reason_code, run_id, PipelineRun};
@@ -92,6 +94,9 @@ impl AppMachine {
             message: r.message.clone(),
             segments: r.outputs.iter().map(|o| o.segments.clone()).collect(),
             log: r.log.clone(),
+            assignment: (record.job.is_some())
+                .then(|| self.assignment_evidence(record))
+                .flatten(),
         });
         if record.job.is_some() {
             proof.job = evidence;
@@ -104,6 +109,38 @@ impl AppMachine {
             let _new = tables.job_reports().insert(record.run.clone(), evidence);
         }
         let _new = tables.step_proofs().insert(record.run.clone(), proof);
+    }
+
+    /// What the digest of `record`'s last attempt hashes, rebuilt from the run's own record; none
+    /// when it does not hash to the digest the attempt recorded.
+    fn assignment_evidence(&self, record: &RunRecord) -> Option<JobAssignment> {
+        let attempt = record.attempts.last()?;
+        let blobs = &self.state.component.blobs.records;
+        let inputs = (record.inputs.iter())
+            .map(|i| {
+                Some(FileRef {
+                    id: blobs.get(&parse_hex32(&i.id)?)?.file.content_id()?,
+                    size: i.size,
+                    sha256: i.sha256.clone(),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let assignment = JobAssignment {
+            method: record.method.clone(),
+            args_sha256: record.args_hash.clone(),
+            bundle: record.compute_bundle.clone()?,
+            caller: hex::encode(caller_bytes(&record.caller).ok()?),
+            owner: record.owner_of(attempt.attempt, ""),
+            start_ts_ms: record.start_ts_ms.to_string(),
+            fuel: record.caps.fuel.to_string(),
+            memory_mib: record.caps.memory_mib,
+            wall_secs: record.caps.wall_secs,
+            inputs,
+        };
+        let message =
+            job_assignment_message(&self.app_id, &record.run, attempt.attempt, &assignment).ok()?;
+        (hex::encode(calimero_identity::sha256(&message)) == attempt.assignment_digest)
+            .then_some(assignment)
     }
 
     /// The runner's name for job `job`'s step run `run` and its place in its tick's starts: a

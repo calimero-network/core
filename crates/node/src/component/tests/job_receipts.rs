@@ -3,7 +3,9 @@
 
 use serde_json::json;
 
-use super::job_ticks::{end_done, end_tick, file_mark, job, list_failing, submitted, T0};
+use super::job_ticks::{
+    end_done, end_tick, file_mark, job, list_failing, submitted, submitted_with_component, T0,
+};
 use super::jobs::RELEASE;
 use super::runs::{leader, World, INPUT};
 use super::*;
@@ -32,7 +34,7 @@ fn content_id(w: &World, key: &str) -> String {
 /// Job `j0-1-0`: tick 0 starts step `a` over file 4 and delivers it, the step ends done with file 5,
 /// tick 1 finishes.
 fn finished() -> World {
-    let mut w = submitted(None);
+    let mut w = submitted_with_component();
     let f = file_mark(4);
     let list = json!({ "v": 1, "commands": [
         { "start": { "step": "a", "method": "step", "inputs": [f.id] } },
@@ -296,6 +298,44 @@ fn signed(w: &World, key: &ed25519_dalek::SigningKey) -> ReceiptAnswer {
     }
 }
 
+fn proof_of(w: &World, run: &str) -> calimero_client::receipt::StepRunProof {
+    let key = ("j0-1-0".to_owned(), run.to_owned());
+    w.r.machine
+        .state
+        .component
+        .tables
+        .job_receipt_proofs()
+        .get(&key)
+        .unwrap()
+}
+
+#[test]
+fn a_run_carries_the_assignment_its_digest_hashes_and_none_when_the_digest_is_another() {
+    let mut w = submitted_with_component();
+    let failed = list_failing(&mut w, T0, "no");
+    let _a = w.finish(failed);
+    let p = proof_of(&w, T0);
+    let a = p
+        .job
+        .unwrap()
+        .assignment
+        .expect("the evidence of a run the leader assigned");
+    let bundle = "12".repeat(32);
+    assert_eq!(
+        (a.method.as_str(), a.bundle.as_str()),
+        ("runner", bundle.as_str())
+    );
+    assert_eq!(a.inputs.len(), 1);
+    assert_eq!(a.inputs[0].id, content_id(&w, &fid(INPUT)));
+
+    let mut w = submitted_with_component();
+    let k = super::runs::job_key(1);
+    let _a = w.assign(T0, &k);
+    let entry = w.done(T0, &k);
+    let _a = w.finish(entry);
+    assert!(proof_of(&w, T0).job.unwrap().assignment.is_none());
+}
+
 #[test]
 fn the_receipt_the_node_builds_verifies_offline_under_the_clients_checks() {
     let key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
@@ -320,7 +360,7 @@ fn the_receipt_the_node_builds_verifies_offline_under_the_clients_checks() {
     assert_eq!(receipt.deliveries.len(), 2);
     assert_eq!(receipt.usage.fuel, job(&w).budget.used.fuel.to_string());
 
-    let mut w = submitted(None);
+    let mut w = submitted_with_component();
     let failed = list_failing(&mut w, T0, "the input was empty");
     let a = w.finish(failed);
     assert!(a.status == Status::Ok, "{a:?}");

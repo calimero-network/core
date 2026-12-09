@@ -25,7 +25,9 @@ use super::admission::{admit_assignment, token_matches};
 use super::{exec, locked, JobNode};
 use crate::error::ApiError;
 use crate::files::{file_id, unwrap_for_job, JobWrap, WrapKind, SEGMENT_BYTES};
-use crate::job_wire::{assignment_message, is_hash, Assignment, Report, RunInput, SHA256_LEN};
+use crate::job_wire::{
+    assignment_digest, assignment_message, is_hash, Assignment, Report, RunInput, SHA256_LEN,
+};
 use crate::node::MAX_ARGS_BYTES;
 
 const JOB_RESULT_TTL: Duration = Duration::from_secs(60 * 60); // how long a finished or lost run is kept for its leader to collect
@@ -72,6 +74,8 @@ pub(super) struct Run {
     pub assignment: Assignment,
     /// What the leader signed; another assignment for the same attempt must match it.
     message: Vec<u8>,
+    /// What the cluster's report of this run is signed for: the assignment digest.
+    digest: [u8; 32],
     token: [u8; 32],
     pub prepared: Arc<Prepared>,
     /// The run's noise seed, unwrapped at admission and taken by the thread that runs it.
@@ -89,6 +93,7 @@ impl Run {
     pub(super) fn new(
         assignment: Assignment,
         message: Vec<u8>,
+        digest: [u8; 32],
         token: [u8; 32],
         prepared: Arc<Prepared>,
         seed: Zeroizing<[u8; 32]>,
@@ -97,6 +102,7 @@ impl Run {
         Self {
             assignment,
             message,
+            digest,
             token,
             prepared,
             seed: Mutex::new(Some(seed)),
@@ -114,8 +120,8 @@ impl Run {
     }
 
     /// What the cluster's report of this run is signed for.
-    pub(super) fn digest(&self) -> [u8; 32] {
-        calimero_identity::sha256(&self.message)
+    pub(super) const fn digest(&self) -> [u8; 32] {
+        self.digest
     }
 
     fn running(&self) -> bool {
@@ -401,7 +407,9 @@ pub(super) async fn assign(
     check_shape(&a)?;
     admit_assignment(&job.config, &a)?;
     let message = assignment_message(&a).map_err(|e| ApiError::internal(&e.to_string()))?;
-    let (run, is_new) = admit_run(&job, a, message)?;
+    let digest = assignment_digest(&a)
+        .map_err(|e| ApiError::bad_request("BAD_ASSIGNMENT", &e.to_string()))?;
+    let (run, is_new) = admit_run(&job, a, message, digest)?;
     if is_new {
         tokio::fs::create_dir_all(&run.dir).await.map_err(|e| {
             job.runs.remove(&run);
@@ -420,6 +428,7 @@ fn admit_run(
     job: &Arc<JobNode>,
     a: Assignment,
     message: Vec<u8>,
+    digest: [u8; 32],
 ) -> Result<(Arc<Run>, bool), ApiError> {
     let mut map = locked(&job.runs.map);
     if let Some(held) = map.get(&key_of(&a)) {
@@ -474,7 +483,7 @@ fn admit_run(
     let dir = job.scratch.join(job.next_dir().to_string());
     let token = hash_hex(&a.token).unwrap_or_default();
     let key = key_of(&a);
-    let run = Arc::new(Run::new(a, message, token, prepared, seed, dir));
+    let run = Arc::new(Run::new(a, message, digest, token, prepared, seed, dir));
     let _none = map.insert(key, Arc::clone(&run));
     Ok((run, true))
 }
@@ -784,6 +793,7 @@ mod tests {
         Arc::new(Run::new(
             a,
             Vec::new(),
+            [0; 32],
             [0; 32],
             prepared,
             Zeroizing::new([0; 32]),
