@@ -275,6 +275,20 @@ on the branch `chore/core-X`, as the organization's GitHub App, with
   `pins/staging/` stays as it is. The pull request is
   `chore/core-X` (`chore(pins): promote core X: main takes the staged pins and
   lockfiles`), and merging it publishes the apps.
+- When to merge, by cluster. A `cut` pull request on apps may merge at any
+  time: it affects only staging builds. Those builds are only meaningful once
+  the staging cluster (`eu-shared-staging-1`) runs `X`. Dispatch a `promotion`
+  only after the production cluster (`eu-shared-1`) runs `X`: it publishes
+  every app to production with `minRuntimeVersion` `X`, which a node on an older
+  core cannot run. What a cluster runs, read-only:
+  - production: `curl https://manager.cloud.calimero.network/api/directory/eu-shared-1`
+    lists the nodes; each node's `<url>/attestation?nonce=<64 hex>` (for example
+    `openssl rand -hex 32`) returns `data.release.version`, the mero-tee release
+    it runs; that release's `mero-tee/versions.json` (in calimero-network/mero-tee
+    at tag `mero-tee-v<version>`) gives `merodVersion`, the core it runs. Every
+    node must be on `X`.
+  - staging: the same with
+    `https://manager.staging.cloud.calimero.network/api/directory/eu-shared-staging-1`.
 - Every other repository, and apps' `mobile` surface, is bumped the same in both
   modes, as described below. An apps `main` without `pins/staging/` gets that
   committed-pin rewrite in both modes, with a warning.

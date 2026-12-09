@@ -428,6 +428,9 @@ jobs:
           Merging this publishes nothing to production; staging builds pick it up
           through \`scripts/apply-pins.py staging\`. Check that
           \`scripts/apply-pins.py --check staging\` passes on this pull request.
+          It may merge at any time; its staging builds are only meaningful once
+          \`eu-shared-staging-1\` runs \`$VERSION\` (core RELEASING.md, "How
+          consumers are bumped", says how to check).
           PR_BODY
           elif [ "$PROMOTED" = "true" ]; then
           cat > "$RUNNER_TEMP/pr-body.md" <<PR_BODY
@@ -444,8 +447,11 @@ jobs:
           and mobile clients were regenerated with \`$VERSION\`'s meroctl against
           those lockfiles, which came out unchanged. \`pins/staging/\` is unchanged.
 
-          **Merging this publishes the apps to production** (\`release.yml\` fans
-          out on a \`main\` push touching \`Cargo.toml\` or \`Cargo.lock\`).
+          **Merging this publishes the apps to production**: \`release.yml\` selects
+          production for every app whose committed pins or lockfiles moved (and
+          staging for apps whose regenerated ABIs or clients changed). Merge it only
+          once \`eu-shared-1\` runs \`$VERSION\` (core RELEASING.md, "How consumers
+          are bumped", says how to check).
           PR_BODY
           elif [ "$SURFACE" = "tee" ]; then
           cat > "$RUNNER_TEMP/pr-body.md" <<PR_BODY
