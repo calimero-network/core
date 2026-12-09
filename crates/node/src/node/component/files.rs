@@ -478,13 +478,18 @@ impl NodeFiles {
     }
 
     /// The record of `id` and its seal, if it is one of the app's sealed files; a run's log and a
-    /// file held inside a pipeline run are not ones the app's code sees. A compute run reads its
-    /// files through the job node's provider, never this one.
+    /// file held inside a pipeline run are not ones the app's code sees, unless the call was
+    /// sent those bytes itself. A compute run reads its files through the job node's provider,
+    /// never this one.
     fn sealed(&self, id: &str) -> Option<(&BlobRecord, &FileSeal)> {
         let raw = parse_blob_id(id)?;
         let pending = (self.body.iter().chain(&self.received)).find(|(b, _)| *b == raw);
         let record = self.blobs.get(&raw).or(pending.map(|(_, r)| r))?;
-        Some((record, Some(&record.file).filter(|f| !f.log && f.leaves())?))
+        let sent = pending.is_some();
+        Some((
+            record,
+            Some(&record.file).filter(|f| !f.log && (sent || f.leaves()))?,
+        ))
     }
 
     /// Records that the run opens file `id`; a run past [`MAX_OPENED_FILES`] distinct ones opens no more.

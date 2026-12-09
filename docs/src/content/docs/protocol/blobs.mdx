@@ -235,6 +235,7 @@ A body past the quota is `429 QUOTA_EXCEEDED`.
 A file is named by its bytes, so a body the app holds already is not stored or charged again.
 The call's caller is who sent the body.
 The body is held like any file: for an hour, and for good only if the method stores the id as a `BlobRef`.
+A call whose body or xcall ref carries bytes a pipeline run held reads them as its own file in that call; the record stays held.
 
 ## Exports
 

@@ -52,9 +52,8 @@ impl Rig {
         }
         let (alice, pk) = signed_up(&c, 0, "alice").await;
         let _org = alice.orgs().create("alice org", None, None).await.unwrap();
-        let compute = common::components("fixture-compute")
-            .compute
-            .expect("a compute component");
+        let built = common::components("fixture-compute");
+        let (app_wasm, compute) = (built.app, built.compute.expect("a compute component"));
         let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
         let (own, chain) = if modules {
             let module = mpk_parts(
@@ -76,7 +75,7 @@ impl Rig {
         let mpk = mpk_with_pipelines(
             "com.test.job",
             "1.0.0",
-            None,
+            (!modules).then_some(app_wasm.as_slice()),
             own,
             &[("pipelines/chain.yaml", &chain)],
             &key,
@@ -179,6 +178,60 @@ async fn runs_and_only_final_outputs_export(rig: Rig) {
         let e = rig.alice.export_file(&rig.app, id).await.unwrap_err();
         assert_eq!(refusal(&e).0, 404, "held file {id} leaves: {e}");
     }
+    drop(rig.c);
+}
+
+/// The same bytes sent again as a call body after a run held them: the call keeps the id, and a
+/// run starts on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn bytes_sent_again_after_a_run_held_them_are_kept_and_run_again() {
+    let rig = Rig::start(false).await;
+    let put = || async {
+        rig.alice
+            .call_with_body(&rig.app, "putBody", &json!({}), None, b"one input".to_vec())
+            .await
+            .map(|r| r.result)
+    };
+    let first = put().await.unwrap();
+    let id = first.as_str().expect("the file id").to_owned();
+    let req = Request::new(
+        Method::POST,
+        format!("apps/{}/pipelines/chain/runs", rig.app),
+    )
+    .json(json!({ "inputs": { "docs": [id] } }));
+    let started: Value = rig
+        .alice
+        .transport()
+        .send(req)
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let run = started["run"].as_str().expect("a run id").to_owned();
+    assert_eq!(rig.ended(&run).await["state"], "succeeded");
+
+    let again = put()
+        .await
+        .unwrap_or_else(|e| panic!("the same bytes again: {e}"));
+    assert_eq!(again, first, "the same bytes are the same file");
+
+    let req = Request::new(
+        Method::POST,
+        format!("apps/{}/pipelines/chain/runs", rig.app),
+    )
+    .json(json!({ "inputs": { "docs": [again] } }));
+    let started: Value = rig
+        .alice
+        .transport()
+        .send(req)
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let run = started["run"].as_str().expect("a run id").to_owned();
+    assert_eq!(rig.ended(&run).await["state"], "succeeded");
     drop(rig.c);
 }
 
