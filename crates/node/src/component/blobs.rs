@@ -162,6 +162,9 @@ pub struct BlobRecord {
     pub idle_since_ms: u64,
     /// What opening the file needs beyond the ciphertext.
     pub file: FileSeal,
+    /// A job's copy its submit's entry did not pay for: forgetting it gives back nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncharged: bool,
 }
 
 /// Whether recording a ref that names `sources` would give the file in `records` more origins
@@ -249,6 +252,7 @@ impl BlobRecord {
                 scope: mark.scope.clone(),
                 sources: Vec::new(),
             },
+            uncharged: false,
         };
         Some((id, record))
     }
@@ -719,7 +723,9 @@ impl BlobTable {
             .collect();
         due.into_iter()
             .filter_map(|(_, id)| {
-                let size = self.records.get(&id).map(|r| r.size);
+                let size = (self.records.get(&id))
+                    .filter(|r| !r.uncharged)
+                    .map(|r| r.size);
                 self.forget(tx, &id).then_some((id, size))
             })
             .collect()

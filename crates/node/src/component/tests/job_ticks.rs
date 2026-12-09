@@ -4,7 +4,9 @@
 use calimero_app_host::{MODULE_NOT_ALLOWED, MODULE_UNAVAILABLE};
 use serde_json::json;
 
-use super::jobs::{call_with, person, seal_of, submission, submit_of, world, RUNNER_CAPS};
+use super::jobs::{
+    call_with, charging, person, seal_of, submission, submit_of, world, RUNNER_CAPS,
+};
 use super::pipelines::{begin, start_step};
 use super::runs::{job_key, leader, report, reported_as, signed_timeout, World, DIGEST, INPUT};
 use super::*;
@@ -13,8 +15,8 @@ use crate::app::rows;
 use crate::component::budget::Units;
 use crate::component::job_ticks::*;
 use crate::component::jobs::{
-    job_file_id, pin_for, Job, JobChange, JobPin, JobState, StepEnd, StepRow, StepStatus,
-    Submission,
+    copy_bytes, job_file_id, pin_for, Job, JobChange, JobPin, JobState, StepEnd, StepRow,
+    StepStatus, Submission,
 };
 use crate::job_wire::{sign_report, FailReason, ReportStatus};
 use crate::types::AppRecord;
@@ -1020,6 +1022,7 @@ fn submit_pinned(w: &mut World, runner: &str, modules: Vec<JobPin>) {
         methods,
         owner,
         modules,
+        charged: 0,
     };
     call_with(w, person(), None, vec![change]);
 }
@@ -1974,4 +1977,38 @@ fn a_running_jobs_rows_are_never_released_even_once_its_deliveries_end() {
     assert_eq!(job(&w).state, JobState::Running);
     assert!(w.r.machine.state.component.head.releasing.is_empty());
     assert_eq!(job_files(&w), files);
+}
+
+/// What the forgotten files `ids` give back once collected.
+fn refunded(w: &World, ids: &[String]) -> u64 {
+    let queued = &w.r.machine.state.component.head.collect_files;
+    ids.iter().filter_map(|id| queued.get(id)).sum()
+}
+
+/// What job `j0-1-0`'s files give back once it finished, was released and they idled past their
+/// time, its submit charged `charged`.
+fn refunded_after_release(charged: u64) -> u64 {
+    let mut w = world();
+    let change = charging(submit_of("j0-1-0", submission()), charged);
+    call_with(&mut w, person(), None, vec![change]);
+    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+    let files = job_files(&w);
+    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    sweep_at(&mut w, at);
+    assert!(job_files(&w).is_empty());
+    sweep_at(&mut w, at + BLOB_IDLE_MS + SWEEP_EVERY_MS);
+    refunded(&w, &files)
+}
+
+#[test]
+fn a_released_jobs_files_give_back_what_its_submit_and_its_ticks_charged_and_no_more() {
+    let w = world();
+    let charged = copy_bytes(&w.r.machine.state.component.blobs.records, &submission());
+    let output = file_mark(4).size;
+    assert_eq!(refunded_after_release(charged), charged + output);
+    assert_eq!(
+        refunded_after_release(0),
+        output,
+        "a copy its submit did not charge gives back nothing"
+    );
 }

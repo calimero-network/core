@@ -184,6 +184,7 @@ fn a_call_that_submits_a_job_is_a_write() {
             methods: std::collections::BTreeMap::new(),
             owner: String::new(),
             modules: Vec::new(),
+            charged: 0,
         }],
         ..Outcome::default()
     };

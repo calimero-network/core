@@ -63,6 +63,7 @@ use crate::component::blobs::{
     MAX_UNREFERENCED_PER_SOURCE,
 };
 use crate::component::job_deliveries::{settle, Backoff, Settled, FILE_GONE, NO_DELIVERY_METHOD};
+use crate::component::jobs::JobChange;
 use crate::component::xcall::{
     backoff_ms, delivery_refs, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
 };
@@ -546,14 +547,24 @@ fn unmarked(kept: &[Blob], all: &[Blob]) -> Vec<Blob> {
         .collect()
 }
 
-/// The plaintext bytes `cmd` charges: its new files and its byte body; none when they overflow
-/// a `u64`.
+/// The plaintext bytes `cmd` charges: its new files, its byte body and the copies of the job it
+/// submits; none when they overflow a `u64`.
 fn new_file_bytes(cmd: &ComponentCmd) -> Option<u64> {
     let Some(outcome) = stored_outcome(cmd) else {
         return Some(0);
     };
     let held = entry_held(cmd).into_iter().map(|m| m.size);
-    (outcome.files.iter().map(|f| f.size).chain(held)).try_fold(0u64, u64::checked_add)
+    let copies = (outcome.job_changes.iter()).map(|c| match c {
+        JobChange::Submit { charged, .. } => *charged,
+        JobChange::Cancel { .. } => 0,
+    });
+    (outcome
+        .files
+        .iter()
+        .map(|f| f.size)
+        .chain(held)
+        .chain(copies))
+    .try_fold(0u64, u64::checked_add)
 }
 
 /// The blobs of `blobs` that `cmd` marks: a replaced entry marks fewer than the run made.
@@ -2251,6 +2262,7 @@ impl Node {
                         })
                         .collect();
                     let new = received.iter().filter(|b| !b.known).count();
+                    let records = Arc::clone(&state.1);
                     let (max_blobs, backlog) = self.received_limits();
                     if new > 0 && over_blob_limit(max_blobs, state.1.len(), new) {
                         refused = Some(ApiError::new(
