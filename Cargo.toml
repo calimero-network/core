@@ -149,7 +149,7 @@ url = "2.5.2"
 utoipa = { version = "6.0.0", default-features = false, features = ["macros"] }
 wasmtime = { version = "51.0.1", default-features = false }
 wasmtime-wasi = { version = "51.0.1", default-features = false }
-wasmparser = "0.263"
+wasmparser = "0.264"
 wat = "1.263.0"
 wit-bindgen = "0.63.0"
 wit-parser = "0.263.0"
