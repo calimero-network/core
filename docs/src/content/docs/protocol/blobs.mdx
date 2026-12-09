@@ -128,13 +128,15 @@ A segment the node does not hold is asked of a replica for at most 5 seconds.
 
 ### Bytes egress
 
+The owner's switch for it is called **Allow public file links** wherever core shows it to people; the manifest key (`bytes.egress`) and the routes keep their names.
 The one rule core enforces about bytes leaving: file content reaches a caller outside the app's owner and organization, or the app's own code, only through a declared egress the owner turned on.
 Two things have to hold (a member on the app's own page needs only the first, below).
 - **Declared by the release.** The signed manifest declares `bytes: { egress: true }`.
   The release's capability card carries it, and an update that adds it is red (`bytesEgress`), so no update on its own installs it and the update's consent page says so.
-- **Turned on by the owner.** The switch is off on every new install, even when the release declares egress, and an upgrade never turns it on.
+- **Turned on by the owner.** "Allow public file links" is off on every new install, even when the release declares egress, and an upgrade never turns it on.
   The app's owner or an admin of its organization sets it with `POST /apps/{app}/egress/bytes { "on": bool }`, with a passkey both ways.
   Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
+  A release that marks a public view without declaring `bytes.egress` is refused at upload and install with `400 PUBLIC_VIEW_NEEDS_EGRESS`, because a public view is never served without it, a value any more than a stream.
   `GET /apps/{app}/egress/bytes` reads whether the release declares it, `on` (whether callers outside the organization may receive the app's bytes: declared and switched on; members and the owner stream regardless) and the switch as last set; any member of the organization may read it, and gets `on` and `declared` without the switch (who set it and when).
   A switch ends when the app moves to another organization (`POST /apps/{app}/move`), when a release that does not declare egress takes over, and on an undo or an operator restore, which bring back state with an older switch, so each needs a fresh turn-on.
 
@@ -283,7 +285,7 @@ Only a view takes the mark: it is a compile error on any other method, and the h
 It is not `#[app::public]`, which marks the methods a public link's visitor may call, and neither implies the other.
 The consent page lists a release's public views (`publicViews` on its capability card, and the `publicView` flag of each added or changed method in an upgrade's sheet).
 
-- **Egress.** Every public view answer, a value or a stream, is egress: it is served only while the release declares `bytes.egress` and the owner has the switch on, with the same epoch rule as [Bytes egress](#bytes-egress).
+- **Egress.** Every public view answer, a value or a stream, is egress: it is served only while the release declares `bytes.egress` (a release marking a public view without it is refused at upload, `400 PUBLIC_VIEW_NEEDS_EGRESS`) and the owner has "Allow public file links" on, with the same epoch rule as [Bytes egress](#bytes-egress).
   Otherwise the answer is `404`, the same one a method that is not a public view gets, so it never says whether the method exists.
   Anything short of an app that declares `bytes.egress`, a method its release marks and the switch on is that same `404` (same body, same headers), before `args` is read and before a read token is taken.
   The switch is first read from the node's own copy of the app, so a switch that is off never costs a leader read; a copy that lags the owner's change answers by its own state for a short window.

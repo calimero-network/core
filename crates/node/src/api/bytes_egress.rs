@@ -132,12 +132,12 @@ pub(super) async fn bytes_egress_set(
     Path(app_id): Path<String>,
     Json(body): Json<EgressBody>,
 ) -> ApiResult<Json<Logged>> {
-    let (p, app) = manager(&node, &headers, &app_id, "sets its bytes egress").await?;
+    let (p, app) = manager(&node, &headers, &app_id, "sets its public file links").await?;
     if body.on && !node.declares_bytes_egress(&app.app_id, &app.bundle) {
         return Err(ApiError::new(
             409,
             NOT_DECLARED,
-            "the app's release does not declare bytes.egress",
+            "the app's release does not declare bytes.egress, so public file links cannot be allowed",
         ));
     }
     let account = p.account()?;
@@ -184,7 +184,7 @@ pub(super) async fn bytes_egress_read(
         &node,
         &headers,
         &app_id,
-        "or a member it admits reads its bytes egress",
+        "or a member it admits reads its public file links",
         reads_switch,
     )
     .await?;
@@ -206,7 +206,7 @@ pub(super) async fn bytes_egress_log(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult<Json<BytesEgressLog>> {
-    let (_p, app) = manager(&node, &headers, &app_id, "reads its bytes egress log").await?;
+    let (_p, app) = manager(&node, &headers, &app_id, "reads its public file links log").await?;
     let EgressState { rows, totals, .. } = node.bytes_egress_strong(&app, true).await?;
     Ok(Json(BytesEgressLog { rows, totals }))
 }
@@ -240,7 +240,7 @@ impl EgressWatch {
         if self.check.as_ref().is_some_and(JoinHandle::is_finished) {
             if let Some(check) = self.check.take() {
                 match check.await {
-                    Ok(Ok(false)) => return Err("bytes egress was turned off"),
+                    Ok(Ok(false)) => return Err("public file links were turned off"),
                     Ok(Ok(true)) => self.confirmed = Instant::now(),
                     Ok(Err(_)) | Err(_) => {}
                 }
@@ -258,7 +258,7 @@ impl EgressWatch {
         if self.confirmed.elapsed() >= tuned!(node, EGRESS_GRACE, EGRESS_GRACE) {
             #[cfg(feature = "testing")]
             crate::testing::note_egress_unconfirmed_cut(&node.config.data_dir);
-            return Err("bytes egress could not be confirmed");
+            return Err("public file links could not be confirmed");
         }
         Ok(())
     }

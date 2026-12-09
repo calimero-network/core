@@ -55,7 +55,11 @@ fn id_of(v: &Value) -> String {
 /// The package `package` at `version` with the `uses` the sender and the peer name, from a
 /// release that declares `bytes.egress` when asked.
 fn release(package: &str, version: &str, uses: Value, egress: bool) -> Vec<u8> {
-    let wasm = common::component("fixture-files");
+    let wasm = if egress {
+        common::component("fixture-files")
+    } else {
+        common::component_without_public_views("fixture-files")
+    };
     release_of(package, version, (&wasm, None), uses, egress)
 }
 

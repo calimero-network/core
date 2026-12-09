@@ -111,14 +111,14 @@ def sync_detailed(
     client: AuthenticatedClient,
     body: BytesEgressSetBody,
 ) -> Response[Union[Error, Logged]]:
-    """Turn an app's bytes egress on or off
+    r"""Allow or stop public file links for an app
 
-     Whether a view's stream may go to a caller who is neither the app's owner nor a member of its
-    organization: off on every new install, even when the release declares `bytes.egress`; while off or
-    undeclared such a stream is `404`, and the owner's and members' streams are never affected. The
-    app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first;
-    the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409
-    BYTES_EGRESS_NOT_DECLARED`.
+     \"Allow public file links\": whether a view's stream may go to a caller who is neither the app's
+    owner nor a member of its organization: off on every new install, even when the release declares
+    `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams
+    are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }`
+    either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not
+    declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -154,14 +154,14 @@ def sync(
     client: AuthenticatedClient,
     body: BytesEgressSetBody,
 ) -> Optional[Union[Error, Logged]]:
-    """Turn an app's bytes egress on or off
+    r"""Allow or stop public file links for an app
 
-     Whether a view's stream may go to a caller who is neither the app's owner nor a member of its
-    organization: off on every new install, even when the release declares `bytes.egress`; while off or
-    undeclared such a stream is `404`, and the owner's and members' streams are never affected. The
-    app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first;
-    the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409
-    BYTES_EGRESS_NOT_DECLARED`.
+     \"Allow public file links\": whether a view's stream may go to a caller who is neither the app's
+    owner nor a member of its organization: off on every new install, even when the release declares
+    `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams
+    are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }`
+    either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not
+    declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -192,14 +192,14 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     body: BytesEgressSetBody,
 ) -> Response[Union[Error, Logged]]:
-    """Turn an app's bytes egress on or off
+    r"""Allow or stop public file links for an app
 
-     Whether a view's stream may go to a caller who is neither the app's owner nor a member of its
-    organization: off on every new install, even when the release declares `bytes.egress`; while off or
-    undeclared such a stream is `404`, and the owner's and members' streams are never affected. The
-    app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first;
-    the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409
-    BYTES_EGRESS_NOT_DECLARED`.
+     \"Allow public file links\": whether a view's stream may go to a caller who is neither the app's
+    owner nor a member of its organization: off on every new install, even when the release declares
+    `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams
+    are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }`
+    either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not
+    declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -233,14 +233,14 @@ async def asyncio(
     client: AuthenticatedClient,
     body: BytesEgressSetBody,
 ) -> Optional[Union[Error, Logged]]:
-    """Turn an app's bytes egress on or off
+    r"""Allow or stop public file links for an app
 
-     Whether a view's stream may go to a caller who is neither the app's owner nor a member of its
-    organization: off on every new install, even when the release declares `bytes.egress`; while off or
-    undeclared such a stream is `404`, and the owner's and members' streams are never affected. The
-    app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first;
-    the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409
-    BYTES_EGRESS_NOT_DECLARED`.
+     \"Allow public file links\": whether a view's stream may go to a caller who is neither the app's
+    owner nor a member of its organization: off on every new install, even when the release declares
+    `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams
+    are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }`
+    either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not
+    declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

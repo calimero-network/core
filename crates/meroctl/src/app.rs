@@ -85,7 +85,7 @@ pub enum AppCmd {
         #[arg(long)]
         allow_incomplete: bool,
     },
-    /// The app's bytes egress switch: whether a caller outside its owner and organization may
+    /// Allow public file links: whether a caller outside the app's owner and organization may
     /// be served its files. Without a state, read it (and whether the release declares
     /// `bytes.egress`). `on` or `off` sets it: its owner or an organization admin, with a
     /// passkey (`--dev-passkey` on a development cluster). Not the network egress of `org egress`.

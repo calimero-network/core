@@ -170,7 +170,7 @@ async fn a_release_that_declares_no_egress_cuts_a_non_members_stream_in_progress
     let mut outsider = open_big(&w, &w.carol[0], &file).await;
     let first = outsider.chunk().await.unwrap().unwrap().len();
     let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
-    let wasm = common::component("fixture-files");
+    let wasm = common::component_without_public_views("fixture-files");
     let plain = common::mpk_parts(PACKAGE, "1.1.0", Some(&wasm), None, "0.1.0", &key);
     let _ok = w
         .alice
@@ -204,7 +204,7 @@ async fn a_release_that_declares_no_egress_cuts_a_members_stream_on_the_apps_own
     assert_eq!(open.status().as_u16(), 200, "served under the declaration");
     let first = open.chunk().await.unwrap().unwrap().len();
     let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
-    let wasm = common::component("fixture-files");
+    let wasm = common::component_without_public_views("fixture-files");
     let plain = common::mpk_parts(PACKAGE, "1.1.0", Some(&wasm), None, "0.1.0", &key);
     let _ok = w
         .alice

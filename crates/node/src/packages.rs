@@ -113,6 +113,9 @@ pub const NO_COMPUTE_METHODS: &str = "NO_COMPUTE_METHODS";
 /// The refusal when a compute component's methods or caps differ from the main ABI's.
 pub const COMPUTE_ABI_MISMATCH: &str = "COMPUTE_ABI_MISMATCH";
 
+/// The refusal when a release marks a view `public_view` without declaring `bytes.egress`.
+pub const PUBLIC_VIEW_NEEDS_EGRESS: &str = "PUBLIC_VIEW_NEEDS_EGRESS";
+
 /// `e` naming the release's `service` it refused, and whether it was that service's
 /// compute component.
 #[must_use]
@@ -516,6 +519,18 @@ impl Node {
                 .compile(Engine::App, actor, &hash, bytes)
                 .await
                 .map_err(|e| compile_refusal(e, &service, false))?;
+            if !manifest.bytes.is_some_and(|b| b.egress)
+                && main.abi.methods.values().any(|m| m.public_view)
+            {
+                return Err(of_service(
+                    ApiError::bad_request(
+                        PUBLIC_VIEW_NEEDS_EGRESS,
+                        "the release marks a view `public_view` but its manifest does not declare `bytes.egress`: a public view is served only to an app that allows public file links",
+                    ),
+                    &service,
+                    false,
+                ));
+            }
             let mut job_caps = None;
             if let Some(job) = job {
                 let job_hash = hex::encode(calimero_identity::sha256(&job));
