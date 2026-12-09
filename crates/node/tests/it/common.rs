@@ -23,6 +23,17 @@ pub fn component(name: &str) -> Vec<u8> {
     components(name).app
 }
 
+/// [`component`] with every `publicView` mark cleared: the release of an app that declares no
+/// `bytes.egress`, which the node refuses while any view is marked.
+pub fn component_without_public_views(name: &str) -> Vec<u8> {
+    let wasm = component(name);
+    let mut abi = calimero_app_build::abi_of(&wasm).unwrap().unwrap();
+    for m in abi["methods"].as_object_mut().unwrap().values_mut() {
+        m["publicView"] = serde_json::json!(false);
+    }
+    calimero_app_build::with_abi(&wasm, &abi).unwrap()
+}
+
 /// The app `apps/<name>`'s app component and, when it declares compute methods, its compute component.
 pub fn components(name: &str) -> CachedApp {
     build(&Path::new("apps").join(name))

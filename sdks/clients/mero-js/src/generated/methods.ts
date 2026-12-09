@@ -58,7 +58,7 @@ export function createRoutes(api: RouteClient) {
       bytesEgressLog: (args: operations['bytes_egress_log']['parameters']['path'], options?: MethodOptions): Promise<operations['bytes_egress_log']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/apps/{app}/egress/bytes/log","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['bytes_egress_log']['responses'][200]['content']['application/json']>,
       /**
-       * An app's bytes egress switch.
+       * Whether an app allows public file links.
        *
        * `GET /apps/{app}/egress/bytes` (`bytes_egress_read`). **Who:** an account holder (a passkey session not bound to an app's frontend).
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
@@ -66,7 +66,7 @@ export function createRoutes(api: RouteClient) {
       bytesEgressRead: (args: operations['bytes_egress_read']['parameters']['path'], options?: MethodOptions): Promise<operations['bytes_egress_read']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/apps/{app}/egress/bytes","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['bytes_egress_read']['responses'][200]['content']['application/json']>,
       /**
-       * Turn an app's bytes egress on or off.
+       * Allow or stop public file links for an app.
        *
        * `POST /apps/{app}/egress/bytes` (`bytes_egress_set`). **Who:** an account holder (a passkey session not bound to an app's frontend).
        * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
