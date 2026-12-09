@@ -14,6 +14,11 @@ name: SDK mero-js
 on:
   workflow_call:
     inputs:
+      version:
+        description: "The release a cut publishes, as release.yml named it (1.0.0-rc.45); empty: the version the tree states"
+        type: string
+        required: false
+        default: ""
       publish:
         description: "Publish @calimero-network/mero-js to npm after the tests pass"
         type: boolean
@@ -99,6 +104,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # A cut publishes under the name release.yml gave it (scripts/release-cut.py),
+      # whatever candidate suffix the commit still carries.
+      - name: Stamp the cut's version
+        if: inputs.version != ''
+        working-directory: .
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 scripts/release-cut.py stamp "$VERSION"
 
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1

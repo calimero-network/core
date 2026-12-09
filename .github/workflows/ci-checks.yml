@@ -308,6 +308,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/tests/fetch-release-app-test.py
 
+      # release.yml names each cut from the highest tag; a wrong name publishes under it.
+      - name: Test release-cut
+        if: ${{ !cancelled() }}
+        run: python3 scripts/tests/release-cut-test.py
+
   # Clippy builds in check mode, which the test build's cache does not hold, so lint
   # keeps a group of its own, saved by a push to master (the one push job that lints).
   rust-lint:

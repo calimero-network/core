@@ -20,6 +20,11 @@ name: SDK mero-py
 on:
   workflow_call:
     inputs:
+      version:
+        description: "The release a cut publishes, as release.yml named it (1.0.0-rc.45); empty: the version the tree states"
+        type: string
+        required: false
+        default: ""
       publish:
         description: "Build the sdist and every wheel and publish them to PyPI (release.yml on a core tag)"
         type: boolean
@@ -210,6 +215,16 @@ jobs:
         with:
           persist-credentials: false
 
+      # A cut publishes under the name release.yml gave it (scripts/release-cut.py),
+      # whatever candidate suffix the commit still carries.
+      - name: Stamp the cut's version
+        if: inputs.version != ''
+        working-directory: .
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 scripts/release-cut.py stamp "$VERSION"
+
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -281,6 +296,17 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
+
+      # A cut publishes under the name release.yml gave it (scripts/release-cut.py),
+      # whatever candidate suffix the commit still carries.
+      - name: Stamp the cut's version
+        if: inputs.version != ''
+        working-directory: .
+        # Windows too: bash, and the interpreter setup-python installed.
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python scripts/release-cut.py stamp "$VERSION"
 
       # `aws-lc-sys` assembles its x86_64 primitives with NASM on windows-msvc.
       - name: Install NASM

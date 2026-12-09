@@ -143,21 +143,36 @@ a line is a human's decision.
 
 ## This repository: core
 
-Core does not release from commit types. Its version is chosen by hand in a
-release pull request; the rules above still apply to every title (the `PR Title`
-check lints them) and to what counts as breaking.
+Core does not release from commit types. Its release (`X.Y.Z`) is chosen by hand,
+and each cut of it is numbered by CI; the rules above still apply to every title
+(the `PR Title` check lints them) and to what counts as breaking.
 
 ### How a release is cut
 
-- **Version.** The one version of every public crate, `merod` and `meroctl` is `version` under `[workspace.metadata.workspaces]` in the root
-  `Cargo.toml` (`1.0.0-rc.44` at the time of writing). Nothing else holds it.
-- **Release pull request.** `chore(release): cut X` sets that version to `X`,
-  and the SDKs' root `VERSION` to the same (`python3 scripts/sdks.py version-sync`
-  then writes it into every SDK's version files; the `SDK scope` job fails while
-  they differ), and nothing else. Deciding to cut a release and merging this pull request is
+- **Version.** The one release of every public crate, `merod` and `meroctl` is `version` under `[workspace.metadata.workspaces]` in the root
+  `Cargo.toml` (`1.0.0-rc.44` at the time of writing). Only its `X.Y.Z` names the
+  release; a candidate suffix the commit still carries (`-rc.44`) is ignored by a cut.
+  The SDKs' root `VERSION` states the same (`python3 scripts/sdks.py version-sync`
+  writes it into every SDK's version files; the `SDK scope` job fails while they differ).
+- **The cut's name.** A cut of `X.Y.Z` is named `X.Y.Z-rc.N`, where `N` is one more
+  than the highest `-rc.N` of any tag from 1.0.0 on (`scripts/release-cut.py`): one
+  counter shared by master and every `release/X.Y` branch, never reset (the 0.x lines
+  kept their own; 0.11.0 reached rc.90). `release.yml` reads the tags and creates the
+  new tag while holding a lock (the `release-cut-name` concurrency group), so two cuts
+  never take the same number. The binaries, the image, the crates and the SDKs all
+  carry that name: the binaries through `CALIMERO_RELEASE` (`--version` prints it as
+  `X.Y.Z+rc.N`), the crates and SDKs through `scripts/release-cut.py stamp` in the job
+  that publishes them. A re-run of a cut's run reuses the name its commit already
+  carries.
+- **Release pull request.** A pull request titled `chore(release): cut X.Y.Z`, where
+  `X.Y.Z` is the release `Cargo.toml` carries (a title for another release fails the
+  run). The title is what makes its merge a cut; the pull request changes whatever the
+  cut needs (the upgrade path pin, docs), and the version only when the release itself
+  moves (freezing moves master to the next minor, a hotfix moves the patch on its
+  branch). Deciding to cut a release and merging this pull request is
   a human's call; an agent drafts one only when asked. It runs `e2e.yml` in full
   before it merges (any other PR runs it after, on master): the merge publishes. Cut
-  it from a green master, with no open `master is red` issue.
+  it from a green branch, with no open `master is red` issue.
 - **Release notes, not a changelog file.** Core keeps no `CHANGELOG.md`: a
   hand-written one conflicted in nearly every pull request. The release's notes
   are generated when it is created (`gh release create --generate-notes`): every
@@ -166,14 +181,15 @@ check lints them) and to what counts as breaking.
   something (a hard cutover always does). What a caller or operator must do goes
   in the PR body, which the notes link. Entries up to 1.0.0-rc.30 are in the
   [last `CHANGELOG.md`](https://github.com/calimero-network/core/blob/5757c837baf65fc1b58c79b111c489acfb05a300/CHANGELOG.md).
-- **Merge to master.** [`release.yml`](.github/workflows/release.yml) runs on
-  every push to master. Its `prepare` job reads the version; when no GitHub Release named `X` exists yet, it creates the release
-  and its tag `X` (the bare version, no `v`) at the merged commit, marked as a
-  pre-release when the version has a suffix such as `-rc.N`. A push that does
-  not change the version builds and releases nothing. Only a cut builds the
+- **Merge to master or `release/X.Y`.** [`release.yml`](.github/workflows/release.yml) runs on
+  every push to master and to `release/*`. Its `prepare` job looks for a cut among the
+  pushed commits (`chore(release): cut X.Y.Z`, wherever the merge queue put it); for
+  one, it names the cut and creates the GitHub pre-release and its tag `X.Y.Z-rc.N`
+  (the bare version, no `v`) at the pushed head. Any other push builds and releases
+  nothing. On `release/X.Y` only `X.Y.*` releases are cut. Only a cut builds the
   binaries and the image, tests the image (`E2E on the merod image`), and then
-  publishes. A manual dispatch of `release.yml` builds and tests the same way
-  without publishing.
+  publishes. A manual dispatch of `release.yml` builds and tests the version the tree
+  states without publishing.
 - **The upgrade path pin.** Once the release's assets are up, a follow-up pull
   request (`chore(release): upgrade path from X`) sets `.github/upgrade-from` to
   `X`, at the latest in the next release pull request. Hard cutovers set it to
@@ -183,7 +199,9 @@ check lints them) and to what counts as breaking.
 
 ### What a release publishes
 
-All from `release.yml`, on master only:
+All from `release.yml`, on a cut (master or `release/X.Y`). A cut on `release/X.Y`
+publishes the same under its name but moves no `prerelease` image tag, opens no
+Homebrew pull request and no fleet bump; its SDKs go to npm `next-X.Y`, never `next`:
 
 | What | Where |
 | --- | --- |
@@ -208,14 +226,17 @@ above. No other image tags are pushed: there is no `edge` or per-commit image.
 
 ### Pre-releases
 
-- Until 1.0 is final, releases are `1.0.0-rc.N`: GitHub pre-releases, the
-  `prerelease` image tag, and pre-release crate versions.
+- Every cut is a candidate, `X.Y.Z-rc.N`: a GitHub pre-release, the
+  `prerelease` image tag (master's cuts), and pre-release crate and SDK versions.
+  Only a promotion makes a final `X.Y.Z`; it is not automated yet.
 
 ### Manual steps that need a human
 
 - Opening and merging the release pull request, and the upgrade path follow-up.
 - A failed release build is fixed by re-running that same run (the tag points
-  at its commit), not by a new tag. If the release could not be created because
+  at its commit, and the re-run reuses its name), not by a new tag. A cut whose run
+  was cancelled while it waited for the lock (a third cut arriving while one ran and
+  one waited) is re-run the same way, and takes the next number. If the release could not be created because
   master moved on, the job's error prints the `gh api` commands to create the
   tag and release by hand; only a human runs them.
 - Majors: the fleet bump skips a major jump (see the shared rules), so a core
