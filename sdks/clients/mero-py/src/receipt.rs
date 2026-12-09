@@ -75,7 +75,8 @@ pub(crate) fn verify_job_receipt(
 mod tests {
     use super::*;
 
-    const VECTORS: &str = include_str!("../tests/fixtures/receipt-vectors.json");
+    const VECTORS: &str =
+        include_str!("../../../../crates/client/tests/fixtures/receipt-vectors.json");
 
     fn vectors() -> Value {
         serde_json::from_str(VECTORS).unwrap()
@@ -103,12 +104,42 @@ mod tests {
         assert!(!keys.is_empty());
     }
 
+    /// `base` with the `[pointer, value]` sets and `[pointer]` removals of `ops` applied.
+    fn patched(base: &Value, ops: &[Value]) -> Value {
+        let mut out = base.clone();
+        for op in ops {
+            let (parent, last) = op[0].as_str().unwrap().rsplit_once('/').unwrap();
+            let holder = if parent.is_empty() {
+                &mut out
+            } else {
+                out.pointer_mut(parent).unwrap()
+            };
+            match (holder, op.get(1)) {
+                (Value::Object(m), Some(v)) => {
+                    let _old = m.insert(last.to_owned(), v.clone());
+                }
+                (Value::Object(m), None) => {
+                    let _old = m.remove(last);
+                }
+                (Value::Array(a), Some(v)) => a[last.parse::<usize>().unwrap()] = v.clone(),
+                _ => panic!("cannot apply {op}"),
+            }
+        }
+        out
+    }
+
     #[test]
     fn each_refused_vector_is_refused_at_its_stage() {
         let v = vectors();
-        for r in v["jobRunReceipt"]["refused"].as_array().unwrap() {
-            let err = check_job_receipt(&r["answer"].to_string(), &key(&v), &held(&r["expect"]))
-                .unwrap_err();
+        let run = &v["jobRunReceipt"];
+        for r in run["refused"].as_array().unwrap() {
+            let answer = patched(&run["answer"], r["ops"].as_array().unwrap());
+            let err = check_job_receipt(
+                &answer.to_string(),
+                &key(&v),
+                &held(r.get("expect").unwrap_or(&run["expect"])),
+            )
+            .unwrap_err();
             let what = r["what"].as_str().unwrap();
             let stage = match err {
                 Refusal::Signature(_) => "signature",

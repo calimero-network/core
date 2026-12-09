@@ -31,8 +31,7 @@ import {
   type ReportFields,
 } from './receipts.js';
 
-// fixtures/receipt-vectors.json is core's `receipt_vectors` test output (refresh it with
-// `pnpm refresh:vectors`); core's e2e `clients` job fails when this copy differs from its own.
+// core's `receipt_vectors` test output, read where core keeps it (crates/client/tests/fixtures).
 interface Vectors {
   bindings: { receiptKey: string; governance: Governance; governanceCanonical: string; cluster: string; node: number; binding: string }[];
   nonce: string;
@@ -49,11 +48,24 @@ interface Vectors {
   jobKeyBindings: { transportKey: string; jobKey: string; release: string; cluster: string; node: number; clusterIdentity: string | null; binding: string }[];
   jobScratchBindings: { inner: string; scratch: string; kms: Record<string, unknown> | null; binding: string }[];
   jobReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer };
-  jobRunReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer; expect: JobExpect; refused: { what: string; stage: 'signature' | 'runs'; error?: string; expect: JobExpect; answer: ReceiptAnswer }[] };
+  jobRunReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer; expect: JobExpect; refused: { what: string; stage: 'signature' | 'runs'; error?: string; expect?: JobExpect; ops: [string, unknown?][] }[] };
 }
 const v = JSON.parse(
-  readFileSync(fileURLToPath(new URL('./fixtures/receipt-vectors.json', import.meta.url)), 'utf8'),
+  readFileSync(fileURLToPath(new URL('../../../../../crates/client/tests/fixtures/receipt-vectors.json', import.meta.url)), 'utf8'),
 ) as Vectors;
+
+/** `base` with the `[pointer, value]` sets and `[pointer]` removals of `ops` applied (the file keeps each refused answer as its edits). */
+function patched<T>(base: T, ops: [string, unknown?][]): T {
+  const out = structuredClone(base) as Record<string, unknown>;
+  for (const [path, ...value] of ops) {
+    const keys = path.split('/').slice(1);
+    const last = keys.pop() as string;
+    const holder = keys.reduce<any>((o, k) => o[k], out);
+    if (value.length === 0) delete holder[last];
+    else holder[last] = value[0];
+  }
+  return out as T;
+}
 
 const MOCK: NodePolicy = { allowMock: true };
 const APP = 'app-1';
@@ -857,13 +869,15 @@ describe('a job receipt (core receipt_vectors jobRunReceipt)', () => {
     };
     for (const r of refused) {
       let said = '';
+      const refusedAnswer = patched(answer, r.ops);
+      const heldTo = r.expect ?? held;
       if (r.stage === 'signature') {
-        said = await verifyJobReceipt(r.answer, keyOf('1'), r.expect).then(
+        said = await verifyJobReceipt(refusedAnswer, keyOf('1'), heldTo).then(
           () => expect.fail(`${r.what} was not refused`),
           reason,
         );
       } else {
-        const receipt = await verifyJobReceipt(r.answer, keyOf('1'), r.expect);
+        const receipt = await verifyJobReceipt(refusedAnswer, keyOf('1'), heldTo);
         said = await verifyJobRuns(receipt).then(() => expect.fail(`${r.what} was not refused`), reason);
       }
       if (r.error) expect(said, r.what).toContain(r.error);

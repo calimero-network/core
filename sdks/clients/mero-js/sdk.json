@@ -31,7 +31,6 @@
   "generated": [
     "src/generated",
     "src/products/kv",
-    "src/client/fixtures/receipt-vectors.json",
     "src/client/fixtures/stream-vectors.json"
   ],
   "workflow": ".github/workflows/sdk-mero-js.yml"

@@ -1,4 +1,4 @@
-//! Generates `tests/fixtures/receipt-vectors.json`, the vectors mero-js tests its receipt
+//! Generates `tests/fixtures/receipt-vectors.json`, the vectors every SDK tests its receipt
 //! verification against, from this crate's own functions, and checks core accepts each one.
 //! `UPDATE_RECEIPT_VECTORS=1 cargo test -p calimero-client --test receipt_vectors` rewrites the
 //! file; without it the test fails while the committed file differs from what is built now.
@@ -780,6 +780,102 @@ fn job_run_expect() -> Value {
     json!({"app": "app-1", "job": "j7-3-0", "minVersion": 2})
 }
 
+/// The edits that turn `base` into `new`: `[pointer, value]` sets and `[pointer]` removals, so a
+/// refused answer is stored as its base and what differs.
+fn diff_ops(base: &Value, new: &Value, at: &str, out: &mut Vec<Value>) {
+    match (base, new) {
+        (Value::Object(b), Value::Object(n)) => {
+            for k in b.keys().filter(|k| !n.contains_key(*k)) {
+                out.push(json!([format!("{at}/{k}")]));
+            }
+            for (k, v) in n {
+                assert!(!k.contains(['/', '~']), "{k} needs a pointer escape");
+                match b.get(k) {
+                    Some(old) => diff_ops(old, v, &format!("{at}/{k}"), out),
+                    None => out.push(json!([format!("{at}/{k}"), v])),
+                }
+            }
+        }
+        (Value::Array(b), Value::Array(n)) if b.len() == n.len() => {
+            for (i, (old, v)) in b.iter().zip(n).enumerate() {
+                diff_ops(old, v, &format!("{at}/{i}"), out);
+            }
+        }
+        _ if base != new => out.push(json!([at, new])),
+        _ => {}
+    }
+}
+
+/// `base` with `ops` applied: the inverse of [`diff_ops`].
+fn apply_ops(base: &Value, ops: &[Value]) -> Value {
+    let mut out = base.clone();
+    for op in ops {
+        let path = op[0].as_str().unwrap();
+        let (parent, last) = path.rsplit_once('/').unwrap();
+        let holder = if parent.is_empty() {
+            &mut out
+        } else {
+            out.pointer_mut(parent).unwrap()
+        };
+        match (holder, op.get(1)) {
+            (Value::Object(m), Some(v)) => {
+                let _old = m.insert(last.to_owned(), v.clone());
+            }
+            (Value::Object(m), None) => {
+                let _old = m.remove(last);
+            }
+            (Value::Array(a), Some(v)) => a[last.parse::<usize>().unwrap()] = v.clone(),
+            _ => panic!("cannot apply {op}"),
+        }
+    }
+    out
+}
+
+/// A refused case without its answer: what differs from the accepted answer, and what its
+/// caller expects when that is not what the accepted one does.
+fn compact_refusal(full: &Value, base: &Value, expect: &Value) -> Value {
+    let mut ops = Vec::new();
+    diff_ops(base, &full["answer"], "", &mut ops);
+    assert_eq!(apply_ops(base, &ops), full["answer"], "{}", full["what"]);
+    let mut out = json!({"what": full["what"], "stage": full["stage"], "ops": ops});
+    for k in ["error"] {
+        if let Some(v) = full.get(k) {
+            out[k] = v.clone();
+        }
+    }
+    if &full["expect"] != expect {
+        out["expect"] = full["expect"].clone();
+    }
+    out
+}
+
+/// The vectors as one line per vector: objects two levels deep and the lists of vectors under
+/// them are spread over lines, the rest is compact.
+fn one_vector_per_line(value: &Value, depth: usize) -> String {
+    let pad = "  ".repeat(depth + 1);
+    let end = "  ".repeat(depth);
+    match value {
+        Value::Object(m) if depth < 2 => {
+            let rows: Vec<String> = m
+                .iter()
+                .map(|(k, v)| {
+                    format!(
+                        "{pad}{}: {}",
+                        Value::from(k.as_str()),
+                        one_vector_per_line(v, depth + 1)
+                    )
+                })
+                .collect();
+            format!("{{\n{}\n{end}}}", rows.join(",\n"))
+        }
+        Value::Array(a) if depth < 3 && a.len() > 1 => {
+            let rows: Vec<String> = a.iter().map(|v| format!("{pad}{v}")).collect();
+            format!("[\n{}\n{end}]", rows.join(",\n"))
+        }
+        _ => value.to_string(),
+    }
+}
+
 async fn build() -> Value {
     let mock = Policy {
         allow_mock: true,
@@ -847,14 +943,19 @@ async fn build() -> Value {
     assert_eq!(keys.get(&job_key), Some(&4));
     let run_doc = job_run_attestation(&parsed, CLUSTER, &job_key, 4).unwrap();
     verify_job_key(run_doc, &JOB_NONCE, &mock).await.unwrap();
-    let refusals = job_run_refusals(&run_receipt, &run_answer);
-    for r in &refusals {
-        let a: ReceiptAnswer = serde_json::from_value(r["answer"].clone()).unwrap();
-        let (app, job) = (r["expect"]["app"].as_str(), r["expect"]["job"].as_str());
+    let base = serde_json::to_value(&run_answer).unwrap();
+    let refused: Vec<Value> = job_run_refusals(&run_receipt, &run_answer)
+        .iter()
+        .map(|full| compact_refusal(full, &base, &expect))
+        .collect();
+    for r in &refused {
+        let held_to = r.get("expect").unwrap_or(&expect);
+        let a: ReceiptAnswer =
+            serde_json::from_value(apply_ops(&base, r["ops"].as_array().unwrap())).unwrap();
         let expect = JobExpect {
-            app: app.unwrap(),
-            job: job.unwrap(),
-            min_version: r["expect"]["minVersion"].as_u64().unwrap() as u32,
+            app: held_to["app"].as_str().unwrap(),
+            job: held_to["job"].as_str().unwrap(),
+            min_version: held_to["minVersion"].as_u64().unwrap() as u32,
         };
         let held = verify_signed_job_receipt(&a, &node1, &expect);
         let signed = held.is_ok();
@@ -890,14 +991,14 @@ async fn build() -> Value {
             "jobNonce": hx(JOB_NONCE),
             "expect": expect,
             "answer": run_answer,
-            "refused": refusals,
+            "refused": refused,
         },
     })
 }
 
 #[tokio::test]
 async fn the_committed_receipt_vectors_are_what_core_produces() {
-    let mut text = serde_json::to_string_pretty(&build().await).unwrap();
+    let mut text = one_vector_per_line(&build().await, 0);
     text.push('\n');
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/receipt-vectors.json");
@@ -908,7 +1009,7 @@ async fn the_committed_receipt_vectors_are_what_core_produces() {
     let committed = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(
         committed == text,
-        "{} differs from what core produces; run `{UPDATE_VAR}=1 cargo test -p calimero-client --test receipt_vectors` and refresh mero-js's copy",
+        "{} differs from what core produces; run `{UPDATE_VAR}=1 cargo test -p calimero-client --test receipt_vectors`",
         path.display()
     );
 }

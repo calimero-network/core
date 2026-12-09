@@ -28,16 +28,15 @@ import org.junit.Test
 import java.math.BigInteger
 
 /**
- * mero-js `client/receipts.test.ts`, over core's `receipt_vectors` (`fixtures/receipt-vectors.json`,
- * a copy of `crates/client/tests/fixtures/receipt-vectors.json` made by
- * `scripts/refresh-vectors.sh`).
+ * mero-js `client/receipts.test.ts`, over core's `receipt_vectors`
+ * (`crates/client/tests/fixtures/receipt-vectors.json`, a test resource of this module in place).
  */
 @Suppress("LargeClass", "UNCHECKED_CAST")
 class ReceiptsTest {
     private val v: JsonObject =
         Json
             .parseToJsonElement(
-                checkNotNull(javaClass.classLoader?.getResourceAsStream("fixtures/receipt-vectors.json")).use { it.readBytes().decodeToString() },
+                checkNotNull(javaClass.classLoader?.getResourceAsStream("receipt-vectors.json")).use { it.readBytes().decodeToString() },
             ).jsonObject
 
     private fun s(
@@ -815,6 +814,51 @@ class ReceiptsTest {
 
     private fun expectOf(o: JsonObject) = o.getValue("expect").jsonObject.let { JobExpect(s(it, "app"), s(it, "job"), it.getValue("minVersion").jsonPrimitive.long) }
 
+    /** [base] with the `[pointer, value]` sets and `[pointer]` removals of [ops] applied. */
+    private fun patched(
+        base: JsonElement,
+        ops: JsonArray,
+    ): JsonElement =
+        ops.fold(base) { acc, op ->
+            val edit = op.jsonArray
+            edited(
+                acc,
+                edit[0]
+                    .jsonPrimitive.content
+                    .split('/')
+                    .drop(1),
+                edit.getOrNull(1),
+            )
+        }
+
+    private fun edited(
+        node: JsonElement,
+        path: List<String>,
+        value: JsonElement?,
+    ): JsonElement {
+        val key = path.first()
+        val rest = path.drop(1)
+        return when (node) {
+            is JsonObject ->
+                when {
+                    rest.isNotEmpty() -> JsonObject(node + (key to edited(node.getValue(key), rest, value)))
+                    value == null -> JsonObject(node - key)
+                    else -> JsonObject(node + (key to value))
+                }
+            is JsonArray ->
+                JsonArray(
+                    node.mapIndexed { i, item ->
+                        when {
+                            i != key.toInt() -> item
+                            rest.isNotEmpty() -> edited(item, rest, value)
+                            else -> checkNotNull(value)
+                        }
+                    },
+                )
+            else -> error("cannot edit $node")
+        }
+    }
+
     private val held = expectOf(jobRun)
 
     @Test
@@ -834,12 +878,13 @@ class ReceiptsTest {
         assertTrue(jobRunRefused.isNotEmpty())
         for (r in jobRunRefused) {
             val what = s(r, "what")
-            val answer = r.getValue("answer")
+            val answer = patched(jobRunAnswer, r.getValue("ops").jsonArray)
+            val held = if (r.containsKey("expect")) expectOf(r) else held
             val reason = Regex(Regex.escape(r["error"]?.jsonPrimitive?.content.orEmpty()))
             if (s(r, "stage") == "signature") {
-                refuses(reason) { verifySignedJobReceipt(answer, keyOf("1"), expectOf(r)) }
+                refuses(reason) { verifySignedJobReceipt(answer, keyOf("1"), held) }
             } else {
-                val receipt = verifySignedJobReceipt(answer, keyOf("1"), expectOf(r))
+                val receipt = verifySignedJobReceipt(answer, keyOf("1"), held)
                 refuses(reason) { verifyJobRuns(receipt) }
             }
             assertTrue("$what has no stated reason", r.containsKey("error"))

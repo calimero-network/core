@@ -1,7 +1,9 @@
 """`verify_job_receipt` against the receipt vectors core's `calimero-client` builds
-(fixtures/receipt-vectors.json): the same job receipts are taken or refused here as there.
+(crates/client/tests/fixtures/receipt-vectors.json, read in place): the same job receipts are
+taken or refused here as there.
 """
 
+import copy
 import json
 
 import pytest
@@ -10,7 +12,16 @@ from calimero_client_py import verify_job_receipt
 
 from test_openapi_client import ROOT
 
-VECTORS_PATH = ROOT / "tests" / "fixtures" / "receipt-vectors.json"
+VECTORS_PATH = (
+    ROOT.parents[2]
+    / "crates"
+    / "client"
+    / "tests"
+    / "fixtures"
+    / "receipt-vectors.json"
+)
+if not VECTORS_PATH.exists():
+    pytest.skip("not inside core's tree", allow_module_level=True)
 VECTORS = json.loads(VECTORS_PATH.read_text())
 KEY = VECTORS["nodes"]["1"]
 JOB = VECTORS["jobRunReceipt"]
@@ -22,11 +33,21 @@ def verify(answer, key=KEY, expect=JOB["expect"]):
     )
 
 
-def test_the_vectors_are_the_ones_core_builds():
-    core = ROOT.parents[2] / "crates" / "client" / "tests" / "fixtures"
-    if not core.exists():
-        pytest.skip("not inside core's tree")
-    assert VECTORS_PATH.read_bytes() == (core / "receipt-vectors.json").read_bytes()
+def patched(base, ops):
+    """`base` with the `[pointer, value]` sets and `[pointer]` removals of `ops` applied."""
+    out = copy.deepcopy(base)
+    for path, *value in ops:
+        *keys, last = path.split("/")[1:]
+        holder = out
+        for key in keys:
+            holder = holder[int(key) if isinstance(holder, list) else key]
+        if not value:
+            del holder[last]
+        elif isinstance(holder, list):
+            holder[int(last)] = value[0]
+        else:
+            holder[last] = value[0]
+    return out
 
 
 def test_a_signed_job_receipt_verifies_and_names_its_job_keys():
@@ -38,7 +59,10 @@ def test_a_signed_job_receipt_verifies_and_names_its_job_keys():
 @pytest.mark.parametrize("refused", JOB["refused"], ids=lambda r: r["what"])
 def test_a_refused_vector_is_refused(refused):
     with pytest.raises(ValueError):
-        verify(refused["answer"], expect=refused["expect"])
+        verify(
+            patched(JOB["answer"], refused["ops"]),
+            expect=refused.get("expect", JOB["expect"]),
+        )
 
 
 def test_another_nodes_key_or_malformed_input_is_refused():
