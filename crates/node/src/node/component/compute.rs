@@ -119,6 +119,7 @@ pub(super) struct Watch {
     progress: Option<(u8, String)>,
     /// The outputs of the attempt's report, stored on the replicas and charged, not yet committed.
     staged: Option<Vec<FileMark>>,
+    charged: u64, // what the staged outputs were charged, the final carries it
     /// How many segments of an output being fetched are stored already, by output index.
     fetched: HashMap<usize, usize>,
     /// The run ended: nothing is kept of it.
@@ -154,6 +155,7 @@ impl Watch {
             sent: false,
             progress: None,
             staged: None,
+            charged: 0,
             fetched: HashMap::new(),
             finished: false,
             refused: None,
@@ -320,6 +322,7 @@ impl ComputeState {
         let mut fresh = Watch::new(term, attempt);
         if old.attempt == attempt {
             fresh.staged = old.staged;
+            fresh.charged = old.charged;
             fresh.fetched = old.fetched;
             (fresh, None)
         } else {
@@ -477,6 +480,7 @@ struct FinalPlan {
     signature: Option<String>,
     outputs: Vec<FileMark>,
     usage: ReportUsage,
+    charged: u64,
 }
 
 impl FinalPlan {
@@ -489,6 +493,7 @@ impl FinalPlan {
             signature: None,
             outputs: Vec::new(),
             usage: ReportUsage::default(),
+            charged: 0,
         }
     }
 
@@ -512,8 +517,8 @@ impl FinalPlan {
         }
     }
 
-    /// A job's outcome, as its signed report says.
-    fn reported(report: Report, signature: String, outputs: Vec<FileMark>) -> Self {
+    /// A job's outcome, as its signed report says, its outputs charged `charged`.
+    fn reported(report: Report, signature: String, outputs: Vec<FileMark>, charged: u64) -> Self {
         let outcome = match report.reason {
             None => FinalOutcome::Done,
             Some(reason) => FinalOutcome::Failed {
@@ -527,6 +532,7 @@ impl FinalPlan {
             report: Some(report),
             signature: Some(signature),
             outputs,
+            charged,
         }
     }
 }
@@ -1760,6 +1766,7 @@ impl Drive<'_> {
                             id_seq,
                             origins: origins.clone(),
                             pins: pins.clone(),
+                            charged: plan.charged,
                         };
                         let built = node.logged_entry(
                             app_id,
@@ -1908,6 +1915,7 @@ mod tests {
             signature: None,
             outputs: Vec::new(),
             usage: ReportUsage::default(),
+            charged: 0,
         }
     }
 

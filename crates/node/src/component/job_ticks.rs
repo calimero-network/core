@@ -34,7 +34,8 @@ pub const MAX_JOB_DELIVERIES: usize = 4_096; // files one job delivers in all
 pub const MAX_TICK_STEP_OUTPUTS: usize = 512; // step outputs one tick's args name, all told
 pub const JOB_RUN_MARK: char = ':'; // only a job's run ids hold it, so no other run takes one
 pub const MAX_JOB_LIFE_MS: u64 = super::DAY_MS; // a job still running past it ends EXPIRED
-pub const JOB_RELEASE_STEP: usize = 256; // an ended job's rows one sweep releases, all jobs told
+pub const JOB_RELEASE_STEP: usize = 1_000; // an ended job's rows one sweep releases, all jobs told
+const _: () = assert!(JOB_RELEASE_STEP <= calimero_collections::table::MAX_LIMIT as usize); // so a short page means none left
 
 /// Why a job failed, besides the runner's own reason.
 pub const BAD_COMMANDS: &str = "BAD_COMMANDS";
@@ -377,12 +378,17 @@ impl AppMachine {
             return;
         };
         let Some(mut job) = self.state.component.tables.jobs().get(id) else {
-            return;
+            return self.refund_job(id, entry.charged);
         };
         job.budget.settle(record);
+        let mut kept = 0;
         for output in &entry.outputs {
-            self.add_job_output(tx, id, output, &entry.origins.sources, entry.ts_ms);
+            if self.add_job_output(tx, id, output, &entry.origins.sources, entry.ts_ms) {
+                kept += output.size;
+            }
         }
+        // Another final may have kept the same bytes since this one's leader charged them.
+        self.refund_job(id, entry.charged.saturating_sub(kept));
         if let Some(step) = step_of(id, &record.run) {
             return self.end_step(tx, entry, job, step);
         }
@@ -582,18 +588,20 @@ impl AppMachine {
         let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
     }
 
-    /// Flags each of `job`'s active runs for the leader to cancel.
+    /// Flags each of `job`'s active runs for the leader to cancel, reading none of its ended ones.
     fn stop_job_runs(&self, job: &str) {
         let mut rows = self.state.component.tables.job_runs();
-        for (run, mut record) in rows.find("job", &[KeyPart::Str(job.to_owned())], None, None) {
-            if record.state.is_active() && !record.cancel_requested {
+        let active = [KeyPart::Str(job.to_owned()), KeyPart::Bool(true)];
+        for (run, mut record) in rows.find("job", &active, None, None) {
+            if !record.cancel_requested {
                 record.cancel_requested = true;
                 let _new = rows.insert(run, record);
             }
         }
     }
 
-    /// Records a job run's output as the job's file of that content, pinned while the job keeps it.
+    /// Records a job run's output as the job's file of that content, pinned while the job keeps
+    /// it: whether the file is new to the job.
     fn add_job_output(
         &mut self,
         tx: &mut StateTx<'_>,
@@ -601,23 +609,20 @@ impl AppMachine {
         output: &FileMark,
         taint: &[String],
         ts_ms: u64,
-    ) {
+    ) -> bool {
         let id = job_file_id(job, &output.id);
         let (Some((_, mut record)), Some(key)) =
             (BlobRecord::sealed(output, ts_ms), parse_hex32(&id))
         else {
-            return;
+            return false;
         };
         record.file.sources = taint.to_vec();
-        if self
-            .state
-            .component
-            .blobs
-            .add_job_file(tx, key, record, ts_ms)
-        {
+        let new = (self.state.component.blobs).add_job_file(tx, key, record, ts_ms);
+        if new {
             self.pin_files(tx, [&id], 1, ts_ms);
             let _new = (self.state.component.tables.job_files()).insert(id, job.to_owned());
         }
+        new
     }
 
     /// The job's own file of content `cid`: held, and no log.

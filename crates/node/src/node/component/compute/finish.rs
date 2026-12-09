@@ -131,7 +131,7 @@ impl Drive<'_> {
             match self.stage(attempt, &report, watch).await {
                 Staging::Ready(outputs) => {
                     self.note_signed(attempt.attempt, &report);
-                    FinalPlan::reported(report, signature, outputs)
+                    FinalPlan::reported(report, signature, outputs, watch.charged)
                 }
                 Staging::Retry => {
                     watch.credit(started.elapsed());
@@ -154,7 +154,7 @@ impl Drive<'_> {
             }
         } else {
             self.note_signed(attempt.attempt, &report);
-            FinalPlan::reported(report, signature, Vec::new())
+            FinalPlan::reported(report, signature, Vec::new(), 0)
         };
         if self.end(&plan, watch).await {
             self.lost(attempt, watch).await;
@@ -226,6 +226,7 @@ impl Drive<'_> {
             }
         }
         watch.staged = Some(marks.clone());
+        watch.charged = total;
         Staging::Ready(marks)
     }
 

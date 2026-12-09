@@ -94,6 +94,7 @@ impl World {
             id_seq: 7,
             origins: Default::default(),
             pins: Vec::new(),
+            charged: 0,
         }
     }
 

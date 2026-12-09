@@ -437,6 +437,9 @@ pub struct FinalEntry {
     /// A job tick's packages new to the job, as the leader resolved them for its starts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pins: Vec<super::jobs::JobPin>,
+    /// The bytes of `outputs` the leader charged when it staged them.
+    #[serde(default, skip_serializing_if = "super::is_zero")]
+    pub charged: u64,
 }
 
 /// The apps the files a run opened were received from (sorted, once each), and whether egress
