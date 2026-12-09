@@ -846,9 +846,18 @@ impl AppMachine {
         // Only a signed done report carries outputs (`check_final`), so these are a done run's.
         let taint = &entry.origins.sources;
         if record.job.is_none() {
+            let mut kept = 0;
             for output in &entry.outputs {
                 let blobs = &mut self.state.component.blobs;
-                blobs.add_output(tx, output, entry.ts_ms, taint);
+                if blobs.add_output(tx, output, entry.ts_ms, taint) {
+                    kept += output.size;
+                }
+            }
+            // Another final may have made the same bytes since this one's leader charged them.
+            let unkept = entry.charged.saturating_sub(kept);
+            if unkept > 0 {
+                let drop = format!("run-drop:{}", entry.run);
+                (self.state.component).queue_collect(drop, Some(unkept));
             }
         }
         if let (Some(log), Some(held)) = (log, &record.log) {

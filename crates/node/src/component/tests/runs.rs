@@ -2531,3 +2531,37 @@ fn an_export_row_counts_the_files_its_entry_does_not_name() {
     let log = w.r.machine.bytes_egress(true).export_rows;
     assert_eq!((log[0].refs.len(), log[0].ref_count), (1, 100_000));
 }
+
+/// What the collect queue gives back for run `run` itself, past its files.
+fn run_dropped(w: &World, run: &str) -> u64 {
+    let queued = &w.r.machine.state.component.head.collect_files;
+    queued
+        .get(&format!("run-drop:{run}"))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// Ends app run `run` done with output `out(1)`, its leader having charged `charged` for it.
+fn done_charged(w: &mut World, run: &str, charged: u64) {
+    w.start(run);
+    let _a = w.assign(run, &job_key(1));
+    let mut entry = w.done(run, &job_key(1));
+    entry.charged = charged;
+    let a = w.finish(entry);
+    assert!(a.status == Status::Ok, "{a:?}");
+}
+
+#[test]
+fn an_output_two_app_runs_both_charged_for_is_kept_once_and_the_other_charge_given_back() {
+    let mut w = World::new();
+    let size = out(1).size;
+    done_charged(&mut w, "r1", size);
+    done_charged(&mut w, "r2", size);
+    assert_eq!((run_dropped(&w, "r1"), run_dropped(&w, "r2")), (0, size));
+    done_charged(&mut w, "r3", 0);
+    assert_eq!(
+        run_dropped(&w, "r3"),
+        0,
+        "staged once the app held the bytes: never charged, nothing back"
+    );
+}

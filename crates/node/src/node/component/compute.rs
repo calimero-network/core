@@ -310,7 +310,7 @@ impl ComputeState {
         run: &str,
         term: u64,
         attempt: u32,
-    ) -> (Watch, Option<Vec<FileMark>>) {
+    ) -> (Watch, Option<(Vec<FileMark>, u64)>) {
         let key = (app.to_owned(), run.to_owned());
         let mut watches = locked(&self.watches);
         let Some(old) = watches.get(&key).cloned() else {
@@ -327,7 +327,7 @@ impl ComputeState {
             fresh.fetched = old.fetched;
             (fresh, None)
         } else {
-            (fresh, old.staged)
+            (fresh, old.staged.map(|marks| (marks, old.charged)))
         }
     }
 
@@ -710,10 +710,16 @@ impl Node {
 
     /// Undoes the staged outputs `marks` unless the app holds one as a blob: then a final that did
     /// commit owns them.
-    fn discard_unowned(&self, g: &Group<AppMachine>, app_id: &str, marks: &[FileMark]) {
+    fn discard_unowned(
+        &self,
+        g: &Group<AppMachine>,
+        app_id: &str,
+        marks: &[FileMark],
+        charged: u64,
+    ) {
         let owned = g.read_local(|m, _| marks.iter().any(|f| holds_file(m, &f.id)));
         if !owned {
-            self.discard(app_id, stored_of(marks));
+            self.discard(app_id, stored_of(marks, charged));
         }
     }
 
@@ -735,7 +741,7 @@ impl Node {
             }
             self.compute.forget(&key);
             if let Some(marks) = &watch.staged {
-                self.discard_unowned(&g, app_id, marks);
+                self.discard_unowned(&g, app_id, marks, watch.charged);
             }
         }
     }
@@ -837,8 +843,8 @@ impl Node {
         };
         let attempts = attempts_made(&rec);
         let (mut watch, orphaned) = self.compute.take(&app.app_id, run, term, attempts);
-        if let Some(marks) = orphaned {
-            self.discard_unowned(g, &app.app_id, &marks);
+        if let Some((marks, charged)) = orphaned {
+            self.discard_unowned(g, &app.app_id, &marks, charged);
         }
         watch.tick(Instant::now(), self.sys_fresh().await);
         let drive = Drive {
@@ -1577,7 +1583,7 @@ impl Drive<'_> {
         let Some(marks) = watch.staged.take() else {
             return;
         };
-        self.node.discard_unowned(self.g, &self.app.app_id, &marks);
+        (self.node).discard_unowned(self.g, &self.app.app_id, &marks, watch.charged);
     }
 
     async fn after_final(&self, plan: &FinalPlan, watch: &mut Watch) {
@@ -1904,10 +1910,10 @@ fn attempts_made(rec: &RunRecord) -> u32 {
 }
 
 /// What a final's staged outputs hold on the replicas and in the quota.
-fn stored_of(marks: &[FileMark]) -> Stored {
+fn stored_of(marks: &[FileMark], charged: u64) -> Stored {
     Stored {
         segments: marks.iter().flat_map(|m| m.segments.clone()).collect(),
-        charged: marks.iter().map(|m| m.size).sum(),
+        charged,
         outputs: true,
         ..Stored::default()
     }
@@ -2012,14 +2018,26 @@ mod tests {
 
         let mut old = Watch::new(2, 1);
         old.staged = Some(marks.clone());
+        old.charged = 1;
         state.put("app", "run", old);
         let (fresh, orphaned) = state.take("app", "run", 2, 2);
         assert!(fresh.staged.is_none());
         assert_eq!(
             orphaned,
-            Some(marks),
-            "another attempt's outputs are undone"
+            Some((marks, 1)),
+            "another attempt's outputs are undone, with what they were charged"
         );
+    }
+
+    #[test]
+    fn undoing_staged_outputs_gives_back_what_they_were_charged_not_their_size() {
+        let mark = FileMark::fixture(1, 30);
+        assert_eq!(
+            stored_of(std::slice::from_ref(&mark), 0).charged,
+            0,
+            "held already"
+        );
+        assert_eq!(stored_of(&[mark], 12).charged, 12);
     }
 
     fn ended(id: (u64, u64)) -> RunRecord {
