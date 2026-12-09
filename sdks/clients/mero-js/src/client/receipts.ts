@@ -7,7 +7,7 @@
  * job node's quote under the client's policy binds that key, node, cluster and cluster identity.
  */
 
-import { concat, fromHex, hex, verifyStrict } from '../crypto/internal.js';
+import { concat, fromHex, fromHexUnsized, hex, verifyStrict } from '../crypto/internal.js';
 import { governanceCanonical, receiptKeyBinding } from '../recovery/backup-files.js';
 import { jcs, type Json } from '../package/pack.js';
 import { verifyQuoteBinding, type AttestationDoc, type NodePolicy } from '../runtime/attestation.js';
@@ -62,12 +62,31 @@ export interface JobOutput {
   segments: string[];
 }
 
-/** The rest of what a job's report signs: the result's hash, the failure text, each output's segment hashes, the module log. */
+/**
+ * What a job run's assignment digest hashes besides the app, run and attempt its proof names: every field
+ * of the assignment but the run token and the wrapped noise seed. The argument bytes are given by hash,
+ * and `caller` is the assignment's encoding of the caller, in hex.
+ */
+export interface JobAssignment {
+  method: string;
+  argsSha256: string;
+  bundle: string;
+  caller: string;
+  owner: string;
+  startTsMs: string;
+  fuel: string;
+  memoryMib: number;
+  wallSecs: number;
+  inputs: FileRef[];
+}
+
+/** The rest of what a job's report signs: the result's hash, the failure text, each output's segment hashes, the module log, and what its assignment digest hashes. */
 export interface JobEvidence {
   resultSha256: string;
   message?: string;
   segments: string[][];
   log?: JobOutput | null;
+  assignment?: JobAssignment | null;
 }
 
 /** A job node's `purpose=jobs` attestation: the quote binds its transport key, job key, release, cluster, node and cluster identity. */
@@ -207,7 +226,19 @@ const struct =
 
 const fileRef = struct({ id: str, size: u64, sha256: str });
 const jobOutput = struct({ id: str, size: u64, sha256: str, segments: list(str) });
-const jobEvidence = struct({ resultSha256: str, segments: list(list(str)) }, { log: jobOutput }, { message: str });
+const jobAssignment = struct({
+  method: str,
+  argsSha256: str,
+  bundle: str,
+  caller: str,
+  owner: str,
+  startTsMs: str,
+  fuel: str,
+  memoryMib: u32,
+  wallSecs: u32,
+  inputs: list(fileRef),
+});
+const jobEvidence = struct({ resultSha256: str, segments: list(list(str)) }, { log: jobOutput, assignment: jobAssignment }, { message: str });
 const attestationDoc = struct(
   {
     quote: str,
@@ -422,6 +453,7 @@ export async function verifyJobReceipt(answer: ReceiptAnswer, key: Uint8Array, e
 
 const JOB_REPORT_DOMAIN = 'calimero.compute.report.v1\0';
 const JOB_REPORT_LOG_DOMAIN = 'calimero.compute.report.log.v1\0';
+const JOB_ASSIGNMENT_DOMAIN = 'calimero.compute.assignment.digest.v1\0';
 const JOB_KEY_DOMAIN = 'calimero.tee-attest.job-key.v1';
 const JOB_SCRATCH_DOMAIN = 'calimero.tee-attest.job-scratch.v1';
 const RECEIPT_VERSION_SIGNED = 1;
@@ -508,6 +540,35 @@ export function reportMessage(f: ReportFields): Uint8Array {
     ...f.outputs.map(outputBytes),
     ...f.usage.map((n) => u64be(decimal(n))),
     ...(f.log ? [utf8(JOB_REPORT_LOG_DOMAIN), outputBytes(f.log)] : []),
+  );
+}
+
+/**
+ * The bytes whose SHA-256 is a job run's assignment digest (core's `job_assignment_message`): the domain,
+ * the length-prefixed app and run, the attempt, the length-prefixed method, the hashes as their 32 bytes,
+ * the length-prefixed caller bytes and owner, the clock and budget big-endian, then the inputs (id, size,
+ * SHA-256) behind their count.
+ */
+export function jobAssignmentMessage(app: string, run: string, attempt: number, a: JobAssignment): Uint8Array {
+  if (!/^([0-9a-f]{2})*$/.test(a.caller)) throw new Error('the caller is not lowercase hex');
+  const caller = fromHexUnsized(a.caller, 'caller');
+  return concat(
+    utf8(JOB_ASSIGNMENT_DOMAIN),
+    prefixed(app),
+    prefixed(run),
+    u32be(attempt),
+    prefixed(a.method),
+    hashBytes(a.argsSha256),
+    hashBytes(a.bundle),
+    u32be(caller.length),
+    caller,
+    prefixed(a.owner),
+    u64be(decimal(a.startTsMs)),
+    u64be(decimal(a.fuel)),
+    u32be(a.memoryMib),
+    u32be(a.wallSecs),
+    u32be(a.inputs.length),
+    ...a.inputs.flatMap((i) => [hashBytes(i.id), u64be(i.size), hashBytes(i.sha256)]),
   );
 }
 
@@ -647,6 +708,30 @@ export async function verifyJobReports(receipt: PipelineReceipt): Promise<Map<st
   return keys;
 }
 
+const fileKey = (f: FileRef) => `${f.id}:${f.size}:${f.sha256}`;
+
+/**
+ * What a run's job-signed report binds, held to the job (core's `check_assignment`): its assignment
+ * evidence hashes to the digest the report names, runs a module the receipt pins and reads only files the
+ * receipt names as an input, the yaml or an output of an earlier run. `known` holds those files' keys.
+ */
+async function checkAssignment(receipt: JobReceipt, known: Set<string>, p: StepRunProof) {
+  const a = p.job?.assignment;
+  if (!a) throw new Error(`${p.run} has no assignment evidence`);
+  let message: Uint8Array;
+  try {
+    message = jobAssignmentMessage(receipt.app, p.run, p.attempt, a);
+  } catch (error) {
+    throw new Error(`${p.run}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (hex(await sha256(message)) !== p.assignmentDigest) {
+    throw new Error(`${p.run}: the assignment evidence does not hash to the digest the job signed`);
+  }
+  if (!Object.values(receipt.modules).includes(a.bundle)) throw new Error(`${p.run} ran a module the receipt does not pin`);
+  const unknown = a.inputs.find((i) => !known.has(fileKey(i)));
+  if (unknown) throw new Error(`${p.run} read file ${unknown.id}, which is no input of the job nor output of an earlier run`);
+}
+
 const TICK = /^t(0|[1-9][0-9]*)$/;
 const STEP = /^s(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 
@@ -662,7 +747,8 @@ function jobRunPosition(job: string, run: string): [number, number] | null {
 
 /**
  * Checks every run of a version 2 job receipt (core's `verify_job_runs`): each is one of the job's own
- * runs, listed once in start order, and carries what its job node signed ({@link checkReport}). Answers
+ * runs, listed once in start order, and carries what its job node signed ({@link checkReport}) over an
+ * assignment it ran a pinned module and read only files of the job ({@link checkAssignment}). Answers
  * each job key that signed a report with its node; a key named on two nodes is refused. Whose key each
  * is ({@link jobRunAttestation}) is for the caller to verify.
  */
@@ -672,6 +758,7 @@ export async function verifyJobRuns(receipt: JobReceipt): Promise<Map<string, nu
   }
   const keys = new Map<string, number>();
   let last: [number, number] | undefined;
+  const known = new Set([receipt.yaml, ...receipt.inputs].map(fileKey));
   for (const p of receipt.runs) {
     const at = jobRunPosition(receipt.job, p.run);
     if (!at) throw new Error(`${p.run} is no run of job ${receipt.job}`);
@@ -682,7 +769,10 @@ export async function verifyJobRuns(receipt: JobReceipt): Promise<Map<string, nu
     if (p.index !== (tick ? at[0] : at[1] - 1) || (tick && p.step !== '')) {
       throw new Error(`the proof of ${p.run} names the wrong step or index`);
     }
-    noteKey(keys, await checkReport(receipt.app, p));
+    const proved = await checkReport(receipt.app, p);
+    if (proved) await checkAssignment(receipt, known, p);
+    noteKey(keys, proved);
+    for (const o of p.outputs) known.add(fileKey(o));
   }
   return keys;
 }

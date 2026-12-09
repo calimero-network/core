@@ -17,9 +17,10 @@ use calimero_client::attest::{
     AttestationDoc, Governance, KmsKeys, Policy, Release, MOCK_QUOTE_HEADER,
 };
 use calimero_client::receipt::{
-    job_receipt_message, job_run_attestation, receipt_message, report_message, verify_job_reports,
-    verify_job_runs, verify_pipeline_receipt, verify_signed_job_receipt, JobExpect, JobOutput,
-    ReceiptAnswer, ReportFields,
+    job_assignment_message, job_receipt_message, job_run_attestation, receipt_message,
+    report_message, verify_job_reports, verify_job_runs, verify_pipeline_receipt,
+    verify_signed_job_receipt, FileRef, JobAssignment, JobExpect, JobOutput, ReceiptAnswer,
+    ReportFields,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};
@@ -559,11 +560,103 @@ fn sign_job(receipt: &Value, node: u64, seed: u8) -> ReceiptAnswer {
     }
 }
 
-/// One job node's signed run proof, as a job receipt lists it.
-fn job_proof(run: &str, step: &str, index: u32, seed: u8, node: u64, tag: &str) -> Value {
+/// The assignment of a run of the job receipt: the module it ran and the files it read.
+fn job_assignment(bundle: [u8; 32], inputs: Vec<FileRef>) -> JobAssignment {
+    JobAssignment {
+        method: "run".into(),
+        args_sha256: sha("args"),
+        bundle: hx(bundle),
+        caller: hx([5, 0, 0, 0, 3, 0xab, 0xcd, 0xef]),
+        owner: "owner-account".into(),
+        start_ts_ms: "1700000000000".into(),
+        fuel: "5000000".into(),
+        memory_mib: 64,
+        wall_secs: 30,
+        inputs,
+    }
+}
+
+/// A file named as the receipt's own lists name it: id and hash a repeated byte.
+fn file_ref(id: u8, size: u64, sha256: u8) -> FileRef {
+    FileRef {
+        id: hx([id; 32]),
+        size,
+        sha256: hx([sha256; 32]),
+    }
+}
+
+/// The file a proof of `tag` lists as its output.
+fn output_file(tag: &str) -> FileRef {
+    let o = output(&format!("{tag}-out"), 2048, 2);
+    FileRef {
+        id: o.id,
+        size: o.size,
+        sha256: o.sha256,
+    }
+}
+
+/// Assignment digest messages: the bytes every SDK rebuilds from the assignment's fields.
+fn assignment_messages() -> Vec<Value> {
+    let base = tick0_assignment();
+    let cases = [
+        ("app-1", "j7-3-0:t0", 1, base.clone()),
+        (
+            "caf\u{e9}-app",
+            "j-\u{fc}:s4294967295.7",
+            u32::MAX,
+            JobAssignment {
+                method: "m\u{e9}thode \u{1f600}".into(),
+                owner: "\u{65e5}\u{672c}".into(),
+                start_ts_ms: u64::MAX.to_string(),
+                fuel: "18446744073709551000".into(),
+                memory_mib: u32::MAX,
+                wall_secs: 0,
+                inputs: vec![],
+                ..base.clone()
+            },
+        ),
+        ("app-1", "j7-3-0:s0.0", 2, step_assignment()),
+        (
+            "app-1",
+            "j7-3-0:t1",
+            1,
+            JobAssignment {
+                caller: String::new(),
+                inputs: (1..=5).map(|n| file_ref(n, (1 << 53) - 1, n + 1)).collect(),
+                ..base
+            },
+        ),
+    ];
+    cases
+        .iter()
+        .map(|(app, run, attempt, a)| {
+            let bytes = job_assignment_message(app, run, *attempt, a).unwrap();
+            json!({
+                "app": app, "run": run, "attempt": attempt, "assignment": a,
+                "messageHex": hx(&bytes), "sha256": hx(Sha256::digest(&bytes)),
+            })
+        })
+        .collect()
+}
+
+/// The digest of the assignment of run `run`, attempt 1.
+fn assignment_digest(run: &str, a: &JobAssignment) -> [u8; 32] {
+    Sha256::digest(job_assignment_message("app-1", run, 1, a).unwrap()).into()
+}
+
+/// One job node's signed run proof, as a job receipt lists it, over `assignment`.
+fn job_proof(
+    run: &str,
+    step: &str,
+    index: u32,
+    seed: u8,
+    node: u64,
+    tag: &str,
+    assignment: &JobAssignment,
+) -> Value {
     let outputs = vec![output(&format!("{tag}-out"), 2048, 2)];
     let report = Report {
-        assignment: digest(&format!("{tag}.assignment")),
+        assignment: assignment_digest(run, assignment),
         app: "app-1",
         run: Box::leak(run.to_owned().into_boxed_str()),
         attempt: 1,
@@ -586,8 +679,24 @@ fn job_proof(run: &str, step: &str, index: u32, seed: u8, node: u64, tag: &str) 
         "job": {
             "resultSha256": hx(report.result_sha256),
             "segments": outputs.iter().map(|o| o.segments.clone()).collect::<Vec<_>>(),
+            "assignment": assignment,
         }
     })
+}
+
+/// Tick 0 runs the job's own module over its yaml.
+fn tick0_assignment() -> JobAssignment {
+    job_assignment([0x12; 32], vec![file_ref(1, 64, 2)])
+}
+
+/// The step runs the pinned `com.test.load` module over a job input and the tick's output.
+fn step_assignment() -> JobAssignment {
+    job_assignment([0xef; 32], vec![file_ref(3, 7, 4), output_file("t0")])
+}
+
+/// Tick 1 runs the job's own module over its yaml and the step's output.
+fn tick1_assignment() -> JobAssignment {
+    job_assignment([0x12; 32], vec![file_ref(1, 64, 2), output_file("s00")])
 }
 
 /// The version 2 receipt of a finished job: a tick and a step signed by job node 4, a step the
@@ -622,10 +731,10 @@ fn job_run_receipt() -> Value {
             {"index": 2, "name": "\u{1}\"\\\u{7f}\u{2028}\u{8}\u{c}\n\r\t\u{1f600}", "file": {"id": hx([11; 32]), "size": 2, "sha256": hx([12; 32])}},
         ],
         "runs": [
-            job_proof("j7-3-0:t0", "", 0, 0x41, node, "t0"),
-            job_proof("j7-3-0:s0.0", "load", 0, 0x41, node, "s00"),
+            job_proof("j7-3-0:t0", "", 0, 0x41, node, "t0", &tick0_assignment()),
+            job_proof("j7-3-0:s0.0", "load", 0, 0x41, node, "s00", &step_assignment()),
             lost,
-            job_proof("j7-3-0:t1", "", 1, 0x41, node, "t1"),
+            job_proof("j7-3-0:t1", "", 1, 0x41, node, "t1", &tick1_assignment()),
         ],
         "usage": {"fuel": "100000", "wallMs": "2000"},
         "jobAttestations": {hx(public(0x41)): doc},
@@ -708,7 +817,7 @@ fn job_run_refusals(receipt: &Value, answer: &ReceiptAnswer) -> Vec<Value> {
             r["runs"][0]["step"] = json!("load")
         }),
         resigned("runs out of order", &|r| {
-            r["runs"].as_array_mut().unwrap().swap(0, 3)
+            r["runs"].as_array_mut().unwrap().swap(2, 3)
         }),
         resigned_signed("a receipt of another job", &|r| r["job"] = json!("j8-3-0")),
         resigned("usage the job did not sign", &|r| {
@@ -727,6 +836,40 @@ fn job_run_refusals(receipt: &Value, answer: &ReceiptAnswer) -> Vec<Value> {
             r["runs"][1].as_object_mut().unwrap().remove("job");
         }),
         json!({"what": "version 1", "stage": "runs", "expect": {"app": "app-1", "job": "j7-3-0", "minVersion": 1}, "answer": v1}),
+        resigned("a module the receipt does not pin", &|r| {
+            let a = job_assignment([0x99; 32], step_assignment().inputs);
+            r["runs"][1] = job_proof("j7-3-0:s0.0", "load", 0, 0x41, 4, "s00", &a);
+        }),
+        resigned("a swapped input", &|r| {
+            let inputs = vec![file_ref(0x77, 7, 4), output_file("t0")];
+            let a = job_assignment([0xef; 32], inputs);
+            r["runs"][1] = job_proof("j7-3-0:s0.0", "load", 0, 0x41, 4, "s00", &a);
+        }),
+        resigned("a later run's output read as an input", &|r| {
+            let a = job_assignment([0x12; 32], vec![output_file("s00")]);
+            r["runs"][0] = job_proof("j7-3-0:t0", "", 0, 0x41, 4, "t0", &a);
+        }),
+        resigned(
+            "assignment evidence that does not hash to the signed digest",
+            &|r| {
+                r["runs"][1]["job"]["assignment"]["method"] = json!("other");
+            },
+        ),
+        resigned("assignment evidence with another input size", &|r| {
+            r["runs"][3]["job"]["assignment"]["inputs"][0]["size"] = json!(65);
+        }),
+        resigned("a caller spelled in capitals", &|r| {
+            let caller = r["runs"][1]["job"]["assignment"]["caller"]
+                .as_str()
+                .unwrap();
+            r["runs"][1]["job"]["assignment"]["caller"] = json!(caller.to_uppercase());
+        }),
+        resigned("a run without its assignment", &|r| {
+            r["runs"][1]["job"]
+                .as_object_mut()
+                .unwrap()
+                .remove("assignment");
+        }),
         spelled("t00"),
         spelled("t+1"),
         spelled("s0.01"),
@@ -772,6 +915,18 @@ const ERROR_FRAGMENTS: &[(&str, &str)] = &[
     ("a leader-ended run", "by the leader, yet names a report"),
     ("a job key on two nodes", "is named on two nodes"),
     ("a run without its evidence", "has no job evidence"),
+    (
+        "a module the receipt",
+        "ran a module the receipt does not pin",
+    ),
+    ("a swapped input", "which is no input of the job"),
+    ("a later run's output", "which is no input of the job"),
+    (
+        "assignment evidence",
+        "does not hash to the digest the job signed",
+    ),
+    ("a caller spelled", "the caller is not lowercase hex"),
+    ("a run without its assignment", "has no assignment evidence"),
     ("version 1", "only version 2"),
 ];
 
@@ -979,6 +1134,7 @@ async fn build() -> Value {
         "floatAnswerText": float_text,
         "bigNumberAnswerText": big_text,
         "reportMessages": reports,
+        "assignmentMessages": assignment_messages(),
         "jobKeyBindings": job_binding_vectors(),
         "jobScratchBindings": job_scratch_vectors(),
         "jobReceipt": {

@@ -497,6 +497,51 @@ class ReceiptsTest {
         }
     }
 
+    private fun assignmentOf(a: JsonObject) =
+        JobAssignment(
+            method = s(a, "method"),
+            argsSha256 = s(a, "argsSha256"),
+            bundle = s(a, "bundle"),
+            caller = s(a, "caller"),
+            owner = s(a, "owner"),
+            startTsMs = s(a, "startTsMs"),
+            fuel = s(a, "fuel"),
+            memoryMib = a.getValue("memoryMib").jsonPrimitive.long,
+            wallSecs = a.getValue("wallSecs").jsonPrimitive.long,
+            inputs =
+                a.getValue("inputs").jsonArray.map {
+                    FileRef(
+                        s(it.jsonObject, "id"),
+                        it.jsonObject
+                            .getValue("size")
+                            .jsonPrimitive.long,
+                        s(it.jsonObject, "sha256"),
+                    )
+                },
+        )
+
+    @Test
+    fun `rebuilds every assignment digest message core hashes`() {
+        val all = v.getValue("assignmentMessages").jsonArray.map { it.jsonObject }
+        assertTrue(all.isNotEmpty())
+        for (m in all) {
+            val message = jobAssignmentMessage(s(m, "app"), s(m, "run"), m.getValue("attempt").jsonPrimitive.long, assignmentOf(m.getValue("assignment").jsonObject))
+            assertEquals(s(m, "messageHex"), Hex.encode(message))
+            assertEquals(s(m, "sha256"), Hex.encode(sha256(message)))
+        }
+    }
+
+    @Test
+    fun `refuses an assignment it cannot write`() {
+        val m = v.getValue("assignmentMessages").jsonArray[0].jsonObject
+        val a = assignmentOf(m.getValue("assignment").jsonObject)
+        val write = { x: JobAssignment -> jobAssignmentMessage(s(m, "app"), s(m, "run"), 1, x) }
+        refuses("lowercase hex") { write(a.copy(caller = "AB")) }
+        refuses("lowercase hex") { write(a.copy(caller = "abc")) }
+        refuses("not a decimal integer") { write(a.copy(startTsMs = "18446744073709551616")) }
+        refuses("lowercase hex digits") { write(a.copy(bundle = "AB".repeat(32))) }
+    }
+
     private fun outputOf(o: JsonObject) = JobOutput(s(o, "id"), o.getValue("size").jsonPrimitive.long, s(o, "sha256"), o.getValue("segments").jsonArray.map { it.jsonPrimitive.content })
 
     private fun fieldsOf(m: JsonObject) =

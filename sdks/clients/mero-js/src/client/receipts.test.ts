@@ -11,6 +11,7 @@ import { governanceCanonical, receiptKeyBinding } from '../recovery/backup-files
 import binding from '../recovery/rust-binding.json';
 import { CalimeroClient } from './calimero-client.js';
 import {
+  jobAssignmentMessage,
   jobKeyBinding,
   jobRunAttestation,
   jobScratchBinding,
@@ -18,6 +19,7 @@ import {
   verifyAppCluster,
   verifyJobAttestation,
   verifyJobReceipt,
+  type JobAssignment,
   type JobExpect,
   verifyJobReports,
   verifyJobRuns,
@@ -45,6 +47,7 @@ interface Vectors {
   floatAnswerText: string;
   bigNumberAnswerText: string;
   reportMessages: (ReportFields & { messageHex: string; sha256: string })[];
+  assignmentMessages: { app: string; run: string; attempt: number; assignment: JobAssignment; messageHex: string; sha256: string }[];
   jobKeyBindings: { transportKey: string; jobKey: string; release: string; cluster: string; node: number; clusterIdentity: string | null; binding: string }[];
   jobScratchBindings: { inner: string; scratch: string; kms: Record<string, unknown> | null; binding: string }[];
   jobReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer };
@@ -458,6 +461,23 @@ describe("each job's report (core receipt_vectors)", () => {
       expect(hex(message)).toBe(m.messageHex);
       expect(hex(new Uint8Array(await crypto.subtle.digest('SHA-256', message)))).toBe(m.sha256);
     }
+  });
+
+  it('rebuilds every assignment digest message core hashes', async () => {
+    expect(v.assignmentMessages.length).toBeGreaterThan(0);
+    for (const m of v.assignmentMessages) {
+      const message = jobAssignmentMessage(m.app, m.run, m.attempt, m.assignment);
+      expect(hex(message)).toBe(m.messageHex);
+      expect(hex(new Uint8Array(await crypto.subtle.digest('SHA-256', message)))).toBe(m.sha256);
+    }
+  });
+
+  it('refuses an assignment it cannot write', () => {
+    const { app, run, attempt, assignment: a } = v.assignmentMessages[0];
+    expect(() => jobAssignmentMessage(app, run, attempt, { ...a, caller: 'AB' })).toThrow('lowercase hex');
+    expect(() => jobAssignmentMessage(app, run, attempt, { ...a, caller: 'abc' })).toThrow('lowercase hex');
+    expect(() => jobAssignmentMessage(app, run, attempt, { ...a, startTsMs: '18446744073709551616' })).toThrow('not a decimal integer');
+    expect(() => jobAssignmentMessage(app, run, attempt, { ...a, bundle: 'AB'.repeat(32) })).toThrow('lowercase hex digits');
   });
 
   it('rebuilds every job key binding core computes', async () => {

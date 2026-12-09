@@ -39,6 +39,7 @@ private const val PIPELINE_RECEIPT_DOMAIN = "calimero.pipeline.receipt.v1\u0000"
 private const val JOB_RECEIPT_DOMAIN = "calimero.job.receipt.v1\u0000"
 private const val JOB_REPORT_DOMAIN = "calimero.compute.report.v1\u0000"
 private const val JOB_REPORT_LOG_DOMAIN = "calimero.compute.report.log.v1\u0000"
+private const val JOB_ASSIGNMENT_DOMAIN = "calimero.compute.assignment.digest.v1\u0000"
 private const val JOB_KEY_DOMAIN = "calimero.tee-attest.job-key.v1"
 private const val RECEIPT_KEY_DOMAIN = "calimero.tee-attest.receipt-key.v3"
 private const val RECEIPT_VERSION_SIGNED = 1L
@@ -69,12 +70,31 @@ data class JobOutput(
     val segments: List<String>,
 )
 
-/** The rest of what a job's report signs: the result's hash, the failure text, each output's segment hashes, the module log. */
+/**
+ * What a job run's assignment digest hashes besides the app, run and attempt its proof names: every
+ * field of the assignment but the run token and the wrapped noise seed. The argument bytes are given
+ * by hash, and [caller] is the assignment's encoding of the caller, in lowercase hex.
+ */
+data class JobAssignment(
+    val method: String,
+    val argsSha256: String,
+    val bundle: String,
+    val caller: String,
+    val owner: String,
+    val startTsMs: String,
+    val fuel: String,
+    val memoryMib: Long,
+    val wallSecs: Long,
+    val inputs: List<FileRef>,
+)
+
+/** The rest of what a job's report signs: the result's hash, the failure text, each output's segment hashes, the module log, and what its assignment digest hashes. */
 data class JobEvidence(
     val resultSha256: String,
     val message: String? = null,
     val segments: List<List<String>>,
     val log: JobOutput? = null,
+    val assignment: JobAssignment? = null,
 )
 
 /** A run's usage: CPU micros, GiB micros and fuel, as decimal strings. */
@@ -283,8 +303,27 @@ private fun struct(
 
 private val fileRef = struct(mapOf("id" to str, "size" to u64, "sha256" to str))
 private val jobOutput = struct(mapOf("id" to str, "size" to u64, "sha256" to str, "segments" to list(str)))
+private val jobAssignment =
+    struct(
+        mapOf(
+            "method" to str,
+            "argsSha256" to str,
+            "bundle" to str,
+            "caller" to str,
+            "owner" to str,
+            "startTsMs" to str,
+            "fuel" to str,
+            "memoryMib" to u32,
+            "wallSecs" to u32,
+            "inputs" to list(fileRef),
+        ),
+    )
 private val jobEvidence =
-    struct(mapOf("resultSha256" to str, "segments" to list(list(str))), mapOf("log" to jobOutput), mapOf("message" to str))
+    struct(
+        mapOf("resultSha256" to str, "segments" to list(list(str))),
+        mapOf("log" to jobOutput, "assignment" to jobAssignment),
+        mapOf("message" to str),
+    )
 private val attestationDoc =
     struct(
         mapOf(
@@ -383,6 +422,20 @@ private fun fileRefOf(o: JsonObject) = FileRef(o.text("id"), o.long("size"), o.t
 
 private fun jobOutputOf(o: JsonObject) = JobOutput(o.text("id"), o.long("size"), o.text("sha256"), o.getValue("segments").strings())
 
+private fun jobAssignmentOf(o: JsonObject) =
+    JobAssignment(
+        method = o.text("method"),
+        argsSha256 = o.text("argsSha256"),
+        bundle = o.text("bundle"),
+        caller = o.text("caller"),
+        owner = o.text("owner"),
+        startTsMs = o.text("startTsMs"),
+        fuel = o.text("fuel"),
+        memoryMib = o.long("memoryMib"),
+        wallSecs = o.long("wallSecs"),
+        inputs = (o.getValue("inputs") as JsonArray).map { fileRefOf(it as JsonObject) },
+    )
+
 private fun stepRunOf(o: JsonObject): StepRunProof {
     val usage = o.getValue("usage") as JsonObject
     return StepRunProof(
@@ -405,6 +458,7 @@ private fun stepRunOf(o: JsonObject): StepRunProof {
                     message = j.textOrNull("message"),
                     segments = (j.getValue("segments") as JsonArray).map { it.strings() },
                     log = (j["log"] as? JsonObject)?.let(::jobOutputOf),
+                    assignment = (j["assignment"] as? JsonObject)?.let(::jobAssignmentOf),
                 )
             },
     )
@@ -803,6 +857,43 @@ fun reportMessage(f: ReportFields): ByteArray {
     )
 }
 
+private val LOWER_HEX_PAIRS = Regex("^([0-9a-f]{2})*$")
+
+/**
+ * The bytes whose SHA-256 is a job run's assignment digest (core's `job_assignment_message`): the
+ * domain, the length-prefixed app and run, the attempt, the length-prefixed method, the hashes as
+ * their 32 bytes, the length-prefixed caller bytes and owner, the clock and budget big-endian, then
+ * the inputs (id, size, SHA-256) behind their count.
+ */
+@Suppress("SpreadOperator")
+fun jobAssignmentMessage(
+    app: String,
+    run: String,
+    attempt: Long,
+    a: JobAssignment,
+): ByteArray {
+    if (!LOWER_HEX_PAIRS.matches(a.caller)) refuse("the caller is not lowercase hex")
+    val caller = Hex.decodeUnsized(a.caller, "caller")
+    return concat(
+        utf8(JOB_ASSIGNMENT_DOMAIN),
+        prefixed(app),
+        prefixed(run),
+        u32be(attempt),
+        prefixed(a.method),
+        hashBytes(a.argsSha256),
+        hashBytes(a.bundle),
+        u32be(caller.size.toLong()),
+        caller,
+        prefixed(a.owner),
+        u64be(decimal(a.startTsMs)),
+        u64be(decimal(a.fuel)),
+        u32be(a.memoryMib),
+        u32be(a.wallSecs),
+        u32be(a.inputs.size.toLong()),
+        *a.inputs.flatMap { listOf(hashBytes(it.id), u64be(it.size), hashBytes(it.sha256)) }.toTypedArray(),
+    )
+}
+
 /**
  * What a job-node attestation's quote binds after the nonce (core's `job_key_binding`): both keys,
  * the release and cluster (length-prefixed), the node id, and the cluster identity when there is
@@ -1016,8 +1107,35 @@ fun verifyJobReports(receipt: PipelineReceipt): Map<String, Long> {
 }
 
 /**
+ * What a run's job-signed report binds, held to the job (core's `check_assignment`): its assignment
+ * evidence hashes to the digest the report names, runs a module the receipt pins and reads only
+ * files the receipt names as an input, the yaml or an output of an earlier run ([known]).
+ */
+private fun checkAssignment(
+    receipt: JobReceipt,
+    known: Set<FileRef>,
+    p: StepRunProof,
+) {
+    val a = p.job?.assignment ?: refuse("${p.run} has no assignment evidence")
+    val message =
+        try {
+            jobAssignmentMessage(receipt.app, p.run, p.attempt, a)
+        } catch (e: ReceiptVerificationException) {
+            proofFailure(p.run, e)
+        }
+    if (Hex.encode(sha256(message)) != p.assignmentDigest) {
+        refuse("${p.run}: the assignment evidence does not hash to the digest the job signed")
+    }
+    if (a.bundle !in receipt.modules.values) refuse("${p.run} ran a module the receipt does not pin")
+    a.inputs.firstOrNull { it !in known }?.let {
+        refuse("${p.run} read file ${it.id}, which is no input of the job nor output of an earlier run")
+    }
+}
+
+/**
  * Checks every run of a version 2 job receipt (core's `verify_job_runs`): each is one of the job's
- * own runs, listed once in start order, and carries what its job node signed ([checkReport]).
+ * own runs, listed once in start order, and carries what its job node signed ([checkReport]) over
+ * an assignment that ran a pinned module on files of the job ([checkAssignment]).
  * Answers each job key that signed a report with its node; a key named on two nodes is refused.
  * Whose key each is (its attestation, [jobRunAttestation]) is for the caller to verify. What a job
  * signed is proven; the rest (a leader-ended run's node and key, the delivered files, the usage in
@@ -1029,6 +1147,11 @@ fun verifyJobRuns(receipt: JobReceipt): Map<String, Long> {
     }
     val keys = LinkedHashMap<String, Long>()
     var last: Pair<Long, Long>? = null
+    val known =
+        HashSet<FileRef>().apply {
+            add(receipt.yaml)
+            addAll(receipt.inputs)
+        }
     for (p in receipt.runs) {
         val at = jobRunPosition(receipt.job, p.run) ?: refuse("${p.run} is no run of job ${receipt.job}")
         if (last != null && compareValuesBy(last, at, { it.first }, { it.second }) >= 0) refuse("${p.run} is listed out of start order or twice")
@@ -1039,9 +1162,11 @@ fun verifyJobRuns(receipt: JobReceipt): Map<String, Long> {
             refuse("the proof of ${p.run} names the wrong step or index")
         }
         checkReport(receipt.app, p)?.let { (key, node) ->
+            checkAssignment(receipt, known, p)
             if ((keys[key] ?: node) != node) refuse("job key $key is named on two nodes")
             keys[key] = node
         }
+        known.addAll(p.outputs)
     }
     return keys
 }

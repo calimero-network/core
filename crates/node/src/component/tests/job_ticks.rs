@@ -8,7 +8,7 @@ use super::jobs::{
     call_with, charging, person, seal_of, submission, submit_of, world, RUNNER_CAPS,
 };
 use super::pipelines::{begin, start_step};
-use super::runs::{job_key, leader, report, reported_as, signed_timeout, World, DIGEST, INPUT};
+use super::runs::{job_key, leader, report, reported_as, signed_timeout, World, INPUT};
 use super::*;
 use crate::api::app_export::{classify, Row};
 use crate::app::rows;
@@ -26,7 +26,17 @@ pub(super) const T0: &str = "j0-1-0:t0";
 
 /// A world where job `j1` was submitted by [`person`], with `max_usage` when set.
 pub(super) fn submitted(max_usage: Option<Units>) -> World {
+    submitted_in(world(), max_usage)
+}
+
+/// [`submitted`] in a world whose app has a compute component, so each run names its hash.
+pub(super) fn submitted_with_component() -> World {
     let mut w = world();
+    w.r.machine.state.component.head.compute_bundle = Some("12".repeat(32));
+    submitted_in(w, None)
+}
+
+fn submitted_in(mut w: World, max_usage: Option<Units>) -> World {
     let s = Submission {
         max_usage,
         ..submission()
@@ -48,14 +58,14 @@ pub(super) fn tick_final(
     outputs: Vec<FileMark>,
     log: Option<&FileMark>,
 ) -> FinalEntry {
-    let a = w.assign(run, &job_key(1));
+    let (a, digest) = w.assign_as_leader(run, &job_key(1));
     assert!(a.status == Status::Ok, "{a:?}");
     let n = u32::try_from(w.record(run).attempts.len()).unwrap();
     let mut rep = report(run, n, ReportStatus::Done, None, &outputs);
     rep.result = result.to_vec();
     rep.log = log.map(reported_as);
     FinalEntry {
-        signature: Some(sign_report(&job_key(1), &DIGEST, &rep).unwrap()),
+        signature: Some(sign_report(&job_key(1), &digest, &rep).unwrap()),
         report: Some(rep),
         outputs,
         log: log.cloned(),
@@ -949,7 +959,7 @@ fn an_export_carries_nothing_a_runner_wrote() {
 
 /// A new attempt of `run` and its job node's signed app-error final with `message`.
 pub(super) fn list_failing(w: &mut World, run: &str, message: &str) -> FinalEntry {
-    let a = w.assign(run, &job_key(1));
+    let (a, digest) = w.assign_as_leader(run, &job_key(1));
     assert!(a.status == Status::Ok, "{a:?}");
     let n = u32::try_from(w.record(run).attempts.len()).unwrap();
     let mut rep = report(
@@ -961,7 +971,7 @@ pub(super) fn list_failing(w: &mut World, run: &str, message: &str) -> FinalEntr
     );
     rep.message = message.to_owned();
     FinalEntry {
-        signature: Some(sign_report(&job_key(1), &DIGEST, &rep).unwrap()),
+        signature: Some(sign_report(&job_key(1), &digest, &rep).unwrap()),
         usage: rep.usage,
         report: Some(rep),
         ..leader(
@@ -1432,9 +1442,10 @@ fn a_step_that_fails_is_lost_times_out_or_is_refused_reaches_the_next_tick_as_a_
     // Room for every retry a lost step takes past the next tick's reserve.
     let mut w = wide_tick(5);
     let mut fuel = list_failing(&mut w, "j0-1-0:s0.0", "");
+    let digest = parse_hex32(&w.record("j0-1-0:s0.0").attempts[0].assignment_digest).unwrap();
     if let Some(rep) = fuel.report.as_mut() {
         rep.reason = Some(FailReason::Fuel);
-        fuel.signature = Some(sign_report(&job_key(1), &DIGEST, rep).unwrap());
+        fuel.signature = Some(sign_report(&job_key(1), &digest, rep).unwrap());
     }
     fuel.outcome = FinalOutcome::Failed {
         reason: FailedReason::Fuel,
