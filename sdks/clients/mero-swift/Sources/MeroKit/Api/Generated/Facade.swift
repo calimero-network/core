@@ -615,7 +615,7 @@ extension CalimeroClient {
 
         /// An app's bytes egress log: `GET /apps/{app}/egress/bytes/log` (`bytes_egress_log`).
         ///
-        /// Every stream that started to a caller who is neither the app's owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.
+        /// Every stream that started to a caller outside the instance, as core logged it (the app cannot write or drop a row), the last 1,000; the app's owner or an admin of its organization.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend).
         @discardableResult
@@ -628,7 +628,7 @@ extension CalimeroClient {
 
         /// Whether an app allows public file links: `GET /apps/{app}/egress/bytes` (`bytes_egress_read`).
         ///
-        /// Whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the organization may receive the app's bytes (declared and switched on; members and the owner stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.
+        /// Whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend).
         @discardableResult
@@ -641,7 +641,7 @@ extension CalimeroClient {
 
         /// Allow or stop public file links for an app: `POST /apps/{app}/egress/bytes` (`bytes_egress_set`).
         ///
-        /// "Allow public file links": whether a view's stream may go to a caller who is neither the app's owner nor a member of its organization: off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the owner's and members' streams are never affected. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
+        /// "Allow public file links": whether a view's stream may go to a caller outside the instance, one neither the owner, a member of its organization nor admitted by its grants (an account its `team`, `account` or `anyone` grant reaches, a `site` session): off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the streams of callers inside are never affected, logged or limited. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult

@@ -346,15 +346,37 @@ fn mpk_full(
 pub(crate) fn mpk_bound(
     package: &str,
     version: &str,
-    (wasm, compute): (&[u8], Option<&[u8]>),
+    wasm: (&[u8], Option<&[u8]>),
     key: &ed25519_dalek::SigningKey,
     outbound: &[&str],
     secrets: Option<std::collections::BTreeMap<String, calimero_bundle::BundleSecret>>,
     uses: Value,
-    (bytes, files): (
+    extras: (
         Option<calimero_bundle::BundleBytes>,
         Option<serde_json::Value>,
     ),
+) -> Vec<u8> {
+    let args = (package, version, wasm, key, outbound, secrets, uses, extras);
+    mpk_bound_for(args, None)
+}
+
+/// [`mpk_bound`] whose manifest declares `guests`.
+#[allow(clippy::type_complexity)]
+pub(crate) fn mpk_bound_for(
+    (package, version, (wasm, compute), key, outbound, secrets, uses, (bytes, files)): (
+        &str,
+        &str,
+        (&[u8], Option<&[u8]>),
+        &ed25519_dalek::SigningKey,
+        &[&str],
+        Option<std::collections::BTreeMap<String, calimero_bundle::BundleSecret>>,
+        Value,
+        (
+            Option<calimero_bundle::BundleBytes>,
+            Option<serde_json::Value>,
+        ),
+    ),
+    guests: Option<calimero_bundle::GuestPolicy>,
 ) -> Vec<u8> {
     use sha2::Digest;
     let manifest = calimero_bundle::BundleManifest {
@@ -385,7 +407,7 @@ pub(crate) fn mpk_bound(
         frontend_aliases: Vec::new(),
         upgrades: None,
         instance_org: None,
-        guests: None,
+        guests,
         lineage: None,
         outbound: outbound.iter().map(|u| (*u).to_owned()).collect(),
         secrets,

@@ -3655,7 +3655,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/egress/bytes/log
      * An app&#39;s bytes egress log
-     * Every stream that started to a caller who is neither the app&#39;s owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * Every stream that started to a caller outside the instance, as core logged it (the app cannot write or drop a row), the last 1,000; the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param app 
      * @return BytesEgressLog
      * @throws IllegalStateException If the request is not correctly configured
@@ -3687,7 +3687,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/egress/bytes/log
      * An app&#39;s bytes egress log
-     * Every stream that started to a caller who is neither the app&#39;s owner nor a member of its organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * Every stream that started to a caller outside the instance, as core logged it (the app cannot write or drop a row), the last 1,000; the app&#39;s owner or an admin of its organization.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param app 
      * @return ApiResponse<BytesEgressLog?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -3728,7 +3728,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/egress/bytes
      * Whether an app allows public file links
-     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and whether \&quot;Allow public file links\&quot; is on: whether callers outside the organization may receive the app&#39;s bytes (declared and switched on; members and the owner stream regardless), and the switch as last set (none while it never was: off); the app&#39;s owner or any member of its organization, a member getting no &#x60;switch&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and whether \&quot;Allow public file links\&quot; is on: whether callers outside the instance&#39;s grants may receive the app&#39;s bytes (&#x60;on&#x60;: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app&#39;s owner or any member of its organization, a member getting no &#x60;switch&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param app 
      * @return BytesEgress
      * @throws IllegalStateException If the request is not correctly configured
@@ -3760,7 +3760,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/egress/bytes
      * Whether an app allows public file links
-     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and whether \&quot;Allow public file links\&quot; is on: whether callers outside the organization may receive the app&#39;s bytes (declared and switched on; members and the owner stream regardless), and the switch as last set (none while it never was: off); the app&#39;s owner or any member of its organization, a member getting no &#x60;switch&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and whether \&quot;Allow public file links\&quot; is on: whether callers outside the instance&#39;s grants may receive the app&#39;s bytes (&#x60;on&#x60;: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app&#39;s owner or any member of its organization, a member getting no &#x60;switch&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
      * @param app 
      * @return ApiResponse<BytesEgress?>
      * @throws IllegalStateException If the request is not correctly configured
@@ -3801,7 +3801,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/egress/bytes
      * Allow or stop public file links for an app
-     * \&quot;Allow public file links\&quot;: whether a view&#39;s stream may go to a caller who is neither the app&#39;s owner nor a member of its organization: off on every new install, even when the release declares &#x60;bytes.egress&#x60;; while off or undeclared such a stream is &#x60;404&#x60;, and the owner&#39;s and members&#39; streams are never affected. The app&#39;s owner or an admin of its organization, with a passkey over &#x60;{ on }&#x60; either way (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;). Turning it on for a release that does not declare it is &#x60;409 BYTES_EGRESS_NOT_DECLARED&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * \&quot;Allow public file links\&quot;: whether a view&#39;s stream may go to a caller outside the instance, one neither the owner, a member of its organization nor admitted by its grants (an account its &#x60;team&#x60;, &#x60;account&#x60; or &#x60;anyone&#x60; grant reaches, a &#x60;site&#x60; session): off on every new install, even when the release declares &#x60;bytes.egress&#x60;; while off or undeclared such a stream is &#x60;404&#x60;, and the streams of callers inside are never affected, logged or limited. The app&#39;s owner or an admin of its organization, with a passkey over &#x60;{ on }&#x60; either way (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;). Turning it on for a release that does not declare it is &#x60;409 BYTES_EGRESS_NOT_DECLARED&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param bytesEgressSetRequest 
      * @return Logged
@@ -3834,7 +3834,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * POST /apps/{app}/egress/bytes
      * Allow or stop public file links for an app
-     * \&quot;Allow public file links\&quot;: whether a view&#39;s stream may go to a caller who is neither the app&#39;s owner nor a member of its organization: off on every new install, even when the release declares &#x60;bytes.egress&#x60;; while off or undeclared such a stream is &#x60;404&#x60;, and the owner&#39;s and members&#39; streams are never affected. The app&#39;s owner or an admin of its organization, with a passkey over &#x60;{ on }&#x60; either way (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;). Turning it on for a release that does not declare it is &#x60;409 BYTES_EGRESS_NOT_DECLARED&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
+     * \&quot;Allow public file links\&quot;: whether a view&#39;s stream may go to a caller outside the instance, one neither the owner, a member of its organization nor admitted by its grants (an account its &#x60;team&#x60;, &#x60;account&#x60; or &#x60;anyone&#x60; grant reaches, a &#x60;site&#x60; session): off on every new install, even when the release declares &#x60;bytes.egress&#x60;; while off or undeclared such a stream is &#x60;404&#x60;, and the streams of callers inside are never affected, logged or limited. The app&#39;s owner or an admin of its organization, with a passkey over &#x60;{ on }&#x60; either way (&#x60;412&#x60; first; the retry&#39;s body adds &#x60;confirm&#x60;). Turning it on for a release that does not declare it is &#x60;409 BYTES_EGRESS_NOT_DECLARED&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend). **Step-up:** answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param app 
      * @param bytesEgressSetRequest 
      * @return ApiResponse<Logged?>

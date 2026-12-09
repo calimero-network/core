@@ -193,15 +193,15 @@ async fn a_release_that_declares_no_egress_cuts_a_non_members_stream_in_progress
     assert_cut(outsider, first).await;
 }
 
-/// A member's stream on the app's own page rests on the release's declaration: an upgrade to a
-/// release that declares no egress cuts it in progress, the switch never having been on.
+/// A member's stream on the app's own page is inside: an upgrade to a release that declares no
+/// egress does not cut it, and it ends whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_release_that_declares_no_egress_cuts_a_members_stream_on_the_apps_own_page() {
+async fn a_release_that_declares_no_egress_does_not_cut_a_members_stream_on_the_apps_own_page() {
     let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
     let (page, _console) = member_on_page(&mut w).await;
     let file = big_file(&w).await;
     let mut open = open_big(&w, &page, &file).await;
-    assert_eq!(open.status().as_u16(), 200, "served under the declaration");
+    assert_eq!(open.status().as_u16(), 200);
     let first = open.chunk().await.unwrap().unwrap().len();
     let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
     let wasm = common::component_without_public_views("fixture-files");
@@ -224,11 +224,16 @@ async fn a_release_that_declares_no_egress_cuts_a_members_stream_on_the_apps_own
         .map(wire)
         .unwrap();
     assert_eq!(up["status"], "ok", "{up}");
-    assert_cut(open, first).await;
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    let (rest, whole) = drain(open).await;
+    assert!(
+        whole && first + rest >= BIG_PARTS * BIG_LEN,
+        "{first} {rest} {whole}"
+    );
 }
 
-/// The owner's switch does not govern a member's stream on the app's own page: turning it off
-/// does not cut one in progress, which ends whole.
+/// The owner's switch does not govern a member's stream, on the app's own page or off it:
+/// turning it off does not cut one in progress, which ends whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn turning_egress_off_does_not_cut_a_members_stream_on_the_apps_own_page() {
     let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
