@@ -1704,17 +1704,20 @@ fn a_selector_a_start_repeats_is_expanded_and_charged_once() {
 
 #[test]
 fn a_written_id_a_selector_also_names_is_taken_once_in_either_order() {
-    let named = json!(mark(7).id);
+    let collect = |inputs: &[Value]| {
+        let starts = json!([{ "start": { "step": "c0", "method": "step", "inputs": inputs } }]);
+        collect_after(&made(2, 3), &json!({ "v": 1, "commands": starts }))
+    };
+    let named = json!(mark(1).id);
     for inputs in [
         vec![tick_selector(), named.clone()],
         vec![named.clone(), tick_selector()],
     ] {
-        let w = collecting_starts(1, &inputs);
+        let w = collect(&inputs);
         assert_eq!(job(&w).state, JobState::Running, "{inputs:?}");
-        let run = w.record("j0-1-0:s1.0");
-        assert_eq!(run.inputs.len(), MAX_START_INPUTS, "{inputs:?}");
+        assert_eq!(inputs_of(&w, "j0-1-0:s1.0").len(), 6, "{inputs:?}");
     }
-    let twice = collecting_starts(1, &[named.clone(), named]);
+    let twice = collect(&[named.clone(), named]);
     assert_eq!(job(&twice).reason.as_deref(), Some(BAD_COMMANDS));
 }
 
@@ -1873,29 +1876,37 @@ fn a_tick_that_started_nothing_is_as_unknown_as_a_step_no_one_named() {
 
 #[test]
 fn a_job_keeps_the_ids_of_its_steps_up_to_a_bound_and_later_steps_end_too_many_outputs() {
-    let per = calimero_app_host::MAX_NEW_FILES;
-    let steps = MAX_JOB_KEPT_OUTPUTS / per + 5;
-    let mut w = wide_tick(steps);
-    for i in 0..steps {
-        let made = (0..per)
-            .map(|k| mark(u16::try_from(i * per + k).unwrap()))
-            .collect();
-        let _done = end_done(&mut w, &format!("j0-1-0:s0.{i}"), b"\"ok\"", made);
+    let (mut j, cap) = (submitted_job(), 50);
+    let done = || StepEnd {
+        status: StepStatus::Done,
+        reason: None,
+        outputs: vec!["a".repeat(64)],
+    };
+    let ends: Vec<StepEnd> = (0..cap + 5)
+        .map(|_| keep_within_bound(&mut j, done(), cap))
+        .collect();
+    let kept: usize = ends.iter().map(|e| e.outputs.len()).sum();
+    assert_eq!((kept, j.kept_outputs as usize), (cap, cap));
+    assert!(ends[..cap].iter().all(|e| e.status == StepStatus::Done));
+    for over in &ends[cap..] {
+        assert_eq!(
+            (over.status, over.reason.as_deref(), over.outputs.len()),
+            (StepStatus::Failed, Some(STEP_TOO_MANY_OUTPUTS), 0)
+        );
     }
-    let rows = w.r.machine.job_steps("j0-1-0", 0);
-    let kept: usize = rows
-        .iter()
-        .filter_map(|r| r.end.as_ref())
-        .map(|e| e.outputs.len())
-        .sum();
-    assert_eq!(kept, MAX_JOB_KEPT_OUTPUTS);
-    let end = |i: usize| rows[i].end.clone().unwrap();
-    assert_eq!(end(0).status, StepStatus::Done);
-    let over = end(steps - 1);
-    assert_eq!(
-        (over.status, over.reason.as_deref(), over.outputs.len()),
-        (StepStatus::Failed, Some(STEP_TOO_MANY_OUTPUTS), 0)
-    );
+}
+
+#[test]
+fn a_step_that_ends_past_the_jobs_production_bound_ends_too_many_outputs() {
+    let mut w = wide_tick(1);
+    edit_job(&mut w, |j| {
+        j.kept_outputs = u32::try_from(MAX_JOB_KEPT_OUTPUTS).unwrap();
+    });
+    let _done = end_done(&mut w, "j0-1-0:s0.0", b"\"ok\"", vec![mark(1)]);
+    let row = w.r.machine.job_steps("j0-1-0", 0).remove(0);
+    let end = row.end.unwrap();
+    assert_eq!(end.reason.as_deref(), Some(STEP_TOO_MANY_OUTPUTS));
+    assert!(end.outputs.is_empty());
 }
 
 #[test]

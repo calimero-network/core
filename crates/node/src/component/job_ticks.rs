@@ -488,11 +488,11 @@ fn step_end(entry: &FinalEntry) -> StepEnd {
     }
 }
 
-/// `end`, its output ids counted toward `job`'s kept ones; one that would pass `MAX_JOB_KEPT_OUTPUTS`
-/// keeps none and ends `tooManyOutputs`.
-fn keep_within_bound(job: &mut Job, end: StepEnd) -> StepEnd {
+/// `end`, its output ids counted toward `job`'s kept ones; one that would pass `max` keeps none
+/// and ends `tooManyOutputs`.
+pub(super) fn keep_within_bound(job: &mut Job, end: StepEnd, max: usize) -> StepEnd {
     let kept = job.kept_outputs as usize + end.outputs.len();
-    if kept > MAX_JOB_KEPT_OUTPUTS {
+    if kept > max {
         return StepEnd {
             status: StepStatus::Failed,
             reason: Some(STEP_TOO_MANY_OUTPUTS.to_owned()),
@@ -749,7 +749,7 @@ impl AppMachine {
         let row = self.state.component.tables.job_steps().get(&key);
         if let Some(mut row) = row.filter(|r| r.end.is_none()) {
             let end = step_end(entry);
-            row.end = Some(keep_within_bound(&mut job, end));
+            row.end = Some(keep_within_bound(&mut job, end, MAX_JOB_KEPT_OUTPUTS));
             let _new = self.state.component.tables.job_steps().insert(key, row);
             job.open_steps = job.open_steps.saturating_sub(1);
         }
