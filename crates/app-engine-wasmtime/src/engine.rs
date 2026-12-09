@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use calimero_app_host::{Abi, Budget, Engine, HostCore, Outcome, PrepareError, Prepared};
 use eyre::Result as EyreResult;
@@ -248,18 +249,55 @@ impl EpochTicker {
         let stopped = Arc::clone(&stop);
         let _thread = thread::Builder::new()
             .name("wasm-epoch".to_owned())
-            .spawn(move || {
-                while !stopped.load(Ordering::Relaxed) {
-                    thread::sleep(EPOCH_TICK);
-                    engine.increment_epoch();
-                }
-            })?;
+            .spawn(move || tick_while(&stopped, EPOCH_TICK, || engine.increment_epoch()))?;
         Ok(Self { stop })
+    }
+}
+
+/// Calls `on_tick` once per `tick` of wall time until `stop`. A late wake-up makes up the
+/// ticks it missed, so a run's wall clock in epochs does not stretch under load.
+fn tick_while(stop: &AtomicBool, tick: Duration, mut on_tick: impl FnMut()) {
+    let start = Instant::now();
+    let mut fired: u128 = 0;
+    while !stop.load(Ordering::Relaxed) {
+        thread::sleep(tick);
+        let due = start.elapsed().as_nanos() / tick.as_nanos();
+        while fired < due {
+            on_tick();
+            fired += 1;
+        }
     }
 }
 
 impl Drop for EpochTicker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ticker_keeps_wall_time_when_its_wake_ups_run_late() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let ticks = Arc::new(AtomicU64::new(0));
+        let counted = Arc::clone(&ticks);
+        let stopper = Arc::clone(&stop);
+        let started = Instant::now();
+        let handle = thread::spawn(move || {
+            tick_while(&stopper, Duration::from_millis(10), || {
+                // A wake-up that costs as much as a loaded host's.
+                thread::sleep(Duration::from_millis(4));
+                let _prev = counted.fetch_add(1, Ordering::Relaxed);
+            });
+        });
+        thread::sleep(Duration::from_millis(1_000));
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+        let due = started.elapsed().as_millis() / 10;
+        let seen = u128::from(ticks.load(Ordering::Relaxed));
+        assert!(seen + 3 >= due, "{seen} ticks in {due} tick lengths");
     }
 }
