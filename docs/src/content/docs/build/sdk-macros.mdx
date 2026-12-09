@@ -225,7 +225,9 @@ The generated `handle`:
   or access attribute. See [Compute actions](/build/guides/compute-actions/).
 - `#[app::job_delivery]` marks the one plain call method, at most one per app, the node runs
   as the system with each file a job delivers: it takes the whole `compute::JobDelivery` as
-  its one parameter and reads the file with `files::received()`. Only a delivery reaches it,
+  its one parameter and reads the file with `files::received()`. Once the job ended and
+  every file delivery is resolved it runs once more, with no file and `end` set (`compute::JobEnd`: state,
+  reason, how many files were delivered and dropped). Only a delivery reaches it,
   so it takes no access attribute and no `accepts_body`.
 - `#[app::action]` takes no `self`; its first parameter is
   `ctx: &mut ActionCtx`, with `ctx.view`, `ctx.call` and `ctx.fetch` (see
