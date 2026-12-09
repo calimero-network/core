@@ -60,6 +60,27 @@ class Plan(unittest.TestCase):
             rc.plan("1.0.0", "refs/heads/release/1.1", "chore(release): cut 1.0.0", TAGS, [])
 
 
+class Promotion(unittest.TestCase):
+    def test_promotes_the_candidate_its_tag_names(self):
+        out = rc.promotion("refs/tags/1.0.0-rc.45", TAGS + ["1.0.0-rc.45"], ["1.0.0-rc.45"])
+        self.assertEqual(out, {"candidate": "1.0.0-rc.45", "final": "1.0.0", "latest": "true"})
+
+    def test_a_hotfix_of_an_older_line_does_not_take_latest(self):
+        tags = ["1.0.0", "1.1.0", "1.0.1-rc.60"]
+        out = rc.promotion("refs/tags/1.0.1-rc.60", tags, ["1.0.1-rc.60"])
+        self.assertEqual((out["final"], out["latest"]), ("1.0.1", "false"))
+        # Re-running the promotion of the newest final keeps it latest; 0.x finals do not count.
+        out = rc.promotion("refs/tags/1.1.0-rc.58", tags + ["0.9.9"], ["1.1.0-rc.58", "1.1.0"])
+        self.assertEqual(out["latest"], "true")
+
+    def test_runs_only_from_a_candidate_tag_on_its_commit(self):
+        for ref in ["refs/heads/master", "refs/tags/1.0.0", "refs/tags/v1.0.0-rc.45", "refs/heads/release/1.0"]:
+            with self.assertRaisesRegex(rc.CutError, "candidate tag like", msg=ref):
+                rc.promotion(ref, TAGS, [])
+        with self.assertRaisesRegex(rc.CutError, "does not carry"):
+            rc.promotion("refs/tags/1.0.0-rc.44", TAGS, ["1.0.0-rc.43"])
+
+
 class Stamp(unittest.TestCase):
     CARGO = (
         '[workspace]\nmembers = ["a"]\n\n[workspace.package]\nversion = "0.0.0"\n\n'
