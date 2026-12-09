@@ -467,6 +467,7 @@ pub fn mpk_parts(
         false,
         None,
         None,
+        None,
         key,
     )
 }
@@ -488,6 +489,7 @@ pub fn mpk_declaring_file_grants(
         &[],
         false,
         files,
+        None,
         None,
         key,
     )
@@ -511,6 +513,31 @@ pub fn mpk_with_bytes_egress(
         false,
         None,
         bytes,
+        None,
+        key,
+    )
+}
+
+/// [`mpk_with_bytes_egress`] whose manifest also says `guests: allowed`.
+pub fn mpk_with_bytes_egress_for_guests(
+    package: &str,
+    version: &str,
+    wasm: &[u8],
+    key: &ed25519_dalek::SigningKey,
+) -> Vec<u8> {
+    let bytes = Some(calimero_bundle::BundleBytes { egress: true });
+    let guests = Some(calimero_bundle::GuestPolicy::Allowed);
+    mpk_build(
+        package,
+        version,
+        Some(wasm),
+        None,
+        "0.1.0",
+        &[],
+        false,
+        None,
+        bytes,
+        guests,
         key,
     )
 }
@@ -525,7 +552,7 @@ pub fn mpk_with_pipelines(
     key: &ed25519_dalek::SigningKey,
 ) -> Vec<u8> {
     mpk_build(
-        package, version, wasm, compute, "0.1.0", pipelines, false, None, None, key,
+        package, version, wasm, compute, "0.1.0", pipelines, false, None, None, None, key,
     )
 }
 
@@ -540,7 +567,7 @@ pub fn mpk_named_service(
 ) -> Vec<u8> {
     let (wasm, compute) = (Some(wasm), Some(compute));
     mpk_build(
-        package, version, wasm, compute, "0.1.0", pipelines, true, None, None, key,
+        package, version, wasm, compute, "0.1.0", pipelines, true, None, None, None, key,
     )
 }
 
@@ -555,6 +582,7 @@ fn mpk_build(
     named_service: bool,
     files: Option<serde_json::Value>,
     bytes: Option<calimero_bundle::BundleBytes>,
+    guests: Option<calimero_bundle::GuestPolicy>,
     key: &ed25519_dalek::SigningKey,
 ) -> Vec<u8> {
     use sha2::Digest;
@@ -583,7 +611,7 @@ fn mpk_build(
         frontend_aliases: Vec::new(),
         upgrades: None,
         instance_org: None,
-        guests: None,
+        guests,
         lineage: None,
         outbound: Vec::new(),
         secrets: None,

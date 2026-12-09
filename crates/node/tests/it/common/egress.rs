@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use super::{self as common, code, sha256_hex, signed_up, typed, wire, Cluster};
 
 pub const PACKAGE: &str = "com.test.egress-files";
+pub const GUEST_PACKAGE: &str = "com.test.egress-guests";
 pub const FILE_LEN: usize = 5000; // one small file, streamed whole
 pub const SHORT_READ_WAIT: Duration = Duration::from_millis(500); // a lagging node's answer, not the 2 s default
 pub const BIG_LEN: usize = 8 << 20; // a file that cannot sit in the socket buffers
@@ -240,6 +241,7 @@ pub async fn log(w: &World) -> Vec<calimero_client::types::BytesEgressLogRowsIte
 pub fn not_found(got: Result<Vec<u8>, calimero_client::Error>, who: &str) {
     let e = got.expect_err(who);
     assert_eq!(code(&e), (404, "NOT_FOUND".to_owned()), "{who}: {e}");
+    assert!(e.to_string().contains("no such stream"), "{who}: {e}");
 }
 
 /// Keeps every node from mirroring a tenant to root, or lets them again.
@@ -367,8 +369,22 @@ pub async fn guest(w: &mut World, name: &str) -> (Client, SoftAuthenticator, Str
 
 /// Points the world at a new app of its package open to `grants`, holding the same file.
 pub async fn with_grants(w: &mut World, grants: Value) {
+    with_app_of(w, PACKAGE, grants).await;
+}
+
+/// [`with_grants`] of a release that also says `guests: allowed`, which the world's org must
+/// allow too (`orgs().settings`) for a guest outside it to reach the app.
+pub async fn with_guest_release(w: &mut World, grants: Value) {
+    let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
+    let wasm = common::component("fixture-files");
+    let mpk = common::mpk_with_bytes_egress_for_guests(GUEST_PACKAGE, "1.0.0", &wasm, &key);
+    let _ok = w.alice.packages().upload(mpk, Some(&w.org)).await.unwrap();
+    with_app_of(w, GUEST_PACKAGE, grants).await;
+}
+
+async fn with_app_of(w: &mut World, package: &str, grants: Value) {
     let body = json!({
-        "name": "granted", "org": w.org, "package": PACKAGE, "version": "1.0.0", "grants": grants
+        "name": "granted", "org": w.org, "package": package, "version": "1.0.0", "grants": grants
     });
     let app = s(&w.alice.apps().create(typed(body)).await.map(wire).unwrap()["appId"]);
     let put = w

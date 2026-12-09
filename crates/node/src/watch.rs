@@ -93,9 +93,12 @@ pub struct Holder {
 }
 
 impl Holder {
-    /// The origin registration the session was opened under, if a registered origin opened it.
-    pub(crate) fn site(&self) -> Option<crate::origins::SiteSession> {
-        crate::api::site_of(self.session.as_ref()?)
+    /// How the session reached the instance ([`crate::api::Reach`]).
+    pub(crate) fn reach(&self) -> crate::api::Reach {
+        crate::api::Reach {
+            site: self.session.as_ref().and_then(crate::api::site_of),
+            page: self.session.as_ref().is_some_and(|s| s.app.is_some()),
+        }
     }
 
     /// Whether `other` holds the same credential: the same caller through the same session

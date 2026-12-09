@@ -67,7 +67,7 @@ async fn a_site_session_streams_with_no_declaration_and_no_switch() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_guest_of_the_old_organization_is_outside_a_moved_app_before_the_mirror_lands() {
+async fn a_guest_of_the_old_organization_is_refused_at_the_gate_of_a_moved_app() {
     let mut w = open_inside(true).await;
     let (gus, _pk, gus_id) = guest(&mut w, "gus").await;
     with_grants(&mut w, json!([{ "kind": "account", "account": gus_id }])).await;
@@ -86,7 +86,12 @@ async fn a_guest_of_the_old_organization_is_outside_a_moved_app_before_the_mirro
         .app_move(&w.app, &target, Some(false), Some(&mut w.alice_pk))
         .await
         .unwrap();
-    not_found(stream(&w, &gus).await, "moved, mirror behind");
+    let e = stream(&w, &gus).await.unwrap_err();
+    assert_eq!(code(&e), (404, "NOT_FOUND".to_owned()), "{e}");
+    assert!(
+        e.to_string().contains("no such app"),
+        "refused at the gate: {e}"
+    );
     hold_mirrors(&w.c, false);
 }
 
@@ -167,4 +172,32 @@ async fn a_link_visitor_still_needs_the_declaration_and_the_switch() {
     assert_eq!(log(&w).await.len(), 1, "a visitor is logged");
     set(&mut w, false).await;
     not_found(link(&w).await, "off again");
+}
+
+async fn allow_guests(w: &mut World, allow: bool) {
+    let _ok = (w.alice.orgs())
+        .settings(&w.org, Some(allow), None, Some(&mut w.alice_pk))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_guest_outside_the_organization_streams_inside_while_the_org_allows_guests() {
+    let mut w = open_inside(true).await;
+    let (outsider, _pk) = signed_up(&w.c, 1, "olga").await;
+    let id = s(&outsider.auth().me().await.map(wire).unwrap()["accountId"]);
+    allow_guests(&mut w, true).await;
+    with_guest_release(&mut w, json!([{ "kind": "account", "account": id }])).await;
+    assert_eq!(stream(&w, &outsider).await.unwrap(), file_bytes(), "listed");
+    assert!(log(&w).await.is_empty(), "an insider is not logged");
+
+    allow_guests(&mut w, false).await;
+    let e = stream(&w, &outsider).await.unwrap_err();
+    assert_eq!(code(&e).0, 404, "org switch off: {e}");
+    allow_guests(&mut w, true).await;
+    assert_eq!(
+        stream(&w, &outsider).await.unwrap(),
+        file_bytes(),
+        "on again"
+    );
 }

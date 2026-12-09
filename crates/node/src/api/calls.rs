@@ -205,7 +205,7 @@ async fn component_intents(
                 p.caller.clone(),
             ))
             .await?;
-        node.egress_reads(&app_id, &p.caller, p.site().as_ref(), &a.opened, true)
+        node.egress_reads(&app_id, &p.caller, &p.reach(), &a.opened, true)
             .await?;
         return Ok(component_answer(
             node,
@@ -267,7 +267,7 @@ async fn component_intents(
         other => other?,
     };
     if applied.status.carries_app_data() {
-        node.egress_recheck(&app_id, &p.caller, p.site().as_ref(), &opened)
+        node.egress_recheck(&app_id, &p.caller, &p.reach(), &opened)
             .await?;
     }
     // A call (never a view, which a replica answers itself) names the app's leader.
@@ -306,7 +306,7 @@ pub(super) async fn call_consented(
         })
         .await?;
     if a.status.carries_app_data() {
-        node.egress_recheck(&follow_up.app, &p.caller, p.site().as_ref(), &opened)
+        node.egress_recheck(&follow_up.app, &p.caller, &p.reach(), &opened)
             .await?;
     }
     applied_refusal(&a).map_or(Ok((a.index, a.result)), Err)
@@ -379,7 +379,7 @@ async fn views(
             ..ViewRequest::new(app_id.clone(), body.method, args, p.caller.clone())
         })
         .await?;
-    node.egress_reads(&app_id, &p.caller, p.site().as_ref(), &a.opened, true)
+    node.egress_reads(&app_id, &p.caller, &p.reach(), &a.opened, true)
         .await?;
     Ok(
         match component_failure(a.index, &a.status, &a.error, a.timeout) {

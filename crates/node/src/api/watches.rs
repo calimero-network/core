@@ -597,7 +597,7 @@ async fn run_view(
     let logged = (node.egress_reads(
         &stream.app,
         &held.caller,
-        held.site().as_ref(),
+        &held.reach(),
         &run.answer.opened,
         true,
     ))
@@ -886,14 +886,8 @@ async fn add_local(node: &Arc<Node>, add: AddWatch) -> Result<Value, ApiError> {
     let run = node.view_component(&g, &req, None, true).await?;
     let a = &run.answer;
     let held = &add.holder;
-    node.egress_reads(
-        &add.app,
-        &held.caller,
-        held.site().as_ref(),
-        &a.opened,
-        true,
-    )
-    .await?;
+    node.egress_reads(&add.app, &held.caller, &held.reach(), &a.opened, true)
+        .await?;
     if let Some(e) = super::calls::component_failure(a.index, &a.status, &a.error, a.timeout) {
         return Err(e);
     }

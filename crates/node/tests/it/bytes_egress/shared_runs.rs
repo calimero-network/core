@@ -60,9 +60,11 @@ async fn a_members_page_watch_is_not_logged_either() {
     for _ in 0..CONSOLE_WATCHES {
         watches.push(watch(&console, &w).await);
     }
-    watches.push(watch(&page, &w).await);
+    let mut on_page = watch(&page, &w).await;
     bump(&w).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    let refreshed = tokio::time::timeout(Duration::from_secs(10), on_page.frames.next()).await;
+    let (_id, kind, _data) = refreshed.expect("the page watch refreshes").unwrap();
+    assert_eq!(kind, "view-result");
     let by = streams_by(&w).await;
     assert!(!by.contains_key(&dave), "{by:?}");
 }

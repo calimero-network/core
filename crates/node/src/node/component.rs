@@ -55,7 +55,7 @@ use tracing::debug;
 use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stored};
 use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest};
 use crate::api::pipelines::{self, AppMethod};
-use crate::api::FEATURE_NOT_ACTIVE;
+use crate::api::{Reach, FEATURE_NOT_ACTIVE};
 use crate::app::{AppMachine, Status};
 use crate::component::action::Admit;
 use crate::component::blobs::{
@@ -4133,7 +4133,7 @@ impl calimero_app_host::ActionHost for NodeAction {
         // The files it opened are logged for the action's caller before the action sees them.
         let ran = self.wait(async move {
             let a = node.view(&req).await?;
-            node.egress_reads(&app_id, &caller, None, &a.opened, true)
+            node.egress_reads(&app_id, &caller, &Reach::default(), &a.opened, true)
                 .await?;
             Ok::<_, ApiError>(a)
         });
@@ -4163,7 +4163,8 @@ impl calimero_app_host::ActionHost for NodeAction {
         let ran = self.wait(async move {
             let (a, opened) = node.call_component_reading(&req).await?;
             if a.status.carries_app_data() {
-                node.egress_recheck(&app_id, &caller, None, &opened).await?;
+                node.egress_recheck(&app_id, &caller, &Reach::default(), &opened)
+                    .await?;
             }
             Ok::<_, ApiError>(a)
         });

@@ -885,6 +885,14 @@ impl Principal {
         site_of(self.session.as_ref()?)
     }
 
+    /// How this session reached the instance ([`Reach`]).
+    pub(crate) fn reach(&self) -> Reach {
+        Reach {
+            site: self.site(),
+            page: self.bound_app().is_some(),
+        }
+    }
+
     /// Whether the caller is an upgrade key ([`ApiKeyRecord::upgrades`]).
     pub(crate) fn upgrade_key(&self) -> bool {
         self.api_key.as_ref().is_some_and(|k| k.upgrades.is_some())
@@ -2638,6 +2646,14 @@ fn may_handle_files(node: &Node, app: &crate::types::AppRecord, account: Option<
     })
 }
 
+/// How a caller reached an instance (`Reach`): the origin registration a `site` session was opened
+/// under, and whether the session is bound to one of the app's own pages.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Reach {
+    pub site: Option<crate::origins::SiteSession>,
+    pub page: bool,
+}
+
 /// The origin registration `claims` were opened under, if a registered origin opened them.
 pub(crate) fn site_of(claims: &SessionClaims) -> Option<crate::origins::SiteSession> {
     Some(crate::origins::SiteSession {
@@ -2647,10 +2663,24 @@ pub(crate) fn site_of(claims: &SessionClaims) -> Option<crate::origins::SiteSess
     })
 }
 
+/// The instance whose guest list judges `app`: the top of its unit, each parent read from its
+/// own tenant record, not root's mirror of it.
+fn guest_holder_of(node: &Node, app: &crate::types::AppRecord) -> crate::types::AppRecord {
+    let mut at = app.clone();
+    for _ in 0..crate::system::MAX_UNIT_LINKS_UP {
+        let parent = node.sys(|s| s.unit_parent(&at.app_id).map(str::to_owned));
+        match parent.and_then(|p| node.authoritative_app(&p)) {
+            Some(parent) => at = parent,
+            None => break,
+        }
+    }
+    at
+}
+
 /// Whether the grants of `app` admit `account`, or a `site` session, right now: judged on the
-/// app's and the organization's own records ([`Node::authoritative_app`]), not root's mirror.
-/// Guest lists, site registrations and `anyone` live on root, so a caller reads them after a
-/// root and tenant round (`Node::org_fresh_from`).
+/// app's and the organization's own records ([`Node::authoritative_app`]), the guest list of a
+/// unit's top instance included, not root's mirror. Only site registrations and the release's
+/// `guests` policy are root's, so a caller reads them after a root and tenant round.
 fn grants_admit(
     node: &Node,
     app: &crate::types::AppRecord,
@@ -2664,9 +2694,15 @@ fn grants_admit(
         return false;
     };
     let org = node.org_of(&app.org);
-    node.sys(|s| {
-        s.may_reach(&app, account, org.as_ref()) || site.is_some_and(|x| s.site_reaches(&app, x))
-    })
+    let account_reaches = match (account, org.as_ref()) {
+        (Some(a), Some(o)) if o.role(a).is_none() && !app.access.anyone() => {
+            let holder = guest_holder_of(node, &app);
+            (o.personal && app.access.names(a))
+                || (holder.access.names(a) && node.sys(|s| s.guests_allowed(&holder, Some(o))))
+        }
+        _ => node.sys(|s| s.may_reach(&app, account, org.as_ref())),
+    };
+    account_reaches || site.is_some_and(|x| node.sys(|s| s.site_reaches(&app, x)))
 }
 
 /// Whether a caller is inside `app` for bytes egress: whoever may handle its files

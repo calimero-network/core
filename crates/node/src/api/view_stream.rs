@@ -20,12 +20,11 @@ use tracing::{debug, warn};
 use super::app_export::Holder;
 use super::bytes_egress::EgressWatch;
 use super::files::sealed_file;
-use super::{grants_admit, may_handle_files, parse_blob_id, Principal};
+use super::{grants_admit, may_handle_files, parse_blob_id, Principal, Reach};
 use crate::component::blobs::FileSeal;
 use crate::error::ApiError;
 use crate::event_streams::{EventStreams, Full, Shares, StreamSlot};
 use crate::node::{require_caught_up, Node, FORWARD_TIMEOUT};
-use crate::origins::SiteSession;
 use crate::system::{ByteCaps, Quotas};
 use crate::types::{AppRecord, Caller};
 
@@ -457,17 +456,18 @@ fn refs_of(parts: &[Part]) -> Result<Vec<String>, ApiError> {
 }
 
 /// The streamed answer for the signed-in `p`, inside the app when the organization or the
-/// instance's grants (a site grant, for a session opened on its site) admit it.
+/// instance's grants (a site grant, for a session opened on its site) admit it. On an app page
+/// even the owner and members need the origins of the bytes open.
 pub(super) async fn serve_session(
     node: &Arc<Node>,
     app: &AppRecord,
     p: &Principal,
     parts: &[Part],
 ) -> Result<Response, ApiError> {
-    answer(node, app, &p.caller, parts, false, p.site().as_ref()).await
+    answer(node, app, &p.caller, parts, false, &p.reach()).await
 }
 
-/// The streamed answer for `parts` of `app` to `caller`, who opened no site session.
+/// The streamed answer for `parts` of `app` to `caller`, who is on no page of the app.
 pub(crate) async fn serve(
     node: &Arc<Node>,
     app: &AppRecord,
@@ -475,7 +475,7 @@ pub(crate) async fn serve(
     parts: &[Part],
     raw: bool,
 ) -> Result<Response, ApiError> {
-    answer(node, app, caller, parts, raw, None).await
+    answer(node, app, caller, parts, raw, &Reach::default()).await
 }
 
 /// The streamed answer for `parts` of `app` to `caller`: refused before any byte unless an outside
@@ -488,17 +488,18 @@ async fn answer(
     caller: &Caller,
     parts: &[Part],
     raw: bool,
-    site: Option<&SiteSession>,
+    via: &Reach,
 ) -> Result<Response, ApiError> {
     let slot = slot(node, caller.account(), &app.app_id)?;
-    require_caught_up(node.org_fresh_from(None, &app.org).await)?;
+    node.caught_up_in_org(app).await?;
     let member = may_handle_files(node, app, caller.account());
-    let inside = member || grants_admit(node, app, caller.account(), site);
+    let inside = member || grants_admit(node, app, caller.account(), via.site.as_ref());
     if !inside && !node.declares_bytes_egress(&app.app_id, &app.bundle) {
         return Err(ApiError::not_found("no such stream"));
     }
     let (record, scoped, content_type, sources) = plan(node, app, parts).await?;
-    let egress = !inside || (!member && !sources.is_empty());
+    let origins_free = member && !via.page;
+    let egress = !inside || (!origins_free && !sources.is_empty());
     if egress {
         let refs = (refs_of(parts)?, sources.as_slice());
         node.egress_stream(app, caller, refs, record.size, inside)
