@@ -400,7 +400,7 @@ It is queued once every earlier delivery of the job is delivered or dead-lettere
 Its arguments are the file delivery's with `index` the job's next free index, `name` empty and one more key, `"end": { "state": "finished" | "failed" | "cancelled", "reason": string | null, "delivered", "dropped", "droppedCodes" }`.
 `delivered` and `dropped` count the job's file deliveries delivered and dead-lettered (every one, whatever its name), and `droppedCodes` lists the distinct codes of the dead-lettered ones, sorted; both are counted when the final delivery is queued.
 It carries no file, so `files::received()` is empty, and it counts in none of `jobs.status`'s numbers.
-It is made, retried and dead-lettered as a file delivery is, except that it is never `FILE_GONE`, and the job is released only once it too has ended.
+It is made, retried and dead-lettered as a file delivery is, and the job is released only once it too has ended.
 A release marking no delivery method queues none.
 Apply rebuilds its arguments from the queued row and applies nothing of a call that differs, so no app, client or xcall forges or replays an end.
 A final delivery that is dead-lettered is not retried: the app's own bound of 26 hours on a job covers that case.
