@@ -11,7 +11,7 @@
 /// The `calimero:app` package version, as in `package calimero:app@…;` of the WIT.
 macro_rules! app_version {
     () => {
-        "1.0.4"
+        "1.0.6"
     };
 }
 

@@ -20,6 +20,17 @@ pub(crate) enum Refusal {
     Runs(String),
 }
 
+impl Refusal {
+    /// The check that failed, as the `ValueError` names it before the reason.
+    fn stage(&self) -> &'static str {
+        match self {
+            Self::Malformed(_) => "malformed",
+            Self::Signature(_) => "signature",
+            Self::Runs(_) => "runs",
+        }
+    }
+}
+
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (Self::Malformed(e) | Self::Signature(e) | Self::Runs(e)) = self;
@@ -50,7 +61,7 @@ pub(crate) fn check_job_receipt(
 
 /// Checks a job receipt answer offline: `ValueError` unless the receipt key signed it, it is
 /// of job `expected_job` of app `expected_app` at `min_version` or later, and every run's proof
-/// holds. Answers `{"receipt": ..., "keys": {job key: node}}`.
+/// holds; the message starts with the failed check, `malformed`, `signature` or `runs`. Answers `{"receipt": ..., "keys": {job key: node}}`.
 #[pyfunction]
 #[pyo3(signature = (answer, key, expected_app, expected_job, min_version))]
 pub(crate) fn verify_job_receipt(
@@ -67,7 +78,7 @@ pub(crate) fn verify_job_receipt(
         min_version,
     };
     let (receipt, keys) = check_job_receipt(answer, key, &expect)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        .map_err(|e| PyValueError::new_err(format!("{}: {e}", e.stage())))?;
     to_py(py, &json!({ "receipt": receipt, "keys": keys }))
 }
 

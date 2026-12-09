@@ -558,7 +558,7 @@ fn new_file_bytes(cmd: &ComponentCmd) -> Option<u64> {
     let held = entry_held(cmd).into_iter().map(|m| m.size);
     let copies = (outcome.job_changes.iter()).map(|c| match c {
         JobChange::Submit { charged, .. } => *charged,
-        JobChange::Cancel { .. } => 0,
+        JobChange::Cancel { .. } | JobChange::Release { .. } => 0,
     });
     (outcome
         .files

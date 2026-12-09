@@ -9,10 +9,10 @@ use crate::fuel::FUEL_STATE_ACCESS;
 use crate::jobs::{
     module_ref, JobChange, JobModule, JobState, JobStatus, ModuleRef, Submission, BAD_MAX_USAGE,
     BAD_RUNNER, JOB_ENDED, JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE,
-    JOB_RECORDS_UNREADABLE, JOB_SUBMITTER_UNKNOWN, MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_OPEN_JOBS,
-    MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RECEIPT_BYTES, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD,
-    NOT_THE_SUBMITTER, NO_SUCH_JOB, ONE_JOB_PER_CALL, RECEIPT_TOO_LARGE, RECEIPT_VIEW_ONLY,
-    TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
+    JOB_RECORDS_UNREADABLE, JOB_RUNNING, JOB_SUBMITTER_UNKNOWN, MAX_JOB_INPUTS, MAX_JOB_METHODS,
+    MAX_OPEN_JOBS, MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RECEIPT_BYTES, MAX_USAGE_REQUIRED,
+    NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER, NO_SUCH_JOB, ONE_JOB_PER_CALL, RECEIPT_TOO_LARGE,
+    RECEIPT_VIEW_ONLY, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
 };
 use crate::runs::{NOT_A_COMPUTE_METHOD, NO_COMPUTE_COMPONENT};
 use crate::types::{Caller, HostDenied, InvocationKind};
@@ -69,6 +69,31 @@ impl HostCore {
         let cancel = JobChange::Cancel { job: id.to_owned() };
         if !self.job_changes.contains(&cancel) {
             self.job_changes.push(cancel);
+        }
+        Ok(Ok(()))
+    }
+
+    /// Lets go of the caller's ended job `id`: the node keeps its receipt rows until then, or until
+    /// their age cap. Only its submitter's account, in a logged write; a repeat, and a job already
+    /// gone, answer ok and record nothing more.
+    pub fn job_release(&mut self, id: &str) -> Result<Result<(), String>, HostDenied> {
+        self.burn_call(FUEL_STATE_ACCESS, id.len());
+        if !self.is_logged_write() {
+            return Err(self.denied("jobs.release"));
+        }
+        let status = (self.runs.job(id)).map_err(|_| HostDenied::new(JOB_RECORDS_UNREADABLE))?;
+        let Some(status) = status else {
+            return Ok(Ok(()));
+        };
+        if status.submitter.is_none() || status.submitter.as_deref() != self.inv.caller.account() {
+            return Ok(Err(NOT_THE_SUBMITTER.to_owned()));
+        }
+        if status.state == JobState::Running {
+            return Ok(Err(JOB_RUNNING.to_owned()));
+        }
+        let release = JobChange::Release { job: id.to_owned() };
+        if !self.job_changes.contains(&release) {
+            self.job_changes.push(release);
         }
         Ok(Ok(()))
     }

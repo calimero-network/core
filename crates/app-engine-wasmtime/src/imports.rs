@@ -1,7 +1,7 @@
 //! What a component may import, and how many memories it may define: the checks `prepare`
 //! makes before it compiles anything.
 //!
-//! Interfaces are pinned to WASI 0.2.12 and `calimero:app` 1.0.4. An import of an older patch
+//! Interfaces are pinned to WASI 0.2.12 and `calimero:app` 1.0.6. An import of an older patch
 //! of the same minor links through wasmtime's semver matching, so an app built before a patch
 //! keeps installing and running.
 //!
