@@ -638,12 +638,18 @@ impl AppMachine {
         };
         let open = &self.state.component.head.open_jobs;
         let max = submit_budget(tables, open, acting, job, &asked).ok_or(host::TOO_MANY_JOBS)?;
+        let sources: Option<Vec<_>> = files.into_iter().map(|f| self.retry_source(f)).collect();
+        let (yaml, inputs) = match sources.as_deref() {
+            Some([yaml, inputs @ ..]) => (yaml.clone(), inputs.to_vec()),
+            _ => return Err(host::INPUTS_RELEASED),
+        };
         let mut left = charged;
-        let mut copies = files
-            .into_iter()
-            .map(|f| self.retry_copy(tx, job, f, ts_ms, &mut left));
-        let (yaml, inputs) = (copies.next(), copies.collect::<Vec<_>>());
-        let yaml = yaml.ok_or(BAD_COMMANDS)?;
+        let mut copy = |(from, cid, file): (RunInputRef, String, BlobRecord)| {
+            let id = self.copy_file(tx, job, &cid, Some(file), ts_ms, &mut left);
+            RunInputRef { id, ..from }
+        };
+        let yaml = copy(yaml);
+        let inputs: Vec<RunInputRef> = inputs.into_iter().map(&mut copy).collect();
         self.refund_job(job, left);
         self.seal_inputs(job, &yaml, &inputs);
         let pins = self.job_pins(of);
@@ -858,24 +864,12 @@ impl AppMachine {
         RunInputRef { id, ..input }
     }
 
-    /// The new job's copy of `from`, an ended job's own copy: the same content under the new
-    /// job's key.
-    fn retry_copy(
-        &mut self,
-        tx: &mut StateTx<'_>,
-        job: &str,
-        from: RunInputRef,
-        ts_ms: u64,
-        charged: &mut u64,
-    ) -> RunInputRef {
+    /// An ended job's copy `from` with its content id and record, none when either is gone.
+    fn retry_source(&self, from: RunInputRef) -> Option<(RunInputRef, String, BlobRecord)> {
         let blobs = &self.state.component.blobs;
-        let file = (super::parse_hex32(&from.id)).and_then(|raw| blobs.records.get(&raw).cloned());
-        let cid = file.as_ref().and_then(|f| f.file.content_id());
-        let id = cid.map(|cid| self.copy_file(tx, job, &cid, file, ts_ms, charged));
-        RunInputRef {
-            id: id.unwrap_or(from.id),
-            ..from
-        }
+        let file = blobs.records.get(&super::parse_hex32(&from.id)?)?.clone();
+        let cid = file.file.content_id()?;
+        Some((from, cid, file))
     }
 
     /// Records `file` as the job's file of content `cid` and pins it; the job file's id.
