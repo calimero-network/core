@@ -384,6 +384,10 @@ pub struct Db {
     /// of the node (synced or not) joins or queues behind.
     #[cfg(feature = "testing")]
     write_path: std::sync::RwLock<()>,
+    /// Set when the engine shuts down, so a held apply gives up instead of keeping the store open
+    /// (feature `testing`).
+    #[cfg(feature = "testing")]
+    pub(crate) stopping: std::sync::atomic::AtomicBool,
     /// Last field, so it is set after RocksDB has closed and released its lock.
     pub(crate) closed: Closed,
 }
@@ -519,6 +523,8 @@ impl Db {
             dir: dir.to_owned(),
             #[cfg(feature = "testing")]
             write_path: std::sync::RwLock::default(),
+            #[cfg(feature = "testing")]
+            stopping: std::sync::atomic::AtomicBool::default(),
             closed: Closed(Arc::default()),
         }))
     }
@@ -533,16 +539,18 @@ impl Db {
     }
 
     /// Wait while `group`'s applies are held back on this node (feature `testing`),
-    /// showing in [`crate::testing::apply_waiting`] meanwhile.
+    /// showing in [`crate::testing::apply_waiting`] meanwhile. Returns true when the node
+    /// stopped meanwhile: a stopped node's held apply must not outlive it, or it keeps the
+    /// store and its lock for the restart that follows.
     #[cfg(feature = "testing")]
-    pub(crate) async fn wait_while_apply_held(&self, group: GroupId) {
+    pub(crate) async fn wait_while_apply_held(&self, group: GroupId) -> bool {
         if !self.apply_held(group) {
-            return;
+            return false;
         }
         if let Ok(mut w) = APPLY_WAITING.lock() {
             w.push((self.dir.clone(), group));
         }
-        while self.apply_held(group) {
+        while self.apply_held(group) && !self.stopping.load(Ordering::Acquire) {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         if let Ok(mut w) = APPLY_WAITING.lock() {
@@ -550,6 +558,7 @@ impl Db {
                 let _left = w.swap_remove(i);
             }
         }
+        self.stopping.load(Ordering::Acquire)
     }
 
     /// Whether `group`'s next applied batch on this node fails to commit

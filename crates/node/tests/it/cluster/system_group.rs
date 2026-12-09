@@ -147,6 +147,45 @@ async fn a_restarted_node_reads_its_system_state_from_its_rows_without_replaying
     assert!(checkpoint.is_none(), "no checkpoint row");
 }
 
+/// A node stopped while an apply of a held group waits releases its store: the held apply
+/// gives up with the node, so a restart on the same data directory opens it at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stopped_node_with_an_apply_held_releases_its_store() {
+    let mut c = Cluster::start(3).await;
+    let _ = signed_up(&c, 0, "alice").await;
+    let node = &c.nodes[0].as_ref().unwrap().node;
+    let dir = node.config.data_dir.clone();
+    let held = calimero_node::Node::session_group_ids();
+    for g in &held {
+        calimero_log::testing::hold_apply(&dir, *g);
+    }
+    let waiting = || {
+        held.iter()
+            .any(|g| calimero_log::testing::apply_waiting(&dir, *g))
+    };
+    // A sign-up through another node reaches node 1 only as a follower of the session groups
+    // it does not lead, where the apply waits.
+    for n in 0..40 {
+        if waiting() {
+            break;
+        }
+        let name = format!("held{n}");
+        let _ = tokio::time::timeout(Duration::from_secs(2), signed_up(&c, 1, &name)).await;
+    }
+    assert!(waiting(), "no apply reached the hold");
+    c.stop(0).await;
+    let stopped = std::time::Instant::now();
+    c.start_again(0).await;
+    for g in &held {
+        calimero_log::testing::release_apply(&dir, *g);
+    }
+    assert!(
+        stopped.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        stopped.elapsed()
+    );
+}
+
 /// A system replica that was down while the others snapshotted and purged their logs
 /// catches up by installing a snapshot of root's rows, and then holds the same state, to
 /// the digest, as the replica it came from

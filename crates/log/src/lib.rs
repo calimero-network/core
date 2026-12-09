@@ -2274,6 +2274,10 @@ impl Engine {
     pub async fn shutdown(&self) {
         // No quiet notice or `Alive` for groups this engine no longer runs.
         self.quiet.set_enabled(false);
+        #[cfg(feature = "testing")]
+        self.db
+            .stopping
+            .store(true, std::sync::atomic::Ordering::Release);
         let targets: Vec<_> = self
             .groups
             .write()
