@@ -13,11 +13,12 @@ use calimero_app_host::{
     JobChange, JobModule, JobState, JobStatus, MemoryFiles, OpenJobs, OrgRole, Runs, Status,
     Submission, TimerCtx, Units, Usage, BAD_MAX_USAGE, BAD_RUNNER, FUEL_STATE_ACCESS, JOB_ENDED,
     JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE, JOB_RUNNING, JOB_SUBMITTER_UNKNOWN,
-    MAX_JOB_ID_BYTES, MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_MODULE_REF_BYTES, MAX_OPEN_JOBS,
-    MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RECEIPT_BYTES, MAX_USAGE_REQUIRED, MODULE_NOT_ALLOWED,
-    MODULE_UNAVAILABLE, NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER,
-    NO_COMPUTE_COMPONENT, NO_SUCH_JOB, ONE_JOB_PER_CALL, RECEIPT_TOO_LARGE, RECEIPT_VIEW_ONLY,
-    TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
+    MAX_JOB_ENDINGS_PER_CALL, MAX_JOB_ID_BYTES, MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_KEPT_JOBS,
+    MAX_MODULE_REF_BYTES, MAX_OPEN_JOBS, MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RECEIPT_BYTES,
+    MAX_USAGE_REQUIRED, MODULE_NOT_ALLOWED, MODULE_UNAVAILABLE, NOT_A_COMPUTE_METHOD,
+    NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER, NO_COMPUTE_COMPONENT, NO_SUCH_JOB, ONE_JOB_PER_CALL,
+    RECEIPT_TOO_LARGE, RECEIPT_VIEW_ONLY, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS,
+    TOO_MANY_JOB_ENDINGS, TOO_MANY_JOB_INPUTS,
 };
 use serde_json::json;
 
@@ -78,6 +79,14 @@ impl Runs for Jobs {
         Ok(match id {
             "j1" => Some(j1()),
             "j9" => Some(ended),
+            _ if id.starts_with("many") => Some(JobStatus {
+                state: if id.ends_with('r') {
+                    JobState::Running
+                } else {
+                    JobState::Finished
+                },
+                ..j1()
+            }),
             _ => None,
         })
     }
@@ -124,7 +133,11 @@ fn files() -> MemoryFiles {
 }
 
 fn host(kind: InvocationKind, caller: Caller, open: Result<usize, String>) -> HostCore {
-    let open = open.map(|all| OpenJobs { all, by_account: 0 });
+    let open = open.map(|all| OpenJobs {
+        all,
+        by_account: 0,
+        kept: 0,
+    });
     host_open(kind, caller, open)
 }
 
@@ -322,10 +335,22 @@ fn a_call_submits_at_most_one_job_with_an_id_that_has_no_dot_or_slash() {
 
 #[test]
 fn an_account_opens_at_most_its_own_limit_and_the_app_at_most_its_bound() {
-    let open = |all, by_account| OpenJobs { all, by_account };
+    let open = |all, by_account| OpenJobs {
+        all,
+        by_account,
+        kept: 0,
+    };
     let mut others = host_open(InvocationKind::Call, person(), Ok(open(100, 3)));
     submit(&mut others, None).unwrap();
-    for full in [open(100, MAX_OPEN_JOBS_PER_ACCOUNT), open(MAX_OPEN_JOBS, 0)] {
+    let kept = OpenJobs {
+        kept: MAX_KEPT_JOBS,
+        ..OpenJobs::default()
+    };
+    for full in [
+        open(100, MAX_OPEN_JOBS_PER_ACCOUNT),
+        open(MAX_OPEN_JOBS, 0),
+        kept,
+    ] {
         let mut h = host_open(InvocationKind::Call, person(), Ok(full));
         assert_eq!(submit(&mut h, None).unwrap_err(), TOO_MANY_JOBS, "{full:?}");
     }
@@ -495,6 +520,7 @@ fn every_file_a_submit_looks_up_is_charged_a_refused_ones_too() {
     let full = OpenJobs {
         all: MAX_OPEN_JOBS,
         by_account: 0,
+        kept: 0,
     };
     let lookups = |n: u64| n * FUEL_STATE_ACCESS;
     let looked_up_all = fuel(full, &[a.clone(), b.clone()]);
@@ -794,6 +820,30 @@ fn a_release_is_for_logged_writes_and_charges_its_read() {
     let base = h.take_host_fuel();
     h.job_release("j9").unwrap().unwrap();
     assert!(h.take_host_fuel() >= base + FUEL_STATE_ACCESS);
+}
+
+#[test]
+fn a_call_records_at_most_its_limit_of_cancels_and_releases_together() {
+    let mut h = host(InvocationKind::Call, person(), Ok(0));
+    for i in 0..MAX_JOB_ENDINGS_PER_CALL {
+        if i % 2 == 0 {
+            assert_eq!(h.job_release(&format!("many{i}")).unwrap(), Ok(()));
+        } else {
+            assert_eq!(h.job_cancel(&format!("many{i}r")).unwrap(), Ok(()));
+        }
+    }
+    assert_eq!(
+        h.job_release("many0").unwrap(),
+        Ok(()),
+        "a repeat is no more"
+    );
+    assert_eq!(h.job_cancel("many1r").unwrap(), Ok(()));
+    let over = h.job_release("many-release").unwrap().unwrap_err();
+    assert_eq!(over, TOO_MANY_JOB_ENDINGS);
+    let over = h.job_cancel("many-cancelr").unwrap().unwrap_err();
+    assert_eq!(over, TOO_MANY_JOB_ENDINGS);
+    let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+    assert_eq!(out.job_changes.len(), MAX_JOB_ENDINGS_PER_CALL);
 }
 
 #[test]

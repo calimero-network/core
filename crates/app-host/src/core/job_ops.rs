@@ -9,10 +9,11 @@ use crate::fuel::FUEL_STATE_ACCESS;
 use crate::jobs::{
     module_ref, JobChange, JobModule, JobState, JobStatus, ModuleRef, Submission, BAD_MAX_USAGE,
     BAD_RUNNER, JOB_ENDED, JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE,
-    JOB_RECORDS_UNREADABLE, JOB_RUNNING, JOB_SUBMITTER_UNKNOWN, MAX_JOB_INPUTS, MAX_JOB_METHODS,
-    MAX_OPEN_JOBS, MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RECEIPT_BYTES, MAX_USAGE_REQUIRED,
-    NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER, NO_SUCH_JOB, ONE_JOB_PER_CALL, RECEIPT_TOO_LARGE,
-    RECEIPT_VIEW_ONLY, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
+    JOB_RECORDS_UNREADABLE, JOB_RUNNING, JOB_SUBMITTER_UNKNOWN, MAX_JOB_ENDINGS_PER_CALL,
+    MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_KEPT_JOBS, MAX_OPEN_JOBS, MAX_OPEN_JOBS_PER_ACCOUNT,
+    MAX_RECEIPT_BYTES, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER, NO_SUCH_JOB,
+    ONE_JOB_PER_CALL, RECEIPT_TOO_LARGE, RECEIPT_VIEW_ONLY, TOO_MANY_COMPUTE_METHODS,
+    TOO_MANY_JOBS, TOO_MANY_JOB_ENDINGS, TOO_MANY_JOB_INPUTS,
 };
 use crate::runs::{NOT_A_COMPUTE_METHOD, NO_COMPUTE_COMPONENT};
 use crate::types::{Caller, HostDenied, InvocationKind};
@@ -66,11 +67,7 @@ impl HostCore {
         if status.state != JobState::Running {
             return Ok(Err(JOB_ENDED.to_owned()));
         }
-        let cancel = JobChange::Cancel { job: id.to_owned() };
-        if !self.job_changes.contains(&cancel) {
-            self.job_changes.push(cancel);
-        }
-        Ok(Ok(()))
+        Ok(self.record_ending(JobChange::Cancel { job: id.to_owned() }))
     }
 
     /// Lets go of the caller's ended job `id`: the node frees the files and state a resume would
@@ -91,11 +88,21 @@ impl HostCore {
         if status.state == JobState::Running {
             return Ok(Err(JOB_RUNNING.to_owned()));
         }
-        let release = JobChange::Release { job: id.to_owned() };
-        if !self.job_changes.contains(&release) {
-            self.job_changes.push(release);
+        Ok(self.record_ending(JobChange::Release { job: id.to_owned() }))
+    }
+
+    /// Records a cancel or release once; refused past the call's limit of them, which bounds the
+    /// scan for a repeat.
+    fn record_ending(&mut self, change: JobChange) -> Result<(), String> {
+        if self.job_changes.contains(&change) {
+            return Ok(());
         }
-        Ok(Ok(()))
+        let ending = |c: &&JobChange| !matches!(c, JobChange::Submit { .. });
+        if self.job_changes.iter().filter(ending).count() >= MAX_JOB_ENDINGS_PER_CALL {
+            return Err(TOO_MANY_JOB_ENDINGS.to_owned());
+        }
+        self.job_changes.push(change);
+        Ok(())
     }
 
     /// The pin of the package `runner` names, resolved now so the job keeps it for its life; none
@@ -208,7 +215,10 @@ impl HostCore {
         }
         let open = (self.runs.open_jobs(&self.inv.caller))
             .map_err(|_| HostDenied::new(JOB_RECORDS_UNREADABLE))?;
-        if open.all >= MAX_OPEN_JOBS || open.by_account >= MAX_OPEN_JOBS_PER_ACCOUNT {
+        if open.all >= MAX_OPEN_JOBS
+            || open.by_account >= MAX_OPEN_JOBS_PER_ACCOUNT
+            || open.kept >= MAX_KEPT_JOBS
+        {
             return Ok(Some(TOO_MANY_JOBS));
         }
         Ok(None)
