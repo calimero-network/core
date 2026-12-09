@@ -53,6 +53,8 @@ fn serve(respond: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static) -> S
         .signed_by(&leaf_key, &Issuer::new(ca_params, &ca_key))
         .unwrap();
 
+    // ring lacks post-quantum key exchange, which a local test TLS server does not need.
+    #[allow(deprecated)]
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
