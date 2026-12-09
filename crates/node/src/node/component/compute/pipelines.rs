@@ -1322,6 +1322,19 @@ impl Node {
         Ok(a)
     }
 
+    /// Logs the app's hand-over to `owner` on its leader: each running job of another owner ends.
+    pub(crate) async fn end_transferred_jobs(&self, app: &str, owner: &str) {
+        let req = crate::node::CallRequest::host(
+            app.to_owned(),
+            "__jobs_transferred",
+            serde_json::json!({ "owner": owner }),
+            Caller::System,
+        );
+        if self.call(&req).await.is_ok() {
+            self.kick_runs();
+        }
+    }
+
     /// The leader's side of `__pipeline_start`, `__pipeline_cancel`, `__pipeline_input` and
     /// `__job_cancel`: the
     /// entry, stamped.
@@ -1356,6 +1369,9 @@ impl Node {
                     }),
                     "__job_cancel" => serde_json::from_value(req.args["job"].clone())
                         .map(|job| ComponentCmd::JobCancel { job, ts_ms })
+                        .ok(),
+                    "__jobs_transferred" => serde_json::from_value(req.args["owner"].clone())
+                        .map(|owner| ComponentCmd::JobsTransferred { owner, ts_ms })
                         .ok(),
                     _ => serde_json::from_value::<PipelineCancelEntry>(req.args.clone())
                         .map(|e| {

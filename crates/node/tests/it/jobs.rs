@@ -703,10 +703,11 @@ async fn only_the_apps_owner_cancels_a_job_through_the_route() {
 }
 
 /// Ownership is read at the cancel: once the owner hands the app to a member, the former owner is
-/// refused and the job runs on, and the new owner cancels it.
+/// refused, and the new owner finds the job already cancelled by the hand-over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_former_owner_cannot_cancel_a_job_once_the_app_is_handed_on() {
     let OrgJob {
+        c,
         owner,
         mut pk,
         member,
@@ -722,9 +723,13 @@ async fn a_former_owner_cannot_cancel_a_job_once_the_app_is_handed_on() {
         .unwrap();
     let e = cancel_route(&owner, &app, &job).await.unwrap_err();
     assert_eq!(code(&e).0, 403, "{e}");
-    assert_eq!(job_state(&member, &app, &job).await, "running");
-    let cancelled = cancel_route(&member, &app, &job).await.unwrap();
-    assert_eq!(cancelled, json!({ "job": job }));
+    crate::harness::poll::until(WAIT, "the hand-over cancelled the job", || {
+        let node: &Node = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
+        job_of(node, &app, &job).state == JobState::Cancelled
+    })
+    .await;
+    let again = cancel_route(&member, &app, &job).await.unwrap_err();
+    assert_eq!(code(&again), (409, "JOB_ENDED".to_owned()), "{again}");
 }
 
 /// The submitter cancels its job with a call while a step runs on a job node: that run ends
@@ -795,10 +800,10 @@ async fn a_submit_charges_its_jobs_copies_though_the_app_holds_the_files() {
     .await;
 }
 
-/// A job's run names the app's owner when each attempt is assigned, not when the job was submitted:
-/// handed on before a job node takes tick 0, its assignment names the new owner.
+/// An app handed on ends its running job `APP_TRANSFERRED`, and no run of it is assigned under
+/// the new owner: its receipt still verifies against the owner it was submitted under.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_jobs_attempt_names_the_apps_owner_when_it_is_assigned() {
+async fn an_app_transfer_cancels_its_running_job_before_any_run_is_assigned_under_the_new_owner() {
     let OrgJob {
         c,
         owner,
@@ -809,20 +814,40 @@ async fn a_jobs_attempt_names_the_apps_owner_when_it_is_assigned() {
         ..
     } = org_job().await;
     let to = member.auth().me().await.map(wire).unwrap()["accountId"].clone();
-    let to = to.as_str().unwrap().to_owned();
     owner
         .apps()
-        .transfer(&app, &to, Some(&mut pk))
+        .transfer(&app, to.as_str().unwrap(), Some(&mut pk))
         .await
         .unwrap();
-    let _job_node = with_job_node(&c).await;
-    let tick = format!("{job}:t0");
     let node: &Node = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
-    crate::harness::poll::until(WAIT, "tick 0 is assigned", || {
-        run_of(node, &app, &tick).attempt(1).is_some()
+    crate::harness::poll::until(WAIT, "the job ended", || {
+        job_of(node, &app, &job).state != JobState::Running
     })
     .await;
-    assert_eq!(run_of(node, &app, &tick).attempt(1).unwrap().owner, to);
+    let record = job_of(node, &app, &job);
+    assert_eq!(
+        (record.state, record.reason.as_deref()),
+        (JobState::Cancelled, Some("APP_TRANSFERRED"))
+    );
+    let _job_node = with_job_node(&c).await;
+    let tick = format!("{job}:t0");
+    assert!(
+        run_of(node, &app, &tick).attempt(1).is_none(),
+        "no run is assigned under the new owner"
+    );
+    let answer = receipt_as(&member, &app, &job, Some(2)).await.unwrap();
+    let receipt = verify_signed_job_receipt(
+        &answer,
+        &receipt_key(&c, answer.node).await,
+        &JobExpect {
+            app: &app,
+            job: &job,
+            min_version: 2,
+        },
+    )
+    .unwrap();
+    assert_eq!(receipt.state, "cancelled");
+    verify_job_runs(&receipt).unwrap();
 }
 
 /// A receipt names the owner the job was submitted under, so it still verifies once the app is

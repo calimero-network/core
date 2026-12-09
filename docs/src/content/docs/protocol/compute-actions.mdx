@@ -311,6 +311,7 @@ A repeat, and a job already gone, answer ok and change nothing.
 The app's owner, in a passkey session, cancels any running job of the app through `POST /apps/{app}/jobs/{job}/cancel` ([Admin API](/operate/admin-api/)); a member, an API key and a visitor are refused.
 However a job ends, each of its runs still active is told to stop, as a cancelled run is.
 A job lives at most 24 hours (`MAX_JOB_LIFE_MS`) from its submit: the first sweep at or past that time ends one still running `failed` with reason `EXPIRED`.
+An app handed to another owner ends its running jobs `cancelled` with reason `APP_TRANSFERRED`.
 Once a job has ended and each of its deliveries has gone out or been dead-lettered, sweeps release it, `JOB_RELEASE_STEP` (1,000) rows at most each, a sweep falling due a minute after the last (`RELEASE_EVERY_MS`) while any job is left to release: its ended runs, then the files it copied or made, each let go by the job; its record, slimmed to its state, reason, `used` and deliveries, answers `jobs.status` for `JOB_KEEP_MS`, then goes, and `jobs.status` answers `NO_SUCH_JOB`.
 The record is kept `JOB_KEEP_MS` (90 days) from the sweep that slimmed it, which follows the job's end by its last delivery, released or not; the app's result days do not apply to jobs.
 A job's files count against the app's file quota as files of their own: its submit is charged its yaml and inputs once each, even those the app holds, and each run's outputs the job does not hold yet; a submit apply drops gives its charge back, and only a charged file gives its bytes back once forgotten.
@@ -368,7 +369,8 @@ Only the app's owner, signed in with a passkey session, reads it over HTTP (`403
 
 The body names the job, the app and its release, the runner's and each step module's pinned component hash, the content id of the yaml, of each input and of each delivered file (by delivery index and name), one proof per run (ticks and steps, in start order), the total usage, the end state and its reason code.
 A version 2 body also names the job's `submitter` (as a run's assignment encodes its caller, in hex) and the app's `owner` when the job was submitted (the leader names it, as it does the release), so a receipt still verifies once the app is handed on.
-A run's assignment names the owner when it is assigned, so a job whose app changes hands while it runs has runs the owner check refuses.
+A run's assignment names the owner when it is assigned, and an app's transfer ends each of its running jobs of another owner `cancelled` with reason `APP_TRANSFERRED`, its active runs told to stop, so every run of a job names the owner the job was submitted under (an attempt that names another owner is not assigned and ends its job the same way).
+The job's submitter may resume it as for any cancelled job; the resume is a new job under the new owner.
 A verifier refuses a decimal string with a leading zero and an answer holding a lone surrogate anywhere, which JCS cannot write one way.
 Each run's proof is the one a pipeline step has (`StepRunProof`), and a job-signed report in it is checked as a pipeline's is, so a receipt proves what each job node signed, and with the run's `job.assignment` which module and files it ran over.
 The delivered-file list, the content ids and a leader-ended run are the signing replica's word: they are sealed at apply into `jobReceiptFiles` and `jobReceiptProofs`, never read from live records, which a job drops as it settles.

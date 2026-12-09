@@ -45,6 +45,7 @@ pub const TOO_MANY_RUNS: &str = "TOO_MANY_RUNS";
 pub const TICK_NOT_STARTED: &str = "TICK_NOT_STARTED";
 pub const STEP_NOT_STARTED: &str = "STEP_NOT_STARTED";
 pub const EXPIRED: &str = "EXPIRED";
+pub const APP_TRANSFERRED: &str = "APP_TRANSFERRED";
 
 /// Why a step ended without running, besides its run's own failure reasons.
 pub const STEP_BUDGET: &str = "budget";

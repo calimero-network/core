@@ -1526,16 +1526,19 @@ async fn app_transfer(
     )
     .await?;
     let org = node.org_of(&app.org).map(Box::new);
-    Ok(Json(
-        node.sys_write(&SystemCmd::TransferApp {
-            app_id,
-            to: body.to,
+    let done = node
+        .sys_write(&SystemCmd::TransferApp {
+            app_id: app_id.clone(),
+            to: body.to.clone(),
             actor,
             consent,
             org,
         })
-        .await?,
-    ))
+        .await?;
+    if app.executor == crate::types::Executor::Component {
+        node.end_transferred_jobs(&app_id, &body.to).await;
+    }
+    Ok(Json(done))
 }
 
 #[derive(Deserialize)]

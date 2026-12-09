@@ -39,6 +39,7 @@ pub const DEADLINE_GRACE: Duration = Duration::from_secs(60);
 const NOT_ACTIVE: &str = "run is not active";
 const ALREADY_FINAL: &str = "already final";
 const CANCEL_REQUESTED: &str = "cancel was requested";
+const OWNER_CHANGED: &str = "the app changed hands since the job was submitted";
 const OUT_OF_ORDER: &str = "attempt is not the next one";
 const TOO_MANY_ATTEMPTS: &str = "no attempts left";
 const BAD_ATTEMPT_KEYS: &str = "job key or assignment digest is not a hash";
@@ -809,6 +810,9 @@ impl AppMachine {
         }
         if record.cancel_requested {
             return no_op(CANCEL_REQUESTED);
+        }
+        if (record.job.as_deref()).is_some_and(|job| !self.job_keeps_owner(job, &entry.owner)) {
+            return no_op(OWNER_CHANGED);
         }
         if entry.attempt > MAX_ATTEMPTS {
             return no_op(TOO_MANY_ATTEMPTS);

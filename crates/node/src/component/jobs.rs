@@ -14,7 +14,9 @@ use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
 use super::budget::{Budget, Units};
-use super::job_ticks::{BAD_COMMANDS, EXPIRED, JOB_KEEP_MS, JOB_RELEASE_STEP, MAX_JOB_LIFE_MS};
+use super::job_ticks::{
+    APP_TRANSFERRED, BAD_COMMANDS, EXPIRED, JOB_KEEP_MS, JOB_RELEASE_STEP, MAX_JOB_LIFE_MS,
+};
 use super::runs::{RunCaps, RunInputRef};
 use super::tables::AppTables;
 use crate::app::AppMachine;
@@ -707,6 +709,34 @@ impl AppMachine {
         }
         self.end_job(record, JobState::Cancelled, None);
         Ok(())
+    }
+
+    /// Ends cancelled `APP_TRANSFERRED` each running job submitted under an owner other than
+    /// `owner`, the app's new one; its active runs are told to stop.
+    pub(super) fn end_jobs_of_other_owners(&mut self, owner: &str) {
+        let open: Vec<String> = (self.state.component.head.open_jobs.iter().cloned()).collect();
+        for id in open {
+            let record = self.state.component.tables.jobs().get(&id);
+            if let Some(job) = record.filter(|j| j.state == JobState::Running && j.owner != owner) {
+                self.end_job(job, JobState::Cancelled, Some(APP_TRANSFERRED));
+            }
+        }
+    }
+
+    /// Whether `job` took its submit's owner, `named` by an attempt of one of its runs; if it did
+    /// not, the app changed hands since and the job ends `APP_TRANSFERRED`.
+    pub(super) fn job_keeps_owner(&mut self, job: &str, named: &str) -> bool {
+        let record = self.state.component.tables.jobs().get(job);
+        let Some(record) = record.filter(|j| !j.owner.is_empty() && !named.is_empty()) else {
+            return true;
+        };
+        if record.owner == named {
+            return true;
+        }
+        if record.state == JobState::Running {
+            self.end_job(record, JobState::Cancelled, Some(APP_TRANSFERRED));
+        }
+        false
     }
 
     /// The refs of a submit's yaml and inputs: each a file the app holds, not a log, that may

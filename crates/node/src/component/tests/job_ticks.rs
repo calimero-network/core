@@ -2355,3 +2355,50 @@ fn a_released_jobs_files_give_back_what_its_submit_and_its_ticks_charged_and_no_
         "a copy its submit did not charge gives back nothing"
     );
 }
+
+/// A job submitted under `bob` while an app handed on to `carol` ends cancelled, its active runs
+/// told to stop; a job of the new owner is left alone.
+#[test]
+fn an_app_transfer_cancels_the_running_jobs_of_the_old_owner() {
+    let mut w = submitted(None);
+    assert_eq!(job(&w).owner, "bob");
+    let ts = w.r.machine.state.component.head.last_ts_ms + 1;
+    let to = |owner: &str| json!({ "op": "componentJobsTransferred", "args": { "owner": owner, "ts_ms": ts } });
+    for owner in ["bob", "carol"] {
+        w.last += 1;
+        let a = w.r.apply(w.last, &raw_entry(&to(owner)));
+        assert!(a.status == Status::Ok, "{a:?}");
+        let j = job(&w);
+        let expected = (owner == "carol").then_some(APP_TRANSFERRED.to_owned());
+        assert_eq!(j.reason, expected, "transferred to {owner}");
+        let open = (w.r.machine.state.component.head.open_jobs).contains("j0-1-0");
+        assert_eq!(open, owner == "bob");
+    }
+    let j = job(&w);
+    assert_eq!(j.state, JobState::Cancelled);
+    assert!(
+        w.record(T0).cancel_requested,
+        "its active run is told to stop"
+    );
+}
+
+/// An attempt that names an owner other than the job's is never assigned: the job ends.
+#[test]
+fn no_run_of_a_job_is_assigned_under_another_owner_than_its_submit() {
+    let mut w = submitted(None);
+    let attempt = |owner: &str| {
+        serde_json::from_value::<AttemptEntry>(json!({
+            "run": T0, "attempt": 1, "node": 4, "jobKey": "ab".repeat(32),
+            "assignmentDigest": "cd".repeat(32), "tsMs": 1, "owner": owner,
+        }))
+        .unwrap()
+    };
+    let a = w.push(&ComponentCmd::ComputeAttempt(Box::new(attempt("carol"))));
+    assert!(a.status != Status::Ok, "{a:?}");
+    assert!(w.record(T0).attempts.is_empty(), "nothing was assigned");
+    let j = job(&w);
+    assert_eq!(
+        (j.state, j.reason.as_deref()),
+        (JobState::Cancelled, Some(APP_TRANSFERRED))
+    );
+}
