@@ -32,6 +32,7 @@ Commands:
     sdks.py scope < changed-paths `<name>=true|false` per SDK and `any=`, for sdks.yml
     sdks.py version-check         VERSION is core's release and every version file states it
     sdks.py version-sync [VER]    write VER (default: core's release) into VERSION and every version file
+    sdks.py dist-tag VER REF      npm dist-tag for candidate VER cut from REF: next, next-X.Y; never latest
     sdks.py generate [NAME...]    run each SDK's `generate` (all when no name)
     sdks.py generated [NAME...]   print the generated paths, repo-relative
 
@@ -340,6 +341,31 @@ def run_generate(sdks: list[dict]) -> int:
     return status
 
 
+CANDIDATE_RE = re.compile(r"^(\d+)\.(\d+)\.\d+-[0-9A-Za-z.]+$")
+RELEASE_REF_RE = re.compile(r"^refs/heads/release/(\d+)\.(\d+)$")
+
+
+def dist_tag(version: str, ref: str) -> str:
+    """The npm dist-tag a release candidate publishes under, never `latest`.
+
+    master -> `next`; release/X.Y -> `next-X.Y` (the version must be X.Y.*).
+    A cut only publishes candidates; `latest` is set by a promotion.
+    """
+    m = CANDIDATE_RE.match(version)
+    if not m:
+        if re.match(r"^\d+\.\d+\.\d+$", version):
+            raise ValueError(f"{version} is a stable version; a cut never publishes one, only a promotion sets `latest`")
+        raise ValueError(f"{version!r} is not a release candidate like 1.0.0-rc.44")
+    if ref == "refs/heads/master":
+        return "next"
+    r = RELEASE_REF_RE.match(ref)
+    if not r:
+        raise ValueError(f"{ref!r} is neither refs/heads/master nor refs/heads/release/X.Y")
+    if (r.group(1), r.group(2)) != (m.group(1), m.group(2)):
+        raise ValueError(f"{ref} publishes X.Y.* candidates; {version} is {m.group(1)}.{m.group(2)}.*")
+    return f"next-{r.group(1)}.{r.group(2)}"
+
+
 def pick(sdks: list[dict], names: list[str]) -> list[dict]:
     if not names:
         return sdks
@@ -394,6 +420,15 @@ def main(argv: list[str]) -> int:
                 if write_file_version(sdk, spec, version)
             ]
             print("\n".join(changed) if changed else f"every SDK already states {version}")
+        elif command == "dist-tag":
+            if len(rest) != 2:
+                print("usage: sdks.py dist-tag <version> <git ref>", file=sys.stderr)
+                return 2
+            try:
+                print(dist_tag(rest[0], rest[1]))
+            except ValueError as e:
+                print(f"::error::{e}", file=sys.stderr)
+                return 2
         elif command == "generate":
             return run_generate(pick(sdks, rest))
         elif command == "generated":
