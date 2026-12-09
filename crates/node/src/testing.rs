@@ -180,6 +180,29 @@ pub(crate) fn prepare_delay(public_url: &str) -> Option<Duration> {
         .map(|(_, d)| *d)
 }
 
+/// Nodes whose relay waits a test's time for a holder's answer instead of
+/// [`crate::api::relay::RELAY_TIMEOUT`], by public URL.
+static RELAY_TIMEOUTS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` give up on a holder it relays to after `timeout`, so a test
+/// sees a slow holder without slowing every other request in its cluster.
+pub fn relay_timeout(public_url: &str, timeout: Duration) {
+    if let Ok(mut t) = RELAY_TIMEOUTS.lock() {
+        t.retain(|(u, _)| u != public_url);
+        t.push((public_url.to_owned(), timeout));
+    }
+}
+
+/// The timeout [`relay_timeout`] set for the node at `public_url`.
+pub(crate) fn relay_timeout_override(public_url: &str) -> Option<Duration> {
+    RELAY_TIMEOUTS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(u, _)| u == public_url)
+        .map(|(_, t)| *t)
+}
+
 /// Nodes whose shared HTTP client (peers, job nodes, attestation) has a test's timeout
 /// instead of [`crate::node::SHARED_HTTP_TIMEOUT`], by data directory: a test's own
 /// temporary directory, where a public URL's port can be handed to a later test's node.

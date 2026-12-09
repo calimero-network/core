@@ -618,13 +618,16 @@ async fn send(
         || (method == Method::POST && READ_ONLY_POSTS.contains(&route));
     let method = reqwest::Method::from_bytes(method.as_str().as_bytes())
         .map_err(|e| ApiError::bad_request("BAD_REQUEST", &e.to_string()))?;
+    let wait = RELAY_TIMEOUT;
+    #[cfg(feature = "testing")]
+    let wait = crate::testing::relay_timeout_override(&node.config.public_url).unwrap_or(wait);
     let mut last = None;
     for id in holders {
         let Some(addr) = node.sys(|s| s.fleet.nodes.get(id).map(|n| n.addr.clone())) else {
             continue;
         };
         let sent = tokio::time::timeout(
-            RELAY_TIMEOUT,
+            wait,
             node.peer_relay(&addr, method.clone(), &path, headers.clone(), body.clone()),
         )
         .await;
@@ -657,7 +660,7 @@ async fn send(
                 }
             }
             Err(_) => {
-                last = Some(format!("no answer within {RELAY_TIMEOUT:?}"));
+                last = Some(format!("no answer within {wait:?}"));
                 if !retries {
                     break;
                 }

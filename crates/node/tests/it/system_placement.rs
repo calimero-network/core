@@ -457,13 +457,7 @@ async fn an_apps_request_through_a_node_without_its_organization_reaches_a_repli
 /// An app whose first holder, for a client of `via`, is reached but slow to answer its first
 /// request, and whose second holder is not.
 async fn app_with_a_slow_first_holder() -> (Cluster, Client, String) {
-    let c = Cluster::start_with(5, |cfg| {
-        calimero_node::testing::shared_http_timeout(
-            &cfg.data_dir,
-            std::time::Duration::from_secs(2),
-        );
-    })
-    .await;
+    let c = Cluster::start(5).await;
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let bundle = alice
         .packages()
@@ -493,6 +487,10 @@ async fn app_with_a_slow_first_holder() -> (Cluster, Client, String) {
     assert!(
         !node_of(holders[0]).has_prepared(&record),
         "the first holder has not prepared the app"
+    );
+    calimero_node::testing::relay_timeout(
+        &node_of(via).config.public_url,
+        std::time::Duration::from_secs(2),
     );
     calimero_node::testing::slow_prepares(
         &node_of(holders[0]).config.public_url,
