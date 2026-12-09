@@ -2490,7 +2490,7 @@ pub struct BytesEgressSwitch {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the organization may receive the app's bytes (declared and switched on), and the switch as last set (absent while it never was: off, and for a member).
+/// `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, whether callers outside the instance's grants may receive the app's bytes (declared and switched on; callers its grants admit stream regardless), and the switch as last set (absent while it never was: off, and for a member).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BytesEgress {
     pub declared: bool,
@@ -2529,7 +2529,7 @@ pub struct BytesEgressLogTotals {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the owner and the organization's members, oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
+/// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the instance (neither the owner, a member, nor a caller its grants admit), oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BytesEgressLog {
     pub rows: Vec<BytesEgressLogRowsItem>,
@@ -4601,7 +4601,7 @@ pub struct RetryAfter {
     pub retry_after: u64,
 }
 
-/// `details` of a `400 UNSUPPORTED_BUNDLE`, `400 BAD_BUNDLE`, `400 COMPUTE_ABI_MISMATCH`, `400 PUBLIC_VIEW_NEEDS_EGRESS` or `422 COMPILE_TIMEOUT` refusing one service of a release: the service, and `compute: true` when it was that service's compute component. Absent when the refusal is of a raw bundle.
+/// `details` of a `400 UNSUPPORTED_BUNDLE`, `400 BAD_BUNDLE`, `400 COMPUTE_ABI_MISMATCH` or `422 COMPILE_TIMEOUT` refusing one service of a release: the service, and `compute: true` when it was that service's compute component. Absent when the refusal is of a raw bundle.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ServiceRefused {
     pub service: String,
