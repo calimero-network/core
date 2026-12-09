@@ -61,6 +61,9 @@ pub struct Job {
     /// The package release the app ran when it was submitted, as the leader named it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub release: String,
+    /// The app's owner when it was submitted, as the leader named it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner: String,
     /// The compute methods of the app's own component, with their caps.
     pub methods: BTreeMap<String, RunCaps>,
     /// How many packages it pinned, each in `jobPins` at the release first pinned for its life.
@@ -282,6 +285,9 @@ pub enum JobChange {
         methods: BTreeMap<String, RunCaps>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         release: String,
+        /// The app's owner, which the leader names.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        owner: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         modules: Vec<JobPin>,
         /// The bytes of the job's copies the leader charged with the entry ([`copy_bytes`]).
@@ -307,6 +313,7 @@ impl From<host::JobChange> for JobChange {
                 methods: run_caps(methods),
                 charged: 0,
                 release: String::new(),
+                owner: String::new(),
                 modules: (modules.into_iter())
                     .map(|m| JobPin {
                         package: m.package,
@@ -443,6 +450,7 @@ impl AppMachine {
                     submission,
                     methods,
                     release,
+                    owner,
                     modules,
                     charged,
                 } => {
@@ -452,7 +460,7 @@ impl AppMachine {
                         ts_ms,
                         acting,
                         job,
-                        (submission, methods, modules, release),
+                        (submission, methods, modules, (release, owner)),
                         *charged,
                     );
                 }
@@ -469,11 +477,11 @@ impl AppMachine {
         ts_ms: u64,
         acting: Acting<'_>,
         job: &str,
-        (submission, methods, modules, release): (
+        (submission, methods, modules, (release, owner)): (
             &Submission,
             &BTreeMap<String, RunCaps>,
             &Vec<JobPin>,
-            &str,
+            (&str, &str),
         ),
         charged: u64,
     ) {
@@ -512,6 +520,7 @@ impl AppMachine {
             inputs,
             delivered: 0,
             release: release.to_owned(),
+            owner: owner.to_owned(),
             methods: methods.clone(),
             pin_count: 0,
             ticks: 0,

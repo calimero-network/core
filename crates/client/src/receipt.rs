@@ -257,7 +257,7 @@ pub struct JobReceipt {
     /// The submitter as a run's assignment encodes its caller, hex (version 2 only).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub submitter: String,
-    /// The app's owner every run's assignment names (version 2 only).
+    /// The app's owner when the job was submitted, which every run's assignment names (version 2 only).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub owner: String,
     pub yaml: FileRef,

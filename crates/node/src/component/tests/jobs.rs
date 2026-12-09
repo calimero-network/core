@@ -33,6 +33,7 @@ pub(super) fn submit_of(job: &str, submission: Submission) -> JobChange {
         submission,
         methods: methods(),
         release: RELEASE.into(),
+        owner: "bob".into(),
         modules: Vec::new(),
         charged: 0,
     }
@@ -764,6 +765,7 @@ fn a_submit_whose_pinned_methods_lack_its_runner_or_pass_their_limit_is_dropped_
             submission: submission.clone(),
             methods,
             release: release.clone(),
+            owner: String::new(),
             modules: Vec::new(),
             charged: 0,
         };

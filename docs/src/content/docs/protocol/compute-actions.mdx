@@ -367,8 +367,9 @@ Only the app's owner, signed in with a passkey session, reads it over HTTP (`403
 `?version=1` (the default) leaves out evidence; `?version=2` adds each run's `JobEvidence` and the attestation of every job key that ran a tick or a step, else `400 BAD_VERSION`.
 
 The body names the job, the app and its release, the runner's and each step module's pinned component hash, the content id of the yaml, of each input and of each delivered file (by delivery index and name), one proof per run (ticks and steps, in start order), the total usage, the end state and its reason code.
-A version 2 body also names the job's `submitter` (as a run's assignment encodes its caller, in hex) and the app's `owner`.
-A verifier refuses a decimal string with a leading zero and a string holding a lone surrogate, which JCS cannot write one way.
+A version 2 body also names the job's `submitter` (as a run's assignment encodes its caller, in hex) and the app's `owner` when the job was submitted (the leader names it, as it does the release), so a receipt still verifies once the app is handed on.
+A run's assignment names the owner when it is assigned, so a job whose app changes hands while it runs has runs the owner check refuses.
+A verifier refuses a decimal string with a leading zero and an answer holding a lone surrogate anywhere, which JCS cannot write one way.
 Each run's proof is the one a pipeline step has (`StepRunProof`), and a job-signed report in it is checked as a pipeline's is, so a receipt proves what each job node signed, and with the run's `job.assignment` which module and files it ran over.
 The delivered-file list, the content ids and a leader-ended run are the signing replica's word: they are sealed at apply into `jobReceiptFiles` and `jobReceiptProofs`, never read from live records, which a job drops as it settles.
 A job's receipt rows and its pins (cut to their hashes when its record is slimmed) go with that record, `JOB_KEEP_MS` after it slimmed, released or not, so its receipt, state and reason are read for as long as `jobs.status` answers and an app stores nothing.

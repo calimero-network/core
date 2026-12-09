@@ -38,12 +38,13 @@ fn name_of<T: Serialize>(v: &T) -> String {
         .unwrap_or_default()
 }
 
-/// The receipt of an ended job of `app` of `owner`, made by the cluster `cluster` (hex identity);
-/// `source` carries what each job signed and the attestations only when it was read for them (version 2).
+/// The receipt of an ended job of `app`, made by the cluster `cluster` (hex identity); `source`
+/// carries what each job signed and the attestations only when it was read for them (version 2).
 #[must_use]
 pub fn build_job_receipt(
     version: u32,
-    (cluster, app, owner): (&str, &str, &str),
+    cluster: &str,
+    app: &str,
     source: &JobReceiptSource,
 ) -> JobReceipt {
     let job = &source.job;
@@ -59,7 +60,7 @@ pub fn build_job_receipt(
             caller_bytes(&job.principal)
                 .map(hex::encode)
                 .unwrap_or_default(),
-            owner.to_owned(),
+            job.owner.clone(),
         ),
         _ => Default::default(),
     };
