@@ -86,6 +86,8 @@ impl Runs for Jobs {
         let _open = self.0.clone()?;
         Ok(if id == "j1" {
             Ok(format!("receipt:{evidence}"))
+        } else if id == "big" {
+            Ok("x".repeat(100_000))
         } else {
             Err(NO_SUCH_JOB.to_owned())
         })
@@ -553,6 +555,16 @@ fn a_jobs_receipt_is_read_in_a_view_only_and_the_read_is_charged() {
     }
     let mut broken = host(InvocationKind::View, person(), Err("bad row".to_owned()));
     broken.job_receipt("j1", false).unwrap_err();
+}
+
+#[test]
+fn a_receipts_read_is_charged_by_its_size() {
+    let fuel = |id: &str| {
+        let mut view = host(InvocationKind::View, person(), Ok(0));
+        let _got = view.job_receipt(id, true).unwrap();
+        view.take_host_fuel()
+    };
+    assert!(fuel("big") >= fuel("j1") + 100_000 * calimero_app_host::FUEL_PER_BYTE - 1_000);
 }
 
 #[test]

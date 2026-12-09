@@ -104,7 +104,7 @@ impl HostCore {
     }
 
     /// Job `id`'s signed receipt, only in a view: the node signs with a key no logged run may
-    /// reach. The record read is charged.
+    /// reach. The read is charged, and the receipt by its size.
     pub fn job_receipt(
         &mut self,
         id: &str,
@@ -114,7 +114,10 @@ impl HostCore {
         if self.inv.kind != InvocationKind::View {
             return Ok(Err(RECEIPT_VIEW_ONLY.to_owned()));
         }
-        (self.runs.job_receipt(id, evidence)).map_err(|_| HostDenied::new(JOB_RECORDS_UNREADABLE))
+        let answer = (self.runs.job_receipt(id, evidence))
+            .map_err(|_| HostDenied::new(JOB_RECORDS_UNREADABLE))?;
+        self.burn_bytes(answer.as_ref().map_or_else(String::len, String::len));
+        Ok(answer)
     }
 
     /// The compute methods of the running component, with their caps.

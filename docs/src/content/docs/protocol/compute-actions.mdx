@@ -357,7 +357,7 @@ Each attempt names the method the running release marks as it is made, so a deli
 
 `GET /apps/{app}/jobs/{job}/receipt` answers, once the job ended and none of its runs is still active, `{ receipt, node, signature }`, signed by the answering node's receipt key over `"calimero.job.receipt.v1\0" ‖ JCS(receipt)`.
 Only the app's owner, signed in with a passkey session, reads it over HTTP (`404 NOT_FOUND` for anyone else, as for an app they cannot see); app code reads it with the view-only `jobs.receipt(id, evidence)`, and only for a job its own app submitted.
-`404 NO_SUCH_JOB` names no job, `409 JOB_NOT_ENDED` a job still running, `409 NO_RECEIPT` a job that ended before receipts were sealed.
+`404 NO_SUCH_JOB` names no job, `409 JOB_NOT_ENDED` a job still running, `409 NO_RECEIPT` a job that ended before receipts were sealed, `413 RECEIPT_TOO_LARGE` a job of over 2000 runs or a receipt over 4 MiB (the WIT call answers the same code).
 `?version=1` (the default) leaves out evidence; `?version=2` adds each run's `JobEvidence` and the attestation of every job key that ran a tick or a step, else `400 BAD_VERSION`.
 
 The body names the job, the app and its release, the runner's and each step module's pinned component hash, the content id of the yaml, of each input and of each delivered file (by delivery index and name), one proof per run (ticks and steps, in start order), the total usage, the end state and its reason code.

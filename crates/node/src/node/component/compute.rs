@@ -27,7 +27,7 @@ use super::files::{holds_file, Blob, Stored};
 use super::{entry_bytes, LoggedRun, Node, Ran, RunExtras};
 use crate::app::{AppMachine, Status};
 use crate::component::blobs::{files_overflow, taint_of, Blobs};
-use crate::component::job_receipts::{Unready, JOB_NOT_ENDED, NO_RECEIPT};
+use crate::component::job_receipts::{Unready, JOB_NOT_ENDED, NO_RECEIPT, RECEIPT_TOO_LARGE};
 use crate::component::job_ticks::{is_tick, named_packages};
 use crate::component::jobs::{pin_for, JobPin};
 use crate::component::xcall::TOO_MANY_ORIGINS;
@@ -71,6 +71,11 @@ pub(crate) fn unready_error(why: Unready) -> ApiError {
         Unready::NoRecord => {
             ApiError::new(409, NO_RECEIPT, "the job began before its receipt was kept")
         }
+        Unready::TooLarge => ApiError::new(
+            413,
+            RECEIPT_TOO_LARGE,
+            "the job has more runs than one receipt can carry",
+        ),
         Unready::Unreadable(e) => ApiError::internal(&e),
     }
 }

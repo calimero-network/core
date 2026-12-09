@@ -3048,7 +3048,7 @@ fn operations() -> Vec<Op> {
             .about("The app's owner only, in a passkey session; an API key is refused. For a job that has ended with every run of it: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proofs (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out. The submitting app reads the same with `jobs.receipt`.")
             .query::<super::job_receipt::ReceiptQuery>("{ version?: uint }")
             .ok("#SignedJobReceipt")
-            .errors(&[(400, "BAD_VERSION"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_JOB"), (409, "JOB_NOT_ENDED"), (409, "NO_RECEIPT")]),
+            .errors(&[(400, "BAD_VERSION"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_JOB"), (409, "JOB_NOT_ENDED"), (409, "NO_RECEIPT"), (413, "RECEIPT_TOO_LARGE")]),
         post("/apps/{app}/pipeline-runs/{run}/cancel", "pipelines::cancel", SignedIn, "Cancel a pipeline run")
             .about("The owner and the organization's members. Its pending steps end cancelled and its running steps' runs stop.")
             .ok("#PipelineCancelled")
