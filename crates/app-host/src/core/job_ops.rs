@@ -10,9 +10,9 @@ use crate::jobs::{
     module_ref, JobChange, JobModule, JobState, JobStatus, ModuleRef, Submission, BAD_MAX_USAGE,
     BAD_RUNNER, JOB_ENDED, JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE,
     JOB_RECORDS_UNREADABLE, JOB_SUBMITTER_UNKNOWN, MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_OPEN_JOBS,
-    MAX_OPEN_JOBS_PER_ACCOUNT, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER,
-    NO_SUCH_JOB, ONE_JOB_PER_CALL, RECEIPT_VIEW_ONLY, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS,
-    TOO_MANY_JOB_INPUTS,
+    MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RECEIPT_BYTES, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD,
+    NOT_THE_SUBMITTER, NO_SUCH_JOB, ONE_JOB_PER_CALL, RECEIPT_TOO_LARGE, RECEIPT_VIEW_ONLY,
+    TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
 };
 use crate::runs::{NOT_A_COMPUTE_METHOD, NO_COMPUTE_COMPONENT};
 use crate::types::{Caller, HostDenied, InvocationKind};
@@ -116,7 +116,12 @@ impl HostCore {
         }
         let answer = (self.runs.job_receipt(id, evidence))
             .map_err(|_| HostDenied::new(JOB_RECORDS_UNREADABLE))?;
-        self.burn_bytes(answer.as_ref().map_or_else(String::len, String::len));
+        // A refusal for size is owed what the node scanned before it stopped, at most the cap.
+        self.burn_bytes(match &answer {
+            Err(code) if code == RECEIPT_TOO_LARGE => MAX_RECEIPT_BYTES,
+            Ok(receipt) => receipt.len(),
+            Err(code) => code.len(),
+        });
         Ok(answer)
     }
 

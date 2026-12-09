@@ -110,6 +110,45 @@ fn a_job_whose_receipt_would_pass_the_cap_has_none() {
 }
 
 #[test]
+fn a_job_over_the_run_cap_is_refused_before_any_of_its_run_rows_are_read() {
+    let w = submitted(None);
+    let tables = &w.r.machine.state.component.tables;
+    let before = tables.store().reads();
+    let got =
+        crate::component::job_receipts::receipt_source_within(tables, "j0-1-0", true, 0, 1 << 20);
+    assert_eq!(got, Err(Unready::TooLarge));
+    assert!(tables.store().reads() - before <= 2, "the job row only");
+}
+
+#[test]
+fn reading_proofs_stops_once_they_pass_the_byte_cap() {
+    let w = finished();
+    let tables = &w.r.machine.state.component.tables;
+    let mut proof = source(&w, true).unwrap().runs[0].clone();
+    proof.job.as_mut().unwrap().message = "x".repeat(100_000);
+    for n in 0..100 {
+        proof.run = format!("j0-1-0:t{n}");
+        let _new = tables
+            .job_receipt_proofs()
+            .insert(("j0-1-0".to_owned(), proof.run.clone()), proof.clone());
+    }
+    let before = tables.store().reads();
+    let got = crate::component::job_receipts::receipt_source_within(
+        tables,
+        "j0-1-0",
+        true,
+        1_000,
+        1 << 20,
+    );
+    assert_eq!(got, Err(Unready::TooLarge));
+    assert!(
+        tables.store().reads() - before < 40,
+        "read {} rows",
+        tables.store().reads() - before
+    );
+}
+
+#[test]
 fn a_receipt_without_evidence_leaves_out_what_each_job_signed_and_its_attestations() {
     let got = source(&finished(), false).unwrap();
     assert!(got
