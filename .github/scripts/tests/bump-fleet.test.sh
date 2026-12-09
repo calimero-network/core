@@ -1148,6 +1148,239 @@ D=$(mkfixture mobile-empty); touch "$D/README.md"; commit "$D"
 expect_exit 3 "no native project at all" \
   bash "$BUMP" --surface mobile --version 1.0.0-rc.36 --dir "$D"
 
+# ─────────────────────────────────────────────────────────────────────────────
+echo "--mode: the apps release line (pins/staging/)"
+# ─────────────────────────────────────────────────────────────────────────────
+# A cut moves the candidate set in pins/staging/ only; promotion moves the
+# committed pins. The apps repository's scripts/pins.py and apply-pins.py are
+# stubbed: a flat pinned.json stands for the pins in the tree, so these cases
+# test fleet-pins.py's selection and file handling, not the apps parser.
+mkreleaseline() {
+  local d; d=$(mkfixture "$1"); mkdir -p "$d/scripts" "$d/pins/staging"
+  cat > "$d/Cargo.toml" <<'EOF'
+[workspace]
+
+[workspace.dependencies]
+calimero-sdk = { git = "https://github.com/calimero-network/core", tag = "0.11.0-rc.1" }
+
+[workspace.metadata.mero-apps]
+min-runtime-version = "0.11.0-rc.1"
+merod-image = "ghcr.io/calimero-network/merod:0.11.0-rc.1"
+EOF
+  cat > "$d/scripts/pins.py" <<'EOF'
+import json
+from pathlib import Path
+LOCKFILES = ["Cargo.lock"]
+def read(root):
+    return json.loads((Path(root) / "pinned.json").read_text())
+def write(root, values):
+    cur = read(root)
+    unknown = set(values) - set(cur)
+    if unknown:
+        raise KeyError(f"unknown pin key(s): {sorted(unknown)}")
+    cur.update(values)
+    (Path(root) / "pinned.json").write_text(json.dumps(cur))
+def lockfiles(base):
+    return [p for p in LOCKFILES if (Path(base) / p).exists()]
+def pin_files(root):
+    return ["pinned.json"]
+EOF
+  cat > "$d/scripts/apply-pins.py" <<'EOF'
+import json, shutil, sys, tomllib
+from pathlib import Path
+root = Path(sys.argv[sys.argv.index("--root") + 1])
+stage = root / "pins/staging"
+if "--check" in sys.argv:
+    # Stands in for the real check: the lockfile must say what pinned.json says.
+    want = "# " + json.loads((root / "pinned.json").read_text()).get("Cargo.toml:workspace.dependencies.calimero-sdk", "")
+    good = want in (root / "Cargo.lock").read_text()
+    print("ok: stub check" if good else "error: stub check")
+    sys.exit(0 if good else 1)
+(root / "pinned.json").write_text(json.dumps(tomllib.loads((stage / "pins.toml").read_text())))
+shutil.copy2(stage / "Cargo.lock", root / "Cargo.lock")
+EOF
+  printf '{}\n' > "$d/pinned.json"
+  printf '# staged\n' > "$d/Cargo.lock"; printf '# staged\n' > "$d/pins/staging/Cargo.lock"
+  cat > "$d/pins/staging/pins.toml" <<'EOF'
+# Candidate pins (staging).
+"Cargo.toml:workspace.dependencies.calimero-sdk" = "0.11.0-rc.1"
+"Cargo.toml:mero-apps.merod-image" = "ghcr.io/calimero-network/merod:0.11.0-rc.1"
+"Cargo.toml:mero-apps.component-core-ahead.fast" = "0.11.0-rc.3"
+"pnpm-workspace.yaml:catalog.@calimero-network/mero-js" = "26.11.0"
+"pnpm-workspace.yaml:catalog.@calimero-network/mero-design" = "^0.11.0-rc.1"
+"pnpm-workspace.yaml:catalogs.component.@calimero-network/mero-js" = "0.11.0-rc.1"
+EOF
+  printf '%s\n' "$d"
+}
+
+D=$(mkreleaseline release-cut); commit "$D"
+expect_exit 0 "cut writes the staging set" env CHANGED_FILES_OUT="$ROOT/rl-changed" UNCLAIMED_OUT="$ROOT/rl-unclaimed" \
+  bash "$BUMP" --surface cargo --version 0.11.0-rc.2 --dir "$D" --no-lock
+S="$D/pins/staging/pins.toml"
+expect_file "$S" '"Cargo.toml:workspace.dependencies.calimero-sdk" = "0.11.0-rc.2"' "  the staging core tag moved"
+expect_file "$S" '"Cargo.toml:mero-apps.merod-image" = "ghcr.io/calimero-network/merod:0.11.0-rc.2"' "  the staging image moved"
+expect_file "$S" '"Cargo.toml:mero-apps.component-core-ahead.fast" = "0.11.0-rc.3"' "  a pin running ahead stays"
+expect_file "$S" '"pnpm-workspace.yaml:catalogs.component.@calimero-network/mero-js" = "0.11.0-rc.1"' "  the cargo surface leaves the npm catalog"
+expect_file "$S" '# Candidate pins (staging).' "  the header comment stays"
+expect_file "$D/Cargo.toml" 'tag = "0.11.0-rc.1"' "  main's committed pin did not move"
+expect_file "$ROOT/rl-changed" 'pins/staging/pins.toml' "  the caller stages pins/staging/pins.toml"
+expect_file "$ROOT/rl-unclaimed" 'component-core-ahead.fast = 0.11.0-rc.3' "  the pin left alone is reported"
+if [ "$(cd "$D" && git status --porcelain)" = " M pins/staging/pins.toml" ]; then ok "  only pins/staging/ changed"
+else bad "  only pins/staging/ changed" "$(cd "$D" && git status --porcelain | tr '\n' ' ')"; fi
+commit "$D"
+expect_exit 4 "a second cut finds the staging set already there" \
+  bash "$BUMP" --surface cargo --version 0.11.0-rc.2 --dir "$D" --no-lock
+
+D=$(mkreleaseline release-cut-npm); commit "$D"
+expect_exit 0 "an npm cut writes the staging catalog" \
+  bash "$BUMP" --surface npm --version 0.11.0-rc.2 --dir "$D" --no-lock \
+    --pkg @calimero-network/mero-js=0.11.0-rc.2 --pkg @calimero-network/mero-design=0.11.0-rc.2
+S="$D/pins/staging/pins.toml"
+expect_file "$S" '"pnpm-workspace.yaml:catalogs.component.@calimero-network/mero-js" = "0.11.0-rc.2"' "  the component mero-js moved"
+expect_file "$S" '"pnpm-workspace.yaml:catalog.@calimero-network/mero-design" = "^0.11.0-rc.1"' "  a caret range stays (exact values only, as apps' staging_bump)"
+expect_file "$S" '"pnpm-workspace.yaml:catalog.@calimero-network/mero-js" = "26.11.0"' "  the v1 line stays"
+expect_file "$S" '"Cargo.toml:workspace.dependencies.calimero-sdk" = "0.11.0-rc.1"' "  the npm surface leaves the core tag"
+
+# Promotion ships exactly the set staging tested: pins and lockfiles copied,
+# nothing re-resolved, and only when the staged set is the promoted version.
+D=$(mkreleaseline release-promotion)
+python3 -c 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))))' "$D/pins/staging/pins.toml" > "$D/pinned.json"
+printf '# 0.11.0-rc.1\n' > "$D/Cargo.lock"; printf '# 0.11.0-rc.1\n' > "$D/pins/staging/Cargo.lock"
+commit "$D"
+bash "$BUMP" --surface cargo --version 0.11.0-rc.2 --dir "$D" --no-lock >/dev/null 2>&1
+bash "$BUMP" --surface npm --version 0.11.0-rc.2 --dir "$D" --no-lock --pkg @calimero-network/mero-js=0.11.0-rc.2 >/dev/null 2>&1
+printf '# 0.11.0-rc.2 resolved in staging\n' > "$D/pins/staging/Cargo.lock"
+commit "$D"
+expect_exit 1 "promoting a version staging does not hold is refused" \
+  bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.3 --dir "$D"
+if [ -z "$(cd "$D" && git status --porcelain)" ]; then ok "  ...with nothing written"
+else bad "  ...with nothing written" "$(cd "$D" && git status --porcelain | tr '\n' ' ')"; fi
+expect_exit 0 "promotion copies the staged set onto the committed pins" env CHANGED_FILES_OUT="$ROOT/rl-promoted" \
+  bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.2 --dir "$D"
+if python3 -c 'import json,sys,tomllib; sys.exit(json.load(open(sys.argv[1])) != tomllib.load(open(sys.argv[2],"rb")))' "$D/pinned.json" "$D/pins/staging/pins.toml"; then
+  ok "  the committed pins are the staged pins"
+else bad "  the committed pins are the staged pins" "$(cat "$D/pinned.json")"; fi
+if cmp -s "$D/Cargo.lock" "$D/pins/staging/Cargo.lock"; then ok "  the committed lockfile is the staged one, byte for byte"
+else bad "  the committed lockfile is the staged one, byte for byte" "$(cat "$D/Cargo.lock")"; fi
+expect_file "$D/pins/staging/pins.toml" '"Cargo.toml:mero-apps.component-core-ahead.fast" = "0.11.0-rc.3"' "  pins/staging/ is untouched"
+if (cd "$D" && git diff --quiet -- pins/staging); then ok "  ...and has no diff"
+else bad "  ...and has no diff" "$(cd "$D" && git diff --stat -- pins/staging)"; fi
+expect_file "$ROOT/rl-promoted" 'Cargo.lock' "  the caller stages the lockfile"
+commit "$D"
+expect_exit 4 "a second promotion finds main already on the staged set" \
+  bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.2 --dir "$D"
+expect_exit 3 "the npm leg of a promotion has nothing to do (the cargo leg copies the set)" \
+  bash "$BUMP" --mode promotion --surface npm --version 0.11.0-rc.2 --dir "$D" \
+    --pkg @calimero-network/mero-js=0.11.0-rc.2
+
+expect_exit 1 "promoting a version older than production is refused (a rollback is a revert)" \
+  bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.1 --dir "$D"
+if [ -z "$(cd "$D" && git status --porcelain)" ]; then ok "  ...with nothing written"
+else bad "  ...with nothing written" "$(cd "$D" && git status --porcelain | tr '\n' ' ')"; fi
+
+# A promotion regenerates what is generated from the pins, as a bump does:
+# the committed ABIs, then the web and mobile clients, with the promoted
+# release's meroctl, against the copied lockfiles.
+mkpromotable() {
+  local d; d=$(mkreleaseline "$1")
+  mkworld "$d"
+  python3 -c 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))))' "$d/pins/staging/pins.toml" > "$d/pinned.json"
+  printf '# 0.11.0-rc.1\n' > "$d/Cargo.lock"; printf '# 0.11.0-rc.1\n' > "$d/pins/staging/Cargo.lock"
+  commit "$d" >/dev/null
+  bash "$BUMP" --surface cargo --version 0.11.0-rc.2 --dir "$d" --no-lock >/dev/null 2>&1
+  bash "$BUMP" --surface npm --version 0.11.0-rc.2 --dir "$d" --no-lock --pkg @calimero-network/mero-js=0.11.0-rc.2 >/dev/null 2>&1
+  printf '# 0.11.0-rc.2 resolved in staging\n' > "$d/pins/staging/Cargo.lock"
+  ( cd "$d" && git add -A && git -c user.email=t@t -c user.name=t commit -qm staged )
+  printf '%s\n' "$d"
+}
+D=$(mkpromotable release-promotion-regen)
+CH="$ROOT/changed-promotion-regen.txt"
+expect_exit 0 "a promotion regenerates the ABIs and clients with the promoted meroctl" \
+  env PATH="$STUBS/pnpm-world:$PATH" MERO_APP_BUILD_BIN="$STUBS/meroctl-world/meroctl" CHANGED_FILES_OUT="$CH" \
+  bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.2 --dir "$D"
+expect_file "$D/apps/kv/logic/res/abi.json" '"world":"calimero:app@0.5.8"' "  the committed ABI is the promoted release's"
+expect_file "$D/apps/kv/app/src/generated/client.ts" '// from calimero:app@0.5.8' "  ...the web client"
+expect_file "$D/apps/kv/mobile/android/generated/KvClient.kt" '// from calimero:app@0.5.8' "  ...and the mobile client"
+expect_file "$CH" 'apps/kv/logic/res/abi.json' "  the ABI is staged with the promotion"
+expect_file "$CH" 'pinned.json' "  ...beside the copied pins"
+if cmp -s "$D/Cargo.lock" "$D/pins/staging/Cargo.lock"; then ok "  the lockfile is still the staged one"
+else bad "  the lockfile is still the staged one" "$(cat "$D/Cargo.lock")"; fi
+
+D=$(mkpromotable release-promotion-regen-fails)
+expect_exit 1 "a promotion whose ABIs cannot be rebuilt is refused" \
+  env PATH="$STUBS/pnpm-world:$PATH" MERO_APP_BUILD_BIN="$STUBS/meroctl-nobuild/meroctl" \
+  bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.2 --dir "$D"
+if [ -z "$(cd "$D" && git status --porcelain)" ]; then ok "  ...and every file it wrote is put back"
+else bad "  ...and every file it wrote is put back" "$(cd "$D" && git status --porcelain | tr '\n' ' ')"; fi
+
+D=$(mkpromotable release-promotion-dirty); echo x >> "$D/Cargo.toml"
+expect_exit 1 "a promotion refuses a tree with uncommitted changes" \
+  bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.2 --dir "$D"
+
+D=$(mkpromotable release-promotion-dry)
+out=$(bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.2 --dir "$D" --dry-run 2>&1); code=$?
+case "$code:$out" in
+  "0:"*"ok: stub check"*) ok "a dry-run promotion runs the production check (exit 0)" ;;
+  *) bad "a dry-run promotion runs the production check" "exit $code: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)" ;;
+esac
+if [ -z "$(cd "$D" && git status --porcelain)" ]; then ok "  ...and writes nothing"
+else bad "  ...and writes nothing" "$(cd "$D" && git status --porcelain | tr '\n' ' ')"; fi
+printf '# not what the pins say\n' > "$D/pins/staging/Cargo.lock"; commit "$D" >/dev/null
+expect_exit 1 "a dry-run promotion whose check fails says so" \
+  bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.2 --dir "$D" --dry-run
+
+# A staged lockfile that does not agree with its pins fails the check, and the
+# promotion puts back everything it wrote.
+D=$(mkreleaseline release-promotion-bad)
+python3 -c 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))))' "$D/pins/staging/pins.toml" > "$D/pinned.json"
+commit "$D"
+bash "$BUMP" --surface cargo --version 0.11.0-rc.2 --dir "$D" --no-lock >/dev/null 2>&1
+bash "$BUMP" --surface npm --version 0.11.0-rc.2 --dir "$D" --no-lock --pkg @calimero-network/mero-js=0.11.0-rc.2 >/dev/null 2>&1
+commit "$D"
+expect_exit 1 "a promoted tree that fails the production check is refused" \
+  bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.2 --dir "$D"
+if [ -z "$(cd "$D" && git status --porcelain)" ]; then ok "  ...and restored"
+else bad "  ...and restored" "$(cd "$D" && git status --porcelain | tr '\n' ' ')"; fi
+
+# The apps repository's own rule decides which values move, when it has one:
+# this stub's staging_bump moves the core tag only, so the image stays.
+D=$(mkreleaseline release-cut-rule)
+cat >> "$D/scripts/pins.py" <<'EOF2'
+STAGING_PINS = "pins/staging/pins.toml"
+def staging_bump(root, old, new):
+    p = Path(root) / STAGING_PINS
+    key = "Cargo.toml:workspace.dependencies.calimero-sdk"
+    p.write_text(p.read_text().replace(f'"{key}" = "{old}"', f'"{key}" = "{new}"'))
+    return [key]
+EOF2
+commit "$D"
+expect_exit 0 "a cut asks apps' staging_bump which values move" \
+  bash "$BUMP" --surface cargo --version 0.11.0-rc.2 --dir "$D" --no-lock
+expect_file "$D/pins/staging/pins.toml" '"Cargo.toml:workspace.dependencies.calimero-sdk" = "0.11.0-rc.2"' "  the key it names moved"
+expect_file "$D/pins/staging/pins.toml" '"Cargo.toml:mero-apps.merod-image" = "ghcr.io/calimero-network/merod:0.11.0-rc.1"' "  the key it does not name stayed"
+
+expect_exit 1 "an unknown mode is refused" \
+  bash "$BUMP" --mode release --surface cargo --version 0.11.0-rc.2 --dir "$D" --no-lock
+
+# Before the release line lands on apps' main: a cut still runs, on the
+# committed pins as before, and says so.
+D=$(mkreleaseline release-gap); rm -rf "$D/pins"; commit "$D"
+out=$(bash "$BUMP" --surface cargo --version 0.11.0-rc.2 --dir "$D" --no-lock 2>&1); code=$?
+if [ "$code" -eq 0 ]; then ok "a cut without pins/staging/ falls back (exit 0)"
+else bad "a cut without pins/staging/ falls back" "exit $code: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-160)"; fi
+case "$out" in
+  *"::warning::--mode cut: this apps checkout has no pins/staging/pins.toml"*) ok "  ...with a warning" ;;
+  *) bad "  ...with a warning" "no warning in: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-160)" ;;
+esac
+expect_file "$D/Cargo.toml" 'tag = "0.11.0-rc.2"' "  ...onto the committed pins"
+D=$(mkreleaseline release-gap-promotion); rm -rf "$D/pins"; commit "$D"
+out=$(bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.2 --dir "$D" --no-lock 2>&1); code=$?
+case "$code:$out" in
+  "0:"*"::warning::--mode promotion: this apps checkout has no pins/staging/pins.toml"*) ok "a promotion without pins/staging/ rewrites as before, with a warning" ;;
+  *) bad "a promotion without pins/staging/ rewrites as before, with a warning" "exit $code: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-160)" ;;
+esac
+expect_file "$D/Cargo.toml" 'tag = "0.11.0-rc.2"' "  ...onto the committed pins"
+
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

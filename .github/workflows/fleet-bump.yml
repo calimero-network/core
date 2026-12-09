@@ -25,6 +25,11 @@ on:
         required: false
         default: false
         type: boolean
+      mode:
+        description: "cut (a release candidate: apps gets it in pins/staging/) or promotion (apps' main pins move to it)"
+        required: false
+        default: "cut"
+        type: string
   workflow_dispatch:
     inputs:
       version:
@@ -46,14 +51,22 @@ on:
         required: false
         default: true
         type: boolean
+      mode:
+        description: "cut (a release candidate: apps gets it in pins/staging/) or promotion (apps' main pins move to it)"
+        required: false
+        default: "cut"
+        type: choice
+        options:
+          - cut
+          - promotion
 
 permissions:
   contents: read
 
 # Never cancel: a cancelled run can leave a branch pushed with no pull request
-# opened against it. Queue instead, one group per surface set: a group holds one pending run.
+# opened against it. Queue instead, one group per surface set and mode: a group holds one pending run.
 concurrency:
-  group: fleet-bump-${{ inputs.version }}-${{ inputs.surfaces }}
+  group: fleet-bump-${{ inputs.version }}-${{ inputs.surfaces }}-${{ inputs.mode || 'cut' }}
   cancel-in-progress: false
 
 jobs:
@@ -236,18 +249,27 @@ jobs:
             echo "Maven Central serves network.calimero:$artifact:$VERSION"
           done
 
+      # `mode` matters only for a repository with a candidate pin set
+      # (pins/staging/, the apps repository): a cut writes the release there and
+      # leaves main's pins at production's; promotion moves main's pins. Every
+      # other repository is rewritten the same in both (bump-fleet.sh, --mode).
       - name: Rewrite the pins
         id: bump
         env:
           VERSION: ${{ inputs.version }}
           SURFACE: ${{ matrix.surface }}
+          MODE: ${{ inputs.mode || 'cut' }}
           CHANGED_FILES_OUT: ${{ runner.temp }}/changed.txt
           # Pins deliberately left unmoved, with a reason for each. Surfaced in
           # the run summary and pull request body, not just the log.
           UNCLAIMED_OUT: ${{ runner.temp }}/unclaimed.txt
         run: |
           set +e
-          args=(--surface "$SURFACE" --version "$VERSION" --dir consumer)
+          case "$MODE" in
+            cut|promotion) ;;
+            *) echo "::error::mode must be cut or promotion, got '$MODE'"; exit 1 ;;
+          esac
+          args=(--mode "$MODE" --surface "$SURFACE" --version "$VERSION" --dir consumer)
           if [ "$SURFACE" = npm ]; then
             # The SDKs core publishes from sdks/, all at the release's version.
             # --allow-major: they are on core's release line now, so a consumer
@@ -263,6 +285,21 @@ jobs:
           code=$?
           set -e
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          # Staged: the run wrote the candidate pin set and nothing else, so the
+          # pull request says so (and gets a branch of its own, apart from the
+          # promotion's).
+          staged=false
+          if [ "$code" = 0 ] && [ -s "$CHANGED_FILES_OUT" ] && ! grep -qv '^pins/staging/' "$CHANGED_FILES_OUT"; then
+            staged=true
+          fi
+          echo "staged=$staged" >> "$GITHUB_OUTPUT"
+          # Promoted: the staged set was copied onto main (bump-fleet.sh routes a
+          # promotion of a checkout with pins/staging/ to fleet-pins.py).
+          promoted=false
+          if [ "$code" = 0 ] && [ "$MODE" = promotion ] && [ "$SURFACE" = cargo ] && [ -f consumer/pins/staging/pins.toml ]; then
+            promoted=true
+          fi
+          echo "promoted=$promoted" >> "$GITHUB_OUTPUT"
           case "$code" in
             0) echo "::notice::${{ matrix.repo }}: rewritten" ;;
             3) echo "::notice::${{ matrix.repo }}: nothing here to bump for this surface — skipped" ;;
@@ -305,6 +342,8 @@ jobs:
           SLUG: ${{ steps.token.outputs.app-slug }}
           APP_UID: ${{ steps.app.outputs.uid }}
           SURFACE: ${{ matrix.surface }}
+          STAGED: ${{ steps.bump.outputs.staged }}
+          PROMOTED: ${{ steps.bump.outputs.promoted }}
         run: |
           set -euo pipefail
 
@@ -320,6 +359,18 @@ jobs:
             branch="chore/core-mobile-$VERSION"
           else
             title="chore(deps): pin the Calimero SDK to $VERSION"
+          fi
+
+          # A cut on the apps release line: the candidate pins, not main's.
+          if [ "$STAGED" = "true" ]; then
+            branch="${branch/chore\/core-/chore/core-staging-}"
+            if [ "$SURFACE" = "npm" ]; then
+              title="chore(pins): stage the Calimero JavaScript SDKs $VERSION as the candidate pins"
+            else
+              title="chore(pins): stage the Calimero SDK $VERSION as the candidate pins"
+            fi
+          elif [ "$PROMOTED" = "true" ]; then
+            title="chore(pins): promote core $VERSION: main takes the staged pins and lockfiles"
           fi
 
           git config user.name "${SLUG}[bot]"
@@ -352,7 +403,57 @@ jobs:
 
           # Written to a file rather than a shell string: the block scalar this
           # runs inside would eat a heredoc's terminator indentation.
-          if [ "$SURFACE" = "tee" ]; then
+          if [ "$STAGED" = "true" ]; then
+          cat > "$RUNNER_TEMP/pr-body.md" <<PR_BODY
+          Stages core \`$VERSION\` as this repository's **candidate** pins, in
+          \`pins/staging/\`.
+
+          Written automatically by \`fleet-bump\` (\`mode: cut\`) in
+          [calimero-network/core](https://github.com/calimero-network/core) when that
+          release was cut. \`main\`'s committed pins stay on production's core:
+          they move only when a release is promoted (\`fleet-bump\` with
+          \`mode: promotion\`). What changed:
+
+          - \`pins/staging/pins.toml\`: every pin of this surface whose staging value
+            was exactly the previous candidate (the merod image by its tag), moved
+            to \`$VERSION\`, as \`staging_bump\` in \`scripts/pins.py\` decides. A
+            caret range or a held entry stays; the run summary lists them
+          - the lockfiles in \`pins/staging/\` those pins feed, regenerated after
+            \`scripts/apply-pins.py staging\` in a scratch copy
+
+          A cut moves pins and lockfiles only, and caret ranges are not moved.
+          Generated ABIs and clients follow when an app's own pull request
+          regenerates them. The mobile pins get their own pull request, as before.
+
+          Merging this publishes nothing to production; staging builds pick it up
+          through \`scripts/apply-pins.py staging\`. Check that
+          \`scripts/apply-pins.py --check staging\` passes on this pull request.
+          It may merge at any time; its staging builds are only meaningful once
+          \`eu-shared-staging-1\` runs \`$VERSION\` (core RELEASING.md, "How
+          consumers are bumped", says how to check).
+          PR_BODY
+          elif [ "$PROMOTED" = "true" ]; then
+          cat > "$RUNNER_TEMP/pr-body.md" <<PR_BODY
+          Promotes core \`$VERSION\`: \`main\`'s committed pins and lockfiles become
+          exactly the set \`pins/staging/\` holds, the one staging built and tested.
+
+          Written by \`fleet-bump\` (\`mode: promotion\`) in
+          [calimero-network/core](https://github.com/calimero-network/core). It
+          refused to run unless every core-version pin in \`pins/staging/pins.toml\`
+          is \`$VERSION\`, then wrote those values with \`scripts/pins.py\` and
+          copied every lockfile from \`pins/staging/\`. Nothing was re-resolved: no
+          \`cargo update\`, no \`pnpm install\`. \`scripts/apply-pins.py --check
+          production\` passed on the result. Then the committed ABIs and the web
+          and mobile clients were regenerated with \`$VERSION\`'s meroctl against
+          those lockfiles, which came out unchanged. \`pins/staging/\` is unchanged.
+
+          **Merging this publishes the apps to production**: \`release.yml\` selects
+          production for every app whose committed pins or lockfiles moved (and
+          staging for apps whose regenerated ABIs or clients changed). Merge it only
+          once \`eu-shared-1\` runs \`$VERSION\` (core RELEASING.md, "How consumers
+          are bumped", says how to check).
+          PR_BODY
+          elif [ "$SURFACE" = "tee" ]; then
           cat > "$RUNNER_TEMP/pr-body.md" <<PR_BODY
           Bundles merod \`$VERSION\` into the fleet image, and cuts an image version
           that ships it.
