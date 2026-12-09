@@ -97,7 +97,7 @@ struct Selector {
 }
 
 /// Whose outputs a selector names: one step of the tick the runner received, or all of its steps.
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum OutputsOf {
     Step(String),
@@ -175,26 +175,33 @@ fn new_pins(held: &[JobPin], pins: &[JobPin], named: &[(String, String)]) -> Vec
 }
 
 /// A start's input ids in the order written, selectors expanded against `steps`, the rows of the
-/// tick before `tick`; each id once, and `true` for one the runner wrote itself. `Err` is the code
-/// the job fails with.
+/// tick before `tick`; each id once, and `true` for one the runner wrote itself. Every id an
+/// expansion yields, overlaps included, is charged against `left`, the tick's bound. `Err` is the
+/// code the job fails with.
 fn start_inputs(
     inputs: Vec<Input>,
     steps: &[StepRow],
     tick: u32,
+    left: &mut usize,
 ) -> Result<Vec<(String, bool)>, &'static str> {
-    let mut seen = BTreeSet::new();
+    let (mut seen, mut written_seen, mut expanded) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
     let mut ids = Vec::new();
     for input in inputs {
         let (cids, written) = match input {
             Input::File(cid) => (vec![cid], true),
-            Input::Select(Selector { outputs_of }) => (selected(&outputs_of, steps, tick)?, false),
+            Input::Select(Selector { outputs_of }) if expanded.contains(&outputs_of) => continue,
+            Input::Select(Selector { outputs_of }) => {
+                let cids = selected(&outputs_of, steps, tick)?;
+                expanded.push(outputs_of);
+                (cids, false)
+            }
         };
+        *left = left.checked_sub(cids.len()).ok_or(TOO_MANY_START_INPUTS)?;
         for cid in cids {
-            let fresh = seen.insert(cid.clone());
-            if !fresh && written {
+            if written && !written_seen.insert(cid.clone()) {
                 return Err(BAD_COMMANDS);
             }
-            if fresh {
+            if seen.insert(cid.clone()) {
                 ids.push((cid, written));
             }
             if ids.len() > MAX_START_INPUTS {
@@ -288,9 +295,7 @@ pub fn judge_commands(
                     return Err(BAD_COMMANDS);
                 }
                 let resolved = job.resolve(&s.method, &known)?;
-                let ids = start_inputs(s.inputs, received.steps, tick)?;
-                start_inputs_left =
-                    (start_inputs_left.checked_sub(ids.len())).ok_or(TOO_MANY_START_INPUTS)?;
+                let ids = start_inputs(s.inputs, received.steps, tick, &mut start_inputs_left)?;
                 let inputs = (ids.iter())
                     .map(|(cid, written)| if *written { look(cid) } else { file(cid) })
                     .collect::<Option<Vec<_>>>();
