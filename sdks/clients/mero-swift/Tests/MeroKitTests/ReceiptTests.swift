@@ -991,7 +991,8 @@ final class ReceiptTests: XCTestCase {
         let old = patched(answer, entry?["ops"]?.arrayValue ?? [])
         let loose = expectOf(entry ?? .null)
         XCTAssertEqual(loose.minVersion, 1)
-        XCTAssertThrowsError(try verifyJobReceipt(old, key: keyOf(1), expect: JobExpect(app: held.app, job: held.job))) {
+        XCTAssertThrowsError(try verifyJobReceipt(old, key: keyOf(1), expect: JobExpect(app: held.app, job: held.job)))
+        {
             XCTAssertTrue("\($0)".contains("below the 2 expected"), "\($0)")
         }
         let (v1Receipt, v1Keys) = try verifyJobReceipt(old, key: keyOf(1), expect: loose)
@@ -1000,7 +1001,9 @@ final class ReceiptTests: XCTestCase {
     }
 
     func testTheOneCallJobVerifierRunsTheRunChecksUnlessSkipped() throws {
-        let entry = (jobRun["refused"]?.arrayValue ?? []).first { $0["what"]?.stringValue == "an output the job did not sign" }
+        let entry = (jobRun["refused"]?.arrayValue ?? []).first {
+            $0["what"]?.stringValue == "an output the job did not sign"
+        }
         let answer = patched(jobRun["answer"] ?? .null, entry?["ops"]?.arrayValue ?? [])
         XCTAssertThrowsError(try verifyJobReceipt(answer, key: keyOf(1), expect: expectOf(jobRun))) {
             XCTAssertTrue("\($0)".contains("is not that of what the proof says"), "\($0)")
