@@ -5,7 +5,7 @@ is declared in one WIT file, and this crate tells the engine which of those inte
 component may import.
 
 - **Crate**: `calimero-app-wit` (`publish = false`)
-- **WIT**: `wit/calimero-app.wit` (package `calimero:app@1.0.4`); vendored WASI 0.2.12 in `wit/deps/`
+- **WIT**: `wit/calimero-app.wit` (package `calimero:app@1.0.6`); vendored WASI 0.2.12 in `wit/deps/`
 - **Rust**: `src/lib.rs`, the version constants and the import allow-lists
 - **Spec**: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run), [Kinds of run](https://calimero-network.github.io/core/protocol/execution/#kinds-of-run); the WIT is the authority, the docs explain it
 
@@ -80,7 +80,7 @@ A run cannot start runs: `start` and `cancel` are in `runs`.
 ## How the allow-lists are enforced
 
 `src/lib.rs` exports three lists, spelled the way a component names its imports
-(`calimero:app/storage@1.0.4`, `wasi:io/poll@0.2.12`):
+(`calimero:app/storage@1.0.6`, `wasi:io/poll@0.2.12`):
 
 | Function | Holds |
 | --- | --- |
@@ -112,7 +112,7 @@ is built from them, so a version bump touches one line:
 ```rust
 const COMPUTE_ALLOWED_IMPORTS: &[&str] =
     with_guest_wasi![app!("types"), app!("files"), app!("job")];
-// = ["calimero:app/types@1.0.4", …, "wasi:io/error@0.2.12", …]
+// = ["calimero:app/types@1.0.6", …, "wasi:io/error@0.2.12", …]
 ```
 
 `with_guest_wasi!` appends the WASI set both worlds share, so the two lists cannot drift
@@ -130,6 +130,7 @@ Each patch only adds; nothing existing changes.
 | 1.0.2 | `jobs.submit` and `jobs.status`: a logged run submits a job a runner method drives, under the budget its caller stated ([Jobs](https://calimero-network.github.io/core/protocol/compute-actions/#jobs)) |
 | 1.0.3 | `jobs.cancel`: a job's submitter cancels it from a logged write |
 | 1.0.4 | `jobs.receipt`: the signed receipt of an ended job, as JSON; a view only ([Job receipts](https://calimero-network.github.io/core/protocol/compute-actions/#job-receipts)) |
+| 1.0.6 | `jobs.release`: a job's submitter lets go of its ended job, whose receipt, state and reason the node keeps until then or 90 days after it ended. 1.0.5 is taken by `jobs.reason` in a later change |
 
 `context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`
 (`crates/app-host/src/types.rs`), which answers none by default.

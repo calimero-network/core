@@ -34,6 +34,7 @@ pub const MAX_JOB_DELIVERIES: usize = 4_096; // files one job delivers in all
 pub const MAX_TICK_STEP_OUTPUTS: usize = 512; // step outputs one tick's args name, all told
 pub const JOB_RUN_MARK: char = ':'; // only a job's run ids hold it, so no other run takes one
 pub const MAX_JOB_LIFE_MS: u64 = super::DAY_MS; // a job still running past it ends EXPIRED
+pub const JOB_KEEP_MS: u64 = 90 * super::DAY_MS; // how long an ended job's row and receipt rows stay unless released
 pub const JOB_RELEASE_STEP: usize = 1_000; // an ended job's rows one sweep releases, all jobs told
 const _: () = assert!(JOB_RELEASE_STEP <= calimero_collections::table::MAX_LIMIT as usize); // so a short page means none left
 

@@ -57,18 +57,19 @@ def test_a_signed_job_receipt_verifies_and_names_its_job_keys():
 
 
 @pytest.mark.parametrize("refused", JOB["refused"], ids=lambda r: r["what"])
-def test_a_refused_vector_is_refused(refused):
-    with pytest.raises(ValueError):
+def test_a_refused_vector_is_refused_at_its_stage(refused):
+    with pytest.raises(ValueError) as refusal:
         verify(
             patched(JOB["answer"], refused["ops"]),
             expect=refused.get("expect", JOB["expect"]),
         )
+    assert str(refusal.value).startswith(refused["stage"] + ": ")
 
 
 def test_another_nodes_key_or_malformed_input_is_refused():
     with pytest.raises(ValueError):
         verify(JOB["answer"], VECTORS["nodes"]["2"])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="^malformed: "):
         verify(JOB["answer"], "00")
     with pytest.raises(ValueError):
         verify_job_receipt("{}", KEY, "app-1", "j7-3-0", 2)

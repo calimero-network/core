@@ -12,8 +12,8 @@ use calimero_app_host::{
     Abi, ActiveRun, Caller, ComputeCaps, Directory, HostCore, Invocation, InvocationKind,
     JobChange, JobModule, JobState, JobStatus, MemoryFiles, OpenJobs, OrgRole, Runs, Status,
     Submission, TimerCtx, Units, Usage, BAD_MAX_USAGE, BAD_RUNNER, FUEL_STATE_ACCESS, JOB_ENDED,
-    JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE, JOB_SUBMITTER_UNKNOWN, MAX_JOB_ID_BYTES,
-    MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_MODULE_REF_BYTES, MAX_OPEN_JOBS,
+    JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE, JOB_RUNNING, JOB_SUBMITTER_UNKNOWN,
+    MAX_JOB_ID_BYTES, MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_MODULE_REF_BYTES, MAX_OPEN_JOBS,
     MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RECEIPT_BYTES, MAX_USAGE_REQUIRED, MODULE_NOT_ALLOWED,
     MODULE_UNAVAILABLE, NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER,
     NO_COMPUTE_COMPONENT, NO_SUCH_JOB, ONE_JOB_PER_CALL, RECEIPT_TOO_LARGE, RECEIPT_VIEW_ONLY,
@@ -739,6 +739,61 @@ fn only_the_submitter_cancels_and_only_a_running_job() {
     }
     let mut broken = host(InvocationKind::Call, person(), Err("bad row".to_owned()));
     broken.job_cancel("j1").unwrap_err();
+}
+
+#[test]
+fn the_submitter_releases_its_ended_job_once_from_a_logged_write() {
+    for mut h in callers() {
+        assert_eq!(h.job_release("j9").unwrap(), Ok(()));
+        assert_eq!(
+            h.job_release("j9").unwrap(),
+            Ok(()),
+            "a repeat records nothing more"
+        );
+        let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+        assert_eq!(out.job_changes, [JobChange::Release { job: "j9".into() }]);
+    }
+}
+
+#[test]
+fn only_the_submitter_releases_and_only_an_ended_job() {
+    let other = Caller::Account("bob".to_owned());
+    let mut h = host(InvocationKind::Call, other, Ok(0));
+    assert_eq!(h.job_release("j9").unwrap().unwrap_err(), NOT_THE_SUBMITTER);
+    assert_eq!(h.job_release("j1").unwrap().unwrap_err(), NOT_THE_SUBMITTER);
+    let mut h = host(InvocationKind::Call, person(), Ok(0));
+    assert_eq!(h.job_release("j1").unwrap().unwrap_err(), JOB_RUNNING);
+    for mut h in callers_without_an_account() {
+        assert_eq!(h.job_release("j9").unwrap().unwrap_err(), NOT_THE_SUBMITTER);
+    }
+    let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+    assert!(out.job_changes.is_empty());
+}
+
+#[test]
+fn releasing_a_job_that_is_gone_answers_ok_and_records_nothing() {
+    let mut h = host(InvocationKind::Call, person(), Ok(0));
+    assert_eq!(h.job_release("jx").unwrap(), Ok(()));
+    let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+    assert!(out.job_changes.is_empty());
+}
+
+#[test]
+fn a_release_is_for_logged_writes_and_charges_its_read() {
+    for kind in [
+        InvocationKind::View,
+        InvocationKind::Action,
+        InvocationKind::Migrate,
+    ] {
+        let mut h = host(kind, person(), Ok(0));
+        h.job_release("j9").unwrap_err();
+    }
+    let mut broken = host(InvocationKind::Call, person(), Err("bad row".to_owned()));
+    broken.job_release("j9").unwrap_err();
+    let mut h = host(InvocationKind::Call, person(), Ok(0));
+    let base = h.take_host_fuel();
+    h.job_release("j9").unwrap().unwrap();
+    assert!(h.take_host_fuel() >= base + FUEL_STATE_ACCESS);
 }
 
 #[test]

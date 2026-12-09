@@ -14,7 +14,7 @@ use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
 use super::budget::{Budget, Units};
-use super::job_ticks::{BAD_COMMANDS, EXPIRED, JOB_RELEASE_STEP, MAX_JOB_LIFE_MS};
+use super::job_ticks::{BAD_COMMANDS, EXPIRED, JOB_KEEP_MS, JOB_RELEASE_STEP, MAX_JOB_LIFE_MS};
 use super::runs::{RunCaps, RunInputRef};
 use super::tables::AppTables;
 use crate::app::AppMachine;
@@ -90,6 +90,10 @@ pub struct Job {
     /// Why it failed: a node code, or the runner's own reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// When a sweep drops the ended job's row and receipt rows: `JOB_KEEP_MS` after it ends, or
+    /// the time its submitter released it. Zero until it is set.
+    #[serde(default, skip_serializing_if = "super::is_zero")]
+    pub kept_until_ms: u64,
 }
 
 /// A package release pinned for a job, as the leader resolved it; a refused one names only the
@@ -275,6 +279,8 @@ pub enum JobChange {
     },
     /// The submitter cancels its running job.
     Cancel { job: String },
+    /// The submitter lets go of its ended job's kept receipt rows.
+    Release { job: String },
 }
 
 impl From<host::JobChange> for JobChange {
@@ -310,6 +316,7 @@ impl From<host::JobChange> for JobChange {
                 },
             },
             host::JobChange::Cancel { job } => Self::Cancel { job },
+            host::JobChange::Release { job } => Self::Release { job },
         }
     }
 }
@@ -439,6 +446,7 @@ impl AppMachine {
                     );
                 }
                 JobChange::Cancel { job } => self.cancel_job(job, acting.caller),
+                JobChange::Release { job } => self.release_job(job, acting.caller, ts_ms),
             }
         }
     }
@@ -503,6 +511,7 @@ impl AppMachine {
             delivery_count: 0,
             dead_deliveries: 0,
             reason: None,
+            kept_until_ms: 0,
         };
         self.add_job_pins(&mut record, modules.clone());
         let _new = self.state.component.head.open_jobs.insert(job.to_owned());
@@ -526,6 +535,35 @@ impl AppMachine {
         if submitter.is_some() && submitter == caller.account() {
             let _ended = self.cancel_running(job);
         }
+    }
+
+    /// The submitter's release of its ended `job`: its rows go at the next sweep rather than at
+    /// `JOB_KEEP_MS`. Anyone else's, a running job's, and a repeat are dropped.
+    fn release_job(&mut self, job: &str, caller: &Caller, ts_ms: u64) {
+        let Some(mut record) = self.state.component.tables.jobs().get(job) else {
+            return;
+        };
+        let submitter = record.principal.account();
+        let at = ts_ms.max(1);
+        let held = record.kept_until_ms;
+        if submitter.is_none()
+            || submitter != caller.account()
+            || record.state == JobState::Running
+            || (held != 0 && held <= at)
+        {
+            return;
+        }
+        let slim = &mut self.state.component.head.slim_jobs;
+        if slim.remove(&(held, job.to_owned())) {
+            let _new = slim.insert((at, job.to_owned()));
+        }
+        record.kept_until_ms = at;
+        let _new = self
+            .state
+            .component
+            .tables
+            .jobs()
+            .insert(job.to_owned(), record);
     }
 
     /// Whether an open job's life ended by `now_ms`, which makes a sweep due.
@@ -557,7 +595,7 @@ impl AppMachine {
     }
 
     /// Releases the queued jobs' rows, [`JOB_RELEASE_STEP`] at most: each job's ended runs,
-    /// then (none left) its files, each unpinned, then its row slimmed to keep `result_days`.
+    /// then (none left) its files, each unpinned, then its row slimmed to keep until `kept_until_ms`.
     /// Slimmed rows whose time came go too.
     pub(super) fn release_jobs(&mut self, tx: &mut StateTx<'_>, now_ms: u64) {
         let mut left = JOB_RELEASE_STEP;
@@ -626,7 +664,7 @@ impl AppMachine {
         *left > 0
     }
 
-    /// Drops what released `job`'s row no longer needs and keeps it `result_days`.
+    /// Drops what released `job`'s row no longer needs and keeps it until its `kept_until_ms`.
     fn slim_job(&mut self, job: &str, now_ms: u64) {
         let c = &mut self.state.component;
         let _was = c.head.releasing.remove(job);
@@ -638,14 +676,18 @@ impl AppMachine {
             pin.methods.clear();
             let _new = c.tables.job_pins().insert(key, pin);
         }
-        if let Some(mut record) = c.tables.jobs().get(job) {
-            record.methods.clear();
-            record.inputs.clear();
-            record.state_file = None;
-            let _new = c.tables.jobs().insert(job.to_owned(), record);
+        let Some(mut record) = c.tables.jobs().get(job) else {
+            return;
+        };
+        record.methods.clear();
+        record.inputs.clear();
+        record.state_file = None;
+        if record.kept_until_ms == 0 {
+            record.kept_until_ms = now_ms.saturating_add(JOB_KEEP_MS);
         }
-        let until = now_ms.saturating_add(u64::from(self.result_days()) * super::DAY_MS);
-        let _new = (self.state.component.head.slim_jobs).insert((until, job.to_owned()));
+        let until = record.kept_until_ms;
+        let _new = c.tables.jobs().insert(job.to_owned(), record);
+        let _new = c.head.slim_jobs.insert((until, job.to_owned()));
     }
 
     /// Ends running `job` cancelled; the cancel route's owner check is the API's. Refused with

@@ -14,7 +14,7 @@ pub const MAX_MODULE_REF_BYTES: usize = 256; // a runner or a step's method, as 
 pub const MAX_JOB_METHODS: usize = 256; // compute methods a job records the caps of, per module
 pub const MAX_JOB_MODULES: usize = 16; // packages one job pins
 
-/// The soft errors of `jobs.submit`, `jobs.status` and `jobs.cancel`, fixed so every engine and SDK matches the
+/// The soft errors of `jobs.submit`, `jobs.status`, `jobs.cancel` and `jobs.release`, fixed so every engine and SDK matches the
 /// same strings.
 pub const MAX_USAGE_REQUIRED: &str = "MAX_USAGE_REQUIRED";
 pub const BAD_MAX_USAGE: &str = "BAD_MAX_USAGE";
@@ -33,6 +33,7 @@ pub const MODULE_UNAVAILABLE: &str = "MODULE_UNAVAILABLE";
 pub const NO_SUCH_JOB: &str = "NO_SUCH_JOB";
 pub const NOT_THE_SUBMITTER: &str = "NOT_THE_SUBMITTER";
 pub const JOB_ENDED: &str = "JOB_ENDED";
+pub const JOB_RUNNING: &str = "JOB_RUNNING"; // `jobs.release` of a job that has not ended
 pub const RECEIPT_VIEW_ONLY: &str = "RECEIPT_VIEW_ONLY"; // `jobs.receipt` outside a view
 pub const RECEIPT_TOO_LARGE: &str = "RECEIPT_TOO_LARGE"; // more runs or bytes than one receipt carries
 pub const MAX_RECEIPT_BYTES: usize = 4 << 20; // size of a receipt's JSON; a refusal is charged for it
@@ -69,6 +70,8 @@ pub enum JobChange {
     },
     /// The submitter cancels its running job.
     Cancel { job: String },
+    /// The submitter lets go of its ended job's kept receipt rows.
+    Release { job: String },
 }
 
 /// A package release a job pins for its life: its compute component and that component's methods.
