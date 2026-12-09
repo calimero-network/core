@@ -1027,7 +1027,7 @@ impl Node {
 }
 
 /// The packages a job tick's commands name that its job has not pinned, resolved from this node's
-/// system state; apply takes them as they are, so followers never read their own.
+/// system state, and the refusal of its runner when only the submitter's organization allowed it; apply takes them as they are, so followers never read their own.
 fn tick_pins(
     node: &Node,
     app_id: &str,
@@ -1035,14 +1035,21 @@ fn tick_pins(
     rec: &RunRecord,
     plan: &FinalPlan,
 ) -> Vec<JobPin> {
-    let job = (rec.job.as_ref()).and_then(|id| m.job(id));
-    let tick = job.filter(|j| is_tick(&j.id, &rec.run));
-    let (Some(job), Some(report)) = (tick, plan.report.as_ref()) else {
+    let Some(job) = (rec.job.as_ref()).and_then(|id| m.job(id)) else {
         return Vec::new();
+    };
+    // A step's final names only the runner, which its next tick would start.
+    let result = if is_tick(&job.id, &rec.run) {
+        match plan.report.as_ref() {
+            Some(report) => report.result.clone(),
+            None => return Vec::new(),
+        }
+    } else {
+        Vec::new()
     };
     let held = m.job_pins(&job.id);
     let submitter = job.principal.account();
-    let named = named_packages(&report.result, &job.runner);
+    let named = named_packages(&result, &job.runner);
     let orgs: std::collections::BTreeMap<_, _> = (named.iter())
         .flat_map(|(package, _)| node.release_org_view(package))
         .collect();

@@ -287,9 +287,9 @@ The node records who submitted it from the entry: the caller the call ran as, an
 The job pins the app's own component at submit, so an upgrade moves none of its runs; it pins a package's release, its compute component's hash and its methods' caps, the first time a reference names it, and keeps that pin for its life.
 A job may use a package the app may: the app's own release, one the operator installed, a public one, or a private one with the app's release's signer or installed for every organization the app's release is private to (it must name at least one), as seen by the app's owner (`MODULE_NOT_ALLOWED`), or a release private to organizations when the job's submitter is a member of one of them.
 That last rule reads the submitter's account, the caller the submitting run ran as, so an app that another app's call came through (`via`) submits for that person and the person's organizations count: the person consents by calling that app, and a timer or a call of another app's own submits no job (`JOB_SUBMITTER_UNKNOWN`).
-It is judged again by the leader whenever a tick ends, for each held package of that kind that the tick's starts or the job's runner name.
+It is judged again by the leader whenever a tick or a step ends, for each held package of that kind that the tick's starts or the job's runner name.
 A submitter who has left the organization fails the job `MODULE_NOT_ALLOWED` at that tick: a step it starts never starts, and a finishing list's deliveries are dropped with it.
-Steps already running finish, and a runner tick that began when the last step of the one before ended runs once more before it is judged, its outputs kept with the failed job.
+Steps already running finish, and the runner's next tick is judged before it starts, also when it follows the last step of the one before, so it never runs once more.
 A package pinned under any other rule is not judged again.
 Membership is read from the organization's own group when this node holds it and from root's copy otherwise, as a release's visibility is, so a change another node has not yet synced is not seen here.
 One not installed, or installed before releases recorded their methods' caps, is `MODULE_UNAVAILABLE`.
