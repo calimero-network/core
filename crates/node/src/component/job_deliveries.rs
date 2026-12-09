@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::jobs::Delivery;
+use super::jobs::{Delivery, DeliveryEnd, FinalDelivery, Job, JobState};
 use super::xcall::{DeadLetter, XCALL_WINDOW_MS};
 use super::{parse_hex32, AppMachine, CallBody, CallEntry, Caller, Status};
 use crate::error::ApiError;
@@ -84,31 +84,36 @@ impl AppMachine {
         Some((DeliveryFrom { job, index }, delivery))
     }
 
-    /// The args and the app's copy of the file a call of delivery `from` carries.
+    /// The args and the app's copy of the file a call of delivery `from` carries; a job's final
+    /// delivery carries no file.
     #[must_use]
-    pub fn delivery_call(&self, from: &DeliveryFrom) -> Option<(Value, CallBody)> {
+    pub fn delivery_call(&self, from: &DeliveryFrom) -> Option<(Value, Option<CallBody>)> {
         let c = &self.state.component;
         let row = (c.tables.job_deliveries()).get(&(from.job.clone(), from.index))?;
         let job = c.tables.jobs().get(&from.job)?;
-        let kept = c.blobs.records.get(&parse_hex32(&row.file.id)?)?;
-        let segments: Vec<[u8; 32]> = (kept.file.segments.iter())
-            .map(|s| parse_hex32(s))
-            .collect::<Option<_>>()?;
-        let id = crate::files::file_id(&segments);
-        let args = json!({
+        let mut args = json!({
             "job": from.job,
             "index": from.index,
             "name": row.name,
             "submitter": job.principal.account().unwrap_or_default(),
             "via": job.via,
         });
+        if let Some(end) = &row.end {
+            args["end"] = json!(end);
+            return Some((args, None));
+        }
+        let kept = c.blobs.records.get(&parse_hex32(&row.file.as_ref()?.id)?)?;
+        let segments: Vec<[u8; 32]> = (kept.file.segments.iter())
+            .map(|s| parse_hex32(s))
+            .collect::<Option<_>>()?;
+        let id = crate::files::file_id(&segments);
         let copy = CallBody {
             mark: kept.mark(&id)?,
             uploader: format!("job:{}", from.job),
             sources: kept.file.sources.clone(),
             known: c.blobs.records.contains_key(&id),
         };
-        Some((args, copy))
+        Some((args, Some(copy)))
     }
 
     /// Whether `call` is exactly what the node's delivery `from` makes: the system's plain call,
@@ -117,11 +122,8 @@ impl AppMachine {
         let Some((args, copy)) = self.delivery_call(from) else {
             return false;
         };
-        let received: &[CallBody] = if call.outcome.status == Status::Ok {
-            &[copy]
-        } else {
-            &[]
-        };
+        let ran = call.outcome.status == Status::Ok;
+        let received: Vec<CallBody> = copy.filter(|_| ran).into_iter().collect();
         call.caller == Caller::System
             && call.args == args
             && call.received == received
@@ -130,7 +132,8 @@ impl AppMachine {
             && call.via.is_none()
     }
 
-    /// Ends delivery `from`: counted as delivered, or dead-lettered with `code`. Whether it was pending.
+    /// Ends delivery `from`: counted as delivered, or dead-lettered with `code`; a job's final
+    /// delivery is counted in neither. Whether it was pending.
     pub(super) fn end_delivery(
         &mut self,
         from: &DeliveryFrom,
@@ -139,15 +142,21 @@ impl AppMachine {
     ) -> bool {
         let c = &mut self.state.component;
         let key = (from.job.clone(), from.index);
-        if c.tables.job_deliveries().remove(&key).is_none() {
+        let Some(row) = c.tables.job_deliveries().remove(&key) else {
             return false;
-        }
+        };
         if let Some(mut job) = c.tables.jobs().get(&from.job) {
-            if code.is_some() {
+            if row.end.is_some() {
+                job.final_delivery = None;
+            } else if let Some(code) = code {
                 job.dead_deliveries += 1;
+                if let Err(at) = job.dead_codes.binary_search(&code.to_owned()) {
+                    job.dead_codes.insert(at, code.to_owned());
+                }
             } else {
                 job.delivered += 1;
             }
+            self.queue_final(&mut job, ts_ms);
             self.release_when_done(&job);
             let _old = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
         }
@@ -164,6 +173,37 @@ impl AppMachine {
             c.head.xcall.push_dead(&c.tables, letter);
         }
         true
+    }
+
+    /// Queues `job`'s final delivery once it ended and every earlier delivery is resolved; none
+    /// when the head has no delivery method. Owed once, so a replay queues nothing.
+    pub(super) fn queue_final(&mut self, job: &mut Job, ts_ms: u64) {
+        let resolved = job.delivered + job.dead_deliveries >= job.delivery_count;
+        if job.state == JobState::Running
+            || job.final_delivery != Some(FinalDelivery::Owed)
+            || !resolved
+        {
+            return;
+        }
+        let c = &mut self.state.component;
+        if c.head.job_delivery.is_none() {
+            job.final_delivery = None;
+            return;
+        }
+        let row = Delivery {
+            file: None,
+            name: String::new(),
+            queued_ms: ts_ms,
+            end: Some(DeliveryEnd {
+                state: job.state,
+                reason: job.reason.clone(),
+                delivered: job.delivered,
+                dropped: job.dead_deliveries,
+                dropped_codes: job.dead_codes.clone(),
+            }),
+        };
+        let _new = (c.tables.job_deliveries()).insert((job.id.clone(), job.delivery_count), row);
+        job.final_delivery = Some(FinalDelivery::Queued);
     }
 
     /// Applies `componentJobDeliveryDone`: a pending delivery ends dead-lettered with a fixed code.
@@ -184,9 +224,9 @@ impl AppMachine {
     pub fn may_end_delivery(&self, from: &DeliveryFrom, code: &str) -> bool {
         let c = &self.state.component;
         let unmarked = code != NO_DELIVERY_METHOD || c.head.job_delivery.is_none();
-        let pending = (c.tables.job_deliveries())
-            .get(&(from.job.clone(), from.index))
-            .is_some();
-        is_delivery_code(code) && unmarked && pending
+        let row = (c.tables.job_deliveries()).get(&(from.job.clone(), from.index));
+        let has_file = row.as_ref().is_some_and(|r| r.end.is_none());
+        let fits = code != FILE_GONE || has_file;
+        is_delivery_code(code) && unmarked && fits && row.is_some()
     }
 }

@@ -95,6 +95,12 @@ pub struct Job {
     /// Deliveries dead-lettered: with `delivered`, how many of `delivery_count` have ended.
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub dead_deliveries: u32,
+    /// The distinct codes its dead-lettered deliveries ended with, sorted: dead letters age out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dead_codes: Vec<String>,
+    /// Where its final delivery is: none for a job that owes none, and once it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_delivery: Option<FinalDelivery>,
     /// Why it failed: a node code, or the runner's own reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -121,6 +127,16 @@ pub struct Job {
     /// A resumed job's first tick, whose args name the steps it inherited.
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub resume_tick: u32,
+}
+
+/// Where a job's final delivery is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FinalDelivery {
+    /// Not yet queued: the job runs or a file delivery is pending.
+    Owed,
+    /// Queued in `jobDeliveries`, pending.
+    Queued,
 }
 
 /// A package release pinned for a job, as the leader resolved it; a refused one names only the
@@ -308,13 +324,29 @@ pub enum StepStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Delivery {
-    pub file: RunInputRef,
+    /// None for a job's final delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<RunInputRef>,
     pub name: String,
     /// The entry timestamp it was queued at: retried for [`XCALL_WINDOW_MS`] from it.
     ///
     /// [`XCALL_WINDOW_MS`]: crate::component::xcall::XCALL_WINDOW_MS
     #[serde(default)]
     pub queued_ms: u64,
+    /// What a job's final delivery tells: set only on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<DeliveryEnd>,
+}
+
+/// How a job ended, as its final delivery carries it, counted when that delivery was queued.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryEnd {
+    pub state: JobState,
+    pub reason: Option<String>,
+    pub delivered: u32,
+    pub dropped: u32,
+    pub dropped_codes: Vec<String>,
 }
 
 /// What a submit named, as the outcome carries it.
@@ -587,7 +619,7 @@ impl AppMachine {
                         || endings.len() >= host::MAX_JOB_ENDINGS_PER_CALL => {}
                 JobChange::Cancel { job } => {
                     endings.push(change);
-                    self.cancel_job(job, acting.caller);
+                    self.cancel_job(job, acting.caller, ts_ms);
                 }
                 JobChange::Release { job } => {
                     endings.push(change);
@@ -658,6 +690,8 @@ impl AppMachine {
             reserve: Units::default(),
             delivery_count: 0,
             dead_deliveries: 0,
+            dead_codes: Vec::new(),
+            final_delivery: Some(FinalDelivery::Owed),
             kept_outputs: 0,
             reason: None,
             released: false,
@@ -686,13 +720,13 @@ impl AppMachine {
 
     /// The submitter's cancel of its running `job`: it ends `cancelled`, its runs are told to
     /// stop, and its pending deliveries still go out. Anyone else's, or an ended job's, is dropped.
-    fn cancel_job(&mut self, job: &str, caller: &Caller) {
+    fn cancel_job(&mut self, job: &str, caller: &Caller, ts_ms: u64) {
         let Some(record) = self.state.component.tables.jobs().get(job) else {
             return;
         };
         let submitter = record.principal.account();
         if submitter.is_some() && submitter == caller.account() {
-            let _ended = self.cancel_running(job);
+            let _ended = self.cancel_running(job, ts_ms);
         }
     }
 
@@ -958,7 +992,7 @@ impl AppMachine {
             .filter(|j| j.expires_ms <= now_ms)
             .collect();
         for job in due {
-            self.end_job(job, JobState::Failed, Some(EXPIRED));
+            self.end_job(job, JobState::Failed, Some(EXPIRED), now_ms);
         }
     }
 
@@ -966,7 +1000,8 @@ impl AppMachine {
     /// failed or cancelled one keeps them for a resume until it is released or `JOB_KEEP_MS` after
     /// it ended, in `kept_files`.
     pub(super) fn release_when_done(&mut self, job: &Job) {
-        let ended = job.delivered + job.dead_deliveries >= job.delivery_count;
+        let ended = job.delivered + job.dead_deliveries >= job.delivery_count
+            && job.final_delivery.is_none();
         if job.state == JobState::Running || !ended {
             return;
         }
@@ -1150,12 +1185,12 @@ impl AppMachine {
 
     /// Ends running `job` cancelled; the cancel route's owner check is the API's. Refused with
     /// the code a caller is told.
-    pub(super) fn cancel_running(&mut self, job: &str) -> Result<(), &'static str> {
+    pub(super) fn cancel_running(&mut self, job: &str, ts_ms: u64) -> Result<(), &'static str> {
         let record = (self.state.component.tables.jobs().get(job)).ok_or(host::NO_SUCH_JOB)?;
         if record.state != JobState::Running {
             return Err(host::JOB_ENDED);
         }
-        self.end_job(record, JobState::Cancelled, None);
+        self.end_job(record, JobState::Cancelled, None, ts_ms);
         Ok(())
     }
 

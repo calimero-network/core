@@ -462,9 +462,10 @@ pub fn judge_commands(
                 }
                 let file = look(&d.file).ok_or(BAD_COMMANDS)?;
                 tick_out.delivers.push(Delivery {
-                    file,
+                    file: Some(file),
                     name: d.name,
                     queued_ms: 0,
+                    end: None,
                 });
             }
             Command::Finish(FinishCommand {}) => tick_out.end = Some(Ok(())),
@@ -598,7 +599,7 @@ impl AppMachine {
             None
         };
         let (Some(runner), Some(grant), None) = (runner, grant, refused) else {
-            return self.end_job(job, JobState::Failed, refused);
+            return self.end_job(job, JobState::Failed, refused, ts_ms);
         };
         let n = job.ticks;
         let steps = self.last_steps(&job.id, n);
@@ -623,7 +624,7 @@ impl AppMachine {
         let pin = (Some(job.id.as_str()), runner.bundle);
         let principal = job.principal.clone();
         if !self.start_run(tx, ts_ms, &principal, &start, pin) {
-            return self.end_job(job, JobState::Failed, Some(TICK_NOT_STARTED));
+            return self.end_job(job, JobState::Failed, Some(TICK_NOT_STARTED), ts_ms);
         }
         self.drop_settled_runs(&job.id, n);
         job.budget.hold(grant);
@@ -664,7 +665,7 @@ impl AppMachine {
             return;
         }
         if record.state != RunState::Done {
-            return self.end_job(job, JobState::Failed, Some(RUNNER_FAILED));
+            return self.end_job(job, JobState::Failed, Some(RUNNER_FAILED), entry.ts_ms);
         }
         let result = entry.report.as_ref().map_or(&[][..], |r| &r.result[..]);
         let tick = job.ticks.saturating_sub(1);
@@ -687,11 +688,13 @@ impl AppMachine {
         );
         let commands = match judged {
             Ok(commands) => commands,
-            Err(code) => return self.end_job(job, JobState::Failed, Some(code)),
+            Err(code) => return self.end_job(job, JobState::Failed, Some(code), entry.ts_ms),
         };
         job.state_file = commands.state;
         for delivery in commands.delivers {
-            self.seal_delivery(&job.id, job.delivery_count, &delivery.name, &delivery.file);
+            if let Some(file) = &delivery.file {
+                self.seal_delivery(&job.id, job.delivery_count, &delivery.name, file);
+            }
             let key = (job.id.clone(), job.delivery_count);
             let queued = Delivery {
                 queued_ms: entry.ts_ms,
@@ -702,7 +705,7 @@ impl AppMachine {
         }
         self.add_job_pins(&mut job, commands.pins);
         match commands.end {
-            Some(Ok(())) => self.end_job(job, JobState::Finished, None),
+            Some(Ok(())) => self.end_job(job, JobState::Finished, None, entry.ts_ms),
             Some(Err(reason)) => {
                 // A run whose origins were closed leaks no text of its own, only the node's code.
                 let closed = entry.origins.closed;
@@ -711,17 +714,22 @@ impl AppMachine {
                 } else {
                     reason
                 });
-                self.end_job(job, JobState::Failed, None);
+                self.end_job(job, JobState::Failed, None, entry.ts_ms);
             }
             None if commands.starts.is_empty() => self.start_tick(tx, entry.ts_ms, job),
             None => {
                 let runs = u32::try_from(commands.starts.len()).unwrap_or(u32::MAX);
                 if job.runs.saturating_add(runs) > MAX_JOB_RUNS {
-                    return self.end_job(job, JobState::Failed, Some(TOO_MANY_RUNS));
+                    return self.end_job(job, JobState::Failed, Some(TOO_MANY_RUNS), entry.ts_ms);
                 }
                 job.runs += runs;
                 if !self.start_steps(tx, entry.ts_ms, &mut job, tick, commands.starts) {
-                    return self.end_job(job, JobState::Failed, Some(STEP_NOT_STARTED));
+                    return self.end_job(
+                        job,
+                        JobState::Failed,
+                        Some(STEP_NOT_STARTED),
+                        entry.ts_ms,
+                    );
                 }
                 if job.open_steps == 0 {
                     return self.start_tick(tx, entry.ts_ms, job);
@@ -821,7 +829,12 @@ impl AppMachine {
         }
         if job.state == JobState::Running && job.open_steps == 0 {
             if self.runner_revoked(&job, &entry.pins) {
-                return self.end_job(job, JobState::Failed, Some(host::MODULE_NOT_ALLOWED));
+                return self.end_job(
+                    job,
+                    JobState::Failed,
+                    Some(host::MODULE_NOT_ALLOWED),
+                    entry.ts_ms,
+                );
             }
             return self.start_tick(tx, entry.ts_ms, job);
         }
@@ -915,7 +928,13 @@ impl AppMachine {
 
     /// Ends `job` in `state`, with `code` as its reason when given; it no longer counts as open,
     /// and each of its active runs is told to stop.
-    pub(super) fn end_job(&mut self, mut job: Job, state: JobState, code: Option<&str>) {
+    pub(super) fn end_job(
+        &mut self,
+        mut job: Job,
+        state: JobState,
+        code: Option<&str>,
+        ts_ms: u64,
+    ) {
         job.state = state;
         job.ended_ms = self.state.component.head.last_ts_ms;
         if let Some(code) = code {
@@ -923,6 +942,7 @@ impl AppMachine {
         }
         self.stop_job_runs(&job.id);
         let _was = self.state.component.head.open_jobs.remove(&job.id);
+        self.queue_final(&mut job, ts_ms);
         self.release_when_done(&job);
         let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
     }

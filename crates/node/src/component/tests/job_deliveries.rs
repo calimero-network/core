@@ -171,7 +171,7 @@ fn delivery(w: &World, index: u32) -> CallEntry {
             .expect("no delivery");
     CallEntry {
         args,
-        received: vec![copy],
+        received: copy.into_iter().collect(),
         delivery: Some(from(index)),
         ..calling(w, METHOD, Caller::System)
     }
