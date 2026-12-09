@@ -19,6 +19,8 @@ pub const JOB_RECEIPT_DOMAIN: &[u8] = b"calimero.job.receipt.v1\0";
 pub const RECEIPT_VERSION_SIGNED: u32 = 1;
 /// A receipt whose proofs carry what each job signed and whose job keys carry their attestations.
 pub const RECEIPT_VERSION_JOBS: u32 = 2;
+/// The `modules` name of the app's own compute component.
+pub const SELF_MODULE: &str = "self";
 /// What a job node's report signature covers before the report.
 pub const JOB_REPORT_DOMAIN: &[u8] = b"calimero.compute.report.v1\0";
 /// Tags the module log a report carries, after everything else it signs.
@@ -151,6 +153,10 @@ pub struct JobEvidence {
     /// What the proof's assignment digest hashes (a job receipt's runs only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignment: Option<JobAssignment>,
+    /// What the run was started as: `<method>`, or `<package>@<version>:<method>` (a job receipt's
+    /// runs only).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reference: String,
 }
 
 /// A run answered from the step cache: it ran nothing, so it has no proof.
@@ -248,6 +254,12 @@ pub struct JobReceipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     pub created_ts_ms: u64,
+    /// The submitter as a run's assignment encodes its caller, hex (version 2 only).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub submitter: String,
+    /// The app's owner every run's assignment names (version 2 only).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner: String,
     pub yaml: FileRef,
     pub inputs: Vec<FileRef>,
     /// The compute component hash each module ran: `self` for the app's own, else `package@version`.
@@ -491,12 +503,14 @@ fn signed_reason(outcome: &str, reported: bool) -> eyre::Result<Option<Option<&s
     Ok((reported && SIGNED_LEADER_REASONS.contains(&reason)).then_some(Some(reason)))
 }
 
-/// A decimal `u64` as the receipt spells usage: digits only.
+/// A decimal `u64` as the receipt spells usage: its digits without a leading zero.
 fn decimal(text: &str) -> eyre::Result<u64> {
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-        eyre::bail!("{text:?} is not a decimal integer");
-    }
-    Ok(text.parse()?)
+    let n: u64 = text
+        .parse()
+        .ok()
+        .filter(|n: &u64| n.to_string() == text)
+        .ok_or_else(|| eyre::eyre!("{text:?} is not a decimal integer"))?;
+    Ok(n)
 }
 
 /// Checks one step run's proof: it is the run the receipt's pipeline run, step and index name,
@@ -758,8 +772,20 @@ fn check_assignment(
             p.run
         );
     }
-    if !receipt.modules.values().any(|m| *m == a.bundle) {
-        eyre::bail!("{} ran a module the receipt does not pin", p.run);
+    let reference = p.job.as_ref().map_or("", |j| j.reference.as_str());
+    let (module, method) = match reference.split_once(':') {
+        Some((release, method)) if release.contains('@') => (release, method),
+        Some(_) => ("", ""),
+        None => (SELF_MODULE, reference),
+    };
+    if method != a.method || receipt.modules.get(module) != Some(&a.bundle) {
+        eyre::bail!(
+            "{} did not run the method and module it was started as",
+            p.run
+        );
+    }
+    if a.caller != receipt.submitter || a.owner != receipt.owner {
+        eyre::bail!("{} ran for a caller or owner the job does not name", p.run);
     }
     if let Some(input) = a.inputs.iter().find(|i| !known.contains(i)) {
         eyre::bail!(
@@ -989,6 +1015,7 @@ mod tests {
                 segments: outputs.iter().map(|o| o.segments.clone()).collect(),
                 log,
                 assignment: None,
+                reference: String::new(),
             }),
         }))];
         r
@@ -1422,6 +1449,7 @@ mod tests {
                 message: String::new(),
                 segments: outputs.iter().map(|o| o.segments.clone()).collect(),
                 log: None,
+                reference: assignment.method.clone(),
                 assignment: Some(assignment),
             }),
         }
@@ -1439,6 +1467,8 @@ mod tests {
             state: "finished".into(),
             reason: None,
             created_ts_ms: 1_700_000_000_000,
+            submitter: "05".into(),
+            owner: "owner".into(),
             yaml: file(1),
             inputs: vec![file(3), file(5)],
             modules: BTreeMap::from([("self".to_owned(), "12".repeat(32))]),
@@ -1693,6 +1723,45 @@ mod tests {
         let mut r = job_receipt();
         r.modules.clear();
         assert!(verify_job_runs(&r).is_err(), "no module pinned");
+    }
+
+    #[test]
+    fn a_job_run_is_held_to_the_module_method_caller_and_owner_of_its_start() {
+        let other = || JobAssignment {
+            bundle: "99".repeat(32),
+            ..assignment()
+        };
+        let pinned = |reference: &str| {
+            let mut r = job_receipt();
+            r.modules.insert("com.x@1.0.0".into(), "99".repeat(32));
+            r.runs[1] = signed_proof_of("j1-3-0:s0.0", 8, 5, None, other());
+            r.runs[1].job.as_mut().unwrap().reference = reference.into();
+            r
+        };
+        assert!(verify_job_runs(&pinned("com.x@1.0.0:run")).is_ok());
+        for (what, r) in [
+            ("another pinned module", pinned("run")),
+            ("a module that is not pinned", pinned("com.y@1.0.0:run")),
+            ("another method", pinned("com.x@1.0.0:other")),
+            ("a malformed reference", pinned("com.x:run")),
+        ] {
+            assert!(verify_job_runs(&r).is_err(), "{what}");
+        }
+        for (what, edit) in [
+            (
+                "another caller",
+                (|r: &mut JobReceipt| r.submitter = "06".into()) as fn(&mut JobReceipt),
+            ),
+            ("another owner", |r| r.owner = "someone".into()),
+            ("no submitter", |r| r.submitter.clear()),
+            ("no reference", |r| {
+                r.runs[1].job.as_mut().unwrap().reference.clear()
+            }),
+        ] {
+            let mut r = job_receipt();
+            edit(&mut r);
+            assert!(verify_job_runs(&r).is_err(), "{what}");
+        }
     }
 
     #[test]

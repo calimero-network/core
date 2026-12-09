@@ -514,6 +514,7 @@ impl AppMachine {
             };
             let row = StepRow {
                 step: s.step,
+                method: s.method,
                 run: s.run,
                 end,
             };

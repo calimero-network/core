@@ -40,11 +40,16 @@ impl AppMachine {
     /// of the job node it names once per pipeline run or job; other runs have none.
     pub(super) fn write_step_proof(&self, record: &RunRecord, entry: &FinalEntry) {
         let tables = &self.state.component.tables;
-        let (owner, step, index) = match (&record.pipeline, &record.job) {
-            (Some(link), _) => (link.run.clone(), link.step.clone(), link.index),
+        let (owner, step, index, reference) = match (&record.pipeline, &record.job) {
+            (Some(link), _) => (
+                link.run.clone(),
+                link.step.clone(),
+                link.index,
+                String::new(),
+            ),
             (None, Some(job)) => {
-                let (name, index) = self.job_step_name(job, &record.run);
-                (job.clone(), name, index)
+                let (name, index, reference) = self.job_step_name(job, &record.run);
+                (job.clone(), name, index, reference)
             }
             (None, None) => return,
         };
@@ -97,6 +102,7 @@ impl AppMachine {
             assignment: (record.job.is_some())
                 .then(|| self.assignment_evidence(record))
                 .flatten(),
+            reference,
         });
         if record.job.is_some() {
             proof.job = evidence;
@@ -143,15 +149,27 @@ impl AppMachine {
             .then_some(assignment)
     }
 
-    /// The runner's name for job `job`'s step run `run` and its place in its tick's starts: a
-    /// tick has none, and its tick number stands for its place.
-    fn job_step_name(&self, job: &str, run: &str) -> (String, u32) {
+    /// The runner's name for job `job`'s step run `run`, its place in its tick's starts and what
+    /// it was started as: a tick has no name and starts as the job's runner, and its tick number
+    /// stands for its place.
+    fn job_step_name(&self, job: &str, run: &str) -> (String, u32, String) {
         match super::job_ticks::step_of(job, run) {
             Some((tick, index)) => {
                 let row = self.job_steps(job, tick).into_iter().nth(index as usize);
-                (row.map(|r| r.step).unwrap_or_default(), index)
+                let (step, method) = row.map(|r| (r.step, r.method)).unwrap_or_default();
+                (step, index, method)
             }
-            None => (String::new(), super::job_ticks::tick_number(job, run)),
+            None => {
+                let runner = self
+                    .state
+                    .component
+                    .tables
+                    .jobs()
+                    .get(job)
+                    .map(|j| j.runner);
+                let tick = super::job_ticks::tick_number(job, run);
+                (String::new(), tick, runner.unwrap_or_default())
+            }
         }
     }
 

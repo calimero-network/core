@@ -175,7 +175,7 @@ fn a_receipt_names_the_component_hash_of_the_app_and_of_each_package_the_job_pin
         pin("com.test.load", false, &"ef".repeat(32)),
         pin("com.test.bad", true, ""),
     ];
-    let r = crate::api::job_receipt::build_job_receipt(2, &"ab".repeat(32), "app", &got);
+    let r = crate::api::job_receipt::build_job_receipt(2, (&"ab".repeat(32), "app", "bob"), &got);
     assert_eq!(
         r.modules,
         BTreeMap::from([
@@ -289,7 +289,7 @@ fn a_job_still_recorded_running_has_no_receipt_even_with_no_run_going() {
 fn signed(w: &World, key: &ed25519_dalek::SigningKey) -> ReceiptAnswer {
     let got = source(w, true).unwrap();
     let cluster = hex::encode([0xab; 32]);
-    let receipt = crate::api::job_receipt::build_job_receipt(2, &cluster, "app", &got);
+    let receipt = crate::api::job_receipt::build_job_receipt(2, (&cluster, "app", "bob"), &got);
     let receipt = serde_json::to_value(&receipt).unwrap();
     ReceiptAnswer {
         signature: hex::encode(key.sign(&job_receipt_message(&receipt)).to_bytes()),
@@ -353,6 +353,15 @@ fn the_receipt_the_node_builds_verifies_offline_under_the_clients_checks() {
     let keys = verify_job_runs(&receipt).unwrap();
     assert_eq!(keys.len(), 1, "one job key signed every run: {keys:?}");
     assert_eq!(receipt.runs.len(), 3);
+    assert_eq!(
+        (receipt.owner.as_str(), receipt.submitter.as_str()),
+        ("bob", "0100000003616461")
+    );
+    let reference = |i: usize| receipt.runs[i].job.as_ref().unwrap().reference.clone();
+    assert_eq!(
+        (reference(0), reference(1)),
+        (receipt.runner.clone(), "step".to_owned())
+    );
     assert_eq!(
         (receipt.job.as_str(), receipt.state.as_str()),
         ("j0-1-0", "finished")

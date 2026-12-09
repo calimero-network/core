@@ -680,6 +680,7 @@ fn job_proof(
             "resultSha256": hx(report.result_sha256),
             "segments": outputs.iter().map(|o| o.segments.clone()).collect::<Vec<_>>(),
             "assignment": assignment,
+            "reference": if assignment.bundle == hx([0xef; 32]) { "com.test.load@2.0.0:run" } else { "run" },
         }
     })
 }
@@ -719,6 +720,8 @@ fn job_run_receipt() -> Value {
         "runner": "run",
         "state": "finished",
         "createdTsMs": 1_700_000_000_000u64,
+        "submitter": hx([5, 0, 0, 0, 3, 0xab, 0xcd, 0xef]),
+        "owner": "owner-account",
         "yaml": {"id": hx([1; 32]), "size": 64, "sha256": hx([2; 32])},
         "inputs": [
             {"id": hx([3; 32]), "size": 7, "sha256": hx([4; 32])},
@@ -870,6 +873,33 @@ fn job_run_refusals(receipt: &Value, answer: &ReceiptAnswer) -> Vec<Value> {
                 .unwrap()
                 .remove("assignment");
         }),
+        resigned("a step run as another pinned module", &|r| {
+            r["runs"][1]["job"]["reference"] = json!("run");
+        }),
+        resigned("a step run as another method", &|r| {
+            r["runs"][1]["job"]["reference"] = json!("com.test.load@2.0.0:other");
+        }),
+        resigned("a step run without the method it was started as", &|r| {
+            r["runs"][1]["job"]
+                .as_object_mut()
+                .unwrap()
+                .remove("reference");
+        }),
+        resigned("a run of another caller than the submitter", &|r| {
+            r["submitter"] = json!(hx([5, 0, 0, 0, 3, 0xab, 0xcd, 0xee]));
+        }),
+        resigned("a run of another owner than the receipt names", &|r| {
+            r["owner"] = json!("someone-else");
+        }),
+        resigned("a fuel budget with a leading zero", &|r| {
+            r["runs"][1]["job"]["assignment"]["fuel"] = json!("05000000");
+        }),
+        resigned("a clock with a leading zero", &|r| {
+            r["runs"][1]["job"]["assignment"]["startTsMs"] = json!("01700000000000");
+        }),
+        resigned("usage with a leading zero", &|r| {
+            r["runs"][1]["usage"]["cpuMicros"] = json!("01500");
+        }),
         spelled("t00"),
         spelled("t+1"),
         spelled("s0.01"),
@@ -917,8 +947,23 @@ const ERROR_FRAGMENTS: &[(&str, &str)] = &[
     ("a run without its evidence", "has no job evidence"),
     (
         "a module the receipt",
-        "ran a module the receipt does not pin",
+        "did not run the method and module it was started as",
     ),
+    (
+        "a step run as another",
+        "did not run the method and module it was started as",
+    ),
+    (
+        "a step run without the method",
+        "did not run the method and module it was started as",
+    ),
+    (
+        "a run of another",
+        "ran for a caller or owner the job does not name",
+    ),
+    ("a fuel budget with", "is not a decimal integer"),
+    ("a clock with", "is not a decimal integer"),
+    ("usage with a leading", "is not a decimal integer"),
     ("a swapped input", "which is no input of the job"),
     ("a later run's output", "which is no input of the job"),
     (
@@ -1071,6 +1116,11 @@ async fn build() -> Value {
         verify_pipeline_receipt(&a, &node1).unwrap();
     }
 
+    // A string with a lone surrogate is not text: Rust fails to parse it, so every SDK refuses it.
+    let surrogate_text = answer_text(r#""\ufffd""#).replace("\\ufffd", "\\ud800");
+    assert!(surrogate_text.contains("\\ud800"));
+    assert!(serde_json::from_str::<ReceiptAnswer>(&surrogate_text).is_err());
+
     let reports: Vec<Value> = reports().iter().map(Report::vector).collect();
 
     let receipt = job_receipt();
@@ -1133,6 +1183,7 @@ async fn build() -> Value {
         "receiptAnswer": answer,
         "floatAnswerText": float_text,
         "bigNumberAnswerText": big_text,
+        "loneSurrogateAnswerText": surrogate_text,
         "reportMessages": reports,
         "assignmentMessages": assignment_messages(),
         "jobKeyBindings": job_binding_vectors(),

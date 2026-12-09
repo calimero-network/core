@@ -216,6 +216,9 @@ pub struct JobStep {
 #[serde(rename_all = "camelCase")]
 pub struct StepRow {
     pub step: String,
+    /// The method as the tick wrote it: `<method>` or `<package>@<version>:<method>`.
+    #[serde(default)]
+    pub method: String,
     /// Its run's id; a step that never started names the run it would have been.
     pub run: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
