@@ -814,6 +814,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "calimero-bundle-wasm"
+version = "0.0.0"
+dependencies = [
+ "calimero-bundle",
+ "semver",
+]
+
+[[package]]
 name = "calimero-cbor"
 version = "0.0.0"
 dependencies = [

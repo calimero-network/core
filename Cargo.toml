@@ -28,6 +28,7 @@ members = [
     "./crates/app-wit",
     "./crates/build-utils",
     "./crates/bundle",
+    "./crates/bundle-wasm",
     "./crates/cbor",
     "./crates/collections",
     "./crates/control-plane",
