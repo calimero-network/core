@@ -18,6 +18,7 @@ use super::runs::RunInputRef;
 use super::tables::AppTables;
 use super::{parse_hex32, AppMachine};
 use crate::attest::AttestationDoc;
+use crate::system::rows::{Collection, Rows};
 
 pub const FILE_YAML: u32 = 0; // `jobReceiptFiles` kind of the job's pipeline file
 pub const FILE_INPUT: u32 = 1; // kind of an input, by its place in the submit
@@ -76,6 +77,23 @@ impl Unready {
             Self::Unreadable(_) => "UNREADABLE",
         }
     }
+}
+
+/// Removes up to `left` rows of `rows` under `at`, counting them off: whether none is left.
+fn drop_some<C: Collection>(rows: &mut Rows<C>, at: &[KeyPart], left: &mut usize) -> bool {
+    if *left == 0 {
+        return false;
+    }
+    let mut keys = Vec::new();
+    rows.under_while(at, |key, _| {
+        keys.push(key);
+        keys.len() < *left
+    });
+    for key in &keys {
+        let _gone = rows.remove(key);
+    }
+    *left -= keys.len();
+    *left > 0
 }
 
 /// What a receipt's rows may still add up to as they are read.
@@ -238,22 +256,19 @@ impl AppMachine {
         }
     }
 
-    /// Drops every row a job's receipt keeps, with the job's own row.
-    pub(super) fn drop_receipt_rows(&mut self, job: &str) {
+    /// Drops up to `left` of the rows a job's receipt keeps, counting them off: whether none is
+    /// left, so the job's own row may go.
+    pub(super) fn drop_receipt_rows(&mut self, job: &str, left: &mut usize) -> bool {
         let tables = &self.state.component.tables;
         let at = [KeyPart::Str(job.to_owned())];
-        for (key, _) in tables.job_receipt_proofs().under(&at) {
-            let _gone = tables.job_receipt_proofs().remove(&key);
-        }
-        for (key, _) in tables.job_receipt_keys().under(&at) {
-            let _gone = tables.job_receipt_keys().remove(&key);
-        }
-        for (key, _) in tables.job_receipt_files().under(&at) {
-            let _gone = tables.job_receipt_files().remove(&key);
-        }
-        for (key, _) in tables.job_pins().under(&at) {
-            let _gone = tables.job_pins().remove(&key);
-        }
+        let mut proofs = tables.job_receipt_proofs();
+        let mut keys = tables.job_receipt_keys();
+        let mut files = tables.job_receipt_files();
+        let mut pins = tables.job_pins();
+        drop_some(&mut proofs, &at, left)
+            && drop_some(&mut keys, &at, left)
+            && drop_some(&mut files, &at, left)
+            && drop_some(&mut pins, &at, left)
     }
 
     /// Keeps delivery `index` of `job`: the name the runner gave `file`, a job file, and its

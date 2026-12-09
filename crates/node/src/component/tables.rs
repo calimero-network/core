@@ -77,10 +77,26 @@ table!(
     /// What each step run's job report signs beyond its proof, by step run id.
     JobReports, "jobReports", String, JobEvidence
 );
-table!(
-    /// Jobs, open or ended, by job id.
-    Jobs, "jobs", String, Job
-);
+/// Jobs, open or ended, by job id; its `slim` index lists them by when a sweep drops them, the
+/// first due, the unslimmed last (an index entry exists for a null part too, ahead of the rest).
+pub struct Jobs;
+
+impl Collection for Jobs {
+    const NAME: &'static str = "jobs";
+    type Key = String;
+    type Value = Job;
+    const INDEXES: &'static [FieldSet] = &[("slim", &["slimUntilMs"])];
+
+    fn field(value: &Job, field: &str) -> KeyPart {
+        match field {
+            "slimUntilMs" => KeyPart::Int(match value.slim_until_ms {
+                0 => i128::from(u64::MAX),
+                at => i128::from(at),
+            }),
+            _ => KeyPart::None,
+        }
+    }
+}
 table!(
     /// The packages each job pinned, by `(job, package, version)`.
     JobPins, "jobPins", (String, String, String), JobPin

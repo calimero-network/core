@@ -474,6 +474,7 @@ struct NodeRuns {
     tables: AppTables,
     ids: Vec<String>,
     open_jobs: Vec<String>,
+    kept_jobs: u32,
     /// Signs a job's receipt; only a view's provider has one.
     signer: Option<ReceiptSigner>,
 }
@@ -515,6 +516,7 @@ impl host::Runs for NodeRuns {
         Ok(host::OpenJobs {
             all: self.open_jobs.len(),
             by_account,
+            kept: self.kept_jobs as usize,
         })
     }
 
@@ -691,6 +693,7 @@ impl AppMachine {
                     .iter()
                     .cloned()
                     .collect(),
+                kept_jobs: self.state.component.head.kept_jobs,
             }),
             None => Arc::new(host::NoRuns),
         }
