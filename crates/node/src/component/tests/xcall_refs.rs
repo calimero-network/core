@@ -8,7 +8,7 @@ use crate::component::blobs::{
 };
 use crate::component::jobs::job_file_id;
 use crate::component::xcall::{
-    delivery_refs, OutRef, XcallHead, XcallOut, TOO_MANY_ORIGINS, UNRESOLVED_REF,
+    delivery_refs, XcallHead, XcallOut, TOO_MANY_ORIGINS, UNRESOLVED_REF,
 };
 
 fn sends(refs: &[String]) -> Vec<XcallOut> {
@@ -369,7 +369,7 @@ fn an_xcall_naming_a_job_file_is_dead_lettered_even_by_its_exact_key() {
         tables,
         &sends(&[hex::encode(key)]),
         true,
-        5,
+        (5, "s"),
         &mut table,
     );
     assert_eq!((head.next, head.dead_next), (0, 1));

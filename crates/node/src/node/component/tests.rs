@@ -13,6 +13,7 @@ fn egressing_call(args: Value) -> ComponentCmd {
         id_seq: 0,
         outcome: Outcome::default(),
         xcall: None,
+        delivery: None,
         base_digest: None,
         body: None,
         received: Vec::new(),
