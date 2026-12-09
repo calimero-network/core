@@ -24,6 +24,9 @@ pub const FILE_INPUT: u32 = 1; // kind of an input, by its place in the submit
 pub const FILE_DELIVERY: u32 = 2; // kind of a file the runner delivered, by its delivery index
 
 pub const NO_RECEIPT: &str = "NO_RECEIPT"; // the job began before its receipt was kept
+pub const RECEIPT_TOO_LARGE: &str = "RECEIPT_TOO_LARGE"; // more runs or bytes than one receipt carries
+pub const MAX_RECEIPT_RUNS: u32 = 2_000; // runs a job may have started and still have a receipt
+pub const MAX_RECEIPT_BYTES: usize = 4 << 20; // size of the receipt's JSON
 pub const JOB_NOT_ENDED: &str = "JOB_NOT_ENDED"; // the job or one of its runs is still going
 
 /// A file a job's receipt names, by content id; `name` is the runner's, for a delivered one.
@@ -58,6 +61,7 @@ pub enum Unready {
     NoSuchJob,
     NotEnded,
     NoRecord,
+    TooLarge,
     Unreadable(String),
 }
 
@@ -69,6 +73,7 @@ impl Unready {
             Self::NoSuchJob => calimero_app_host::NO_SUCH_JOB,
             Self::NotEnded => JOB_NOT_ENDED,
             Self::NoRecord => NO_RECEIPT,
+            Self::TooLarge => RECEIPT_TOO_LARGE,
             Self::Unreadable(_) => "UNREADABLE",
         }
     }
@@ -81,6 +86,18 @@ pub fn receipt_source(
     id: &str,
     evidence: bool,
 ) -> Result<JobReceiptSource, Unready> {
+    receipt_source_within(tables, id, evidence, MAX_RECEIPT_RUNS, MAX_RECEIPT_BYTES)
+}
+
+/// [`receipt_source`] refusing a job that started over `max_runs` runs before it reads a row of
+/// them, and a source whose JSON passes `max_bytes`.
+pub fn receipt_source_within(
+    tables: &AppTables,
+    id: &str,
+    evidence: bool,
+    max_runs: u32,
+    max_bytes: usize,
+) -> Result<JobReceiptSource, Unready> {
     let job = tables.jobs().get(id).ok_or(Unready::NoSuchJob)?;
     let prefix = [KeyPart::Str(id.to_owned())];
     let running = (tables.job_runs().find("job", &prefix, None, None))
@@ -88,6 +105,9 @@ pub fn receipt_source(
         .any(|(_, r)| r.state.is_active());
     if job.state == JobState::Running || running {
         return Err(Unready::NotEnded);
+    }
+    if job.runs > max_runs {
+        return Err(Unready::TooLarge);
     }
     let (mut yaml, mut inputs, mut deliveries) = (None, Vec::new(), Vec::new());
     for ((_, kind, index), sealed) in tables.job_receipt_files().under(&prefix) {
@@ -128,7 +148,7 @@ pub fn receipt_source(
     tables
         .take_fault()
         .map_or(Ok(()), |e| Err(Unready::Unreadable(e)))?;
-    Ok(JobReceiptSource {
+    let source = JobReceiptSource {
         job,
         pins,
         yaml,
@@ -136,7 +156,12 @@ pub fn receipt_source(
         deliveries,
         runs,
         attestations,
-    })
+    };
+    match serde_json::to_vec(&source) {
+        Ok(json) if json.len() <= max_bytes => Ok(source),
+        Ok(_) => Err(Unready::TooLarge),
+        Err(e) => Err(Unready::Unreadable(e.to_string())),
+    }
 }
 
 impl AppMachine {

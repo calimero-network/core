@@ -48,7 +48,7 @@ Generated from core's `docs/public/openapi.json`.
 | `invite_create(app, ttl_secs=…, uses=…, scope=…, confirm=None)` | `POST /apps/{app}/invites` | Invite someone to an instance. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
 | `invite_list(app)` | `GET /apps/{app}/invites` | An instance's invites |
 | `invite_revoke(app, key, confirm=None)` | `DELETE /apps/{app}/invites/{key}` | Revoke an instance invite. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `job_receipt_receipt(app, job, version=…)` | `GET /apps/{app}/jobs/{job}/receipt` | A job's receipt. *Refusals:* `400 BAD_VERSION`, `404 NO_SUCH_JOB`, `409 JOB_NOT_ENDED`, `409 NO_RECEIPT` |
+| `job_receipt_receipt(app, job, version=…)` | `GET /apps/{app}/jobs/{job}/receipt` | A job's receipt. *Refusals:* `400 BAD_VERSION`, `404 NO_SUCH_JOB`, `409 JOB_NOT_ENDED`, `409 NO_RECEIPT`, `413 RECEIPT_TOO_LARGE` |
 | `jobs_cancel(app, job)` | `POST /apps/{app}/jobs/{job}/cancel` | Cancel a job. *Refusals:* `404 NO_SUCH_JOB`, `409 JOB_ENDED` |
 | `link(app, name, body_app, confirm=None)` | `PUT /apps/{app}/links/{name}` | Attach an app to one of an app's references. **passkey**. *Refusals:* `400 NOT_ATTACHABLE`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `409 NOT_AN_ATTACH_REFERENCE`, `409 WRONG_PACKAGE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `links(app)` | `GET /apps/{app}/links` | List an app's links to the apps its release uses |
