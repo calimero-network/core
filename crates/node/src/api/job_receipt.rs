@@ -17,6 +17,7 @@ use super::apps::hidden_from;
 use super::{person, ApiResult};
 use crate::component::job_receipts::JobReceiptSource;
 use crate::error::ApiError;
+use crate::job_wire::caller_bytes;
 use crate::node::{Node, JOB_RECEIPT_VIEW};
 use crate::packages::pipelines::SELF_MODULE;
 use crate::types::Executor;
@@ -37,13 +38,12 @@ fn name_of<T: Serialize>(v: &T) -> String {
         .unwrap_or_default()
 }
 
-/// The receipt of an ended job of `app`, made by the cluster `cluster` (hex identity); `source`
-/// carries what each job signed and the attestations only when it was read for them (version 2).
+/// The receipt of an ended job of `app` of `owner`, made by the cluster `cluster` (hex identity);
+/// `source` carries what each job signed and the attestations only when it was read for them (version 2).
 #[must_use]
 pub fn build_job_receipt(
     version: u32,
-    cluster: &str,
-    app: &str,
+    (cluster, app, owner): (&str, &str, &str),
     source: &JobReceiptSource,
 ) -> JobReceipt {
     let job = &source.job;
@@ -54,6 +54,15 @@ pub fn build_job_receipt(
     if let Some(own) = &job.compute_bundle {
         let _prev = modules.insert(SELF_MODULE.to_owned(), own.clone());
     }
+    let (submitter, owner) = match version {
+        RECEIPT_VERSION_JOBS => (
+            caller_bytes(&job.principal)
+                .map(hex::encode)
+                .unwrap_or_default(),
+            owner.to_owned(),
+        ),
+        _ => Default::default(),
+    };
     JobReceipt {
         version,
         cluster: cluster.to_owned(),
@@ -64,6 +73,8 @@ pub fn build_job_receipt(
         state: name_of(&job.state),
         reason: job.reason.clone(),
         created_ts_ms: job.created_ts_ms,
+        submitter,
+        owner,
         yaml: source.yaml.clone(),
         inputs: source.inputs.clone(),
         modules,

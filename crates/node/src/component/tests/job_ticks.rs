@@ -458,6 +458,7 @@ fn a_ticks_starts_run_as_the_jobs_steps_and_its_delivers_are_queued() {
     assert_eq!((j.state, j.runs, j.open_steps), (JobState::Running, 2, 1));
     let step = StepRow {
         step: "a".into(),
+        method: "step".into(),
         run: "j0-1-0:s0.0".into(),
         end: None,
     };

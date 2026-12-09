@@ -298,6 +298,8 @@ A job belongs to an account: a caller without one (an app, the system, the publi
 A call submits at most one job (`ONE_JOB_PER_CALL`), so one stated budget funds one job.
 The submission's `maxUsage` may only lower it: the job's budget is the lower of each figure (`BAD_MAX_USAGE` for a zero one).
 An account, with all its API keys, has at most `MAX_OPEN_JOBS_PER_ACCOUNT` (4) jobs open in an app, and an app at most `MAX_OPEN_JOBS` (256) (`TOO_MANY_JOBS`); a job that finished or failed no longer counts.
+An app that keeps `MAX_KEPT_JOBS` (50,000) ended jobs, which stay `JOB_KEEP_MS` for their receipt, submits no more until a sweep drops some (`TOO_MANY_JOBS`).
+A call records at most `MAX_JOB_ENDINGS_PER_CALL` (64) cancels and releases together (`TOO_MANY_JOB_ENDINGS`).
 A job's id is `j` and the call's unique id with `-` for `.`: at most 64 bytes, with no `.` or `/`, which apply checks too.
 Apply judges a submit again from the entry and drops one that breaks a rule, so a job exists on every replica or on none.
 `jobs.status(id)`, from any run of the app, answers the job's state (`running`, `finished`, `failed` or `cancelled`), the units its runs used and the files it delivered, or `NO_SUCH_JOB`; the read is charged.
@@ -365,21 +367,25 @@ Only the app's owner, signed in with a passkey session, reads it over HTTP (`403
 `?version=1` (the default) leaves out evidence; `?version=2` adds each run's `JobEvidence` and the attestation of every job key that ran a tick or a step, else `400 BAD_VERSION`.
 
 The body names the job, the app and its release, the runner's and each step module's pinned component hash, the content id of the yaml, of each input and of each delivered file (by delivery index and name), one proof per run (ticks and steps, in start order), the total usage, the end state and its reason code.
+A version 2 body also names the job's `submitter` (as a run's assignment encodes its caller, in hex) and the app's `owner`.
+A verifier refuses a decimal string with a leading zero and a string holding a lone surrogate, which JCS cannot write one way.
 Each run's proof is the one a pipeline step has (`StepRunProof`), and a job-signed report in it is checked as a pipeline's is, so a receipt proves what each job node signed, and with the run's `job.assignment` which module and files it ran over.
 The delivered-file list, the content ids and a leader-ended run are the signing replica's word: they are sealed at apply into `jobReceiptFiles` and `jobReceiptProofs`, never read from live records, which a job drops as it settles.
 A job's receipt rows and its pins (cut to their hashes when its record is slimmed) go with that record, `JOB_KEEP_MS` after it slimmed, released or not, so its receipt, state and reason are read for as long as `jobs.status` answers and an app stores nothing.
-No per-app quota counts the kept rows: the open-job limits bound the jobs, and the 90-day age bounds the rows.
+No byte quota counts the kept rows: `MAX_KEPT_JOBS` bounds the ended jobs an app keeps, the 90-day age bounds each, and a sweep drops at most `JOB_RELEASE_STEP` rows at a time, a job's rows across sweeps if it has more.
+The jobs row of a slimmed job carries its drop time in the `slim` index, so a sweep reads the due ones first and the head keeps only their count (`keptJobs`).
 A job node's failure message is kept only in `jobReceiptProofs`, because the report's signature covers it; it leaves the node only with `?version=2`, and an export never carries it.
 A client checks it with `calimero_client::receipt::verify_signed_job_receipt` and `verify_job_runs`, and every SDK client has the same verifier, checked against the shared `receipt-vectors.json`.
+Each SDK's one-call verifier (`verifyJobReceipt`, `verify_job_receipt`) takes version 2 and checks every run unless the caller opts out, by asking for version 1 or skipping the runs.
 The signature check takes the app and job the caller asked for and the lowest version it accepts, and refuses a receipt of another job or app, of a lower version, or of a version other than 1 or 2, so a receipt of one job is never taken for another's.
 The runs check refuses a proof whose `index` is not the one its run id names (a tick's is its tick number, a step's its place in its tick's starts) and a tick's whose `step` is not empty.
 A step's `step` name is the runner's and is not checked against its run id.
-The runs check also refuses a run with no `job.assignment`, one that does not hash to the digest its report names, one whose component hash is not in `modules`, and one that reads a file it has no right to (the files a run may read are the yaml, the job's inputs and the outputs of runs listed before it).
+The runs check also refuses a run with no `job.assignment`, one that does not hash to the digest its report names, one whose method and module are not what the run was started as (`job.reference`: `<method>` or `<package>@<version>:<method>`, the module `self` for the first form) or whose component hash is not that module's in `modules`, one whose caller or owner is not the receipt's `submitter` and `owner`, and one that reads a file it has no right to (the files a run may read are the yaml, the job's inputs and the outputs of runs listed before it).
 
 **What a receipt proves.**
 A run's outputs, usage, attempt and result hash are signed by the job node that ran it, once the job key's attestation is checked.
 So is the assignment it ran: each run's `job.assignment` (version 2) is what its assignment digest hashes, namely the method, the component hash, the files it read (id, size, SHA-256), the budget, the clock, the caller, the owner and the SHA-256 of its arguments.
-The verifier rebuilds the digest from it and refuses the run unless it equals the digest the job node's report names; it also refuses a run whose component is none of the receipt's `modules`, and one that reads a file that is neither an input of the job, its yaml, nor an output of an earlier run.
+The verifier rebuilds the digest from it and refuses the run unless it equals the digest the job node's report names; it also refuses a run whose component is not the one its own module pins in the receipt's `modules`, one that names another method, caller or owner than the job's, and one that reads a file that is neither an input of the job, its yaml, nor an output of an earlier run.
 So the module and the inputs of each run are proven, as far as the job key is.
 The rest is the signing replica's word, and a verifier trusts it exactly as far as it trusts the cluster's leader and its TEE:
 - the end state and its reason, the usage in all, and a run the leader ended (its node and key);
