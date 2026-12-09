@@ -6,7 +6,7 @@
 // collide) and answers the route's success payload; a refusal is thrown as the
 // typed `CalimeroError`. Event streams are not here: read them with
 // `transport.events`.
-// Streams left out: GET /apps/{app}/actions/{id}/stream, GET /apps/{app}/events, GET /apps/{app}/pipeline-runs/{run}/events, GET /apps/{app}/presence/stream.
+// Streams left out: GET /apps/{app}/actions/{id}/stream, GET /apps/{app}/events, GET /apps/{app}/presence/stream.
 
 import type { operations } from './api.js';
 import type { RouteClient } from '../routes/route-client.js';
@@ -294,89 +294,6 @@ export function createRoutes(api: RouteClient) {
        */
       outboundLog: (args: operations['app_outbound_log']['parameters']['path'], options?: MethodOptions): Promise<operations['app_outbound_log']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"GET","path":"/apps/{app}/outbound-log","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_outbound_log']['responses'][200]['content']['application/json']>,
-      /**
-       * A pipeline run's receipt.
-       *
-       * `GET /apps/{app}/pipeline-runs/{run}/receipt` (`pipeline_receipt_receipt`). **Who:** signed in (a session or an API key).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      pipelineReceiptReceipt: (args: operations['pipeline_receipt_receipt']['parameters']['path'] & NonNullable<operations['pipeline_receipt_receipt']['parameters']['query']>, options?: MethodOptions): Promise<operations['pipeline_receipt_receipt']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/pipeline-runs/{run}/receipt","pathParams":["app","run"],"query":["version"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipeline_receipt_receipt']['responses'][200]['content']['application/json']>,
-      /**
-       * Cancel a pipeline run.
-       *
-       * `POST /apps/{app}/pipeline-runs/{run}/cancel` (`pipelines_cancel`). **Who:** signed in (a session or an API key).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      pipelinesCancel: (args: operations['pipelines_cancel']['parameters']['path'], options?: MethodOptions): Promise<operations['pipelines_cancel']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"POST","path":"/apps/{app}/pipeline-runs/{run}/cancel","pathParams":["app","run"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipelines_cancel']['responses'][200]['content']['application/json']>,
-      /**
-       * Estimate a pipeline run.
-       *
-       * `POST /apps/{app}/pipelines/{name}/estimate` (`pipelines_estimate_run`). **Who:** signed in (a session or an API key).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      pipelinesEstimateRun: (args: operations['pipelines_estimate_run']['parameters']['path'] & operations['pipelines_estimate_run']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['pipelines_estimate_run']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"POST","path":"/apps/{app}/pipelines/{name}/estimate","pathParams":["app","name"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipelines_estimate_run']['responses'][200]['content']['application/json']>,
-      /**
-       * An app's pipeline settings.
-       *
-       * `GET /apps/{app}/pipeline-settings` (`app_pipeline_settings`). **Who:** signed in (a session or an API key).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      pipelineSettings: (args: operations['app_pipeline_settings']['parameters']['path'], options?: MethodOptions): Promise<operations['app_pipeline_settings']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/pipeline-settings","pathParams":["app"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_pipeline_settings']['responses'][200]['content']['application/json']>,
-      /**
-       * Set how long an app's pipeline results are kept.
-       *
-       * `PUT /apps/{app}/pipeline-settings` (`app_pipeline_settings_set`). **Who:** an account holder (a passkey session not bound to an app's frontend).
-       * Answers `412 CONFIRM_REQUIRED` first: give `confirm` (here or on the client); the passkey must verify the user `required`.
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      pipelineSettingsSet: (args: operations['app_pipeline_settings_set']['parameters']['path'] & operations['app_pipeline_settings_set']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['app_pipeline_settings_set']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"PUT","path":"/apps/{app}/pipeline-settings","pathParams":["app"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['app_pipeline_settings_set']['responses'][200]['content']['application/json']>,
-      /**
-       * One pipeline run.
-       *
-       * `GET /apps/{app}/pipeline-runs/{run}` (`pipelines_get`). **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      pipelinesGet: (args: operations['pipelines_get']['parameters']['path'], options?: MethodOptions): Promise<operations['pipelines_get']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/pipeline-runs/{run}","pathParams":["app","run"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipelines_get']['responses'][200]['content']['application/json']>,
-      /**
-       * An app's pipeline runs.
-       *
-       * `GET /apps/{app}/pipeline-runs` (`pipelines_list`). **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      pipelinesList: (args: operations['pipelines_list']['parameters']['path'] & NonNullable<operations['pipelines_list']['parameters']['query']>, options?: MethodOptions): Promise<operations['pipelines_list']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/apps/{app}/pipeline-runs","pathParams":["app"],"query":["limit"],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipelines_list']['responses'][200]['content']['application/json']>,
-      /**
-       * Retry a pipeline run.
-       *
-       * `POST /apps/{app}/pipeline-runs/{run}/retry` (`pipelines_retry`). **Who:** signed in (a session or an API key).
-       * Retried on `503` or when the node cannot be reached, with its `idempotencyKey` (one is made when none is given).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      pipelinesRetry: (args: operations['pipelines_retry']['parameters']['path'] & operations['pipelines_retry']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['pipelines_retry']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"POST","path":"/apps/{app}/pipeline-runs/{run}/retry","pathParams":["app","run"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipelines_retry']['responses'][200]['content']['application/json']>,
-      /**
-       * Start a pipeline run.
-       *
-       * `POST /apps/{app}/pipelines/{name}/runs` (`pipelines_start`). **Who:** signed in (a session or an API key).
-       * Retried on `503` or when the node cannot be reached, with its `idempotencyKey` (one is made when none is given).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      pipelinesStart: (args: operations['pipelines_start']['parameters']['path'] & operations['pipelines_start']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['pipelines_start']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"POST","path":"/apps/{app}/pipelines/{name}/runs","pathParams":["app","name"],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipelines_start']['responses'][200]['content']['application/json']>,
-      /**
-       * Validate a pipeline.
-       *
-       * `POST /pipelines/validate` (`pipelines_validate`). **Who:** signed in (a session or an API key).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      pipelinesValidate: (args: operations['pipelines_validate']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['pipelines_validate']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"POST","path":"/pipelines/validate","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['pipelines_validate']['responses'][200]['content']['application/json']>,
       /**
        * The update policy an app follows.
        *
@@ -1957,14 +1874,6 @@ export function createRoutes(api: RouteClient) {
       originsRemove: (args: operations['origins_remove']['parameters']['path'] & operations['origins_remove']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['origins_remove']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"DELETE","path":"/package-origins/{package}","pathParams":["package"],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['origins_remove']['responses'][200]['content']['application/json']>,
       /**
-       * A release's pipelines.
-       *
-       * `GET /packages/{package}/{version}/pipelines` (`package_pipelines`). **Who:** signed in (a session or an API key).
-       * A `421 WRONG_NODE` moves the client to the next node of the cluster.
-       */
-      pipelines: (args: operations['package_pipelines']['parameters']['path'], options?: MethodOptions): Promise<operations['package_pipelines']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"GET","path":"/packages/{package}/{version}/pipelines","pathParams":["package","version"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['package_pipelines']['responses'][200]['content']['application/json']>,
-      /**
        * A release's recipes.
        *
        * `GET /packages/{package}/{version}/recipes` (`package_recipes`). **Who:** signed in (a session or an API key).
@@ -2043,7 +1952,7 @@ export function createRoutes(api: RouteClient) {
  * The routes the document marks `x-calimero-retry-safe`: the transport sends them again on a `503`
  * or cannot be reached, and one that `requires` an `idempotencyKey` is given one before it is first sent.
  */
-export const RETRY_SAFE_ROUTES: ReadonlyArray<{ method: string; path: string; requires?: string }> = [{"method":"POST","path":"/apps/{app}/intents","requires":"idempotencyKey"},{"method":"POST","path":"/apps/{app}/methods/{method}","requires":"idempotencyKey"},{"method":"POST","path":"/apps/{app}/pipeline-runs/{run}/retry","requires":"idempotencyKey"},{"method":"POST","path":"/apps/{app}/pipelines/{name}/runs","requires":"idempotencyKey"},{"method":"POST","path":"/apps/{app}/views"}];
+export const RETRY_SAFE_ROUTES: ReadonlyArray<{ method: string; path: string; requires?: string }> = [{"method":"POST","path":"/apps/{app}/intents","requires":"idempotencyKey"},{"method":"POST","path":"/apps/{app}/methods/{method}","requires":"idempotencyKey"},{"method":"POST","path":"/apps/{app}/views"}];
 
 /** Every generated group. */
 export type Routes = ReturnType<typeof createRoutes>;

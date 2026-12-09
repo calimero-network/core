@@ -339,7 +339,7 @@ fn out_refs(ids: &[String], blobs: &BlobTable) -> Option<Vec<OutRef>> {
         .map(|id| {
             let raw = parse_hex32(id)?;
             let record = blobs.records.get(&raw)?;
-            let seal = Some(&record.file).filter(|f| !f.log && f.leaves() && f.scope.is_none())?;
+            let seal = Some(&record.file).filter(|f| !f.log && f.leaves())?;
             Some(OutRef {
                 mark: record.mark(&raw)?,
                 sources: seal.sources.clone(),

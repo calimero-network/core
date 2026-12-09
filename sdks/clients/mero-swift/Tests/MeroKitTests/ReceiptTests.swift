@@ -910,7 +910,6 @@ final class ReceiptTests: XCTestCase {
                 let asked = String(request.path.split(separator: "=").last ?? "")
                 return (try? make.value(asked)).map { .json($0) } ?? .error(500, "BAD")
             }
-            if request.path == "/apps/app-1/pipeline-runs/run-1/receipt?version=2" { return .json(answer) }
             return .error(404, "NOT_FOUND")
         }
         node.install()
@@ -923,9 +922,7 @@ final class ReceiptTests: XCTestCase {
         let cloud = client(mock)
         let attested = try await cloud.verifyAppCluster(app)
         XCTAssertEqual(Set(attested.keys.keys), [1, 2])
-        let fetched = try await cloud.pipelineReceipt(app, run)
-        XCTAssertEqual(fetched, answer)
-        let verified = try await cloud.verifyPipelineReceipt(app, run, fetched)
+        let verified = try await cloud.verifyPipelineReceipt(app, run, answer)
         XCTAssertEqual(verified.run, run)
         // The channel itself refuses a mock node to a client that does not allow one.
         do {

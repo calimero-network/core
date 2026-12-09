@@ -392,7 +392,6 @@ pub(crate) fn mpk_bound(
         secrets,
         uses: serde_json::from_value(uses).unwrap(),
         services: None,
-        pipelines: Vec::new(),
         files,
         bytes,
         recipes: Vec::new(),

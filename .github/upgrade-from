@@ -11,4 +11,4 @@
 # cutover: replace the version line with `hard-cutover: <PR> <why>` in that PR, title
 # it with `!`, and add it to mdma's release_compat CUTOVERS. The job then
 # reports the cutover instead of running, until the next release puts a version back.
-1.0.0-rc.42
+hard-cutover: 6009 the in-node pipeline engine is removed; old pipeline log entries, tables, routes and package manifests are not read

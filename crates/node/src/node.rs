@@ -70,13 +70,11 @@ pub use component::{
     app_refusal, args_bytes, args_too_large, due_slot, timeout_error, Clock, BAD_BUNDLE, JOB_POLL,
     MAX_ARGS_BYTES, NOT_REACHED, TIMER_POLL, USAGE_REFRESH,
 };
-pub(crate) use component::{key_uploader, may_replay, valid_uploader, UploadOp};
-pub(crate) use component::{
-    secret_params_key, shown_params, JOB_RECEIPT_VIEW, PIPELINE_VIEW, RUN_VIEW,
-};
+pub(crate) use component::{may_replay, valid_uploader, UploadOp};
 /// The run view's types, which the API's OpenAPI registry names (`api::openapi`).
 #[cfg(test)]
 pub(crate) use component::{RunFileView, RunList, RunView};
+pub(crate) use component::{JOB_RECEIPT_VIEW, RUN_VIEW};
 
 /// `GET /apps/{app}/jobs/{job}/receipt`: a job's receipt (`calimero_client::receipt::JobReceipt`)
 /// with the signature of the answering node's receipt key over it.
@@ -120,15 +118,6 @@ impl JobReceiptSigner {
     }
 }
 
-/// `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt
-/// (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's
-/// receipt key over it.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct SignedPipelineReceipt {
-    receipt: serde_json::Value,
-    node: u64,
-    signature: String,
-}
 // The refusals the OpenAPI registry's tests build, to hold `details` to its schema.
 #[cfg(test)]
 pub(crate) use component::{bytes_unavailable, files_unavailable, upload_refusal};
@@ -513,20 +502,14 @@ pub const HOST_METHODS: &[&str] = &[
     "__bytes_egress",
     "__egressed",
     "__exported",
-    "__pipeline_start",
-    "__pipeline_cancel",
     "__job_cancel",
     "__secret_set",
     "__secret_clear",
-    "__pipeline_settings",
 ];
 
 /// The reserved view of an instance's own secrets, answered by its leader: what each holds
 /// (fingerprint, who set it and when), never a value.
 pub const SECRETS_VIEW: &str = "__secrets";
-
-/// The reserved view of an instance's pipeline settings (`{ resultDays }`), answered by its leader.
-pub const PIPELINE_SETTINGS_VIEW: &str = "__pipeline_settings";
 
 /// Whether a method name is reserved: the node's commands and the runtime's
 /// own exports (`__calimero_*`) are not methods a client, an xcall or a
@@ -542,11 +525,7 @@ fn answered_by_node(req: &ViewRequest) -> bool {
     !req.public_view
         && matches!(
             req.method.as_str(),
-            component::RUN_VIEW
-                | component::PIPELINE_VIEW
-                | component::JOB_RECEIPT_VIEW
-                | SECRETS_VIEW
-                | PIPELINE_SETTINGS_VIEW
+            component::RUN_VIEW | component::JOB_RECEIPT_VIEW | SECRETS_VIEW
         )
 }
 
@@ -851,8 +830,6 @@ pub struct Node {
     pub watches: crate::watch::Watches,
     /// The live text of the actions this node runs, for their starters to watch.
     pub action_streams: Arc<crate::action_streams::ActionStreams>,
-    /// Pipeline run event streams open on this node, by app.
-    pub pipeline_subscribers: Mutex<HashMap<String, usize>>,
     /// Every app's ephemeral presence, in memory only.
     pub presence: crate::presence::Presence,
     /// Release frontends opened for `app_host`.
@@ -1478,7 +1455,6 @@ impl Node {
             export_streams: Arc::new(crate::api::view_stream::export_streams()),
             watches: crate::watch::Watches::default(),
             action_streams: Arc::default(),
-            pipeline_subscribers: Mutex::new(HashMap::new()),
             presence: crate::presence::Presence::default(),
             frontends: crate::app_host::FrontendCache::default(),
             consent: crate::consent_page::ConsentRequests::default(),
@@ -3536,20 +3512,6 @@ impl Node {
             statement,
             key: hex::encode(self.receipt_public()),
             signature: hex::encode(signature.to_bytes()),
-        }
-    }
-
-    /// A pipeline run's receipt with this node's receipt key's signature over it
-    /// (`calimero_client::receipt::receipt_message`), as the receipt route answers it.
-    #[must_use]
-    pub fn sign_pipeline_receipt(&self, receipt: serde_json::Value) -> SignedPipelineReceipt {
-        use ed25519_dalek::Signer;
-        let message = calimero_client::receipt::receipt_message(&receipt);
-        let signature = hex::encode(self.receipt_key.sign(&message).to_bytes());
-        SignedPipelineReceipt {
-            receipt,
-            node: self.config.node_id,
-            signature,
         }
     }
 
@@ -5707,8 +5669,7 @@ impl Node {
         let bundle = g
             .read_local(|m, _| m.state.bundle.clone())
             .unwrap_or_else(|| app.bundle.clone());
-        let no_wasm = self.sys(|s| s.pipelines_only_release(app.release.as_ref()));
-        if !no_wasm && now.insert(bundle.clone()) {
+        if now.insert(bundle.clone()) {
             let wasm = self.bundle_wasm(&bundle).await?;
             self.hand_to(&bundle, wasm, to).await?;
         }
@@ -6295,17 +6256,8 @@ impl Node {
         {
             return self.component_secret_cmd(g, req).await;
         }
-        if executor == Some(Kind::Component) && req.host && req.method == "__pipeline_settings" {
-            return self.component_pipeline_settings_cmd(g, req).await;
-        }
-        if executor == Some(Kind::Component)
-            && req.host
-            && matches!(
-                req.method.as_str(),
-                "__pipeline_start" | "__pipeline_cancel" | "__job_cancel"
-            )
-        {
-            return self.component_pipeline_cmd(g, req).await;
+        if executor == Some(Kind::Component) && req.host && req.method == "__job_cancel" {
+            return self.component_job_cancel_cmd(g, req).await;
         }
         let why = match executor {
             Some(Kind::Component) => COMPONENT_REFUSES,
@@ -6685,10 +6637,7 @@ impl Node {
         }
         if !matches!(
             req.method.as_str(),
-            component::RUN_VIEW
-                | component::PIPELINE_VIEW
-                | component::JOB_RECEIPT_VIEW
-                | PIPELINE_SETTINGS_VIEW
+            component::RUN_VIEW | component::JOB_RECEIPT_VIEW
         ) {
             crate::types::require_app_component(&app)?;
         }
@@ -7359,13 +7308,7 @@ mod reserved_view_tests {
 
     #[test]
     fn a_public_view_is_gated_by_the_abi_even_when_it_names_a_reserved_view() {
-        for name in [
-            RUN_VIEW,
-            PIPELINE_VIEW,
-            JOB_RECEIPT_VIEW,
-            SECRETS_VIEW,
-            PIPELINE_SETTINGS_VIEW,
-        ] {
+        for name in [RUN_VIEW, JOB_RECEIPT_VIEW, SECRETS_VIEW] {
             assert!(answered_by_node(&view(name, false)), "{name}");
             assert!(!answered_by_node(&view(name, true)), "{name}");
         }

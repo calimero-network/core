@@ -51,8 +51,6 @@ A file is cut into segments of 16 MiB, each named by its SHA-256, and the file's
 The app's blob record for the file holds the size, the SHA-256 and the segment list, in the hidden rows the guest cannot reach.
 The log entry carries these marks and never the bytes.
 
-A file of a pipeline run's inputs or intermediate steps goes with that run: no backup or recovery file carries it, as [Run-scoped files](#run-scoped-files) says.
-
 A file gets into an app through a call that carries it as its [byte body](#byte-bodies-of-calls) or through a run that writes it.
 Only the app's owner and the members (not guests) of its organization may call a method with a body.
 A file's SHA-256 is the plaintext's, so it is shown only to those who may handle files: a caller outside them gets no listing and no size or hash.
@@ -101,7 +99,7 @@ The host refuses an empty list, a ref the app does not hold, and a range that is
 What the view returns is then dropped.
 `POST /apps/{app}/views` (and `POST /apps/{app}/methods/{view}`) answers the stream with `Content-Type: application/vnd.calimero.stream` over the caller's sealed channel, to whoever the view answered, as it would have answered its value: the view is where an app decides who may read.
 A caller outside the app's owner and organization, and any session on the app's own page, is served only under [Bytes egress](#bytes-egress).
-Another route that runs a view (an xcall, a pipeline, an `intents` call) refuses a view that streams with `409 STREAM_NOT_SERVED`.
+Another route that runs a view (an xcall, an `intents` call) refuses a view that streams with `409 STREAM_NOT_SERVED`.
 The answer is a 4-byte big-endian length, that many bytes of JSON record, the bytes of the parts in order, then a 32-byte trailer.
 The record holds the total length and, for each segment the stream touches, the segment's SHA-256 as stored, its length, and the offset and length of the part of it that is sent.
 The trailer is the SHA-256 of the bytes sent.
@@ -117,12 +115,11 @@ The node sends at most 256 KiB at a time, so a slot is freed when the stream end
 A stream lasts at most 60 seconds plus its size at 64 KiB a second, and never more than 6 hours; one still open then is cut and its slot freed.
 The 16 slots are shared by every app and account of the node, so slow readers of one tenant's streams can keep others waiting, answered `503 BUSY`, for that long.
 [Exports](#exports) take none of them: they are held only to 4 at once for one account.
-A stream cut for any reason, by the deadline, a stalled reader, a lost scope or a segment that cannot be had, ends its body in a transport error, so a plain HTTP client sees an incomplete transfer and not a clean end.
+A stream cut for any reason, by the deadline, a stalled reader or a segment that cannot be had, ends its body in a transport error, so a plain HTTP client sees an incomplete transfer and not a clean end.
 Before any byte, an answer whose segment loads are longer than the bytes it sends plus 64 MiB is `422 STREAM_TOO_SPARSE`.
 A segment counts each time a part names it after a part of another segment, because the node keeps only the last segment it read.
 The bytes an answer loads beyond the bytes it sends are also charged to the app, at 4,096 MiB a minute per node, and past that a stream is `429 RATE_LIMITED` before any byte.
 A download that sends what it loads is never charged.
-A run-scoped file's scope is judged when the stream starts and again at each part, a part of a segment already read included; a stream whose scope is gone is cut.
 A segment the node does not hold is asked of a replica for at most 5 seconds.
 `minIndex` with `consistency: "stale"` waits for the replica as for any view (`503 NOT_CAUGHT_UP`).
 
@@ -205,7 +202,7 @@ The call's usual gate runs first, so a caller it refuses stores nothing, and onl
 A body over 16 MiB is `413 TOO_LARGE`, refused as the request is read, before the caller is judged.
 The idempotency key is looked up before the body is uploaded: a key already spent answers the first call's answer for the same body, and nothing is stored; another body, or none where the first had one (or the reverse), is `409 KEY_BODY_MISMATCH`.
 The node that got the request sends the body to the app's leader, which seals it as one segment and stores it on a majority of the app's voters.
-Nothing is logged or charged yet: an account (its pipeline keys together) may have two bodies in flight on a leader (`429 TOO_MANY_BODIES` with `Retry-After: 1`), and an app eight.
+Nothing is logged or charged yet: an account may have two bodies in flight on a leader (`429 TOO_MANY_BODIES` with `Retry-After: 1`), and an app eight.
 A body stays counted against those bounds until its call returns, and a node holds at most 32 bodies at once across the apps it leads.
 It counts against the node's pending bytes only while the leader seals and stores it.
 Its segments are collected like an unfinished body's if no entry records them, and what unrecorded bodies add up to is bounded: each counts as at least one segment (16 MiB), however short or empty, and once an account's reach 256 MiB in the last day (`SEGMENT_GRACE`) for an app, or all accounts' reach 4 GiB for that app, the next body is `429 TOO_MANY_UNUSED_BODIES` before any byte is stored.
@@ -231,7 +228,7 @@ The organization's data can always leave with it, whatever the app's code does.
 The app's owner and its organization's members take one file out with `POST /apps/{app}/export/{ref}`; the app's owner or an admin of its organization takes the whole app out with `POST /apps/{app}/export`.
 Neither runs app code, and neither depends on the egress declaration or the switch, because the exporter belongs to the organization.
 
-- **Who.** One file: the owner and the organization's members, held to the reach rules of the files routes (`POST /apps/{app}/export/{ref}`): an API key made for pipelines reaches only the files of its pipelines, and an API key scoped to methods without `__blob` is `403`.
+- **Who.** One file: the owner and the organization's members, held to the reach rules of the files routes (`POST /apps/{app}/export/{ref}`): an API key scoped to methods without `__blob` is `403`.
   A non-member gets `404` and a caller with no account `401`.
   A read from the app's own page counts as leaving: a session opened on the app's frontend, one the cluster serves or a registered origin, gets `404` for one file whatever the switch says, and `403` for the whole app.
   The whole app, which holds every member's private state as well as the files, goes only to its owner or an organization admin (`manages_app`, as the egress switch), with a passkey step-up signed over this app and this export (`412 CONFIRM_REQUIRED` first, then the retry's `confirm`), and never through an API key of any kind, `allow_confirm` or not.
@@ -249,8 +246,8 @@ Neither runs app code, and neither depends on the egress declaration or the swit
 - **One index.** The state and the list of refs come from one snapshot of the app's group, brought up to what the answering node applied, and the manifest names its log index.
   A file collected after that index cannot be fetched from any replica, and the stream then ends with an error, so an export never silently omits what its manifest lists.
   The answering node must host the app, else `503`.
-- **What is in it.** Every row of the app's state except its secrets and its run scopes, and every file the app's records list whose bytes may leave.
-  A run's log, a file a pipeline run holds and a run-scoped file are left out with their records, as a backup leaves the run-scoped ones out; one file's export refuses them too.
+- **What is in it.** Every row of the app's state except its secrets, and every file the app's records list whose bytes may leave.
+  A run's log is left out with its record.
   A job's records and its runs, which hold what its runner wrote, are left out too; a job's own files are held, so they never leave.
   The egress log and the export log are rows of the state, so they are in the export, as in a backup.
 - **Limits.** An export takes one of the 30 a minute of the account, after it has one of the account's 4 export slots, so a refused slot costs no budget.
@@ -379,28 +376,6 @@ Code: `files.rs` (re-exporting `calimero_sealed::file`), `files/wrap.rs`.
 - Releases before 1.0.0-rc.41 sealed each file under a data key of its own and named it by its sealed segments (`calimero.file.segments.v1`). No reader of that format is kept: rc.41 reads no rc.40 data ([Compatibility](/operate/compatibility/)), so no node of this release holds such a file.
 - A job node keeps a run's files in its scratch as they are on its mero-kms data disk or in memory, else each segment sealed under a key it holds only in memory ([The job node](/protocol/compute-actions/#the-job-node)).
 
-#### Run-scoped files
-
-Code: `component/run_scope.rs`, `backup::write`, `node/recovery_disk.rs`.
-
-A pipeline run started once the logged cluster version brings `runScopedFiles` has a scope of its own, and its inputs and intermediate outputs go with it: their blob records name the run in `scope`.
-The final outputs, the steps the pipeline's `outputs` names, are the app's own as any other file.
-A scope is a hidden row of the app's state (`rows::CRUNSCOPE`) that lists the runs holding it, so every replica holds it and a new replica receives it with the snapshot; it holds no key and no secret.
-
-Nothing outside the live nodes keeps a run-scoped file.
-The recovery disk copies no segment of one, and no backup, recovery file or restore point carries a scope row: `backup::write` writes an app's snapshot again without the `CRUNSCOPE` rows (`calimero_log::filter_snapshot_file`, under the snapshot id `<id>-k`, because frames are bound to the id), and the recovery disk skips them (`recovery_disk::on_disk`).
-A backup never holds a file's bytes at all, so a run-scoped file's only copies are on the replicas' encrypted data disks and the job node that runs a step on it.
-
-A run holds its own scope and the scope of every input it was handed (a retry holds the scope of the run it repeats); a scope is dropped when the last run holding it releases its inputs or its record is dropped.
-Its files then read as lost (`the file is lost: it went with its pipeline run`) until retention collects them and the nodes delete their segments.
-After a restore the inputs and intermediates of every run are lost by design, since no backup or recovery file carries a scope: a start or retry that names such an input answers `410 INPUT_EXPIRED`, a run that was running when the backup was taken ends refused at the step that needs them, and a read of one answers `the file is lost`.
-A call that stores a reference to a run-scoped file is refused (`a value refers to a file that goes with its run`), because the file goes when its run does.
-The same bytes sent as a call's body, or made as a final output, are the app's own file from then on: a file stays run-scoped only while every mark of it is.
-The final outputs are restored, and a final output the owner deleted stays on the recovery disk until its next pass, as any file.
-
-An input made by a call before its run starts is the app's own until the run's start moves it, so a recovery pass in between copies its segments, and a restore from that pass brings it back.
-At the start the leader names each input nothing refers to yet, and apply moves it only if that still holds (`BlobTable::rescope`): a file the app also refers to, or a final output another run holds, stays the app's.
-
 #### Exporting the app
 
 Code: `api/app_export.rs`, with `api/view_stream.rs` sending.
@@ -515,4 +490,4 @@ Code: `node/component/uploads.rs`.
 - `admit` enforces the node's and the app's limits, and `begin_upload` the payer's quota and the account's bounds on bodies.
 - A follower forwards session requests one hop over `internal/upload*`, raw bodies, within `PART_FORWARD_TIMEOUT`.
 - `StorageStats::files` carries each file's id, size and SHA-256, and `internal/storage` sends it to a peer.
-- The uploader comes from the API's `principal` (`Principal::uploader`: the account, or `account#keyId` for a pipeline key); `internal/upload*` refuse anything but printable ASCII of at most 128 bytes.
+- The uploader comes from the API's `principal` (`Principal::uploader`: the account, or `account#keyId` for an API key); `internal/upload*` refuse anything but printable ASCII of at most 128 bytes.

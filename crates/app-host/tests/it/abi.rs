@@ -427,7 +427,7 @@ fn only_a_view_is_public() {
 /// public or not.
 #[test]
 fn an_abi_declaring_a_node_reserved_name_is_refused() {
-    for name in ["__secrets", "__run", "__pipeline_run", "__anything"] {
+    for name in ["__secrets", "__run", "__anything"] {
         for method in [
             json!({ "kind": "view" }),
             json!({ "kind": "view", "publicView": true }),

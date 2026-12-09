@@ -83,10 +83,10 @@ something about the app:
 | `c` + the app's key | yes | The component's storage: what its runs write (`storage.put`, `add`, `delete`) |
 | `j` + `caller\|key` | yes | Idempotency records: the answer replayed for a repeated key, and its expiry |
 | `q ‖ class ‖ n` | no | The idempotency keys in the order they were recorded, per class (client keys, node keys) |
-| `h` | no | The `Head`: bundle, executor, initialized and init error, last applied index, event-ring bounds, and the component's host records (timers, id terms, compute component, active and finished runs and pipeline runs, open jobs and the jobs' active runs, the step cache's age counter, `lastWriteMs`, the time of its last write, left out until the first) |
+| `h` | no | The `Head`: bundle, executor, initialized and init error, last applied index, event-ring bounds, and the component's host records (timers, id terms, compute component, active and finished runs, open jobs and the jobs' active runs, `lastWriteMs`, the time of its last write, left out until the first) |
 | `e ‖ n (u64 BE)` | no | Event `n` of the event ring (the last 10 000), with its audience |
 | `b` + blob id | yes | The app's record of each blob and file (size, mime, idle time, a file's size, SHA-256 and segment hashes) |
-| `t` + a table's tuple key | yes | The node's own records in the group, as tables ([An app group's tables](#an-app-groups-tables)): actions, the xcall outbox and dead letters, compute runs, pipeline runs and their keys, step items, step-run proofs, job reports and attestations, the step cache |
+| `t` + a table's tuple key | yes | The node's own records in the group, as tables ([An app group's tables](#an-app-groups-tables)): actions, the xcall outbox and dead letters, compute runs and job reports |
 
 An SDK 0.12 app's rows (`k`, `i`, `r`) are kept as they were and read by no
 run: that runtime is gone.
@@ -107,13 +107,8 @@ holds a record type by its key, with the indexes it reads by:
 | `actions` | action id | |
 | `outbox` | xcall sequence number | |
 | `deadLetters` | the letter's place in the ring | |
-| `runs` | run id | `pipeline` (pipeline run, step; none for a run a call started): a pipeline run's runs, or one step's, are a range, so cancelling a step reads only its runs; never a job's run |
-| `pipelines` | pipeline run id | |
-| `pipelineKeys` | a keyed start's key hash | |
-| `stepItems` | (pipeline run, step, index) | none: a step's items are a range of the key |
-| `stepProofs`, `jobReports` | step run id | |
-| `jobAttestations` | (pipeline run, job key) | |
-| `stepCache` | cache key | `age` (a counter in the head, raised with each write or use): the oldest entry is the index's first |
+| `runs` | run id | |
+| `jobAttestations` | (run, job key) | |
 | `jobs` | job id | |
 | `jobPins` | (job, package, version) | none: a job's pins are a range of the key |
 | `jobSteps` | (job, tick, index) | none: a tick's steps are a range of the key, in start order |
@@ -323,7 +318,7 @@ records).
 The app's keys are hidden rows of its group (`rows::CKV`), idempotency records too (`rows::CIDEM`),
 events a ring of `EVENT_RING` (`rows::EVENT`).
 The system groups keep their state as tables too (`system/rows.rs`, [The system group's tables](#the-system-groups-tables)).
-Backups (`Node::backup`) copy the group's sealed snapshot file, without the [run scopes](/protocol/blobs/#run-scoped-files) an app's state holds (`calimero_log::filter_snapshot_file`; the system group's is copied as it is), with a sealed manifest beside it
+Backups (`Node::backup`) copy the group's sealed snapshot file, with a sealed manifest beside it
 (`backup::Manifest`: app, group, index, SHA-256, `backup::FORMAT`, the `merod` and release that
 wrote it, bound to the app and file name under `HMAC(K_c, "calimero.backup.manifest.v1")`);
 `backup::find` checks one, `backup::latest` opens one with K_c.

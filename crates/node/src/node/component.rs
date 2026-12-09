@@ -26,14 +26,12 @@ pub use self::compute::ComputeLimits;
 pub(super) use self::compute::ComputeLimits;
 pub(super) use self::compute::ComputeState;
 pub use self::compute::JOB_POLL;
-pub(crate) use self::compute::{
-    secret_params_key, shown_params, JOB_RECEIPT_VIEW, PIPELINE_VIEW, RUN_VIEW,
-};
 #[cfg(test)]
 pub(crate) use self::compute::{RunFileView, RunList, RunView};
+pub(crate) use self::compute::{JOB_RECEIPT_VIEW, RUN_VIEW};
+pub(crate) use self::files::valid_uploader;
 #[cfg(feature = "testing")]
 pub(super) use self::files::Probes;
-pub(crate) use self::files::{key_uploader, valid_uploader};
 pub(super) use self::files::{MAX_OPEN_FILE_BYTES, MAX_PENDING_FILE_BYTES, MAX_PUSH_BYTES};
 pub use self::uploads::BodyHold;
 pub(crate) use self::uploads::{bytes_unavailable, UploadOp, Uploads};
@@ -56,7 +54,6 @@ use tracing::debug;
 
 use self::files::{blobs_of, stored_of_blobs, Blob, NodeFiles, PendingBytes, Stored};
 use super::{status_of, CallRequest, Node, ViewAnswer, ViewRequest};
-use crate::api::pipelines::{self, AppMethod};
 use crate::app::{AppMachine, Status};
 use crate::component::action::Admit;
 use crate::component::blobs::{
@@ -458,12 +455,8 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         ComponentCmd::ComputeFinal(entry) => entry.result = entry.result.denied(DENIED),
         ComponentCmd::Upgrade { .. }
         | ComponentCmd::ComputeAttempt(_)
-        | ComponentCmd::PipelineStart(_)
-        | ComponentCmd::PipelineStep(_)
-        | ComponentCmd::PipelineCancel(_)
         | ComponentCmd::SecretSet { .. }
         | ComponentCmd::SecretClear { .. }
-        | ComponentCmd::ResultDays { .. }
         | ComponentCmd::BlobsCollected { .. }
         | ComponentCmd::Sweep { .. }
         | ComponentCmd::File { .. }
@@ -1669,7 +1662,7 @@ impl Node {
     }
 
     /// The first entry of a compute-only app's group: it names no app component, so nothing runs;
-    /// the entry only gives the group its executor, which holds files and pipeline runs.
+    /// the entry only gives the group its executor, which holds files and runs.
     async fn init_compute_only(
         &self,
         g: &Group<AppMachine>,
@@ -2989,19 +2982,7 @@ impl Node {
             .map_err(|_| bytes_unavailable())?;
         let uploader = match caller {
             Caller::Account { account } => Some(account.clone()),
-            Caller::ApiKey { key, account } => self
-                .sys(|s| {
-                    (s.accounts.api_keys.values())
-                        .find(|r| r.key_id == *key && r.account == *account)
-                        .map(|r| r.pipelines.is_some())
-                })
-                .map(|pipeline| {
-                    if pipeline {
-                        key_uploader(account, key)
-                    } else {
-                        account.clone()
-                    }
-                }),
+            Caller::ApiKey { account, .. } => Some(account.clone()),
             _ => None,
         };
         let sound = mark.size == bytes.len() as u64
@@ -3059,23 +3040,8 @@ impl Node {
         if req.method == RUN_VIEW {
             return self.run_view(g, req);
         }
-        if req.method == PIPELINE_VIEW {
-            return self.pipeline_view(g, req);
-        }
         if req.method == JOB_RECEIPT_VIEW {
             return self.job_receipt_view(g, req);
-        }
-        if req.method == crate::node::PIPELINE_SETTINGS_VIEW {
-            let (days, applied) = g.read_local(|m, applied| (m.result_days(), applied));
-            return Ok(ViewAnswer {
-                index: applied,
-                status: Status::Ok,
-                result: json!({ "resultDays": days }),
-                error: Value::Null,
-                timeout: false,
-                stream: Vec::new(),
-                opened: Vec::new(),
-            });
         }
         if req.method == crate::node::SECRETS_VIEW {
             let (all, applied) = g.read_local(|m, applied| (m.instance_secrets(), applied));
@@ -3332,26 +3298,6 @@ impl Node {
         } else {
             ComponentCmd::SecretClear { name }
         };
-        let p = g
-            .propose_led(|_, _, _| Proposal::Append(crate::component::encode_entry(&cmd)))
-            .await?;
-        let a: Applied = serde_json::from_slice(&p.output)
-            .map_err(|e| WriteError::Unavailable(e.to_string()))?;
-        Ok(to_host_applied(a))
-    }
-
-    /// `__pipeline_settings { resultDays }`: how long the app's pipeline final outputs are held,
-    /// built by the API after judging who may and that the days are in range.
-    pub(super) async fn component_pipeline_settings_cmd(
-        &self,
-        g: &Group<AppMachine>,
-        req: &CallRequest,
-    ) -> Result<crate::app::Applied, WriteError> {
-        let days = req.args["resultDays"]
-            .as_u64()
-            .and_then(|d| u32::try_from(d).ok())
-            .unwrap_or_default();
-        let cmd = ComponentCmd::ResultDays { days };
         let p = g
             .propose_led(|_, _, _| Proposal::Append(crate::component::encode_entry(&cmd)))
             .await?;
@@ -4523,9 +4469,6 @@ impl NodeXcall {
         }
         let target = self.target(app)?;
         let args = parse_args(args).map_err(|e| xcall_failure(&e))?;
-        if let Some(method) = AppMethod::named(method) {
-            return Ok(self.prepare_pipeline(target, method, args, Some(key)));
-        }
         let (caller, via) =
             self.node
                 .caller_for(&self.source, &target, method, self.person.as_ref(), true);
@@ -4550,9 +4493,6 @@ impl NodeXcall {
     fn prepare_view(&self, app: &str, method: &str, args: &[u8]) -> Result<XcallFuture, String> {
         let target = self.target(app)?;
         let args = parse_args(args).map_err(|e| xcall_failure(&e))?;
-        if let Some(method) = AppMethod::named(method) {
-            return Ok(self.prepare_pipeline(target, method, args, None));
-        }
         let (caller, via) =
             self.node
                 .caller_for(&self.source, &target, method, self.person.as_ref(), false);
@@ -4568,27 +4508,6 @@ impl NodeXcall {
                 Err(e) => Err(refusal_text(&e)),
             }
         }))
-    }
-
-    /// A start, read or cancel of a pipeline run of `target`, which the node answers itself,
-    /// always as the source app: a person's grant names methods, and these are none.
-    fn prepare_pipeline(
-        &self,
-        target: String,
-        method: AppMethod,
-        args: Value,
-        key: Option<&str>,
-    ) -> XcallFuture {
-        let (node, source) = (Arc::clone(&self.node), self.source.clone());
-        let key = key.map(str::to_owned);
-        Box::pin(async move {
-            let answer =
-                pipelines::for_app(&node, &source, &target, method, args, key.as_deref()).await;
-            match answer {
-                Ok(v) => Ok(v.to_string().into_bytes()),
-                Err(e) => Err(refusal_text(&e)),
-            }
-        })
     }
 
     /// Run every one of `work` on the runtime at once and wait for them on this (blocking)
@@ -4984,7 +4903,6 @@ mod tests {
             size,
             sha256: calimero_log::Bytes(vec![1; 32]),
             segments: vec!["cd".repeat(32)],
-            scope: None,
         };
         let entry = FinalEntry {
             run: "r".into(),
@@ -5061,7 +4979,6 @@ mod tests {
             size: 10,
             sha256: calimero_log::Bytes(vec![1; 32]),
             segments: vec!["cd".repeat(32)],
-            scope: None,
         };
         ComponentCmd::ComputeFinal(Box::new(FinalEntry {
             run: "r".into(),

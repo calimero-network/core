@@ -92,13 +92,9 @@ Against a released merod instead, build the fixtures with its meroctl, as
 
 ```bash
 meroctl app build apps/fixture-kv --out target/app-components/kv.wasm
-meroctl app build apps/fixture-compute --out target/app-components/compute-app.wasm \
-  --compute-out target/app-components/compute.wasm
 meroctl app build apps/rooms --out target/app-components/rooms.wasm
 cd sdks/clients/mero-js
 MEROD_BINARY=<merod> MEROCTL=<meroctl> \
-COMPUTE_WASM=$PWD/../../../target/app-components/compute.wasm \
-COMPUTE_FIXTURE_DIR=$PWD/../../../apps/fixture-compute MERO_JS_REQUIRE_COMPUTE=1 \
 ROOMS_WASM=$PWD/../../../target/app-components/rooms.wasm \
   pnpm test:cluster
 ```
@@ -106,10 +102,7 @@ ROOMS_WASM=$PWD/../../../target/app-components/rooms.wasm \
 The nodes take ports the OS picks; `MERO_JS_CLUSTER_PORT_BASE=2900` takes the
 first free ones from 2900 up instead (to keep clear of other local clusters).
 
-Optional: `MEROCTL=<meroctl>` starts a job node, and with
-`COMPUTE_WASM=target/app-components/compute.wasm`
-`COMPUTE_FIXTURE_DIR=apps/fixture-compute` the pipeline test runs
-(`MERO_JS_REQUIRE_COMPUTE=1` makes it fail instead of skip); `ROOMS_WASM` runs
+Optional: `MEROCTL=<meroctl>` starts a job node; `ROOMS_WASM` runs
 the rooms test; `MEROD_V2_LOGS=1` shows the nodes' logs. Core's `e2e.yml`
 (`clients`) sets these against its release build.
 `scripts/download-released-merod.sh` fetches a released merod and kv fixture

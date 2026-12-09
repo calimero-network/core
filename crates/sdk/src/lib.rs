@@ -34,7 +34,6 @@ pub mod error;
 pub mod files;
 pub mod guards;
 pub mod json;
-pub mod pipeline;
 pub mod store;
 pub mod table;
 pub mod xcall;

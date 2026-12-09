@@ -949,7 +949,7 @@ Swept module by module at `ACTIVE = true`, isolated (`--test-threads 1`):
 `sign_up`, `upgrade_keys`, `sessions`, `refresh`, `public_links`, `lineage`,
 `restore`, `key_follow_ups`, `instance_orgs`, `egress`, `org_rename`,
 `tenant_shards` and `tenant_governance`, then every remaining module
-(`compute_runs`, `pipeline_runs`, `job_nodes`, `job_runs`, `recovery_disk`,
+(`compute_runs`, `job_nodes`, `job_runs`, `recovery_disk`,
 `rollback`, `rooms`, `state_caps` and the rest) — every test passes, the ones
 that failed in a sweep after their fix, **except
 `upgrade_replay::a_release_data_directory_replays_to_the_answers_that_release_gave`**,

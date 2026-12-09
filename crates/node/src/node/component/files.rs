@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use calimero_app_host::{
     parse_blob_id, FileError, FileInfo, FileRead, FileWrite, Files, InvocationKind, NewFile,
-    NewSegment, ReadError, FILE_FAILED, NO_SUCH_FILE, XCALL_REF_SCOPED,
+    NewSegment, ReadError, FILE_FAILED, NO_SUCH_FILE,
 };
 use calimero_log::NodeId;
 use serde_json::json;
@@ -18,7 +18,7 @@ use tokio::time::Instant;
 use tracing::warn;
 
 use crate::app::AppMachine;
-use crate::component::blobs::{BlobRecord, Blobs, FileSeal, LOST_IN_RESTORE};
+use crate::component::blobs::{BlobRecord, Blobs, FileSeal};
 use crate::component::{parse_hex32, CallBody, ComponentCmd, FileMark};
 use crate::error::ApiError;
 use crate::files::{Segment, SegmentReader, SegmentWriter, SEGMENT_BYTES};
@@ -48,8 +48,6 @@ const MAX_OPENED_FILES: usize = 1_024;
 const TOO_MANY_OPENED: &str = "too many files opened in one run";
 /// Bytes of the account id a peer names as a file's uploader.
 const MAX_UPLOADER_BYTES: usize = 128;
-/// Joins an account and a pipeline key's id in the name that key's uploads are recorded under.
-const KEY_UPLOADER_SEP: char = '#';
 /// The bytes being pushed to replicas at once, across all calls of the node.
 pub(in crate::node) const MAX_PUSH_BYTES: usize = 512 << 20;
 /// What an open reader holds at most: one segment, as fetched.
@@ -472,7 +470,7 @@ impl NodeFiles {
     }
 
     /// The record of `id` and its seal, if it is one of the app's sealed files; a run's log and a
-    /// file held inside a pipeline run are not ones the app's code sees. A compute run reads its
+    /// file held inside a run are not ones the app's code sees. A compute run reads its
     /// files through the job node's provider, never this one.
     fn sealed(&self, id: &str) -> Option<(&BlobRecord, &FileSeal)> {
         let raw = parse_blob_id(id)?;
@@ -547,12 +545,6 @@ impl Files for NodeFiles {
         let (raw, seal) = self
             .sealed(id)
             .ok_or_else(|| FileError::Failed(NO_SUCH_FILE.to_owned()))?;
-        if seal.scope.is_some() {
-            let node = self.node.upgrade().ok_or(FileError::Unavailable)?;
-            if node.scope_lost(&self.app_id, seal) {
-                return Err(FileError::Failed(LOST_IN_RESTORE.to_owned()));
-            }
-        }
         let held =
             u32::try_from(raw.size.min(OPEN_READER_BYTES)).map_err(|_| FileError::Unavailable)?;
         let permits = self.reserve(held).ok_or(FileError::Unavailable)?;
@@ -578,18 +570,6 @@ impl Files for NodeFiles {
     fn bytes_readable(&self, id: &str) -> Result<bool, FileError> {
         let open = self.bytes_readable.ok_or(FileError::Unavailable)?;
         Ok(open && self.sources_open(id)?)
-    }
-
-    fn may_send_ref(&self, id: &str) -> Result<(), String> {
-        if self.scoped(id) {
-            return Err(XCALL_REF_SCOPED.to_owned());
-        }
-        Ok(())
-    }
-
-    fn scoped(&self, id: &str) -> bool {
-        self.sealed(id)
-            .is_some_and(|(_, seal)| seal.scope.is_some())
     }
 
     fn body(&self) -> Option<String> {
@@ -849,13 +829,6 @@ impl Node {
         self.disk().delete_segments(unheld, |hash, e| {
             warn!(segment = %hash, error = %e, "file bytes not deleted");
         });
-    }
-
-    /// Whether `seal` goes with a run scope that `app_id`'s group on this node no longer has; true
-    /// where the app is not hosted, as nothing can show the scope.
-    pub(crate) fn scope_lost(&self, app_id: &str, seal: &FileSeal) -> bool {
-        self.hosted(app_id)
-            .is_none_or(|g| g.read_local(|m, _| m.scope_lost(seal)))
     }
 
     /// Whether a body session or a pending entry holds `hash` out of the sweep.
@@ -1249,17 +1222,6 @@ pub(super) fn stored_of_blobs(blobs: &[Blob]) -> Stored {
     }
 }
 
-/// The name a pipeline key's uploads are recorded under: its account and its id, so the key's
-/// files are its own and a start can tell them from the account's.
-pub(crate) fn key_uploader(account: &str, key_id: &str) -> String {
-    format!("{account}{KEY_UPLOADER_SEP}{key_id}")
-}
-
-/// The account behind an uploader name: a pipeline key's name without its key.
-pub(crate) fn owner_of(who: &str) -> &str {
-    who.split(KEY_UPLOADER_SEP).next().unwrap_or(who)
-}
-
 /// Whether a peer's uploader is an account id: printable ASCII, at most [`MAX_UPLOADER_BYTES`].
 pub(crate) fn valid_uploader(who: &str) -> bool {
     !who.is_empty() && who.len() <= MAX_UPLOADER_BYTES && who.bytes().all(|b| b.is_ascii_graphic())
@@ -1499,7 +1461,6 @@ mod tests {
             size: done.size,
             sha256: calimero_log::Bytes(done.sha256.to_vec()),
             segments: done.segments.iter().map(hex::encode).collect(),
-            scope: None,
         };
         (segments, mark)
     }
@@ -1515,7 +1476,6 @@ mod tests {
             held: false,
             final_refs: 0,
             uploader: None,
-            scope: None,
             sources: Vec::new(),
         };
         let held: HashMap<String, Vec<u8>> = mark.segments.iter().cloned().zip(segments).collect();
@@ -1649,21 +1609,11 @@ mod tests {
     }
 
     #[test]
-    fn a_log_file_and_a_run_scoped_file_are_not_sent_and_a_plain_one_is() {
+    fn a_log_file_is_no_file_of_the_apps_and_neither_is_a_held_one() {
         let (mut files, id) = files_with(false, 0);
-        assert_eq!(files.may_send_ref(&id), Ok(()));
         let raw = parse_blob_id(&id).unwrap();
-        fn seal<'a>(files: &'a mut NodeFiles, raw: &[u8; 32]) -> &'a mut FileSeal {
-            let records = Arc::make_mut(&mut files.blobs);
-            &mut records.get_mut(raw).unwrap().file
-        }
-        seal(&mut files, &raw).scope = Some("run-1".to_owned());
-        assert_eq!(
-            files.may_send_ref(&id),
-            Err(calimero_app_host::XCALL_REF_SCOPED.to_owned())
-        );
-        seal(&mut files, &raw).scope = None;
-        seal(&mut files, &raw).log = true;
+        let records = Arc::make_mut(&mut files.blobs);
+        records.get_mut(&raw).unwrap().file.log = true;
         assert!(files.info(&id).is_none(), "a log is no file of the app's");
         let (held, id) = files_with(true, 0);
         assert!(held.info(&id).is_none(), "a held file is not either");

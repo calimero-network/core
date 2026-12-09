@@ -133,16 +133,3 @@ client.presence(appId)
 
 A file reaches an app as the byte body of a call and leaves it only through an export or a streamed or public view under bytes egress.
 The client has no upload or download helper of its own; `client.apps.exportRef(app, reference)` and `exportApp(app)` take bytes out.
-
-## Pipeline receipts
-
-```kotlin
-val cluster = client.verifyAppCluster(appId)                // each replica's attested receipt key, the governance
-val answer = client.pipelineReceipt(appId, runId)           // { receipt, node, signature }, version 2
-val receipt = client.verifyPipelineReceipt(appId, runId, answer)
-```
-
-`verifyPipelineReceipt` checks, under the client's own `CloudPolicy`, that an attested replica's
-receipt key signed the receipt, that it is for that app and run, and that every job's report is
-signed by a job key a job node's quote binds to the cluster; a failure is a
-`ReceiptVerificationException` naming what failed (core's `calimero-client`, mero-js `receipts.ts`).

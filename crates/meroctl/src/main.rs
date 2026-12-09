@@ -38,7 +38,6 @@ mod namespace;
 mod node;
 mod ops;
 mod part;
-mod pipeline;
 mod proxy;
 mod registry;
 
@@ -158,14 +157,13 @@ enum Cmd {
         mut_subcommand("get", hidden),
         mut_subcommand("versions", hidden),
         mut_subcommand("get-latest-version", hidden),
-        mut_subcommand("pipelines", hidden),
         mut_subcommand("uninstall", hidden),
         mut_subcommand("watch", hidden),
         mut_subcommand("origins", hidden)
     )]
     App(app::AppCmd),
     /// The packages installed on the cluster: install, list, get, versions,
-    /// pipelines, uninstall, watch (push a build), origins.
+    /// uninstall, watch (push a build), origins.
     #[command(subcommand)]
     Package(app::PackageCmd),
     /// App instances (v1's contexts): create, list, get, update, delete, aliases, access.
@@ -179,7 +177,7 @@ enum Cmd {
     #[command(subcommand)]
     Deployment(deployment::DeploymentCmd),
     /// Calimero Cloud: sign in, organizations, clusters, `use` one as the
-    /// node; and a cluster's compute (pipelines, run logs).
+    /// node.
     #[command(subcommand)]
     Cloud(cloud::CloudCmd),
     /// The app registry `app publish` publishes to: list, search, a
@@ -329,7 +327,6 @@ fn old_spellings(args: &[String]) -> Vec<(&'static str, &'static str)> {
         Some("namespace" | "ns") => found.push(("meroctl namespace", "meroctl org")),
         Some("group") => found.push(("meroctl group", "meroctl team")),
         Some("attest-release") => found.push(("meroctl attest-release", "meroctl attest release")),
-        Some("pipeline") => found.push(("meroctl pipeline", "meroctl cloud compute pipeline")),
         Some("run") => found.push(("meroctl run logs", "meroctl local compute run")),
         _ => {}
     }
@@ -400,10 +397,7 @@ async fn main() -> eyre::Result<()> {
     if let Cmd::Node(cmd) = &cli.cmd {
         return print(&node::run(cmd, &home)?);
     }
-    if matches!(&cli.cmd, Cmd::Cloud(c) if !c.needs_node()) {
-        let Cmd::Cloud(cmd) = cli.cmd else {
-            unreachable!()
-        };
+    if let Cmd::Cloud(cmd) = cli.cmd {
         return print(&cloud::run(cmd, &home).await?);
     }
     if matches!(cli.cmd, Cmd::Registry(_)) {
@@ -557,9 +551,6 @@ async fn main() -> eyre::Result<()> {
         Cmd::Context(cmd) => context::run(cmd, &env).await?,
         Cmd::Call(args) => call::run(args, &env).await?,
         Cmd::Deployment(cmd) => deployment::run(cmd, &env).await?,
-        Cmd::Cloud(cloud::CloudCmd::Compute(cmd)) => match cmd {
-            cloud::ComputeCmd::Pipeline(cmd) => pipeline::run(cmd, &env).await?,
-        },
         Cmd::Namespace(cmd) => namespace::run(cmd, &env).await?,
         Cmd::Group(cmd) => group::run(cmd, &env).await?,
         Cmd::Account(cmd) => account::run(cmd, &env).await?,
@@ -754,7 +745,6 @@ mod tests {
             &["meroctl", "package", "install", "com.example.kv"],
             &["meroctl", "package", "list"],
             &["meroctl", "package", "versions", "com.example.kv"],
-            &["meroctl", "cloud", "compute", "pipeline", "runs", "a"],
             &[
                 "meroctl", "local", "compute", "run", "c.wasm", "--method", "m", "--out", "o",
             ],
@@ -835,7 +825,6 @@ mod tests {
             "meroctl attest-release",
             "meroctl attest --context c",
             "meroctl run logs a r",
-            "meroctl pipeline runs a",
             "meroctl context create --name kv --path a.wasm",
             "meroctl call --context kv get",
             "meroctl call -c kv get",

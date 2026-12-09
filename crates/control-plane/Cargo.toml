@@ -15,7 +15,6 @@ calimero-bundle.workspace = true
 calimero-cbor.workspace = true
 calimero-collections.workspace = true
 calimero-identity.workspace = true
-calimero-pipeline.workspace = true
 calimero-primitives.workspace = true
 ed25519-dalek.workspace = true
 eyre.workspace = true

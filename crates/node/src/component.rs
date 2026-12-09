@@ -36,12 +36,9 @@ pub mod job_deliveries;
 pub mod job_receipts;
 pub(crate) mod job_ticks;
 pub mod jobs;
-mod pipelines;
 mod proofs;
-pub mod run_scope;
 mod runs;
 pub mod search;
-mod step_cache;
 pub mod tables;
 pub mod xcall;
 
@@ -66,22 +63,10 @@ pub use calimero_control_plane::secrets::{
     run_secret_values, InstanceSecret, InstanceSecrets, SecretValue, MAX_SECRET_VALUE_BYTES,
     SECRET_VALUE_SIZE,
 };
-pub use pipelines::{
-    run_id, CostCap, FanOut, PipelineCancelEntry, PipelineRun, PipelineStartEntry, PipelineState,
-    Retention, StepDecisionEntry, StepRun, StepState, StepStatus, StepVerdict, Units, UsageCap,
-    BUDGET_EXHAUSTED, COST_CAP, DEFAULT_RESULT_DAYS, FINISHED_PIPELINE_RUNS_KEPT, INPUT_NOT_HELD,
-    INPUT_RETRY_WINDOW_MS, KEY_TAKEN, MAX_ACTIVE_PIPELINE_RUNS, MAX_STEP_RESULTS_BYTES,
-    MAX_STEP_RESULT_BYTES, MAX_STEP_RUNS, NO_ROOM, RELEASE_EVERY_MS, RESULT_DAYS_RANGE,
-    SWEEP_EVERY_MS, TOO_MANY_PIPELINE_RUNS,
-};
 pub use runs::{
     Attempt, AttemptEntry, ComputeStart, FailedReason, Final, FinalEntry, FinalOutcome,
-    PipelineLink, ReceiptSigner, RunCaps, RunInputRef, RunOrigins, RunRecord, RunState,
-    DEADLINE_GRACE, FINISHED_RUNS_KEPT, MAX_ATTEMPTS,
-};
-pub use step_cache::{
-    cache_key, CacheEntry, CachedRun, CACHE_EXPIRY_STEP, CACHE_TTL_MS, MAX_CACHED_PER_DECISION,
-    MAX_CACHE_ENTRIES,
+    ReceiptSigner, RunCaps, RunInputRef, RunOrigins, RunRecord, RunState, DEADLINE_GRACE,
+    FINISHED_RUNS_KEPT, MAX_ATTEMPTS,
 };
 
 /// An event a run emitted, with its audience, judged when the event goes out
@@ -214,9 +199,6 @@ pub struct FileMark {
     pub sha256: Bytes,
     /// Hex SHA-256 of each segment, in order; at least one.
     pub segments: Vec<String>,
-    /// The pipeline run the file goes with; only a path that judged it may take it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
     /// The content type it was made or uploaded with; absent for none. A file the app holds
     /// already keeps its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -268,7 +250,6 @@ impl FileMark {
             size,
             sha256: Bytes(vec![n + 1; 32]),
             segments: vec![hex::encode([n; 32])],
-            scope: None,
         }
     }
 }
@@ -332,6 +313,13 @@ impl DayUsage {
 
 /// Milliseconds in a UTC day.
 pub const DAY_MS: u64 = 86_400_000;
+
+/// Days an ended job's slimmed row is kept.
+const DEFAULT_RESULT_DAYS: u32 = 7;
+/// The least time between two sweeps of an app.
+pub const SWEEP_EVERY_MS: u64 = 15 * 60 * 1000;
+/// The least time between two sweeps while ended jobs are left to release.
+pub const RELEASE_EVERY_MS: u64 = 60 * 1000;
 
 /// How many UTC days an app's usage book keeps: the newest entry's day and the 30
 /// before it.
@@ -561,7 +549,6 @@ impl From<host::NewFile> for FileMark {
             size: file.size,
             sha256: Bytes(file.sha256),
             segments: file.segments.iter().map(|s| hex::encode(s.hash)).collect(),
-            scope: None,
             content_type: file.content_type,
         }
     }
@@ -875,14 +862,10 @@ pub enum ComponentCmd {
     #[serde(rename = "componentBlobsCollected")]
     BlobsCollected { ids: Vec<String> },
     /// The leader's timer: releases what the
-    /// [file retention rules](https://calimero-network.github.io/core/protocol/compute-actions/#file-retention)
+    /// [file retention rules](https://calimero-network.github.io/core/protocol/blobs/#files-of-component-apps)
     /// say is due at `ts_ms`, so an app nothing else writes to still expires its files.
     #[serde(rename = "componentSweep")]
     Sweep { ts_ms: u64 },
-    /// An app manager set how many days a pipeline run's final outputs are held after it ends
-    /// (`PUT /apps/{app}/pipeline-settings`); the next sweep releases by it.
-    #[serde(rename = "componentResultDays")]
-    ResultDays { days: u32 },
     /// The leader assigned a run to a job node. Applies to an active run whatever else was
     /// logged since (see [`AttemptEntry`]).
     #[serde(rename = "computeAttempt")]
@@ -890,15 +873,6 @@ pub enum ComponentCmd {
     /// A run's end, with the outcome of its result method. The first valid one wins.
     #[serde(rename = "computeFinal")]
     ComputeFinal(Box<FinalEntry>),
-    /// A pipeline run begins, its inputs pinned. The node's own command.
-    #[serde(rename = "pipelineStart")]
-    PipelineStart(Box<PipelineStartEntry>),
-    /// The leader's decision for one pending step of a pipeline run; the first one wins.
-    #[serde(rename = "pipelineStep")]
-    PipelineStep(Box<StepDecisionEntry>),
-    /// A pipeline run was cancelled.
-    #[serde(rename = "pipelineCancel")]
-    PipelineCancel(Box<PipelineCancelEntry>),
 }
 
 impl ComponentCmd {
@@ -1092,6 +1066,7 @@ const fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+#[allow(dead_code)] // skips a zero count in a serialized record
 const fn is_zero_u32(n: &u32) -> bool {
     *n == 0
 }
@@ -1172,21 +1147,9 @@ pub struct ComponentHead {
     /// Released jobs' slimmed rows, by when a sweep drops them (`result_days` after release).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub slim_jobs: BTreeSet<(u64, String)>,
-    /// The ids of the pipeline runs that are running (at most `MAX_ACTIVE_PIPELINE_RUNS`).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub active_pipelines: BTreeSet<String>,
-    /// The last finished pipeline runs, oldest first; their records are kept until they leave it.
-    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
-    pub finished_pipelines: VecDeque<String>,
-    /// The age the next step cache entry written or used takes (`step_cache::CacheEntry::seq`).
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub cache_seq: u64,
     /// The timestamp of the last applied `componentSweep`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub last_sweep_ms: u64,
-    /// Days a pipeline run's final outputs are held after it ends; 0 is [`DEFAULT_RESULT_DAYS`].
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub result_days: u32,
     /// The app's usage book: the summed [`RunUsage`] of its applied `init`,
     /// calls, ticks, action attempts and calls and ticks that timed out, per UTC day of their
     /// entry timestamps ([`utc_day`]).
@@ -1369,19 +1332,16 @@ impl AppMachine {
         Arc::clone(&self.state.component.blobs.records)
     }
 
+    /// Days an ended job's slimmed row is kept.
+    #[must_use]
+    pub fn result_days(&self) -> u32 {
+        DEFAULT_RESULT_DAYS
+    }
+
     /// Pending action `id`, if it has not ended.
     #[must_use]
     pub fn action_record(&self, id: &str) -> Option<ActionRecord> {
         self.state.component.tables.actions().get(id)
-    }
-
-    /// Days a pipeline run's final outputs are held after it ends.
-    #[must_use]
-    pub fn result_days(&self) -> u32 {
-        match self.state.component.head.result_days {
-            0 => DEFAULT_RESULT_DAYS,
-            days => days,
-        }
     }
 
     /// The pending actions, by id.
@@ -1483,9 +1443,6 @@ impl AppMachine {
         let caller = starter.account();
         if base_index != self.state.last_index {
             return Applied::conflict(index, "conflict: retry");
-        }
-        if outcome.status == Status::Ok && self.refers_to_scoped(&outcome.diff) {
-            return host_answer(index, false, run_scope::REFERS_TO_SCOPED);
         }
         let mut touched = Vec::new();
         let c = &mut self.state.component;
@@ -1819,9 +1776,6 @@ impl AppMachine {
             Ok(ComponentCmd::Call(call)) => Some(call.ts_ms),
             Ok(ComponentCmd::Tick(tick)) => Some(tick.ts_ms),
             Ok(ComponentCmd::ComputeFinal(done)) => Some(done.ts_ms),
-            Ok(ComponentCmd::PipelineStart(start)) => Some(start.ts_ms),
-            Ok(ComponentCmd::PipelineStep(step)) => Some(step.ts_ms),
-            Ok(ComponentCmd::PipelineCancel(cancel)) => Some(cancel.ts_ms),
             Ok(
                 ComponentCmd::File { ts_ms, .. }
                 | ComponentCmd::BytesEgress { ts_ms, .. }
@@ -1838,7 +1792,6 @@ impl AppMachine {
                 ComponentCmd::Upgrade { .. }
                 | ComponentCmd::SecretSet { .. }
                 | ComponentCmd::SecretClear { .. }
-                | ComponentCmd::ResultDays { .. }
                 | ComponentCmd::BlobsCollected { .. }
                 | ComponentCmd::ComputeAttempt(_)
                 | ComponentCmd::Barrier
@@ -2067,11 +2020,6 @@ impl AppMachine {
                 self.apply_compute_attempt(index, &attempt)
             }
             Ok(ComponentCmd::ComputeFinal(done)) => self.apply_compute_final(tx, index, &done),
-            Ok(ComponentCmd::PipelineStart(start)) => self.apply_pipeline_start(tx, index, &start),
-            Ok(ComponentCmd::PipelineStep(step)) => self.apply_pipeline_step(tx, index, &step),
-            Ok(ComponentCmd::PipelineCancel(cancel)) => {
-                self.apply_pipeline_cancel(tx, index, &cancel)
-            }
             Ok(ComponentCmd::SecretSet { name, secret }) => {
                 let mut all = instance_secrets_in(tx);
                 if all.len() >= calimero_bundle::MAX_SECRETS && !all.contains_key(&name) {
@@ -2171,17 +2119,9 @@ impl AppMachine {
                 let head = &mut self.state.component.head;
                 head.last_ts_ms = head.last_ts_ms.max(ts_ms);
                 head.last_sweep_ms = head.last_sweep_ms.max(ts_ms);
-                self.sweep_pipelines(tx, ts_ms);
                 self.expire_jobs(ts_ms);
                 self.release_jobs(tx, ts_ms);
                 host_answer(index, true, "")
-            }
-            Ok(ComponentCmd::ResultDays { days }) => {
-                let ok = RESULT_DAYS_RANGE.contains(&days);
-                if ok {
-                    self.state.component.head.result_days = days;
-                }
-                host_answer(index, ok, "days outside the range")
             }
             Ok(ComponentCmd::BlobsCollected { ids }) => {
                 let head = &mut self.state.component.head;
@@ -2226,7 +2166,6 @@ impl AppMachine {
         if let Some(now) =
             idempotency::expiry_now(self.state.component.head.last_ts_ms, entry_ts_ms)
         {
-            self.expire_step_cache(tx, now);
             self.state.component.expire_blobs(tx, now);
         }
         crate::app::applied_bytes(index, &applied)
@@ -2270,24 +2209,6 @@ fn replay_in(tx: &StateTx<'_>, caller: &Caller, key: &str) -> Option<Applied> {
 pub(crate) fn parse_hex32(id: &str) -> Option<[u8; 32]> {
     let raw = <[u8; 32]>::try_from(hex::decode(id).ok()?).ok()?;
     (hex::encode(raw) == id).then_some(raw)
-}
-
-/// A hidden row of `family` read (`crate::stored::read`); none when absent. One that cannot be read
-/// or decoded fails the batch (see `decode_in`).
-pub(crate) fn get_row<T: serde::de::DeserializeOwned>(
-    tx: &StateTx<'_>,
-    family: u8,
-    key: &str,
-) -> Option<T> {
-    decode_in(tx, family, &tx.get_hidden(family, key.as_bytes())?)
-}
-
-/// Writes `value` as the hidden row `key` of `family` (`crate::stored::row`).
-pub(crate) fn put_row<T: Serialize>(tx: &mut StateTx<'_>, family: u8, key: &str, value: &T) {
-    match crate::stored::row(value) {
-        Ok(row) => tx.put_hidden(family, key.as_bytes(), &row),
-        Err(e) => tx.fail(e),
-    }
 }
 
 /// The values of the secrets a run's release binds, ahead of the operator's: for each name
@@ -2615,7 +2536,6 @@ mod tests {
     mod job_receipts;
     mod job_ticks;
     mod jobs;
-    mod pipelines;
     mod runs;
     mod xcall_refs;
     use crate::component::blobs::BLOB_IDLE_MS;
@@ -3114,7 +3034,7 @@ mod tests {
     }
 
     /// A row an apply read but could not decode read as absent, and
-    /// the batch went on (a pipeline step applied as if its run were unknown, a replayed
+    /// the batch went on (a replayed
     /// call ran again, an idempotency record was dropped). It now fails the batch.
     #[test]
     fn a_row_an_apply_cannot_decode_fails_the_batch() {

@@ -876,15 +876,7 @@ export class CalimeroClient {
   }
 
   /**
-   * The signed receipt of an ended pipeline run, version 2 (`client.apps.pipelineReceiptReceipt`):
-   * with each job's report evidence and job node attestation. A version 1 answer does not verify.
-   */
-  async pipelineReceipt(app: string, run: string): Promise<ReceiptAnswer> {
-    return (await this.apps.pipelineReceiptReceipt({ app, run, version: 2 })) as unknown as ReceiptAnswer;
-  }
-
-  /**
-   * Verify the receipt of a pipeline run ({@link pipelineReceipt}): signed by the key an attested replica
+   * Verify the receipt of a pipeline run: signed by the key an attested replica
    * holds, for `app` and `run`, with every job's report signed by a job key a job node attests. Throws
    * when it is not; answers the receipt.
    */

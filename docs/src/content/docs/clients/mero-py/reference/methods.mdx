@@ -61,16 +61,6 @@ Generated from core's `docs/public/openapi.json`.
 | `origin_remove(app, origin, confirm=None)` | `DELETE /apps/{app}/origins` | Remove an instance's web origin. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `origins(app)` | `GET /apps/{app}/origins` | An instance's web origins |
 | `outbound_log(app)` | `GET /apps/{app}/outbound-log` | An app's outbound requests |
-| `pipeline_receipt_receipt(app, run, version=…)` | `GET /apps/{app}/pipeline-runs/{run}/receipt` | A pipeline run's receipt. *Refusals:* `400 BAD_VERSION`, `409 RUN_NOT_ENDED` |
-| `pipeline_settings(app)` | `GET /apps/{app}/pipeline-settings` | An app's pipeline settings |
-| `pipeline_settings_set(app, result_days, confirm=None)` | `PUT /apps/{app}/pipeline-settings` | Set how long an app's pipeline results are kept. **passkey**. *Refusals:* `400 BAD_RESULT_DAYS`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 CONFLICT`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `pipelines_cancel(app, run)` | `POST /apps/{app}/pipeline-runs/{run}/cancel` | Cancel a pipeline run |
-| `pipelines_estimate_run(app, name, inputs=…, counts=…, params=…)` | `POST /apps/{app}/pipelines/{name}/estimate` | Estimate a pipeline run. *Refusals:* `400 BAD_INPUTS`, `400 BAD_PARAMS`, `404 NO_SUCH_PIPELINE`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `pipelines_get(app, run)` | `GET /apps/{app}/pipeline-runs/{run}` | One pipeline run |
-| `pipelines_list(app, limit=…)` | `GET /apps/{app}/pipeline-runs` | An app's pipeline runs. *Refusals:* `400 BAD_LIMIT` |
-| `pipelines_retry(app, run, limits=…, max_usage=…, idempotency_key=…)` | `POST /apps/{app}/pipeline-runs/{run}/retry` | Retry a pipeline run. *Refusals:* `400 BAD_IDEMPOTENCY_KEY`, `400 BAD_LIMITS`, `400 BAD_MAX_USAGE`, `400 LIMIT_EXCEEDS_CAP`, `400 MAX_USAGE_REQUIRED`, `409 CLUSTER_NOT_UPGRADED`, `409 FEATURE_NOT_ACTIVE`, `409 IDEMPOTENCY_KEY_REUSED`, `409 STILL_RUNNING`, `410 INPUT_EXPIRED`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 TOO_MANY_PIPELINE_RUNS` |
-| `pipelines_start(app, name, inputs=…, params=…, max_usage=…, idempotency_key=…)` | `POST /apps/{app}/pipelines/{name}/runs` | Start a pipeline run. *Refusals:* `400 BAD_IDEMPOTENCY_KEY`, `400 BAD_INPUTS`, `400 BAD_MAX_USAGE`, `400 BAD_PARAMS`, `400 MAX_USAGE_REQUIRED`, `404 NO_SUCH_PIPELINE`, `409 CLUSTER_NOT_UPGRADED`, `409 FEATURE_NOT_ACTIVE`, `409 IDEMPOTENCY_KEY_REUSED`, `410 INPUT_EXPIRED`, `415 UNSUPPORTED_MEDIA_TYPE`, `422 PIPELINES_NEED_ONE_SERVICE`, `429 TOO_MANY_PIPELINE_RUNS` |
-| `pipelines_validate(source, package=…, version=…)` | `POST /pipelines/validate` | Validate a pipeline. *Refusals:* `400 BAD_RELEASE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `policy(app)` | `GET /apps/{app}/upgrade-policy` | The update policy an app follows |
 | `policy_set(app, policy=…, confirm=None)` | `POST /apps/{app}/upgrade-policy` | Set an app's own update policy. **passkey**. *Refusals:* `400 BAD_UPGRADE_POLICY`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `presence_get(app)` | `GET /apps/{app}/presence` | Who is present |
@@ -115,7 +105,7 @@ Generated from core's `docs/public/openapi.json`.
 | `alias_get(alias)` | `GET /auth/aliases/{alias}` | Resolve an alias |
 | `alias_list()` | `GET /auth/aliases` | The account's aliases |
 | `alias_set(alias, app)` | `PUT /auth/aliases/{alias}` | Set an alias. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
-| `apikey_create(label=…, apps=…, methods=…, pipelines=…, read_only=…, allow_confirm=…, ttl_secs=…, upgrades=…, then=…, confirm=None)` | `POST /auth/apikeys` | Make an API key. **passkey**. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_PIPELINE_SCOPE`, `400 BAD_UPGRADE_KEY`, `400 RESERVED_METHOD`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `413 ARGS_TOO_LARGE`, `422 FOLLOW_UP_FAILED`, `429 QUOTA_EXCEEDED` |
+| `apikey_create(label=…, apps=…, methods=…, read_only=…, allow_confirm=…, ttl_secs=…, upgrades=…, then=…, confirm=None)` | `POST /auth/apikeys` | Make an API key. **passkey**. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_UPGRADE_KEY`, `400 RESERVED_METHOD`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 FEATURE_NOT_ACTIVE`, `413 ARGS_TOO_LARGE`, `422 FOLLOW_UP_FAILED`, `429 QUOTA_EXCEEDED` |
 | `apikey_list()` | `GET /auth/apikeys` | The account's API keys |
 | `apikey_revoke(key, confirm=None)` | `DELETE /auth/apikeys/{key}` | Revoke an API key. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `login_begin(origin=…, holder_key=…, then=…)` | `POST /auth/passkey/login/begin` | Start a sign-in. *Refusals:* `400 BAD_FOLLOW_UP`, `400 BAD_HOLDER_KEY`, `409 FEATURE_NOT_ACTIVE`, `415 UNSUPPORTED_MEDIA_TYPE` |
@@ -293,7 +283,6 @@ Generated from core's `docs/public/openapi.json`.
 | `origins_add(package, origin, rp_id=…, served=…, confirm=None)` | `POST /package-origins/{package}` | Register a frontend origin. **passkey**. *Refusals:* `400 BAD_RP_ID`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE`, `429 QUOTA_EXCEEDED` |
 | `origins_list(package)` | `GET /package-origins/{package}` | A package's frontend origins |
 | `origins_remove(package, origin, confirm=None)` | `DELETE /package-origins/{package}` | Remove a frontend origin. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
-| `pipelines(package, version)` | `GET /packages/{package}/{version}/pipelines` | A release's pipelines |
 | `recipes(package, version)` | `GET /packages/{package}/{version}/recipes` | A release's recipes |
 | `uninstall(package)` | `DELETE /packages/{package}` | Uninstall a package |
 | `upload(org=…, body)` | `POST /packages` | Upload a signed release. *Refusals:* `400 BAD_BUNDLE`, `400 BAD_PACKAGE`, `400 COMPUTE_ABI_MISMATCH`, `400 ORG_REQUIRED`, `400 UNSUPPORTED_BUNDLE`, `403 DEPLOY_NOT_GRANTED`, `403 UPLOADS_DISABLED`, `422 COMPILE_TIMEOUT`, `429 TOO_MANY_COMPILES`, `503 BUSY` |

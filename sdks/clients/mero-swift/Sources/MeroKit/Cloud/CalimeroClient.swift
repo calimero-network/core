@@ -823,16 +823,7 @@ public actor CalimeroClient {
         }
     }
 
-    /// The signed receipt of an ended pipeline run, version 2
-    /// (`GET /apps/{app}/pipeline-runs/{run}/receipt?version=2`): the receipt,
-    /// the answering node and its signature, with each job's report evidence
-    /// and job node attestation, as the node answered it. Check it with
-    /// ``verifyPipelineReceipt(_:_:_:)``. (== mero-js `pipelineReceipt`.)
-    public func pipelineReceipt(_ app: String, _ run: String) async throws -> JSONValue {
-        try value(try await json("GET", "apps/\(Self.seg(app))/pipeline-runs/\(Self.seg(run))/receipt?version=2"))
-    }
-
-    /// Verify the receipt of a pipeline run (``pipelineReceipt(_:_:)``):
+    /// Verify the receipt of a pipeline run:
     /// signed by the key an attested replica holds, for `app` and `run`, with
     /// every job's report signed by a job key a job node attests, under this
     /// client's policy. Throws ``ReceiptError`` when it is not (a version 1

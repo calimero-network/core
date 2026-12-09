@@ -339,32 +339,6 @@ extension CalimeroClient {
             }
         }
 
-        /// An app's pipeline settings: `GET /apps/{app}/pipeline-settings` (`app_pipeline_settings`).
-        ///
-        /// `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func pipelineSettings(app: Swift.String) async throws -> Components.Schemas.PipelineSettings {
-            let input = Operations.AppPipelineSettings.Input(path: .init(app: app))
-            return try await client.perform { api in
-                try await api.appPipelineSettings(input).ok.body.json
-            }
-        }
-
-        /// Set how long an app's pipeline results are kept: `PUT /apps/{app}/pipeline-settings` (`app_pipeline_settings_set`).
-        ///
-        /// Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90;
-        ///
-        /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-        @discardableResult
-        public func pipelineSettingsSet(app: Swift.String, resultDays: Swift.Int64, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.PipelineSettingsSet {
-            let input = Operations.AppPipelineSettingsSet.Input(path: .init(app: app), body: .json(.init(resultDays: resultDays)))
-            return try await client.perform(passkey: passkey) { api in
-                try await api.appPipelineSettingsSet(input).ok.body.json
-            }
-        }
-
         /// The update policy an app follows: `GET /apps/{app}/upgrade-policy` (`app_policy`).
         ///
         /// For whoever may read the app. Its own policy where an owner or admin set one, else its organization's, else the defaults: nothing updates on its own, one approval applies an update.
@@ -667,7 +641,7 @@ extension CalimeroClient {
 
         /// Export the whole app: `POST /apps/{app}/export` (`export_app`).
         ///
-        /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
+        /// The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`). No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
@@ -693,7 +667,7 @@ extension CalimeroClient {
 
         /// Export one file of the app: `POST /apps/{app}/export/{reference}` (`export_ref`).
         ///
-        /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: an API key made for pipelines reaches only the files of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream stops when the caller stops being a member.
+        /// The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member.
         ///
         /// **Who:** signed in (a session or an API key).
         @discardableResult
@@ -740,123 +714,6 @@ extension CalimeroClient {
             let input = Operations.JobsCancel.Input(path: .init(app: app, job: job))
             return try await client.perform { api in
                 try await api.jobsCancel(input).ok.body.json
-            }
-        }
-
-        /// A pipeline run as server-sent events: `GET /apps/{app}/pipeline-runs/{run}/events` (`pipeline_events_events`).
-        ///
-        /// Whoever may read the run. Metadata only; at most 64 streams per app per node, and one lasts an hour.
-        ///
-        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-        @discardableResult
-        public func pipelineEventsEvents(app: Swift.String, run: Swift.String) async throws -> HTTPBody {
-            let input = Operations.PipelineEventsEvents.Input(path: .init(app: app, run: run))
-            return try await client.perform { api in
-                try await api.pipelineEventsEvents(input).ok.body.textEventStream
-            }
-        }
-
-        /// A pipeline run's receipt: `GET /apps/{app}/pipeline-runs/{run}/receipt` (`pipeline_receipt_receipt`).
-        ///
-        /// The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func pipelineReceiptReceipt(app: Swift.String, run: Swift.String, version: Swift.Int64? = nil) async throws -> Components.Schemas.SignedPipelineReceipt {
-            let input = Operations.PipelineReceiptReceipt.Input(path: .init(app: app, run: run), query: .init(version: version))
-            return try await client.perform { api in
-                try await api.pipelineReceiptReceipt(input).ok.body.json
-            }
-        }
-
-        /// Cancel a pipeline run: `POST /apps/{app}/pipeline-runs/{run}/cancel` (`pipelines_cancel`).
-        ///
-        /// The owner and the organization's members. Its pending steps end cancelled and its running steps' runs stop.
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func pipelinesCancel(app: Swift.String, run: Swift.String) async throws -> Components.Schemas.PipelineCancelled {
-            let input = Operations.PipelinesCancel.Input(path: .init(app: app, run: run))
-            return try await client.perform { api in
-                try await api.pipelinesCancel(input).ok.body.json
-            }
-        }
-
-        /// Estimate a pipeline run: `POST /apps/{app}/pipelines/{name}/estimate` (`pipelines_estimate_run`).
-        ///
-        /// The owner and the organization's members. Runs, fuel and cost of a run of a pipeline the app's release registers, for `inputs` (file ids, only counted) or `counts`, not both; numbers as decimal strings.
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func pipelinesEstimateRun(app: Swift.String, name: Swift.String, inputs: Operations.PipelinesEstimateRun.Input.Body.JsonPayload.InputsPayload? = nil, counts: Operations.PipelinesEstimateRun.Input.Body.JsonPayload.CountsPayload? = nil, params: Operations.PipelinesEstimateRun.Input.Body.JsonPayload.ParamsPayload? = nil) async throws -> Components.Schemas.RunEstimate {
-            let input = Operations.PipelinesEstimateRun.Input(path: .init(app: app, name: name), body: .json(.init(inputs: inputs, counts: counts, params: params)))
-            return try await client.perform { api in
-                try await api.pipelinesEstimateRun(input).ok.body.json
-            }
-        }
-
-        /// One pipeline run: `GET /apps/{app}/pipeline-runs/{run}` (`pipelines_get`).
-        ///
-        /// Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.
-        ///
-        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-        @discardableResult
-        public func pipelinesGet(app: Swift.String, run: Swift.String) async throws -> Components.Schemas.PipelineRunView {
-            let input = Operations.PipelinesGet.Input(path: .init(app: app, run: run))
-            return try await client.perform { api in
-                try await api.pipelinesGet(input).ok.body.json
-            }
-        }
-
-        /// An app's pipeline runs: `GET /apps/{app}/pipeline-runs` (`pipelines_list`).
-        ///
-        /// The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.
-        ///
-        /// **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-        @discardableResult
-        public func pipelinesList(app: Swift.String, limit: Swift.String? = nil) async throws -> Components.Schemas.PipelineRunList {
-            let input = Operations.PipelinesList.Input(path: .init(app: app), query: .init(limit: limit))
-            return try await client.perform { api in
-                try await api.pipelinesList(input).ok.body.json
-            }
-        }
-
-        /// Retry a pipeline run: `POST /apps/{app}/pipeline-runs/{run}/retry` (`pipelines_retry`).
-        ///
-        /// The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func pipelinesRetry(app: Swift.String, run: Swift.String, limits: Operations.PipelinesRetry.Input.Body.JsonPayload.LimitsPayload? = nil, maxUsage: Operations.PipelinesRetry.Input.Body.JsonPayload.MaxUsagePayload? = nil, idempotencyKey: Swift.String? = nil) async throws -> Components.Schemas.PipelineStarted {
-            let input = Operations.PipelinesRetry.Input(path: .init(app: app, run: run), body: .json(.init(limits: limits, maxUsage: maxUsage, idempotencyKey: idempotencyKey)))
-            return try await client.perform(retry: idempotencyKey != nil) { api in
-                try await api.pipelinesRetry(input).ok.body.json
-            }
-        }
-
-        /// Start a pipeline run: `POST /apps/{app}/pipelines/{name}/runs` (`pipelines_start`).
-        ///
-        /// The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func pipelinesStart(app: Swift.String, name: Swift.String, inputs: Operations.PipelinesStart.Input.Body.JsonPayload.InputsPayload? = nil, params: Operations.PipelinesStart.Input.Body.JsonPayload.ParamsPayload? = nil, maxUsage: Operations.PipelinesStart.Input.Body.JsonPayload.MaxUsagePayload? = nil, idempotencyKey: Swift.String? = nil) async throws -> Components.Schemas.PipelineStarted {
-            let input = Operations.PipelinesStart.Input(path: .init(app: app, name: name), body: .json(.init(inputs: inputs, params: params, maxUsage: maxUsage, idempotencyKey: idempotencyKey)))
-            return try await client.perform(retry: idempotencyKey != nil) { api in
-                try await api.pipelinesStart(input).ok.body.json
-            }
-        }
-
-        /// Validate a pipeline: `POST /pipelines/validate` (`pipelines_validate`).
-        ///
-        /// Every problem of `source`; with `package` and `version` (both, a release the caller sees) also against that release's methods, modules and the cluster's pools. Writes nothing.
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func pipelinesValidate(source: Swift.String, package: Swift.String? = nil, version: Swift.String? = nil) async throws -> Components.Schemas.PipelineValidation {
-            let input = Operations.PipelinesValidate.Input(body: .json(.init(source: source, package: package, version: version)))
-            return try await client.perform { api in
-                try await api.pipelinesValidate(input).ok.body.json
             }
         }
 
@@ -1137,12 +994,12 @@ extension CalimeroClient {
 
         /// Make an API key: `POST /auth/apikeys` (`apikey_create`).
         ///
-        /// Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `pipelines` (1 to 64 names, with `apps`: `400 BAD_PIPELINE_SCOPE`) makes a pipeline key, which runs those pipelines of those apps, calls no app method (`methods` may name only `__blob`, to upload the files a run takes in, at most 1000 files and 1 GiB per key, `429 KEY_UPLOAD_LIMIT`: it then reads only the files its pipelines' runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is `403 PIPELINE_KEY_ONLY` off the pipeline and method routes; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
+        /// Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
         ///
         /// **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
         @discardableResult
-        public func apikeyCreate(label: Swift.String? = nil, apps: [Swift.String]? = nil, methods: [Swift.String]? = nil, pipelines: [Swift.String]? = nil, readOnly: Swift.Bool? = nil, allowConfirm: Swift.Bool? = nil, ttlSecs: Swift.Int64? = nil, upgrades: Operations.ApikeyCreate.Input.Body.JsonPayload.UpgradesPayload? = nil, then: Operations.ApikeyCreate.Input.Body.JsonPayload.ThenPayload? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.ApiKeyMade {
-            let input = Operations.ApikeyCreate.Input(body: .json(.init(label: label, apps: apps, methods: methods, pipelines: pipelines, readOnly: readOnly, allowConfirm: allowConfirm, ttlSecs: ttlSecs, upgrades: upgrades, then: then)))
+        public func apikeyCreate(label: Swift.String? = nil, apps: [Swift.String]? = nil, methods: [Swift.String]? = nil, readOnly: Swift.Bool? = nil, allowConfirm: Swift.Bool? = nil, ttlSecs: Swift.Int64? = nil, upgrades: Operations.ApikeyCreate.Input.Body.JsonPayload.UpgradesPayload? = nil, then: Operations.ApikeyCreate.Input.Body.JsonPayload.ThenPayload? = nil, passkey: (any PasskeyProvider)? = nil) async throws -> Components.Schemas.ApiKeyMade {
+            let input = Operations.ApikeyCreate.Input(body: .json(.init(label: label, apps: apps, methods: methods, readOnly: readOnly, allowConfirm: allowConfirm, ttlSecs: ttlSecs, upgrades: upgrades, then: then)))
             return try await client.perform(passkey: passkey) { api in
                 try await api.apikeyCreate(input).ok.body.json
             }
@@ -2465,19 +2322,6 @@ extension CalimeroClient {
             let input = Operations.PackageList.Input()
             return try await client.perform { api in
                 try await api.packageList(input).ok.body.json
-            }
-        }
-
-        /// A release's pipelines: `GET /packages/{package}/{version}/pipelines` (`package_pipelines`).
-        ///
-        /// The pipelines the release registers, by name: `hash`, `worstCaseFuel` (a decimal string), the `modules` they pin and the canonical `pipeline`. `404` for a release the caller may not see.
-        ///
-        /// **Who:** signed in (a session or an API key).
-        @discardableResult
-        public func pipelines(package: Swift.String, version: Swift.String) async throws -> Components.Schemas.ReleasePipelines {
-            let input = Operations.PackagePipelines.Input(path: .init(package: package, version: version))
-            return try await client.perform { api in
-                try await api.packagePipelines(input).ok.body.json
             }
         }
 

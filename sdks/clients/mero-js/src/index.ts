@@ -80,13 +80,11 @@ export * from './agent-gate/index.js';
 // The recovery disk's files as their holder's device opens them.
 export * from './recovery/backup-files.js';
 
-// Building and signing a compute-only pipeline package (.mpk), byte-compatible with core.
+// Building and signing a compute package (.mpk), byte-compatible with core.
 export {
   MAX_ARCHIVE_BYTES,
   MAX_MANIFEST_BYTES,
   MAX_MPK_BYTES,
-  MAX_PIPELINE_BYTES,
-  MAX_PIPELINES_PER_PACKAGE,
   canonicalizeManifest,
   exportPublisherKey,
   generatePublisherKey,

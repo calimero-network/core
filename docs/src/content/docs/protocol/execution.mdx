@@ -390,7 +390,7 @@ The design and its reasons are above; a module's own detail is in its `//!` doc,
 
 Code: `node::reserved_method`, `HOST_METHODS`.
 
-The node's own commands (`__upgrade`, `__blob`, `__pipeline_start`, `__pipeline_cancel`, `__secret_set`, `__secret_clear`) run only for a `CallRequest::host` request, which only the API module builds (for a route, or for a linked app's pipeline start and cancel).
+The node's own commands (`__upgrade`, `__blob`, `__secret_set`, `__secret_clear`) run only for a `CallRequest::host` request, which only the API module builds (for a route).
 `/intents` and `/views` refuse a `__` method (`400 RESERVED_METHOD`), and the leader refuses one named by an xcall or follow-up.
 
 ### Outbound HTTPS

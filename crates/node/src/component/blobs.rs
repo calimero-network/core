@@ -39,9 +39,6 @@ pub const MAX_REF_SOURCES: usize = 64;
 pub const MAX_COLLECT_QUEUE: usize = 4_096;
 /// Blobs one `BlobsCollected` entry names at most.
 pub const COLLECT_BATCH: usize = 64;
-/// What a file whose run scope is gone answers, from a read or a run's input.
-pub const LOST_IN_RESTORE: &str = "the file is lost: it went with its pipeline run";
-
 /// Key of the owner's switch of the app's bytes egress in `rows::CBLOB` ([`EgressSwitch`]).
 pub(crate) const EGRESS_KEY: &[u8] = b"egress";
 /// Key of the egress log's running totals in `rows::CBLOB` ([`EgressTotals`]).
@@ -214,7 +211,6 @@ impl BlobRecord {
             size: self.size,
             sha256: seal.sha256.clone(),
             segments: seal.segments.clone(),
-            scope: None,
             content_type: seal.content_type.clone(),
         })
     }
@@ -239,7 +235,6 @@ impl BlobRecord {
                 final_refs: 0,
                 uploader: None,
                 content_type: mark.content_type.clone(),
-                scope: mark.scope.clone(),
                 sources: Vec::new(),
             },
             uncharged: false,
@@ -264,12 +259,12 @@ pub struct FileSeal {
     /// gate, never published, never an input of a run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub log: bool,
-    /// Set once the file is an input or a non-final output of a pipeline run that names its
+    /// Set once the file is an input or a non-final output of a run that names its
     /// final steps. It stays set; [`Self::leaves`] says whether the file may
     /// still leave the app.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
-    /// How many pipeline run records name the file as a final output. While one does, a held
+    /// How many run records name the file as a final output. While one does, a held
     /// file may still leave: a run's final output is not hidden by another run's use of it.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub final_refs: u32,
@@ -277,11 +272,6 @@ pub struct FileSeal {
     /// a file a run made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uploader: Option<String>,
-    /// The pipeline run the file goes with: no backup, restore point or recovery file carries
-    /// its bytes, so once the nodes delete them it is gone everywhere
-    /// ([Run-scoped files](https://calimero-network.github.io/core/protocol/blobs/#run-scoped-files)).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
     /// The content type the file was first made or uploaded with (also the record's `mime`);
     /// none for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -300,7 +290,7 @@ fn is_zero_u32(n: &u32) -> bool {
 impl FileSeal {
     /// Whether a caller whose uploads are recorded under any of `uploaders` may name the file as
     /// an input of a new run: any file that may leave, or a held upload of its own. Another run's
-    /// held output, and another caller's held upload, are never an input, so no pipeline passes
+    /// held output, and another caller's held upload, are never an input, so no run passes
     /// them on as a final output.
     ///
     /// `own_outputs`: a file is named by its bytes, so a run's output can be a file the caller
@@ -316,7 +306,7 @@ impl FileSeal {
                     .is_some_and(|u| uploaders.contains(&u)))
     }
 
-    /// Whether the file may be listed, exported or published: no pipeline run holds it, or some
+    /// Whether the file may be listed, exported or published: no run holds it, or some
     /// run's record names it a final output.
     #[must_use]
     pub fn leaves(&self) -> bool {
@@ -397,12 +387,6 @@ impl BlobTable {
     /// Append a row to the export log (its `seq` is set here).
     pub fn log_export(&mut self, tx: &mut StateTx<'_>, row: EgressRow) {
         self.export_log.push(tx, &EXPORT_KEYS, row);
-    }
-
-    /// Whether `id` is a file that goes with a pipeline run.
-    #[must_use]
-    pub fn is_scoped(&self, id: &[u8; 32]) -> bool {
-        self.records.get(id).is_some_and(|r| r.file.scope.is_some())
     }
 
     /// Whether a sealed file of the app lists segment `hash`.
@@ -490,7 +474,7 @@ impl BlobTable {
         ts_ms: u64,
         sources: &[String],
     ) {
-        let _new = self.add_sealed(tx, mark, ts_ms, false, sources, |_| {});
+        let _new = self.add_sealed(tx, mark, ts_ms, sources, |_| {});
     }
 
     /// [`Self::add_file`] for a file `uploader` uploaded.
@@ -501,7 +485,7 @@ impl BlobTable {
         ts_ms: u64,
         uploader: Option<String>,
     ) {
-        let _new = self.add_sealed(tx, mark, ts_ms, false, &[], |seal| {
+        let _new = self.add_sealed(tx, mark, ts_ms, &[], |seal| {
             seal.uploader = uploader;
             seal.sources.clear();
         });
@@ -516,7 +500,7 @@ impl BlobTable {
         uploader: String,
         sources: &[String],
     ) {
-        let _new = self.add_sealed(tx, mark, ts_ms, false, sources, |seal| {
+        let _new = self.add_sealed(tx, mark, ts_ms, sources, |seal| {
             seal.uploader = Some(uploader);
         });
     }
@@ -530,7 +514,7 @@ impl BlobTable {
         ts_ms: u64,
         sources: &[String],
     ) -> bool {
-        self.add_sealed(tx, mark, ts_ms, true, sources, |seal| seal.output = true)
+        self.add_sealed(tx, mark, ts_ms, sources, |seal| seal.output = true)
     }
 
     /// Records `record`'s bytes as the job file `key`, a record only its job uses and never an
@@ -547,7 +531,7 @@ impl BlobTable {
         }
         (record.refs, record.idle_since_ms) = (0, ts_ms);
         let seal = &mut record.file;
-        (seal.held, seal.final_refs, seal.uploader, seal.scope) = (true, 0, None, None);
+        (seal.held, seal.final_refs, seal.uploader) = (true, 0, None);
         let _new = self.idle.insert((ts_ms, key));
         self.put(tx, key, record);
         true
@@ -567,7 +551,7 @@ impl BlobTable {
         }
     }
 
-    /// Holds the sealed file `id` inside the pipeline run that reads or made it, for good.
+    /// Holds the sealed file `id` inside the run that reads or made it, for good.
     pub fn hold(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32]) {
         let Some(mut record) = self.records.get(id).cloned() else {
             return;
@@ -605,25 +589,20 @@ impl BlobTable {
         ts_ms: u64,
         sources: &[String],
     ) {
-        let _new = self.add_sealed(tx, mark, ts_ms, false, sources, |seal| seal.log = true);
+        let _new = self.add_sealed(tx, mark, ts_ms, sources, |seal| seal.log = true);
     }
 
-    /// `keep_scope`: the mark's run scope is taken, which only a path that judged it may do.
     fn add_sealed(
         &mut self,
         tx: &mut StateTx<'_>,
         mark: &FileMark,
         ts_ms: u64,
-        keep_scope: bool,
         sources: &[String],
         tag: impl FnOnce(&mut FileSeal),
     ) -> bool {
         let Some((id, mut record)) = BlobRecord::sealed(mark, ts_ms) else {
             return false;
         };
-        if !keep_scope {
-            record.file.scope = None;
-        }
         let sources: Vec<String> = sources
             .iter()
             .cloned()
@@ -640,11 +619,6 @@ impl BlobTable {
             tag(seal);
             seal.uploader = first.or(seal.uploader.take());
             add_sources(seal, &sources);
-            // The same bytes marked outside a run's scope (an upload, a final output) are
-            // the app's own from now on: a file stays run-scoped only while every mark is.
-            if record.file.scope.is_none() {
-                seal.scope = None;
-            }
             if kept.refs == 0 && kept.idle_since_ms < ts_ms {
                 let _was = self.idle.remove(&(kept.idle_since_ms, id));
                 kept.idle_since_ms = ts_ms;
@@ -721,23 +695,6 @@ impl BlobTable {
                 self.forget(tx, &id).then_some((id, size))
             })
             .collect()
-    }
-
-    /// Make the sealed file `id` go with run `scope`: only an upload nothing refers to that is
-    /// still the app's own; a file the app also uses, or any run's output, stays the app's.
-    /// Whether it moved.
-    pub fn rescope(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32], scope: &str) -> bool {
-        let Some(mut record) = self.records.get(id).cloned() else {
-            return false;
-        };
-        let f = &mut record.file;
-        if record.refs != 0 || f.scope.is_some() || f.log || f.output || f.held || f.final_refs != 0
-        {
-            return false;
-        }
-        f.scope = Some(scope.to_owned());
-        self.put(tx, *id, record);
-        true
     }
 
     fn put(&mut self, tx: &mut StateTx<'_>, id: [u8; 32], record: BlobRecord) {

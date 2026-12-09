@@ -91,7 +91,6 @@ fn mpk(package: &str, version: &str, wasm: &[u8], key: &ed25519_dalek::SigningKe
         secrets: None,
         uses: None,
         services: None,
-        pipelines: Vec::new(),
         files: None,
         bytes: None,
         recipes: Vec::new(),
@@ -344,11 +343,6 @@ fn scenario(root: &Path, url: &str) {
         alice.run(&["package", "get-latest-version", "com.test.kv"])["latest"],
         "1.1.0"
     );
-    // A release without pipelines registers none; the newest version is the default.
-    assert_eq!(
-        alice.run(&["package", "pipelines", "com.test.kv"]),
-        json!({})
-    );
 
     // Web origins: the first installer manages them, with a passkey per change.
     let site = "https://kv.example.com";
@@ -583,44 +577,6 @@ fn scenario(root: &Path, url: &str) {
     assert!(off["index"].as_u64().unwrap() > 0, "{off}");
 
     byte_calls(root, &alice, &publisher);
-
-    // pipeline: a release without pipelines has none to run; its list is empty.
-    let none = alice
-        .try_run(&[
-            "cloud", "compute", "pipeline", "run", "notes", "ghost", "--input", "docs=ab",
-        ])
-        .unwrap_err();
-    assert!(none.contains("NO_SUCH_PIPELINE"), "{none}");
-    assert_eq!(
-        alice.run(&["cloud", "compute", "pipeline", "runs", "notes"])["runs"],
-        json!([])
-    );
-    let unknown = alice
-        .try_run(&["cloud", "compute", "pipeline", "get", "notes", "nope"])
-        .unwrap_err();
-    assert!(unknown.contains("NOT_FOUND"), "{unknown}");
-    let unbound = alice
-        .try_run(&["cloud", "compute", "pipeline", "cancel", "notes", "nope"])
-        .unwrap_err();
-    assert!(unbound.contains("NOT_FOUND"), "{unbound}");
-    let retry = alice
-        .try_run(&[
-            "cloud", "compute", "pipeline", "retry", "notes", "nope", "--limit", "a.fuel=9",
-        ])
-        .unwrap_err();
-    assert!(retry.contains("NOT_FOUND"), "{retry}");
-    let bad_limit = alice
-        .try_run(&[
-            "cloud", "compute", "pipeline", "retry", "notes", "nope", "--limit", "fuel=9",
-        ])
-        .unwrap_err();
-    assert!(bad_limit.contains("STEP.FIELD"), "{bad_limit}");
-    let bad = alice
-        .try_run(&[
-            "cloud", "compute", "pipeline", "run", "notes", "ghost", "--input", "docs",
-        ])
-        .unwrap_err();
-    assert!(bad.contains("NAME=VALUE"), "{bad}");
 
     // context update: to the next release, approved with the owner's passkey.
     let _ = alice.run(&[
@@ -1016,7 +972,6 @@ fn scenario(root: &Path, url: &str) {
     );
 
     deployments(root, url, &alice, pk, &kv);
-    pipeline_apply(root, &alice, &org);
 
     // network, attest.
     assert_eq!(alice.run(&["network", "status"])["ok"], true);
@@ -1065,8 +1020,6 @@ fn scenario(root: &Path, url: &str) {
     let _ = alice_id;
 }
 
-/// `meroctl cloud compute pipeline apply`: a pipeline file that does not compile is refused before anything
-/// is packed; a good one ships as a release and comes back registered, with its hash and the modules it pins.
 /// `call --body` sends a file as the byte body and `call --view -o` writes a streamed answer
 /// to a file or stdout; their refusals leave nothing behind.
 /// `instance public-link`: once the organization allows them, a manager makes a link with a
@@ -1258,55 +1211,6 @@ fn byte_calls(root: &Path, alice: &Meroctl, publisher: &ed25519_dalek::SigningKe
 
     let _ = alice.run(&["instance", "delete", "blobs"]);
     let _ = alice.run(&["package", "uninstall", "com.test.files"]);
-}
-
-fn pipeline_apply(root: &Path, alice: &Meroctl, org: &str) {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/fixture-compute");
-    let built = calimero_app_build::build_in_repo_cache(&fixture).unwrap();
-    let (wasm, compute) = (
-        root.join("fanout.app.wasm"),
-        root.join("fanout.compute.wasm"),
-    );
-    std::fs::write(&wasm, &built.app.component).unwrap();
-    std::fs::write(&compute, &built.compute.unwrap().component).unwrap();
-    let out = root.join("fanout-dist");
-    let apply = |file: &Path, version: &str| {
-        alice.try_run(&[
-            "cloud",
-            "compute",
-            "pipeline",
-            "apply",
-            path(file),
-            "--wasm",
-            path(&wasm),
-            "--compute",
-            path(&compute),
-            "--package",
-            "com.test.fanout",
-            "--version",
-            version,
-            "--install-org",
-            org,
-            "--out",
-            path(&out),
-        ])
-    };
-
-    let broken = root.join("broken.yaml");
-    std::fs::write(
-        &broken,
-        "apiVersion: compute.calimero.network/v1\nkind: Pipeline\n",
-    )
-    .unwrap();
-    let refused = apply(&broken, "1.0.0").unwrap_err();
-    assert!(refused.contains("the pipeline is not valid"), "{refused}");
-    assert!(!out.exists(), "nothing is packed for a broken pipeline");
-
-    let shipped = apply(&fixture.join("pipelines/fanout.yaml"), "1.0.0").unwrap();
-    assert_eq!(shipped["installed"]["version"], "1.0.0", "{shipped}");
-    let fanout = &shipped["pipelines"]["fanout"];
-    assert!(fanout["hash"].is_string(), "{shipped}");
-    assert_eq!(fanout["pipeline"]["name"], "fanout", "{shipped}");
 }
 
 /// `meroctl app release` and `meroctl deployment`: a release shipped in one

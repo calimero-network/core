@@ -7,7 +7,6 @@ use serde_json::json;
 use super::jobs::{
     call_stating, call_with, charging, person, seal_of, submission, submit_of, world, RUNNER_CAPS,
 };
-use super::pipelines::{begin, start_step};
 use super::runs::{job_key, leader, report, reported_as, signed_timeout, World, DIGEST, INPUT};
 use super::*;
 use crate::api::app_export::{classify, Row};
@@ -151,7 +150,7 @@ fn a_tick_is_granted_at_most_what_the_budget_has_left_and_none_fails_the_job() {
     assert_eq!(j.state, JobState::Failed);
     assert_eq!(
         j.reason.as_deref(),
-        Some(super::super::pipelines::BUDGET_EXHAUSTED)
+        Some(super::super::budget::BUDGET_EXHAUSTED)
     );
     assert!(w.r.machine.run_record(T0).is_none());
     assert!(w.r.machine.state.component.head.open_jobs.is_empty());
@@ -2184,19 +2183,6 @@ fn an_export_names_no_step_run() {
     assert!(
         !holds(&export, "j0-1-0:s0."),
         "the export names the job's step runs, and so how many a tick started"
-    );
-}
-
-#[test]
-fn a_ticks_steps_leave_the_apps_pipeline_room_untouched() {
-    let mut w = wide_tick(calimero_app_host::MAX_ACTIVE_RUNS);
-    let a = begin(&mut w, "p1", &["a"]);
-    assert!(a.status == Status::Ok, "{a:?}");
-    let a = start_step(&mut w, "p1", "a");
-    assert!(a.status == Status::Ok, "{a:?}");
-    assert!(
-        w.r.machine.run_record("p1.a.0").is_some(),
-        "the job's steps took the app's room for pipeline runs"
     );
 }
 

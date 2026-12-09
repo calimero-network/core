@@ -1,6 +1,6 @@
 //! `manifest.json`: the signed description of a release and every shape nested in it.
 //!
-//! A manifest is either single-service (`wasm`, `abi`, `compute`, `pipelines` at the top) or
+//! A manifest is either single-service (`wasm`, `abi`, `compute` at the top) or
 //! multi-service (`services`); a non-empty `services` wins. [`BundleManifest::wasm_artifacts`]
 //! hides the difference, and [`BundleManifest::artifacts`] lists every file the signature
 //! covers.
@@ -18,12 +18,6 @@ use crate::{
 
 /// The node refuses a bundle's `manifest.json` above this size, before any signature check.
 pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-
-/// A package declares at most this many pipelines, across all its services.
-pub const MAX_PIPELINES_PER_PACKAGE: usize = 16;
-
-/// A pipeline file is at most this large, the pipeline compiler's own source cap.
-pub const MAX_PIPELINE_BYTES: u64 = 64 * 1024;
 
 /// A package declares at most this many recipes.
 pub const MAX_RECIPES_PER_PACKAGE: usize = 32;
@@ -77,13 +71,8 @@ pub struct BundleManifest {
     /// `services` is non-empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute: Option<BundleArtifact>,
-    /// Single-service pipelines ([`BundleService::pipelines`]). Ignored when `services` is
-    /// non-empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pipelines: Vec<BundleArtifact>,
-
-    /// Pipeline recipes, `recipes/<name>.yaml`: signed and digest-checked like every
-    /// artifact, never compiled or resolved at install, so one may name modules that are not
+    /// Recipes, `recipes/<name>.yaml`: signed and digest-checked like every
+    /// artifact, never interpreted by the node, so one may name modules that are not
     /// installed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recipes: Vec<BundleArtifact>,
@@ -264,9 +253,6 @@ pub struct BundleService {
     /// declares no compute methods.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute: Option<BundleArtifact>,
-    /// The service's pipelines: YAML files over its compute methods.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pipelines: Vec<BundleArtifact>,
 }
 
 /// One service's code, the same shape for single- and multi-service bundles.
@@ -274,10 +260,9 @@ pub struct WasmArtifact<'a> {
     /// The service's name; `None` for a single-service bundle.
     pub name: Option<&'a str>,
     /// The app component; `None` for a single-service bundle that ships only a compute
-    /// component or only pipelines.
+    /// component.
     pub wasm: Option<&'a BundleArtifact>,
     pub compute: Option<&'a BundleArtifact>,
-    pub pipelines: &'a [BundleArtifact],
 }
 
 /// Why a manifest declares something this node no longer has.
@@ -336,23 +321,21 @@ impl BundleManifest {
                     name: Some(&s.name),
                     wasm: Some(&s.wasm),
                     compute: s.compute.as_ref(),
-                    pipelines: &s.pipelines,
                 })
                 .collect();
         }
-        if self.wasm.is_none() && self.compute.is_none() && self.pipelines.is_empty() {
+        if self.wasm.is_none() && self.compute.is_none() {
             return Vec::new();
         }
         vec![WasmArtifact {
             name: None,
             wasm: self.wasm.as_ref(),
             compute: self.compute.as_ref(),
-            pipelines: &self.pipelines,
         }]
     }
 
     /// Every artifact the manifest declares, paired with its manifest field
-    /// (`services[0].pipelines[1]`).
+    /// (`services[0].compute`).
     ///
     /// The destructure names every field and has no `..`, so a new field does not compile
     /// until it is listed here or ignored on purpose.
@@ -361,7 +344,6 @@ impl BundleManifest {
             wasm,
             abi,
             compute,
-            pipelines,
             recipes,
             services,
             frontend,
@@ -392,14 +374,12 @@ impl BundleManifest {
         push_one(&mut out, "wasm".to_owned(), wasm.as_ref());
         push_one(&mut out, "abi".to_owned(), abi.as_ref());
         push_one(&mut out, "compute".to_owned(), compute.as_ref());
-        push_list(&mut out, "pipelines", pipelines);
         push_list(&mut out, "recipes", recipes);
         for (i, service) in services.iter().flatten().enumerate() {
             let at = format!("services[{i}]");
             out.push((format!("{at}.wasm"), &service.wasm));
             push_one(&mut out, format!("{at}.abi"), service.abi.as_ref());
             push_one(&mut out, format!("{at}.compute"), service.compute.as_ref());
-            push_list(&mut out, &format!("{at}.pipelines"), &service.pipelines);
         }
         if let Some(frontend) = frontend {
             push_list(&mut out, "frontend.files", &frontend.files);

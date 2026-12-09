@@ -213,31 +213,7 @@ fn undo_answers_answer_as_before() {
 }
 
 #[test]
-fn pipeline_and_file_answers_answer_as_before() {
-    writes_as_before::<super::pipelines::RunEstimate>(&json!({
-        "steps": { "a": { "runs": "1", "fuel": "2" } }, "fuel": "2",
-    }));
-    writes_as_before::<super::pipelines::RunEstimate>(&json!({
-        "steps": { "a": { "runs": "1", "fuel": "2", "cost": "3" } }, "fuel": "2",
-        "cost": "3", "priceVersion": 1,
-    }));
-    writes_as_before::<super::pipelines::PipelineStarted>(&json!({ "run": "r" }));
-    writes_as_before::<super::pipelines::PipelineStarted>(
-        &json!({ "run": "r", "worstCase": { "fuel": "9", "wallMs": "8" }, "retryOf": "q" }),
-    );
-    writes_as_before::<super::pipelines::PipelineRunList>(&json!({ "runs": [{
-            "id": "r", "pipeline": "p", "version": "1", "hash": "h", "computeBundle": "b",
-            "owner": "o", "inputs": {}, "params": {}, "caller": { "kind": "system" },
-            "payer": "p", "startTsMs": 1, "state": "running", "cancelRequested": false,
-            "failFast": false, "stopping": false, "steps": {}, "endTsMs": null,
-        }] }));
-    writes_as_before::<super::pipelines::PipelineCancelled>(&json!({ "run": "r" }));
-    writes_as_before::<crate::node::SignedPipelineReceipt>(
-        &json!({ "receipt": { "v": 1 }, "node": 1, "signature": "ab" }),
-    );
-    writes_as_before::<crate::packages::pipelines::ReleasePipelines>(&json!({
-        "p": { "hash": "h", "worstCaseFuel": "9", "modules": {}, "pipeline": { "steps": {} } },
-    }));
+fn package_answers_answer_as_before() {
     writes_as_before::<super::packages::CapabilityCard>(&json!({
         "package": "p", "version": "1.0.0", "service": null, "bundle": "b", "mpk": "m",
         "manifestHash": "h", "signer": "s", "name": null, "author": null, "outbound": [],
@@ -296,7 +272,7 @@ fn ops_answers_answer_as_before() {
     writes_as_before::<super::ops::NodeRemoved>(&json!({ "status": status() }));
     writes_as_before::<super::ops::ReplicasSet>(&json!({ "status": status(), "unchanged": true }));
     writes_as_before::<super::ops::PriceTableView>(&json!({}));
-    writes_as_before::<super::ops::PriceTableView>(&json!(calimero_pipeline::PriceTable {
+    writes_as_before::<super::ops::PriceTableView>(&json!(crate::system::PriceTable {
         version: 1,
         fuel_per_vcpu_second: 2,
         vcpu_second: 3,

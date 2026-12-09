@@ -54,7 +54,7 @@ FILTER_CASES = [
     ("two crates run both", ["crates/meroctl/src/main.rs", "crates/log/src/lib.rs"], "rdeps(=calimero-log)|rdeps(=meroctl)"),
     ("a deleted file counts as its crate", ["crates/log/src/this-file-was-deleted.rs"], "rdeps(=calimero-log)"),
     ("docs beside code add only the doc-commands test", ["crates/log/AGENTS.md", "crates/log/src/lib.rs"], "rdeps(=calimero-log)|rdeps(=meroctl)"),
-    ("site docs alone run the doc-commands test", ["docs/src/content/docs/build/guides/files-and-pipelines.mdx"], "rdeps(=meroctl)"),
+    ("site docs alone run the doc-commands test", ["docs/src/content/docs/build/guides/files.mdx"], "rdeps(=meroctl)"),
     ("an app's guide alone runs the doc-commands test", ["apps/kv-store/GUIDE.md"], "rdeps(=meroctl)"),
     ("a changelog runs nothing", ["crates/log/CHANGELOG.md"], EVERY),
     ("a crate the guests compile from runs every test", ["crates/sdk/src/lib.rs"], EVERY),

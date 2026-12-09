@@ -77,6 +77,16 @@ is a bug, and the CI checks below fail it.
 
 `crates/node/api-deprecations.toml` deprecates nothing now.
 
+**Pipelines run outside the node.** The node has no pipeline engine; the pipeline runner is an app-level service.
+These are gone:
+
+- Routes: `POST /pipelines/validate`, `POST /apps/{app}/pipelines/{name}/{runs,inputs,estimate}`, `GET /apps/{app}/pipeline-runs` and `/apps/{app}/pipeline-runs/{run}` with `/events`, `/receipt`, `/cancel` and `/retry`, `GET`/`PUT /apps/{app}/pipeline-settings`, and `GET /packages/{package}/{version}/pipelines`.
+- Reserved methods `__pipeline_start`, `__pipeline_cancel`, `__pipeline_input` and `__pipeline_settings`, and views `__pipeline_run` and `__pipeline_settings`.
+- Commands: `meroctl pipeline ...`, `meroctl cloud compute pipeline ...`, `meroctl package pipelines`, `meroctl app pack --pipeline` and `--service-pipeline`, and `meroctl account api-key create --pipelines`.
+- API keys: the `pipelines` scope, with its `PIPELINE_KEY_ONLY`, `BAD_PIPELINE_SCOPE` and `KEY_UPLOAD_LIMIT` errors.
+- Packages: the manifest's `pipelines` field and `pipelines/*.yaml` files (`PipelineRef`, module pinning, `MODULE_IN_USE`) and releases that ship only pipelines; `recipes` are unchanged.
+- Files and SDK: run-scoped files (`FileSeal.scope`), the step cache, step proofs and the node's pipeline receipts, `resultDays` retention, and `calimero_sdk::pipeline`.
+
 **1.0.0: a hard cutover from every release candidate.** Every stored format
 starts again at 1 under a new marker: the store's sealed node row is
 `store-format` (the release candidates' was `format`), a snapshot or backup
@@ -126,12 +136,8 @@ It rides the cutover above, so a cluster on rc.40 is recreated:
 - **Apps.** The WIT world moves to `calimero:app@1.0.0` (`[[cutover]] wit`): `blobs`, `runs.uploader`, `runs.publish` and `runs.grant-export` are gone, and an app built on an earlier minor of the world is refused at install.
   A release whose manifest declares `files.grants` is refused with `REMOVED_DECLARATION`.
   Apps rebuild against the SDK: `BlobRef::info`, `BlobRef::grant`, `files::uploader`, `files::grant_export` and `compute::publish` are gone, and `files::info` answers a file's size, hash and content type.
-- **Clients.** The routes under `/apps/{app}/blobs` and `/apps/{app}/files`, the pipeline-run export route and the `storage` answer's `blobs` field are gone (`[[cutover]]` entries); clients send a file as a call's byte body and take it out with an export.
+- **Clients.** The routes under `/apps/{app}/blobs` and `/apps/{app}/files` and the `storage` answer's `blobs` field are gone (`[[cutover]]` entries); clients send a file as a call's byte body and take it out with an export.
   `meroctl blob ...` and `meroctl file ...` are gone.
-- **Pipelines.** Pipelines read their inputs through the removed routes, so these do not work:
-  - starting a run over files;
-  - a package that is only pipelines;
-  - downloading or verifying a run's outputs (`meroctl cloud compute pipeline download`, `receipt --verify` checks the signature only).
 
 **1.0.0-rc.40: the system group is sharded.** The control plane is a root group
 (the fleet, packages, accounts and their passkeys, the organization directory),

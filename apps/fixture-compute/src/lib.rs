@@ -286,7 +286,7 @@ impl Compute {
         }
     }
 
-    /// Returns its argument, so a pipeline test sees what a step was given.
+    /// Returns its argument.
     #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
     pub fn echo(value: Vec<String>) -> app::Result<Vec<String>> {
         Ok(value)
