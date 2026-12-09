@@ -356,8 +356,8 @@ Each attempt names the method the running release marks as it is made, so a deli
 ## Job receipts
 
 `GET /apps/{app}/jobs/{job}/receipt` answers, once the job ended and none of its runs is still active, `{ receipt, node, signature }`, signed by the answering node's receipt key over `"calimero.job.receipt.v1\0" ‖ JCS(receipt)`.
-Only the app's owner, signed in with a passkey session, reads it over HTTP (`404 NOT_FOUND` for anyone else, as for an app they cannot see); app code reads it with the view-only `jobs.receipt(id, evidence)`, and only for a job its own app submitted.
-`404 NO_SUCH_JOB` names no job, `409 JOB_NOT_ENDED` a job still running, `409 NO_RECEIPT` a job that ended before receipts were sealed, `413 RECEIPT_TOO_LARGE` a job of over 2000 runs or a receipt over 4 MiB (the WIT call answers the same code).
+Only the app's owner, signed in with a passkey session, reads it over HTTP (`403 FORBIDDEN` for anyone else who can reach the app, `404 NOT_FOUND` for one who cannot see it); app code reads it with the view-only `jobs.receipt(id, evidence)`, and only for a job its own app submitted.
+`404 NO_SUCH_JOB` names no job, `409 JOB_NOT_ENDED` a job still running, `409 NO_RECEIPT` a job that ended before receipts were sealed, or one whose sealed files are missing (a seal path that finds nothing to keep writes nothing), `413 RECEIPT_TOO_LARGE` a job of over 2000 runs or a receipt of over 4 MiB, which the node stops reading at and the WIT call charges 4 MiB of fuel for (the WIT call answers the same code).
 `?version=1` (the default) leaves out evidence; `?version=2` adds each run's `JobEvidence` and the attestation of every job key that ran a tick or a step, else `400 BAD_VERSION`.
 
 The body names the job, the app and its release, the runner's and each step module's pinned component hash, the content id of the yaml, of each input and of each delivered file (by delivery index and name), one proof per run (ticks and steps, in start order), the total usage, the end state and its reason code.
@@ -367,7 +367,8 @@ A job's receipt rows and its pins (cut to their hashes when its record is slimme
 A job node's failure message is kept only in `jobReceiptProofs`, because the report's signature covers it; it leaves the node only with `?version=2`, and an export never carries it.
 A client checks it with `calimero_client::receipt::verify_signed_job_receipt` and `verify_job_runs`, and every SDK client has the same verifier, checked against the shared `receipt-vectors.json`.
 The signature check takes the app and job the caller asked for and the lowest version it accepts, and refuses a receipt of another job or app, of a lower version, or of a version other than 1 or 2, so a receipt of one job is never taken for another's.
-The runs check refuses a proof whose `index` or `step` is not the one its run id names (a tick's `index` is its tick number and its `step` is empty; a step's `index` is its place in its tick's starts).
+The runs check refuses a proof whose `index` is not the one its run id names (a tick's is its tick number, a step's its place in its tick's starts) and a tick's whose `step` is not empty.
+A step's `step` name is the runner's and is not checked against its run id.
 
 **What a receipt proves.**
 A run's outputs, usage, attempt and result hash are signed by the job node that ran it, once the job key's attestation is checked.

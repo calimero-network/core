@@ -49,7 +49,7 @@ interface Vectors {
   jobKeyBindings: { transportKey: string; jobKey: string; release: string; cluster: string; node: number; clusterIdentity: string | null; binding: string }[];
   jobScratchBindings: { inner: string; scratch: string; kms: Record<string, unknown> | null; binding: string }[];
   jobReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer };
-  jobRunReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer; expect: JobExpect; refused: { what: string; stage: 'signature' | 'runs'; expect: JobExpect; answer: ReceiptAnswer }[] };
+  jobRunReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer; expect: JobExpect; refused: { what: string; stage: 'signature' | 'runs'; error?: string; expect: JobExpect; answer: ReceiptAnswer }[] };
 }
 const v = JSON.parse(
   readFileSync(fileURLToPath(new URL('./fixtures/receipt-vectors.json', import.meta.url)), 'utf8'),
@@ -849,15 +849,30 @@ describe('a job receipt (core receipt_vectors jobRunReceipt)', () => {
     }
   });
 
-  it('is refused at the stage each refused vector names, and not before', async () => {
+  it('is refused at the stage each refused vector names, and not before, for the reason it names', async () => {
     expect(refused.length).toBeGreaterThan(0);
+    const reason = (e: unknown) => {
+      expect(Object.getPrototypeOf(e)).toBe(Error.prototype); // the verifier's own refusal, not a TypeError
+      return (e as Error).message;
+    };
     for (const r of refused) {
+      let said = '';
       if (r.stage === 'signature') {
-        await expect(verifyJobReceipt(r.answer, keyOf('1'), r.expect), r.what).rejects.toThrow();
-        continue;
+        said = await verifyJobReceipt(r.answer, keyOf('1'), r.expect).then(
+          () => expect.fail(`${r.what} was not refused`),
+          reason,
+        );
+      } else {
+        const receipt = await verifyJobReceipt(r.answer, keyOf('1'), r.expect);
+        said = await verifyJobRuns(receipt).then(() => expect.fail(`${r.what} was not refused`), reason);
       }
-      const receipt = await verifyJobReceipt(r.answer, keyOf('1'), r.expect);
-      await expect(verifyJobRuns(receipt), r.what).rejects.toThrow();
+      if (r.error) expect(said, r.what).toContain(r.error);
+    }
+  });
+
+  it('refuses a minVersion that is not a positive integer', async () => {
+    for (const minVersion of [undefined, null, '2', 0, -1, 1.5, NaN]) {
+      await expect(verifyJobReceipt(answer, keyOf('1'), { ...held, minVersion } as unknown as JobExpect), String(minVersion)).rejects.toThrow('minVersion');
     }
   });
 
