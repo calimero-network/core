@@ -487,7 +487,7 @@ impl AppMachine {
                     job, of, charged, ..
                 } if submitted => {
                     let charged = self.retry_charge(of, *charged);
-                    self.refund_submit(job, charged);
+                    self.refund_job(job, charged);
                 }
                 JobChange::Retry {
                     job,
@@ -500,7 +500,7 @@ impl AppMachine {
                     let retried =
                         self.retry_job(tx, ts_ms, acting, (job, of), (*max_usage, charged));
                     if retried.is_err() {
-                        self.refund_submit(job, charged);
+                        self.refund_job(job, charged);
                     }
                 }
                 JobChange::Cancel { job } => self.cancel_job(job, acting.caller),
@@ -644,7 +644,7 @@ impl AppMachine {
             .map(|f| self.retry_copy(tx, job, f, ts_ms, &mut left));
         let (yaml, inputs) = (copies.next(), copies.collect::<Vec<_>>());
         let yaml = yaml.ok_or(BAD_COMMANDS)?;
-        self.refund_submit(job, left);
+        self.refund_job(job, left);
         self.seal_inputs(job, &yaml, &inputs);
         let pins = self.job_pins(of);
         let mut record = Job {
