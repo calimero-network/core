@@ -341,10 +341,11 @@ Every file named is a file of the job by its content id, and a tick looks up at 
 
 A start names a large collect with a selector among its `inputs`, `{ "outputsOf": { "step": "<step name>" } }` or `{ "outputsOf": { "tick": <n> } }`, which apply expands into the content ids of the outputs of the done steps named so in every earlier tick of the job, or of all the done steps of tick `n`, an earlier tick, each in tick then start order, as the job's files (a step that did not end done made none).
 A step run in waves, or collected more than one tick after it ran, is named the same way.
-The job keeps each tick's step rows, content ids only, until it is released: at most `MAX_JOB_RUNS` rows.
+The job keeps each tick's step rows, content ids only, until it is released: at most `MAX_JOB_RUNS` rows and `MAX_JOB_KEPT_OUTPUTS` (50,000) ids; a step that would pass the second ends `tooManyOutputs` with none kept.
+The release removes the rows a page at a time, then the job's record is slimmed.
 A selector a start repeats is expanded once, and a file named by a selector and by a written id, or by two selectors, is an input once.
-Every id a selector expands counts against `MAX_TICK_START_INPUTS`, overlaps included, so the work a tick's starts make is bounded by it.
-The selector reads the job's own rows alone, so it never names another job's step, and a name no earlier step has, the current tick or a later one, a field it does not know or an object that is not a selector fails the job `BAD_COMMANDS`.
+Every row a selector reads, and every id it finds or a start writes, counts against `MAX_TICK_START_INPUTS`, overlaps included, so the work a tick's starts make is bounded by it and a read stops at the bound (`TOO_MANY_START_INPUTS`).
+The selector reads the job's own rows alone, so it never names another job's step, and a name no earlier step has, a tick with no steps, the current tick or a later one, a field it does not know or an object that is not a selector fails the job `BAD_COMMANDS`.
 It also names the outputs a step's `tooManyOutputs` kept out of the next tick's arguments.
 A start's inputs, written and expanded, are each kept once and at most `MAX_START_INPUTS` (10,000, the limit of a pipeline run's inputs), and a tick's starts name at most `MAX_TICK_START_INPUTS` (40,000) in all; past either the job fails `TOO_MANY_START_INPUTS` and starts nothing.
 Expanded ids count toward neither the 64 written ones nor `MAX_TICK_LOOKUPS`.
@@ -614,7 +615,8 @@ A job node exposes no usage series.
 | Arguments of a start | 64 KiB | `MAX_COMPUTE_ARGS_BYTES` |
 | Inputs of a run | 64 files, 2 GiB in all | `MAX_RUN_INPUTS`, `MAX_RUN_INPUT_BYTES` |
 | Inputs of a run a pipeline builds | 10,000 files, 2 GiB in all | `MAX_PIPELINE_RUN_INPUTS`, `MAX_RUN_INPUT_BYTES` |
-| Inputs of a job's step | 10,000 files by selector, 64 written; 40,000 in a tick | `MAX_START_INPUTS`, `MAX_TICK_START_INPUTS` |
+| Inputs of a job's step | 10,000 files by selector, 64 written; 40,000 rows and ids in a tick | `MAX_START_INPUTS`, `MAX_TICK_START_INPUTS` |
+| Output ids a job's step rows keep | 50,000 | `MAX_JOB_KEPT_OUTPUTS` |
 | One file (input or output) | 2 GiB | `MAX_FILE_BYTES` |
 | All files written by one compute run | 2 GiB | `MAX_COMPUTE_FILE_BYTES` |
 | All files written by one call | 64 MiB | `MAX_RUN_FILE_BYTES` |
