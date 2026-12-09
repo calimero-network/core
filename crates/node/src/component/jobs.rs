@@ -722,11 +722,8 @@ impl AppMachine {
             s.inputs.len() <= host::MAX_JOB_INPUTS && s.inputs.iter().all(|i| seen.insert(i));
         let blobs = &self.state.component.blobs.records;
         let leaves = |id: &String| {
-            (super::parse_hex32(id)).is_some_and(|raw| {
-                blobs
-                    .get(&raw)
-                    .is_some_and(|r| r.file.leaves() && r.file.scope.is_none())
-            })
+            (super::parse_hex32(id))
+                .is_some_and(|raw| blobs.get(&raw).is_some_and(|r| r.file.leaves()))
         };
         if !fits || !std::iter::once(&s.yaml).chain(&s.inputs).all(leaves) {
             return None;

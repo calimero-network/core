@@ -129,9 +129,9 @@ sign-in ceremonies, the event streams and the escape hatches (`post`,
 - **Sign-up policy.** `signUpPolicy()` says whether the cluster is `open`,
   `invite` or `closed` before any prompt; `signUp(_:name:invite:)` takes an
   organization or sign-up invite.
-- **Receipts.** `verifyPipelineReceipt` checks a pipeline run's receipt as
-  core's client does: attested receipt keys, the signature, each job report
-  and its job node's attestation.
+- **Receipts.** `verifyAppCluster` attests every replica's receipt key as
+  core's client does; `verifyJobReceiptSignature` and `verifyJobRuns` check a
+  job's receipt: the signature, each run's report and its job node's attestation.
 - **Retries.** A call or view that meets `503` or no answer is sent again with
   the same idempotency key (6 retries, 200 ms → 2 s), then the next node with
   the same key, then `UnavailableError`.

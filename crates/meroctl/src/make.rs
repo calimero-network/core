@@ -155,15 +155,9 @@ pub struct PackArgs {
     /// (a crate directory builds its own).
     #[arg(long = "service-compute", value_name = "NAME=PATH", value_parser = named_path)]
     pub service_compute: Vec<(String, PathBuf)>,
-    /// A pipeline YAML file of a service, `NAME=FILE` (repeatable).
-    #[arg(long = "service-pipeline", value_name = "NAME=FILE", value_parser = named_path)]
-    pub service_pipelines: Vec<(String, PathBuf)>,
     /// The compute component of the same build, packed as `compute.wasm`.
     #[arg(long)]
     pub compute: Option<PathBuf>,
-    /// A pipeline YAML file to ship (repeatable).
-    #[arg(long = "pipeline")]
-    pub pipelines: Vec<PathBuf>,
     /// A recipe YAML file to ship as `recipes/<name>.yaml` (repeatable): signed with the
     /// package and listed by the node, never compiled at install.
     #[arg(long = "recipe")]
@@ -887,8 +881,8 @@ fn component(path: &Path) -> eyre::Result<Vec<u8>> {
     Ok(data)
 }
 
-/// Each pipeline file as `<dir>/<file name>`, refusing two of one name.
-fn pipeline_files(dir: &str, files: &[&Path], flag: &str) -> eyre::Result<Vec<ArchiveFile>> {
+/// Each recipe file as `<dir>/<file name>`, refusing two of one name.
+fn recipe_files(dir: &str, files: &[&Path], flag: &str) -> eyre::Result<Vec<ArchiveFile>> {
     let mut out: Vec<ArchiveFile> = Vec::new();
     for f in files {
         let name = f
@@ -921,13 +915,13 @@ fn check_service_name(name: &str) -> eyre::Result<()> {
 
 /// The manifest's `services` (in the order given) and the files they name: a
 /// service's component as `services/<name>.wasm`, its compute component as
-/// `services/<name>.compute.wasm`, its pipelines under `services/<name>/pipelines/`.
+/// `services/<name>.compute.wasm`.
 /// A crate directory is built into DIR's target directory when DIR is given (a
 /// workspace's services share one), else its own (`target_dir`).
 fn pack_services(
     a: &PackArgs,
     services: &[(String, PathBuf)],
-) -> eyre::Result<(Value, Vec<ArchiveFile>, Vec<ArchiveFile>)> {
+) -> eyre::Result<(Value, Vec<ArchiveFile>)> {
     let mut names = BTreeSet::new();
     for (name, _) in services {
         check_service_name(name)?;
@@ -935,16 +929,11 @@ fn pack_services(
             bail!("service {name} is named twice");
         }
     }
-    for (flag, given) in [
-        ("--service-compute", &a.service_compute),
-        ("--service-pipeline", &a.service_pipelines),
-    ] {
-        if let Some((name, _)) = given.iter().find(|(n, _)| !names.contains(n.as_str())) {
-            bail!("{flag} {name}=..: the package has no service {name}");
-        }
+    if let Some((name, _)) = (a.service_compute.iter()).find(|(n, _)| !names.contains(n.as_str())) {
+        bail!("--service-compute {name}=..: the package has no service {name}");
     }
     let shared_target = a.dir.as_deref().map(target_dir);
-    let (mut list, mut components, mut pipelines) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut list, mut components) = (Vec::new(), Vec::new());
     for (name, path) in services {
         let computes: Vec<&Path> = a
             .service_compute
@@ -988,25 +977,9 @@ fn pack_services(
             );
             components.push((compute_path, compute));
         }
-        let files: Vec<&Path> = a
-            .service_pipelines
-            .iter()
-            .filter(|(n, _)| n == name)
-            .map(|(_, p)| p.as_path())
-            .collect();
-        let own = pipeline_files(
-            &format!("services/{name}/pipelines"),
-            &files,
-            "--service-pipeline",
-        )?;
-        if !own.is_empty() {
-            let declared: Vec<_> = own.iter().map(|(n, d)| artifact(n, d)).collect();
-            let _ = entry.insert("pipelines".into(), serde_json::to_value(declared)?);
-        }
-        pipelines.extend(own);
         list.push(Value::Object(entry));
     }
-    Ok((Value::Array(list), components, pipelines))
+    Ok((Value::Array(list), components))
 }
 
 /// `app pack`: the manifest the node reads, signed, and every file it names, as a `.mpk`.
@@ -1049,9 +1022,9 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
         &a.services
     };
     let mut fields: Vec<(&str, Value)> = Vec::new();
-    let (components, pipelines) = if services.is_empty() {
-        if !a.service_compute.is_empty() || !a.service_pipelines.is_empty() {
-            bail!("--service-compute and --service-pipeline belong to a --service: name the services too");
+    let components = if services.is_empty() {
+        if !a.service_compute.is_empty() {
+            bail!("--service-compute belongs to a --service: name the services too");
         }
         let (mut wasm, mut compute) = (
             a.wasm.as_deref().map(component).transpose()?,
@@ -1063,8 +1036,8 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
             wasm = Some(built.app.component);
             compute = built.compute.map(|c| c.component);
         }
-        if wasm.is_none() && compute.is_none() && a.pipelines.is_empty() {
-            bail!("give --wasm, --compute or both, or the app's crate DIR, or --pipeline files that name registry modules");
+        if wasm.is_none() && compute.is_none() {
+            bail!("give --wasm, --compute or both, or the app's crate DIR");
         }
         let mut components: Vec<ArchiveFile> = Vec::new();
         for (key, name, data) in [
@@ -1076,30 +1049,23 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
                 components.push((name.to_owned(), data));
             }
         }
-        let files: Vec<&Path> = a.pipelines.iter().map(PathBuf::as_path).collect();
-        let pipelines = pipeline_files("pipelines", &files, "--pipeline")?;
-        if !pipelines.is_empty() {
-            let list: Vec<_> = pipelines.iter().map(|(n, d)| artifact(n, d)).collect();
-            fields.push(("pipelines", serde_json::to_value(list)?));
-        }
-        (components, pipelines)
+        components
     } else {
         for (flag, given) in [
             ("--wasm", a.wasm.is_some()),
             ("--compute", a.compute.is_some()),
-            ("--pipeline", !a.pipelines.is_empty()),
         ] {
             if given {
-                bail!("{flag} packs a single-service app; a package of services (--service, or DIR's services) takes each service's own: --service-compute, --service-pipeline");
+                bail!("{flag} packs a single-service app; a package of services (--service, or DIR's services) takes each service's own: --service-compute");
             }
         }
-        let (list, components, pipelines) = pack_services(a, services)?;
+        let (list, components) = pack_services(a, services)?;
         fields.push(("services", list));
-        (components, pipelines)
+        components
     };
 
     let recipe_paths: Vec<&Path> = a.recipes.iter().map(PathBuf::as_path).collect();
-    let recipes = pipeline_files("recipes", &recipe_paths, "--recipe")?;
+    let recipes = recipe_files("recipes", &recipe_paths, "--recipe")?;
     if !recipes.is_empty() {
         let list: Vec<_> = recipes.iter().map(|(n, d)| artifact(n, d)).collect();
         fields.push(("recipes", serde_json::to_value(list)?));
@@ -1301,7 +1267,6 @@ pub fn pack(a: &PackArgs) -> eyre::Result<Value> {
     let mut tar = tar::Builder::new(gz);
     let mut entries: Vec<(&str, &[u8])> = vec![("manifest.json", &signed)];
     entries.extend(components.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
-    entries.extend(pipelines.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
     entries.extend(recipes.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
     if let Some((_, files)) = &frontend {
         entries.extend(files.iter().map(|(n, d)| (n.as_str(), d.as_slice())));

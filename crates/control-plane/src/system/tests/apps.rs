@@ -1996,7 +1996,6 @@ fn only_an_organizations_owner_and_admins_approve_its_upgrades() {
         label: "ci".into(),
         apps: None,
         methods: None,
-        pipelines: None,
         read_only: false,
         allow_confirm: false,
         expires_at: 100,

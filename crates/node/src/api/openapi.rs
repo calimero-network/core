@@ -1108,73 +1108,7 @@ fn components() -> Vec<Component> {
         )
         .of::<super::jobs::JobCancelled>(),
         component(
-            "PipelineCancelled",
-            "What `POST /apps/{app}/pipeline-runs/{run}/cancel` answers: the run cancelled.",
-            "{ run: string }",
-        )
-        .of::<super::pipelines::PipelineCancelled>(),
-        component(
-            "PipelineRunList",
-            "`GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first.",
-            "{ runs: #PipelineRunView[] }",
-        )
-        .of::<super::pipelines::PipelineRunList>(),
-        component(
-            "PipelineCaller",
-            "Who started a pipeline run.",
-            r#"{ kind: "account", account: string } | { kind: "apiKey", key: string, account: string } | { kind: "public" } | { kind: "app", app: string } | { kind: "system" } | { kind: "visitor", link: string, key: string }"#,
-        )
-        .of::<crate::types::Caller>(),
-        component(
-            "PipelineUsage",
-            "An amount of fuel and wall time, both decimal strings; `wallMs` is the total of the jobs' own wall time, not the clock's.",
-            "{ fuel: string, wallMs: string }",
-        )
-        .of::<super::pipelines::UsageView>(),
-        component(
-            "PipelineRunBudget",
-            "The usage budget of a pipeline run: the most all its jobs may use together, and what the pipeline could use at its caps.",
-            "{ maxUsage: #PipelineUsage, worstCase: #PipelineUsage }",
-        )
-        .of::<super::pipelines::PipelineUsageView>(),
-        component(
-            "PipelineRunCost",
-            "The cost cap of a pipeline run that started before usage budgets, and the price table it was admitted under; the figures that can pass 2^53 are decimal strings.",
-            "{ maxCost: u64, priceVersion: uint, table: { version: uint, fuelPerVcpuSecond: uint, vcpuSecond: uint, gibSecond: uint, connectorGib: uint, storageGibMonth: uint, egressGib: uint }, worstCase: u64 }",
-        )
-        .of::<super::pipelines::PipelineCostView>(),
-        component(
-            "PipelineRunOutput",
-            "A file a pipeline step made or a run took in: its size and hash only to those who handle the app's files.",
-            "{ id: string, size?: uint, sha256?: string }",
-        )
-        .of::<super::pipelines::PipelineOutputView>(),
-        component(
-            "PipelineRunStep",
-            "One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap of a run that started before usage budgets.",
-            r#"{ status: "pending" | "running" | "succeeded" | "failed" | "skipped" | "upstreamFailed" | "cancelled", runs?: string[], resultsTooLarge: bool, reason: string | null, fan: { total: uint, items: uint, batch: uint, allowed: uint }, finished: uint, failedItems: uint, cachedCount?: uint, cachedItems: uint, cachedKeys?: { [string]: string }, cost?: u64, capped?: bool, legacyItems?: uint, cached: bool, outputs?: #PipelineRunOutput[], result?: any, results?: any[] | null }"#,
-        )
-        .of::<super::pipelines::PipelineStepView>(),
-        component(
-            "PipelineRunView",
-            "A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap of a run that started before usage budgets. `usage` and `usageSoFar` are under a usage budget.",
-            r#"{ id: string, pipeline: string, version: string, hash: string, computeBundle: string, modules?: { [string]: string }, owner: string, inputs: { [string]: string[] }, inputFiles?: { [string]: #PipelineRunOutput }, params: { [string]: any }, caller: #PipelineCaller, payer: string, startTsMs: uint, state: "running" | "succeeded" | "succeededWithFailures" | "failed" | "cancelled", cancelRequested: bool, failFast: bool, stopping: bool, steps: { [string]: #PipelineRunStep }, endTsMs: uint | null, cost?: #PipelineRunCost, costSoFar?: u64, usage?: #PipelineRunBudget, usageSoFar?: #PipelineUsage, retryOf?: string, limits?: { [string]: { fuel: uint | null, memoryMib: uint | null, wallSecs: uint | null } }, secretParams?: string[] }"#,
-        )
-        .of::<super::pipelines::PipelineRunView>(),
-        component(
-            "PipelineInput",
-            "What adding a pipeline input answers: the file's id (hex), size and SHA-256 (hex).",
-            "{ id: string, size: uint, sha256: string }",
-        )
-        .of::<super::pipelines::PipelineInput>(),
-        component(
-            "PipelineStarted",
-            "What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it retries.",
-            "{ run: string, worstCase?: #PipelineUsage, retryOf?: string }",
-        )
-        .of::<super::pipelines::PipelineStarted>(),
-        component(
-            "PlacedApp",
+                    "PlacedApp",
             "An app's group and replica nodes.",
             "{ app: string, group: uint, replicas: uint[] }",
         )
@@ -1234,18 +1168,6 @@ fn components() -> Vec<Component> {
         )
         .of::<super::restore::RecoveryFiles>(),
         component(
-            "ReleasePipeline",
-            "A registered pipeline: its hash, worst-case fuel (a decimal string), the module releases it pins, and its canonical JSON.",
-            "{ hash: string, worstCaseFuel: string, modules: { [string]: { package: string, version: string, compute: string } }, pipeline: any }",
-        )
-        .of::<crate::packages::pipelines::ReleasePipeline>(),
-        component(
-            "ReleasePipelines",
-            "`GET /packages/{package}/{version}/pipelines`: the release's pipelines by name.",
-            "{ [string]: #ReleasePipeline }",
-        )
-        .of::<crate::packages::pipelines::ReleasePipelines>(),
-        component(
             "ReleaseRecipe",
             "A recipe: the SHA-256 of its source (lowercase hex) and the source.",
             "{ hash: string, source: string }",
@@ -1264,29 +1186,11 @@ fn components() -> Vec<Component> {
         )
         .of::<super::ops::ReplicasSet>(),
         component(
-            "RunEstimate",
-            "What `POST /apps/{app}/pipelines/{name}/estimate` answers: per step its runs and fuel, the whole run's fuel, and its cost and the price table's version when the cluster has one; every figure a decimal string.",
-            "{ steps: { [string]: #StepEstimate }, fuel: string, cost?: string, priceVersion?: uint }",
-        )
-        .of::<super::pipelines::RunEstimate>(),
-        component(
             "RunList",
             "`GET /apps/{app}/runs`: a page of the app's compute runs, newest first, and the cursor of the next page (`null`: none).",
             "{ runs: #Run[], next: string | null }",
         )
         .of::<crate::node::RunList>(),
-        component(
-            "PipelineSettings",
-            "`GET /apps/{app}/pipeline-settings`: the days a pipeline run's final outputs are held after it ends.",
-            "{ resultDays: uint }",
-        )
-        .of::<super::apps::PipelineSettings>(),
-        component(
-            "PipelineSettingsSet",
-            "What `PUT /apps/{app}/pipeline-settings` answers: the days and the app log's entry.",
-            "{ resultDays: uint, index: uint }",
-        )
-        .of::<super::apps::PipelineSettingsSet>(),
         component(
             "SecretCleared",
             "What `DELETE /apps/{app}/secrets/{name}` answers: the app log's entry.",
@@ -1306,23 +1210,11 @@ fn components() -> Vec<Component> {
         )
         .of::<super::origins::ServedOrigins>(),
         component(
-            "SignedPipelineReceipt",
-            "`GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it.",
-            "{ receipt: any, node: uint, signature: string }",
-        )
-        .of::<crate::node::SignedPipelineReceipt>(),
-        component(
             "SignedJobReceipt",
             "`GET /apps/{app}/jobs/{job}/receipt`: a job's receipt (`calimero_client::receipt::JobReceipt`) with the signature of the answering node's receipt key over it, under its own signature domain.",
             "{ receipt: any, node: uint, signature: string }",
         )
         .of::<crate::node::SignedJobReceipt>(),
-        component(
-            "StepEstimate",
-            "One step's estimate: its runs, fuel and (with a price table) cost, as decimal strings.",
-            "{ runs: string, fuel: string, cost?: string }",
-        )
-        .of::<super::pipelines::StepEstimate>(),
         component(
             "SystemRecovered",
             "What `POST /ops/recover` answers: the apps and accounts the system state was founded with again, and the index of the `system` file it came from.",
@@ -1461,18 +1353,6 @@ fn components() -> Vec<Component> {
             "{ packages: #Package[] }",
         )
         .of::<super::packages::PackageList>(),
-        component(
-            "PipelineError",
-            "One error in a pipeline: where (a path into it, empty for the whole), its code and what is wrong.",
-            "{ path: string, code: string, message: string }",
-        )
-        .of::<crate::packages::pipelines::PipelineError>(),
-        component(
-            "PipelineValidation",
-            "`POST /pipelines/validate`: whether the pipeline compiles (and, against a release, checks), every error, its canonical JSON, and its worst-case fuel and cost (decimal strings).",
-            "{ ok: bool, errors: #PipelineError[], pipeline?: any, worstCaseFuel?: string, worstCaseCost?: string }",
-        )
-        .of::<crate::packages::pipelines::PipelineValidation>(),
         component(
             "PublisherBinding",
             "Which organization publishes the packages a signing key signs.",
@@ -2313,7 +2193,7 @@ fn components() -> Vec<Component> {
         component(
             "ApiKey",
             "An API key as the account's list shows it (never its secret): `apps` and `methods` are `null` for every one; `upgrades` makes it an upgrade key.",
-            "{ keyId: string, account: string, label: string, apps: string[] | null, methods: string[] | null, pipelines?: string[], readOnly: bool, allowConfirm: bool, expiresAt: uint, upgrades?: { app: string, package: string, signer: string, proofKey: string } }",
+            "{ keyId: string, account: string, label: string, apps: string[] | null, methods: string[] | null, readOnly: bool, allowConfirm: bool, expiresAt: uint, upgrades?: { app: string, package: string, signer: string, proofKey: string } }",
         )
         .of::<crate::types::ApiKeyRecord>(),
         component(
@@ -2645,11 +2525,11 @@ fn operations() -> Vec<Op> {
             .errors(&[(404, "NOT_FOUND")]),
         delete("/auth/aliases/{alias}", "alias_delete", SignedIn, "Remove an alias").ok("{}"),
         post("/auth/apikeys", "apikey_create", AccountHolder, "Make an API key")
-            .about("Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `pipelines` (1 to 64 names, with `apps`: `400 BAD_PIPELINE_SCOPE`) makes a pipeline key, which runs those pipelines of those apps, calls no app method (`methods` may name only `__blob`, to upload the files a run takes in, at most 1000 files and 1 GiB per key, `429 KEY_UPLOAD_LIMIT`: it then reads only the files its pipelines' runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is `403 PIPELINE_KEY_ONLY` off the pipeline and method routes; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.")
-            .bytes_json::<super::ApiKeyBody>("{ label?: string, apps?: string[], methods?: string[], pipelines?: string[], readOnly?: bool, allowConfirm?: bool, ttlSecs?: uint, upgrades?: { app: string, package?: string }, then?: { app: string, method: string, args?: any }[], confirm?: #Confirm }")
+            .about("Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.")
+            .bytes_json::<super::ApiKeyBody>("{ label?: string, apps?: string[], methods?: string[], readOnly?: bool, allowConfirm?: bool, ttlSecs?: uint, upgrades?: { app: string, package?: string }, then?: { app: string, method: string, args?: any }[], confirm?: #Confirm }")
             .ok("#ApiKeyMade")
             .step_up()
-            .errors(&[(400, "BAD_FOLLOW_UP"), (400, "BAD_PIPELINE_SCOPE"), (400, "BAD_UPGRADE_KEY"), (400, "RESERVED_METHOD"), (400, "WRONG_CHALLENGE"), (409, "FEATURE_NOT_ACTIVE"), (413, "ARGS_TOO_LARGE"), (422, "FOLLOW_UP_FAILED"), (429, "QUOTA_EXCEEDED")]),
+            .errors(&[(400, "BAD_FOLLOW_UP"), (400, "BAD_UPGRADE_KEY"), (400, "RESERVED_METHOD"), (400, "WRONG_CHALLENGE"), (409, "FEATURE_NOT_ACTIVE"), (413, "ARGS_TOO_LARGE"), (422, "FOLLOW_UP_FAILED"), (429, "QUOTA_EXCEEDED")]),
         get("/auth/apikeys", "apikey_list", AccountHolder, "The account's API keys").ok("#ApiKeyList"),
         delete("/auth/apikeys/{key}", "apikey_revoke", AccountHolder, "Revoke an API key")
             .opt_json::<super::ConfirmOnlyBody>("#ConfirmOnly")
@@ -2849,16 +2729,6 @@ fn operations() -> Vec<Op> {
             .ok("#UpgradeRun")
             .step_up()
             .errors(&[(400, "NOT_A_UNIT"), (400, "NO_REGISTRY"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CONFLICT"), (409, "OUTSIDE_DEPLOYMENT"), (409, "FEATURE_NOT_ACTIVE"), (409, "USES_NOT_INSTALLED")]),
-        get("/apps/{app}/pipeline-settings", "app_pipeline_settings", SignedIn, "An app's pipeline settings")
-            .about("`resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.")
-            .ok("#PipelineSettings")
-            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
-        put("/apps/{app}/pipeline-settings", "app_pipeline_settings_set", AccountHolder, "Set how long an app's pipeline results are kept")
-            .about("Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90;")
-            .json::<super::apps::PipelineSettingsBody>("{ resultDays: uint, confirm?: #Confirm }")
-            .ok("#PipelineSettingsSet")
-            .step_up()
-            .errors(&[(400, "BAD_RESULT_DAYS"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CONFLICT"), (409, "FEATURE_NOT_ACTIVE")]),
         get("/apps/{app}/secrets", "app_secrets", SignedIn, "The secrets an app's release declares")
             .about("For each secret the release the instance runs declares (its signed manifest's `secrets`): its binding, the one `host`, the path prefixes there it is attached under (`paths`, on whole segments; `/` for every path) and the one place the node attaches it (`header` with its `format`, or `bodyField`), with `binding` saying it in one line (\"sends OPENAI_API_KEY as the Authorization header (Bearer …) to api.openai.com under /v1/\"), its description and whether it is required, and `source`: `app` when the instance has its own value (with its `fingerprint`, the first 16 hex digits of its SHA-256, `setBy` and `setAt`), else `deployment` when the deployment it was created from holds one (`deployment_secret_set`; nothing more of it), else `operator` when the cluster operator's value of it is granted to the instance or its organization and scoped to its package, signer and the binding's host (`ops_secret_set`, `ops_secret_grant`; nothing more of it), else `cluster` (a node's operator value, if it bound one). `managed: true` when a secret of the cluster operator's of that name is scoped to the release's package and signer: then no value of the instance's own or its deployment's is used, `source` is `operator` while the secret is granted to the instance and bound to the binding's host, else `cluster`. Never a value. The owner, or whoever manages the organization's apps.")
             .ok("#AppSecrets")
@@ -2970,7 +2840,7 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(404, "NOT_FOUND"), (403, "FORBIDDEN"), (404, "NOT_ATTACHED"), (409, "FEATURE_NOT_ACTIVE")]),
         post("/apps/{app}/export", "export_app", AccountHolder, "Export the whole app")
-            .about("The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do, or when the file it is sending becomes run-scoped.")
+            .about("The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.")
             .json::<super::app_export::ExportBody>("{ confirm?: #Confirm }")
             .stream("the stream, `application/vnd.calimero.stream`")
             .step_up()
@@ -2980,7 +2850,7 @@ fn operations() -> Vec<Op> {
             .ok("#BytesEgressLog")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/export/{reference}", "export_ref", SignedIn, "Export one file of the app")
-            .about("The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: an API key made for pipelines reaches only the files of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).")
+            .about("The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).")
             .stream("the stream, `application/vnd.calimero.stream`")
             .errors(&[(400, "BAD_REQUEST"), (401, "UNAUTHENTICATED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (429, "TOO_MANY_EXPORTS"), (429, "RATE_LIMITED"), (503, "BUSY")]),
         get("/apps/{app}/public/{method}", "public_view_read", Anyone, "Read a public view")
@@ -2988,15 +2858,6 @@ fn operations() -> Vec<Op> {
             .query::<super::public_views::PublicViewQuery>("{ args?: string, minIndex?: uint }")
             .any_bytes("the view's value as JSON, or the stream's bytes")
             .errors(&[(400, "BAD_QUERY"), (404, "NOT_FOUND"), (413, "TOO_LARGE"), (429, "TOO_MANY_READS"), (503, "NOT_CAUGHT_UP")]),
-        post("/pipelines/validate", "pipelines::validate", SignedIn, "Validate a pipeline")
-            .about("Every problem of `source`; with `package` and `version` (both, a release the caller sees) also against that release's methods, modules and the cluster's pools. Writes nothing.")
-            .json::<super::pipelines::ValidateBody>("{ source: string, package?: string, version?: string }")
-            .ok("#PipelineValidation")
-            .errors(&[(400, "BAD_RELEASE"), (404, "NOT_FOUND")]),
-        get("/packages/{package}/{version}/pipelines", "package_pipelines", SignedIn, "A release's pipelines")
-            .about("The pipelines the release registers, by name: `hash`, `worstCaseFuel` (a decimal string), the `modules` they pin and the canonical `pipeline`. `404` for a release the caller may not see.")
-            .ok("#ReleasePipelines")
-            .errors(&[(404, "NOT_FOUND")]),
         get("/packages/{package}/{version}/recipes", "package_recipes", SignedIn, "A release's recipes")
             .about("The recipes the release ships, by name: the SHA-256 `hash` and the `source` of each, as signed. They are never compiled or resolved at install, so one may name a module that is not installed. `404` for a release the caller may not see.")
             .ok("#ReleaseRecipes")
@@ -3010,59 +2871,15 @@ fn operations() -> Vec<Op> {
             .query::<super::packages::CapabilitiesQuery>("{ service?: string }")
             .ok("#CapabilityCard")
             .errors(&[(400, "BAD_REQUEST"), (400, "NO_SUCH_SERVICE"), (404, "NOT_FOUND")]),
-        post("/apps/{app}/pipelines/{name}/estimate", "pipelines::estimate_run", SignedIn, "Estimate a pipeline run")
-            .about("The owner and the organization's members. Runs, fuel and cost of a run of a pipeline the app's release registers, for `inputs` (file ids, only counted) or `counts`, not both; numbers as decimal strings.")
-            .json::<super::pipelines::EstimateBody>("{ inputs?: { [string]: string[] }, counts?: { [string]: uint }, params?: { [string]: any } }")
-            .ok("#RunEstimate")
-            .errors(&[(400, "BAD_INPUTS"), (400, "BAD_PARAMS"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_PIPELINE")]),
-        post("/apps/{app}/pipelines/{name}/inputs", "pipelines::add_input", SignedIn, "Add a pipeline input")
-            .about("Who may start a run of the pipeline (a pipeline key only one it names). The body, up to 16 MiB, becomes a file of the app with the request's content type, charged to the app's payer, on a majority of its replicas; `id` is what a start names in `inputs`. It is held an hour unless a run takes it in, and counts toward the unused-body caps of `POST /apps/{app}/methods/{method}` until then.")
-            .raw("application/octet-stream", "the file's bytes")
-            .ok("#PipelineInput")
-            .errors(&[(400, "BAD_BODY"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_PIPELINE"), (413, "TOO_LARGE"), (429, "QUOTA_EXCEEDED"), (429, "TOO_MANY_BODIES"), (429, "TOO_MANY_UNUSED_BODIES"), (503, "BYTES_UNAVAILABLE"), (503, "UNAVAILABLE")]),
-        post("/apps/{app}/pipelines/{name}/runs", "pipelines::start", SignedIn, "Start a pipeline run")
-            .about("The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).")
-            .json::<super::pipelines::StartBody>("{ inputs?: { [string]: string[] }, params?: { [string]: any }, maxUsage?: { fuel: string, wallMs: string }, idempotencyKey?: string }")
-            .ok("#PipelineStarted")
-            .errors(&[(400, "BAD_IDEMPOTENCY_KEY"), (400, "BAD_INPUTS"), (400, "BAD_MAX_USAGE"), (400, "BAD_PARAMS"), (400, "MAX_USAGE_REQUIRED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_PIPELINE"), (409, "CLUSTER_NOT_UPGRADED"), (409, "FEATURE_NOT_ACTIVE"), (409, "IDEMPOTENCY_KEY_REUSED"), (410, "INPUT_EXPIRED"), (422, "PIPELINES_NEED_ONE_SERVICE"), (429, "TOO_MANY_PIPELINE_RUNS"), (503, "UNAVAILABLE")])
-            .retry_safe_with("idempotencyKey"),
-        get("/apps/{app}/pipeline-runs", "pipelines::list", AppAccess, "An app's pipeline runs")
-            .about("The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.")
-            .query::<super::pipelines::ListQuery>("{ limit?: string }")
-            .ok("#PipelineRunList")
-            .errors(&[(400, "BAD_LIMIT"), (404, "NOT_FOUND")]),
-        get("/apps/{app}/pipeline-runs/{run}", "pipelines::get", AppAccess, "One pipeline run")
-            .about("Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.")
-            .ok("#PipelineRunView")
-            .errors(&[(404, "NOT_FOUND")]),
-        get("/apps/{app}/pipeline-runs/{run}/events", "pipeline_events::events", AppAccess, "A pipeline run as server-sent events")
-            .about("Whoever may read the run. Metadata only; at most 64 streams per app per node, and one lasts an hour.")
-            .events("a `snapshot`, then `run` and `step` per change, then `end`, and the stream closes")
-            .errors(&[(404, "NOT_FOUND"), (429, "TOO_MANY_SUBSCRIBERS")]),
-        get("/apps/{app}/pipeline-runs/{run}/receipt", "pipeline_receipt::receipt", SignedIn, "A pipeline run's receipt")
-            .about("The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.")
-            .query::<super::pipeline_receipt::ReceiptQuery>("{ version?: uint }")
-            .ok("#SignedPipelineReceipt")
-            .errors(&[(400, "BAD_VERSION"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "RUN_NOT_ENDED")]),
         get("/apps/{app}/jobs/{job}/receipt", "job_receipt::receipt", Session, "A job's receipt")
             .about("The app's owner only, in a passkey session; an API key is refused. For a job that has ended with every run of it: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proofs (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out. The submitting app reads the same with `jobs.receipt`.")
             .query::<super::job_receipt::ReceiptQuery>("{ version?: uint }")
             .ok("#SignedJobReceipt")
             .errors(&[(400, "BAD_VERSION"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (404, "NO_SUCH_JOB"), (409, "JOB_NOT_ENDED"), (409, "NO_RECEIPT"), (413, "RECEIPT_TOO_LARGE")]),
-        post("/apps/{app}/pipeline-runs/{run}/cancel", "pipelines::cancel", SignedIn, "Cancel a pipeline run")
-            .about("The owner and the organization's members. Its pending steps end cancelled and its running steps' runs stop.")
-            .ok("#PipelineCancelled")
-            .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/jobs/{job}/cancel", "jobs::cancel", Session, "Cancel a job")
             .about("The app's owner only; an API key is refused. The job ends `cancelled` and its active runs stop; its pending deliveries still go out. The submitter cancels from the app with `jobs.cancel`.")
             .ok("#JobCancelled")
             .errors(&[(403, "FORBIDDEN"), (404, "NO_SUCH_JOB"), (409, "JOB_ENDED")]),
-        post("/apps/{app}/pipeline-runs/{run}/retry", "pipelines::retry", SignedIn, "Retry a pipeline run")
-            .about("The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.")
-            .json::<super::pipelines::RetryBody>("{ limits?: { [string]: { fuel?: uint, memoryMib?: uint, wallSecs?: uint } }, maxUsage?: { fuel: string, wallMs: string }, idempotencyKey?: string }")
-            .ok("#PipelineStarted")
-            .errors(&[(400, "BAD_IDEMPOTENCY_KEY"), (400, "BAD_LIMITS"), (400, "BAD_MAX_USAGE"), (400, "LIMIT_EXCEEDS_CAP"), (400, "MAX_USAGE_REQUIRED"), (403, "FORBIDDEN"), (404, "NOT_FOUND"), (409, "CLUSTER_NOT_UPGRADED"), (409, "FEATURE_NOT_ACTIVE"), (409, "IDEMPOTENCY_KEY_REUSED"), (409, "STILL_RUNNING"), (410, "INPUT_EXPIRED"), (429, "TOO_MANY_PIPELINE_RUNS"), (503, "UNAVAILABLE")])
-            .retry_safe_with("idempotencyKey"),
         get("/apps/{app}/xcalls", "app_xcalls", SignedIn, "An app's cross-app calls")
             .about("The owner or an organization admin: how many calls wait in its outbox for delivery (`pending`, a count), and its dead letters, oldest first (`atMs`: the entry time it was dead-lettered at, Unix milliseconds).")
             .ok("#XcallsReport")
@@ -3693,7 +3510,7 @@ fn tag(path: &str) -> &'static str {
         "health" | "attestation" | "releases" | "publishers" | "recover" => "Public",
         "auth" => "Accounts",
         "bundles" | "packages" | "package-origins" => "Packages",
-        "apps" | "pipelines" => "Apps",
+        "apps" => "Apps",
         "orgs" | "invites" => "Organizations",
         "consent" => "Consent",
         "ops" => "Ops",
@@ -4156,10 +3973,7 @@ mod tests {
         ("actions::", include_str!("actions.rs")),
         ("crate::consent_page::", include_str!("../consent_page.rs")),
         ("restore::", include_str!("restore.rs")),
-        ("pipelines::", include_str!("pipelines.rs")),
         ("jobs::", include_str!("jobs.rs")),
-        ("pipeline_events::", include_str!("pipeline_events.rs")),
-        ("pipeline_receipt::", include_str!("pipeline_receipt.rs")),
         ("job_receipt::", include_str!("job_receipt.rs")),
     ];
 

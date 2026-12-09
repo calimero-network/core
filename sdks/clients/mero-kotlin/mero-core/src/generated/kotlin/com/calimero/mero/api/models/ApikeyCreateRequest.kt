@@ -37,7 +37,6 @@ import kotlinx.serialization.Contextual
  * @param label 
  * @param apps 
  * @param methods 
- * @param pipelines 
  * @param readOnly 
  * @param allowConfirm 
  * @param ttlSecs 
@@ -57,9 +56,6 @@ data class ApikeyCreateRequest (
 
     @SerialName(value = "methods")
     val methods: kotlin.collections.List<kotlin.String>? = null,
-
-    @SerialName(value = "pipelines")
-    val pipelines: kotlin.collections.List<kotlin.String>? = null,
 
     @SerialName(value = "readOnly")
     val readOnly: kotlin.Boolean? = null,

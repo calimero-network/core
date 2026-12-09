@@ -149,13 +149,6 @@ pub enum PackageCmd {
     Versions { package: String },
     /// A package's newest installed version.
     GetLatestVersion { package: String },
-    /// The pipelines a version registers (default: the newest installed): name, hash,
-    /// worst-case fuel, the modules it pins and the canonical pipeline.
-    Pipelines {
-        package: String,
-        #[arg(long)]
-        version: Option<String>,
-    },
     /// Uninstall one version, or the whole package. Refused while an instance runs it.
     Uninstall {
         package: String,
@@ -405,13 +398,6 @@ pub async fn run_package(cmd: PackageCmd, env: &Env) -> eyre::Result<Value> {
         }
         PackageCmd::GetLatestVersion { package } => {
             json!({ "package": package, "latest": packages.get(&package).await?.latest })
-        }
-        PackageCmd::Pipelines { package, version } => {
-            let version = match version {
-                Some(v) => v,
-                None => packages.get(&package).await?.latest,
-            };
-            env.client.package_pipelines(&package, &version).await?
         }
         PackageCmd::Uninstall { package, version } => match version {
             Some(v) => to_json(&packages.version_uninstall(&package, &v).await?)?,

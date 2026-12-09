@@ -23,8 +23,8 @@ use tracing::{debug, warn};
 
 use crate::{
     verify_frontend_file, verify_manifest_signature, BundleArtifact, BundleManifest, FrontendError,
-    ManifestVerification, MAX_MANIFEST_BYTES, MAX_PIPELINES_PER_PACKAGE, MAX_PIPELINE_BYTES,
-    MAX_RECIPES_PER_PACKAGE, MAX_RECIPE_BYTES, RECIPES_DIR, RECIPE_EXTENSION,
+    ManifestVerification, MAX_MANIFEST_BYTES, MAX_RECIPES_PER_PACKAGE, MAX_RECIPE_BYTES,
+    RECIPES_DIR, RECIPE_EXTENSION,
 };
 
 /// How far the manifest scan may decompress. It runs before any signature is
@@ -191,7 +191,7 @@ pub fn extract_bundle_manifest(
 }
 
 /// The manifest rules that need no signature: a package and version safe as path
-/// components, safe artifact paths, the pipeline and recipe limits, and a runtime new enough.
+/// components, safe artifact paths, the recipe limits, and a runtime new enough.
 fn validate_manifest(manifest: &BundleManifest, runtime_version: &Version) -> eyre::Result<()> {
     if manifest.package.is_empty() {
         bail!("bundle manifest 'package' field is empty");
@@ -204,7 +204,6 @@ fn validate_manifest(manifest: &BundleManifest, runtime_version: &Version) -> ey
     for (field, artifact) in manifest.artifacts() {
         validate_artifact_path(&artifact.path, &format!("{field}.path"))?;
     }
-    validate_pipelines(manifest)?;
     validate_recipes(manifest)?;
 
     let min_runtime_version = Version::parse(&manifest.min_runtime_version).map_err(|e| {
@@ -258,28 +257,6 @@ fn validate_recipes(manifest: &BundleManifest) -> eyre::Result<()> {
                 f.path
             );
         }
-    }
-    Ok(())
-}
-
-/// The manifest's pipeline bounds: how many, and how large each file may be.
-fn validate_pipelines(manifest: &BundleManifest) -> eyre::Result<()> {
-    let files: Vec<_> = manifest
-        .wasm_artifacts()
-        .into_iter()
-        .flat_map(|a| a.pipelines)
-        .collect();
-    if files.len() > MAX_PIPELINES_PER_PACKAGE {
-        bail!(
-            "bundle declares {} pipelines, at most {MAX_PIPELINES_PER_PACKAGE} are allowed",
-            files.len()
-        );
-    }
-    if let Some(big) = files.iter().find(|f| f.size > MAX_PIPELINE_BYTES) {
-        bail!(
-            "pipeline '{}' exceeds the {MAX_PIPELINE_BYTES} byte cap",
-            big.path
-        );
     }
     Ok(())
 }
@@ -401,8 +378,6 @@ pub struct VerifiedWasm {
     pub bytes: Option<Arc<[u8]>>,
     /// The service's compute component, when the manifest declares one.
     pub compute: Option<Arc<[u8]>>,
-    /// The service's pipeline files by archive path, in manifest order.
-    pub pipelines: Vec<(String, Arc<[u8]>)>,
 }
 
 /// Everything a [`VerifiedBundle`] ships, digest-checked: the wasm per service
@@ -472,7 +447,7 @@ impl VerifiedBundle {
         Ok(bytes)
     }
 
-    /// Every declared wasm, compute, pipeline, frontend and recipe file, checked against the
+    /// Every declared wasm, compute, frontend and recipe file, checked against the
     /// signed manifest in one walk. Frontend rules run first. Reads are bounded by the declared
     /// size, except a wasm or compute component's, which is read whole.
     pub fn contents(&self) -> eyre::Result<VerifiedContents> {
@@ -488,9 +463,6 @@ impl VerifiedBundle {
         for artifact in &artifacts {
             for component in artifact.wasm.iter().chain(&artifact.compute) {
                 let _ = wanted.insert(component.path.as_str(), u64::MAX);
-            }
-            for file in artifact.pipelines {
-                want_bounded(&mut wanted, file);
             }
         }
         for file in frontend_files.iter().chain(recipe_files) {
@@ -519,7 +491,6 @@ impl VerifiedBundle {
                     name: artifact.name.map(str::to_owned),
                     bytes: artifact.wasm.map(verified).transpose()?,
                     compute: artifact.compute.map(verified).transpose()?,
-                    pipelines: by_path(artifact.pipelines)?,
                 })
             })
             .collect::<eyre::Result<_>>()?;

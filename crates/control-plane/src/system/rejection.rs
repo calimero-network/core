@@ -49,8 +49,6 @@ pub enum RejectionKind {
     OutsideDeployment,
     /// `404 NOT_FOUND`: [`super::NO_DEPLOYMENT_SECRET`], [`super::NO_OPERATOR_SECRET`].
     NotFound,
-    /// `409 MODULE_IN_USE`: [`super::MODULE_IN_USE`].
-    ModuleInUse,
     /// `409 EGRESS_OFF`: [`super::EGRESS_OFF`].
     EgressOff,
     /// `403 OPERATOR_MANAGED`: [`super::OPERATOR_MANAGED`].
@@ -127,7 +125,6 @@ impl RejectionKind {
         Self::UndeclaredSecret,
         Self::OutsideDeployment,
         Self::NotFound,
-        Self::ModuleInUse,
         Self::EgressOff,
         Self::OperatorManaged,
         Self::UnitMember,
@@ -176,7 +173,6 @@ impl RejectionKind {
             Self::UndeclaredSecret => "UNDECLARED_SECRET",
             Self::OutsideDeployment => "OUTSIDE_DEPLOYMENT",
             Self::NotFound => "NOT_FOUND",
-            Self::ModuleInUse => "MODULE_IN_USE",
             Self::EgressOff => "EGRESS_OFF",
             Self::OperatorManaged => "OPERATOR_MANAGED",
             Self::UnitMember => "UNIT_MEMBER",
@@ -226,7 +222,6 @@ impl RejectionKind {
             Self::ReleaseDeadline
             | Self::GuestsNotAllowed
             | Self::OutsideDeployment
-            | Self::ModuleInUse
             | Self::EgressOff
             | Self::UnitMember
             | Self::NoRecoveryKey
@@ -446,7 +441,7 @@ mod tests {
     /// `node::rejected` answered for it when it matched the message.
     #[test]
     fn each_named_refusal_keeps_its_status_and_code() {
-        let named: [(&Rejection, u16, &str); 39] = [
+        let named: [(&Rejection, u16, &str); 38] = [
             (&system::NOT_A_DEPLOYER, 403, "DEPLOY_NOT_GRANTED"),
             (&system::GUESTS_NOT_ALLOWED, 409, "GUESTS_NOT_ALLOWED"),
             (&system::CANNOT_GRANT_UNHELD, 403, "CANNOT_GRANT_UNHELD"),
@@ -460,7 +455,6 @@ mod tests {
                 409,
                 "OPERATOR_SECRET_VERSION",
             ),
-            (&system::MODULE_IN_USE, 409, "MODULE_IN_USE"),
             (&system::EGRESS_OFF, 409, "EGRESS_OFF"),
             (&system::OPERATOR_MANAGED, 403, "OPERATOR_MANAGED"),
             (&system::UNIT_MEMBER, 409, "UNIT_MEMBER"),

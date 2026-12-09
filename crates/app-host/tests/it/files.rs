@@ -10,7 +10,7 @@ use calimero_app_host::{
     MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, MAX_XCALL_REFS,
     NO_SUCH_FILE, READ_TOO_LARGE, RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE,
     STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE, XCALL_BYTES_REFUSED, XCALL_DUPLICATE_REF,
-    XCALL_REF_SCOPED, XCALL_TOO_MANY_REFS,
+    XCALL_TOO_MANY_REFS,
 };
 
 use crate::common::{blob_ref_to, compute_inv, compute_run, denied, empty_host, finish, inv};
@@ -1116,53 +1116,6 @@ fn an_xcall_carries_refs_the_app_holds_to_a_target_the_provider_allows() {
         &mut host(inv(InvocationKind::View), Arc::new(files.clone())),
         &[held],
     ));
-}
-
-/// A provider that will not let the file `.1` go with an xcall.
-struct Unsendable(MemoryFiles, String);
-
-impl Files for Unsendable {
-    fn open(&self, id: &str) -> Result<Box<dyn FileRead>, FileError> {
-        self.0.open(id)
-    }
-    fn info(&self, id: &str) -> Option<FileInfo> {
-        self.0.info(id)
-    }
-    fn create(&self) -> Result<Box<dyn FileWrite>, FileError> {
-        self.0.create()
-    }
-    fn may_send_to(&self, target: &str) -> Result<(), String> {
-        self.0.may_send_to(target)
-    }
-    fn may_send_ref(&self, id: &str) -> Result<(), String> {
-        (id != self.1)
-            .then_some(())
-            .ok_or_else(|| XCALL_REF_SCOPED.to_owned())
-    }
-}
-
-#[test]
-fn a_ref_the_provider_will_not_send_refuses_the_whole_send() {
-    let files = MemoryFiles::default();
-    let (plain, scoped) = (files.insert(b"report"), files.insert(b"draft"));
-    files.send_to("sql");
-    let mut h = host(
-        inv(InvocationKind::Call),
-        Arc::new(Unsendable(files, scoped.clone())),
-    );
-    assert_eq!(
-        h.xcall_send_with_bytes("sql", "take", b"{}", &[plain.clone(), scoped]),
-        Ok(Err(XCALL_REF_SCOPED.to_owned()))
-    );
-    assert_eq!(
-        h.xcall_send_with_bytes("sql", "take", b"{}", &[plain]),
-        Ok(Ok(()))
-    );
-    assert_eq!(
-        finish(h, Status::Ok).xcalls.len(),
-        1,
-        "only the send that passed"
-    );
 }
 
 /// `bytes.received` lists the refs an xcall delivered to the run and nothing in any other kind.

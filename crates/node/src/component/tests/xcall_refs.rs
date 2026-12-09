@@ -192,31 +192,6 @@ fn a_send_naming_a_ref_it_cannot_resolve_is_dead_lettered_whole_and_takes_no_num
 }
 
 #[test]
-fn a_send_of_a_run_scoped_file_is_dead_lettered() {
-    let rig = Rig::new();
-    let state = rig.engine.group_state(5);
-    let mut tx = StateTx::new(&state);
-    let mut table = BlobTable::default();
-    let scoped = FileMark {
-        scope: Some("run-1".into()),
-        ..mark(1)
-    };
-    table.add_output(&mut tx, &scoped, 1, &[]);
-    assert!(table.is_scoped(&FileMark::fixture_id(1)));
-    let tables = &rig.machine.state.component.tables;
-    let mut head = XcallHead::default();
-    head.send(
-        &mut tx,
-        tables,
-        &sends(&[fid(1)]),
-        true,
-        (5, "s"),
-        &mut table,
-    );
-    assert_eq!((head.next, head.dead_next), (0, 1));
-}
-
-#[test]
 fn a_send_that_would_name_too_many_origins_is_dead_lettered_whole_and_takes_no_number() {
     let rig = Rig::new();
     let state = rig.engine.group_state(5);

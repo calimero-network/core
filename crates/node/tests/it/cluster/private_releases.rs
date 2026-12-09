@@ -58,10 +58,6 @@ async fn a_bound_session_does_not_open_a_package_its_account_cannot_see() {
     let p = bob.packages();
     not_visible("control get", p.get("com.acme.secret").await.unwrap_err());
     not_visible(
-        "control pipelines",
-        p.pipelines("com.acme.secret", "1.0.0").await.unwrap_err(),
-    );
-    not_visible(
         "control capabilities",
         p.capabilities("com.acme.secret", "1.0.0", None)
             .await
@@ -79,12 +75,11 @@ async fn a_bound_session_does_not_open_a_package_its_account_cannot_see() {
     let mut leaks = Vec::new();
     let p = site.packages();
     let got = p.get("com.acme.secret").await.map(wire);
-    let pipes = p.pipelines("com.acme.secret", "1.0.0").await.map(wire);
     let caps = p
         .capabilities("com.acme.secret", "1.0.0", None)
         .await
         .map(wire);
-    for (what, r) in [("get", got), ("pipelines", pipes), ("capabilities", caps)] {
+    for (what, r) in [("get", got), ("capabilities", caps)] {
         match r {
             Ok(v) => leaks.push(format!("bound {what} answered 200: {v}")),
             Err(e) => not_visible(what, e),

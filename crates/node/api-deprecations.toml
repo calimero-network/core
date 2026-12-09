@@ -65,3 +65,293 @@ why = "GET /apps/{app} answers initArgs only to those who manage the app's grant
 field = "logs"
 pr = 5896
 why = "the field of GET /apps/{app}/runs/{run}/logs, removed with that route: a compute run keeps no log"
+
+[[cutover]]
+route = "GET /apps/{app}/pipeline-runs"
+pr = 6009
+why = "the in-node pipeline engine is removed; pipelines run in the mdma runner on the jobs API"
+
+[[cutover]]
+route = "GET /apps/{app}/pipeline-runs/{run}"
+pr = 6009
+why = "the in-node pipeline engine is removed; pipelines run in the mdma runner on the jobs API"
+
+[[cutover]]
+route = "GET /apps/{app}/pipeline-runs/{run}/events"
+pr = 6009
+why = "the in-node pipeline engine is removed; pipelines run in the mdma runner on the jobs API"
+
+[[cutover]]
+route = "GET /apps/{app}/pipeline-runs/{run}/receipt"
+pr = 6009
+why = "the in-node pipeline engine is removed; pipelines run in the mdma runner on the jobs API"
+
+[[cutover]]
+route = "GET /apps/{app}/pipeline-settings"
+pr = 6009
+why = "the in-node pipeline engine is removed; pipelines run in the mdma runner on the jobs API"
+
+[[cutover]]
+route = "GET /packages/{package}/{version}/pipelines"
+pr = 6009
+why = "the in-node pipeline engine is removed; pipelines run in the mdma runner on the jobs API"
+
+[[cutover]]
+route = "POST /apps/{app}/pipeline-runs/{run}/cancel"
+pr = 6009
+why = "the in-node pipeline engine is removed; pipelines run in the mdma runner on the jobs API"
+
+[[cutover]]
+route = "POST /apps/{app}/pipeline-runs/{run}/retry"
+pr = 6009
+why = "the in-node pipeline engine is removed; pipelines run in the mdma runner on the jobs API"
+
+[[cutover]]
+route = "POST /apps/{app}/pipelines/{name}/estimate"
+pr = 6009
+why = "the in-node pipeline engine is removed; pipelines run in the mdma runner on the jobs API"
+
+[[cutover]]
+route = "POST /apps/{app}/pipelines/{name}/inputs"
+pr = 6009
+why = "the in-node pipeline engine is removed; pipelines run in the mdma runner on the jobs API"
+
+[[cutover]]
+route = "POST /apps/{app}/pipelines/{name}/runs"
+pr = 6009
+why = "the in-node pipeline engine is removed; pipelines run in the mdma runner on the jobs API"
+
+[[cutover]]
+route = "POST /pipelines/validate"
+pr = 6009
+why = "the in-node pipeline engine is removed; pipelines run in the mdma runner on the jobs API"
+
+[[cutover]]
+route = "PUT /apps/{app}/pipeline-settings"
+pr = 6009
+why = "the in-node pipeline engine is removed; pipelines run in the mdma runner on the jobs API"
+
+[[cutover]]
+field = "a"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "cached"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "cachedCount"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "cachedItems"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "cachedKeys"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "caller"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "cancelRequested"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "capped"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "cost"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "costSoFar"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "counts"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "endTsMs"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "evidence"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "failFast"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "failedItems"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "fan"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "fileIds"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "finished"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "inputFiles"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "inputs"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "jobs"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "legacyItems"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "maxCost"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "maxUsage"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "modules"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "outputs"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "p"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "params"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "pipeline"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "pipelines"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "priceVersion"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "proofs"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "resultDays"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "results"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "resultsTooLarge"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "retryOf"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "secretParams"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "start"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "startTsMs"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "steps"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "stopping"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "usageSoFar"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "v"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "worstCase"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"
+
+[[cutover]]
+field = "worstCaseFuel"
+pr = 6009
+why = "the in-node pipeline engine is removed; its runs, steps and settings are gone"

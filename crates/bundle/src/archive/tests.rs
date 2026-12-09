@@ -2,6 +2,5 @@
 //! refuses.
 
 mod compute;
-mod pipelines;
 mod recipes;
 mod sparse_entry;

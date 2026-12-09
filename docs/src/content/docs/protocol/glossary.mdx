@@ -51,7 +51,7 @@ the tenant and session groups it does not vote in.
 
 **Entry** — One committed command in a group's log: a `SystemCmd` in the
 system group, a component command (a call's outcome, `init`, an upgrade, a
-blob record, a compute attempt or final, a pipeline step) in an app group. At
+blob record, a compute attempt or final) in an app group. At
 most 1 MiB.
 
 **Outcome** — What a run produced: status, result or error, the diff, events,
@@ -297,7 +297,7 @@ app) is refused `400 UNSUPPORTED_BUNDLE`.
 
 **Package / release** — [Application] A signed `.mpk`: package, version,
 services (an app component, optionally a compute component), frontend,
-declared outbound prefixes, pipelines. A package's signer is **pinned** by its
+declared outbound prefixes. A package's signer is **pinned** by its
 first release. See [Packages & frontends](/protocol/applications/).
 
 **Registry** — The operator's package source (`--registry-url`); each node
@@ -342,13 +342,7 @@ job nodes run it. A **compute-only** package ships it alone.
 **Job node** — A node with `role: job` that runs compute runs. It is never a Raft member and holds no cluster key; it attests only for `purpose=jobs`.
 
 **Pool** — A named set of job nodes with a run capacity and memory ceiling
-(`/ops/pools`); a run goes to the smallest pool its memory fits, or to the pool
-its pipeline step names.
-
-**Pipeline** — A DAG of compute steps over files, declared in a
-release (`pipelines/*.yaml`) and compiled at install; a **pipeline run** fans
-steps out over items, caches step results, and ends with a signed receipt. See
-[Pipeline runs](/protocol/compute-actions/#pipeline-runs).
+(`/ops/pools`); a run goes to the smallest pool its memory fits.
 
 **Result method** — The `#[app::compute_result]` method the node runs as a logged call, with the system as caller, when a compute run ends. It is the run's only way into the app's state.
 
@@ -368,7 +362,7 @@ for itself.
 
 **Hidden rows** — Rows of an app's group the node writes and the app cannot
 reach: blob and file records, the outbox and dead letters, idempotency
-records, compute run records, pipeline runs and their step rows.
+records, and compute run records.
 
 **Live view** — A view the app marks subscribable (`#[app::view(subscribable)]`),
 which clients may watch. See [Live views](/protocol/reads/#live-views).

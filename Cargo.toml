@@ -41,7 +41,6 @@ members = [
     "./crates/identity",
     "./crates/node",
     "./crates/outbound",
-    "./crates/pipeline",
     "./crates/kms-client",
     "./crates/client",
     "./crates/merod",
@@ -170,7 +169,6 @@ calimero-cbor = { path = "./crates/cbor" }
 calimero-collections = { path = "./crates/collections" }
 calimero-control-plane = { path = "./crates/control-plane" }
 calimero-outbound = { path = "./crates/outbound" }
-calimero-pipeline = { path = "./crates/pipeline" }
 calimero-primitives = { path = "./crates/primitives" }
 calimero-log = { path = "./crates/log" }
 calimero-sealed = { path = "./crates/sealed" }

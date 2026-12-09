@@ -119,7 +119,7 @@ export default defineConfig({
                 'build/guides/connectors',
                 'build/guides/timers-and-actions',
                 'build/guides/compute-actions',
-                'build/guides/files-and-pipelines',
+                'build/guides/files',
                 'build/guides/access-control',
                 'build/guides/typed-clients',
                 'build/guides/calling-your-app',

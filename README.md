@@ -18,7 +18,7 @@ and the docs.
 | --- | --- |
 | Auth | Passkey sign-in, sessions and scoped API keys, built in |
 | Database | Replicated app state: maps, sets, tables with indexes, rich text |
-| Functions | App methods in Rust, plus compute jobs, timers and pipelines |
+| Functions | App methods in Rust, plus compute jobs and timers |
 | Realtime | Live events and presence streamed to every client |
 | Storage | Sealed file storage |
 | Search | Full-text search over your app's data |
@@ -107,7 +107,7 @@ The full walk-through, with the JavaScript and Python clients, is the
 | Build | `app build`, `app codegen --lang ts\|python\|swift\|kotlin\|openapi`, `app abi show\|diff` |
 | Ship | `app signer new`, `app pack [--key K] [--previous OLD]`, `app sign`, `app inspect`, `app publish [--org ORG]` |
 | Run locally | `local up\|down\|status [--local]` (Docker by default), `local dev`, `local test`, `local compute run` |
-| Cloud | `cloud login`, `cloud orgs`, `cloud clusters list\|create`, `cloud use CLUSTER`, `cloud compute pipeline\|logs` |
+| Cloud | `cloud login`, `cloud orgs`, `cloud clusters list\|create`, `cloud use CLUSTER` |
 | Use a node | `package` (installed packages), `instance` (app instances), `call`, `org` (organizations), `team` (teams), `account`, `attest`, `ops` |
 
 Every command and flag: [meroctl reference](https://calimero-network.github.io/core/operate/meroctl/).

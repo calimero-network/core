@@ -14,8 +14,6 @@ import {
   MAX_ARCHIVE_BYTES,
   MAX_MANIFEST_BYTES,
   MAX_MPK_BYTES,
-  MAX_PIPELINE_BYTES,
-  MAX_PIPELINES_PER_PACKAGE,
   canonicalizeManifest,
   checkPackage,
   exportPublisherKey,
@@ -31,16 +29,13 @@ import {
 
 const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
 const json = (name: string) => JSON.parse(fx(name).toString('utf8'));
+const utf8 = (s: string) => new TextEncoder().encode(s);
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
 const SEED = Uint8Array.from({ length: 32 }, (_, i) => i);
 const key = () => importSeed(Buffer.from(SEED).toString('hex'));
 
 const compute = new Uint8Array(fx('compute.wasm'));
-const pipelines = [
-  { path: 'pipelines/double.yaml', source: fx('double.yaml').toString('utf8') },
-  { path: 'pipelines/triple.yaml', source: fx('triple.yaml').toString('utf8') },
-];
-const base = { package: 'com.example.pipeline', version: '1.2.3', compute, pipelines };
+const base = { package: 'com.example.compute', version: '1.2.3', compute };
 
 /** The entries of a .mpk: gunzip, then walk the tar's 512-byte blocks. */
 function entries(mpk: Uint8Array): Map<string, Buffer> {
@@ -78,9 +73,9 @@ describe('conformance with core', () => {
     expect(signerIdOf(await key())).toBe(json('core-vectors.json').signerId);
   });
 
-  it('ships the compute component and each pipeline byte for byte', async () => {
+  it('ships the compute component byte for byte', async () => {
     const e = entries(await packComputePackage(base, await key()));
-    expect([...e.keys()]).toEqual(['manifest.json', 'compute.wasm', 'pipelines/double.yaml', 'pipelines/triple.yaml']);
+    expect([...e.keys()]).toEqual(['manifest.json', 'compute.wasm']);
     expect(Buffer.compare(e.get('compute.wasm')!, Buffer.from(compute))).toBe(0);
   });
 
@@ -109,44 +104,81 @@ async function importSeed(seedHex: string) {
   return importPublisherKey(new TextEncoder().encode(JSON.stringify({ private_key: Buffer.from(seed).toString('base64url') })));
 }
 
-describe('a package of only pipelines', () => {
-  const modules = [{ path: 'pipelines/redact.yaml', source: fx('module-redact.yaml').toString('utf8') }];
-  const only = { package: 'com.example.pipeline', version: '1.2.3', pipelines: modules };
+const recipe = (name: string, source = 'name: x\n') => ({ path: `recipes/${name}.yaml`, source });
 
-  it('ships the manifest and the pipelines, no compute component', async () => {
-    const mpk = await packComputePackage(only, await key());
-    expect([...entries(mpk).keys()]).toEqual(['manifest.json', 'pipelines/redact.yaml']);
-    expect(manifestOf(mpk).compute).toBeUndefined();
-    expect(manifestOf(mpk).wasm).toBeUndefined();
+describe('recipes', () => {
+  const pack = async (recipes: { path: string; source: string }[]) => packComputePackage({ ...base, recipes }, await key());
+
+  it('declares each in the signed manifest and ships its bytes, after the compute component', async () => {
+    const mpk = await pack([recipe('etl', 'a: 1\n'), recipe('b.v2', 'b: 2\n')]);
+    const e = entries(mpk);
+    expect([...e.keys()]).toEqual(['manifest.json', 'compute.wasm', 'recipes/etl.yaml', 'recipes/b.v2.yaml']);
+    expect(e.get('recipes/etl.yaml')!.toString('utf8')).toBe('a: 1\n');
+    const manifest = manifestOf(mpk);
+    expect(manifest.recipes).toEqual([
+      { path: 'recipes/etl.yaml', hash: hex(sha256(utf8('a: 1\n'))), size: 5 },
+      { path: 'recipes/b.v2.yaml', hash: hex(sha256(utf8('b: 2\n'))), size: 5 },
+    ]);
+    expect(await verifyManifestSignature(manifest)).toBe(signerIdOfSync(manifest));
   });
 
-  it('is the manifest core 1.0.0-rc.40 packs, signed by the same key (recorded meroctl output)', async () => {
-    const core = manifestOf(new Uint8Array(fx('meroctl-pipelines-only.mpk')));
-    const mine = manifestOf(await packComputePackage(only, await key()));
-    // meroctl also writes `handlers.slug`, which a node does not need.
-    const { handlers: _h, signature: _cs, ...expected } = core;
-    const { signature: _ms, ...built } = mine;
-    expect(built).toEqual(expected);
-    expect(core.signerId).toBe(signerIdOf(await key()));
-    expect(entries(await packComputePackage(only, await key())).get('pipelines/redact.yaml')!.toString()).toBe(modules[0].source);
+  it('signs the recipe list: dropping a recipe from the manifest breaks the signature', async () => {
+    const manifest = manifestOf(await pack([recipe('etl')]));
+    manifest.recipes = [];
+    await expect(verifyManifestSignature(manifest)).rejects.toThrow(/signature verification failed/);
   });
 
-  it('is accepted by core (recorded verdict of meroctl app inspect)', async () => {
-    const recorded = entries(new Uint8Array(fx('js-built-pipelines-only.mpk')));
-    const built = entries(await packComputePackage(only, await key()));
-    expect([...built.keys()]).toEqual([...recorded.keys()]);
-    for (const [name, bytes] of recorded) expect(Buffer.compare(built.get(name)!, bytes), name).toBe(0);
-    const verdict = json('core-verdicts.json')['js-built-pipelines-only.mpk'];
-    expect(verdict.accepted).toBe(true);
-    expect(verdict.detail.pipelines).toEqual(['pipelines/redact.yaml']);
+  it('leaves the manifest as before when there are none', async () => {
+    expect(manifestOf(await pack([])).recipes).toBeUndefined();
+    expect(manifestOf(await packComputePackage(base, await key())).recipes).toBeUndefined();
   });
 
-  it('still refuses a package with neither a compute component nor pipelines', async () => {
-    await expect(packComputePackage({ package: 'com.example.pipeline', version: '1.2.3', pipelines: [] }, await key())).rejects.toThrow(/ships no WASM/);
+  it("refuses a path that is not recipes/<name>.yaml with core's name rules", async () => {
+    for (const path of [
+      'recipes/.yaml',
+      'recipes/.hidden.yaml',
+      'recipes/sub/a.yaml',
+      'recipes/a.txt',
+      'recipes/a b.yaml',
+      'pipelines/a.yaml',
+      '../recipes/a.yaml',
+      '/recipes/a.yaml',
+      'recipes/../a.yaml',
+    ]) {
+      await expect(pack([{ path, source: 'x' }]), path).rejects.toThrow(/recipe '.*' is not recipes\/<name>\.yaml/);
+    }
   });
 
-  it('refuses a compute component that is not one, with or without pipelines', async () => {
-    await expect(packComputePackage({ ...only, compute: new Uint8Array([0, 1, 2, 3]) }, await key())).rejects.toThrow(/not a WASM component/);
+  it('refuses a repeated path, more than 32, and one over 64 KiB', async () => {
+    await expect(pack([recipe('a'), recipe('a')])).rejects.toThrow(/recipe 'recipes\/a\.yaml' is declared twice/);
+    const many = Array.from({ length: 33 }, (_, i) => recipe(`r${i}`));
+    await expect(pack(many)).rejects.toThrow(/declares 33 recipes, at most 32/);
+    await expect(pack(many.slice(0, 32))).resolves.toBeInstanceOf(Uint8Array);
+    await expect(pack([recipe('big', 'x'.repeat(64 * 1024 + 1))])).rejects.toThrow(/recipe 'recipes\/big\.yaml' exceeds the 65536 byte cap/);
+    await expect(pack([recipe('edge', 'x'.repeat(64 * 1024))])).resolves.toBeInstanceOf(Uint8Array);
+  });
+
+  it('counts a recipe in bytes, not characters', async () => {
+    await expect(pack([recipe('wide', '\u00e9'.repeat(32 * 1024 + 1))])).rejects.toThrow(/exceeds the 65536 byte cap/);
+  });
+
+  it('builds the archive core accepted (recorded fixture)', async () => {
+    const built = await pack([recipe('etl', 'name: etl\nsteps: []\n'), recipe('b.v2', 'name: b\n')]);
+    const path = new URL('./fixtures/js-built-recipes.mpk', import.meta.url);
+    if (process.env.UPDATE_PACK_FIXTURES) writeFileSync(path, built);
+    const recorded = entries(new Uint8Array(readFileSync(path)));
+    const got = entries(built);
+    expect([...got.keys()]).toEqual([...recorded.keys()]);
+    for (const [name, bytes] of recorded) expect(Buffer.compare(got.get(name)!, bytes), name).toBe(0);
+  });
+});
+
+describe('compute component', () => {
+  it('refuses a missing or empty one, and one that is not a WASM component', async () => {
+    const pack = async (compute?: Uint8Array) => packComputePackage({ ...base, compute } as never, await key());
+    await expect(pack(undefined)).rejects.toThrow(/ships no WASM/);
+    await expect(pack(new Uint8Array())).rejects.toThrow(/ships no WASM/);
+    await expect(pack(new Uint8Array([0, 1, 2, 3]))).rejects.toThrow(/not a WASM component/);
   });
 });
 
@@ -156,7 +188,6 @@ describe('tampering', () => {
     expect(await verifyManifestSignature(manifest)).toBe(signerIdOfSync(manifest));
     for (const edit of [
       (m: any) => (m.appVersion = '9.9.9'),
-      (m: any) => (m.pipelines[0].hash = 'f'.repeat(64)),
       (m: any) => (m.compute.size += 1),
       (m: any) => (m.extra = 1),
     ]) {
@@ -193,54 +224,8 @@ describe('limits', () => {
   const pack = (over: object, k?: Awaited<ReturnType<typeof key>>) => async () =>
     packComputePackage({ ...base, ...over } as never, k ?? (await key()));
 
-  it('refuses a pipeline over the byte cap, and takes one at the cap', async () => {
-    const at = { path: 'pipelines/big.yaml', source: 'a'.repeat(MAX_PIPELINE_BYTES) };
-    await expect(pack({ pipelines: [at] })()).resolves.toBeInstanceOf(Uint8Array);
-    const over = { path: 'pipelines/big.yaml', source: 'a'.repeat(MAX_PIPELINE_BYTES + 1) };
-    await expect(pack({ pipelines: [over] })()).rejects.toThrow(
-      `pipeline 'pipelines/big.yaml' exceeds the ${MAX_PIPELINE_BYTES} byte cap`,
-    );
-  });
-
-  it('counts a pipeline in bytes, not characters', async () => {
-    const source = '\u00e9'.repeat(MAX_PIPELINE_BYTES / 2 + 1);
-    await expect(pack({ pipelines: [{ path: 'pipelines/u.yaml', source }] })()).rejects.toThrow(/byte cap/);
-  });
-
-  it('refuses more pipelines than a package may declare', async () => {
-    const many = (n: number) => Array.from({ length: n }, (_, i) => ({ path: `pipelines/p${i}.yaml`, source: 'a: 1' }));
-    await expect(pack({ pipelines: many(MAX_PIPELINES_PER_PACKAGE) })()).resolves.toBeInstanceOf(Uint8Array);
-    await expect(pack({ pipelines: many(MAX_PIPELINES_PER_PACKAGE + 1) })()).rejects.toThrow(
-      `bundle declares ${MAX_PIPELINES_PER_PACKAGE + 1} pipelines, at most ${MAX_PIPELINES_PER_PACKAGE} are allowed`,
-    );
-  });
-
-  it.each([
-    ['', /pipelines\[0\]\.path is empty/],
-    ['/pipelines/a.yaml', /is an absolute path/],
-    ['pipelines\\a.yaml', /contains backslash/],
-    ['pipelines/../a.yaml', /path traversal component '\.\.'/],
-    ['C:/a.yaml', /absolute Windows path/],
-    ['pipelines/a\0.yaml', /null byte/],
-    ['a.yaml', /must be pipelines\/<name>\.yaml/],
-    ['pipelines/a.txt', /must be pipelines\/<name>\.yaml/],
-    ['pipelines/sub/a.yaml', /must be pipelines\/<name>\.yaml/],
-    ['pipelines/manifest.json.yaml/', /must be pipelines\/<name>\.yaml/],
-  ])('refuses the pipeline path %j', async (path, message) => {
-    await expect(pack({ pipelines: [{ path, source: 'a: 1' }] })()).rejects.toThrow(message);
-  });
-
-  it('refuses two pipelines at one path', async () => {
-    const p = { path: 'pipelines/a.yaml', source: 'a: 1' };
-    await expect(pack({ pipelines: [p, p] })()).rejects.toThrow(/same path/);
-  });
-
-  it('refuses a missing compute component with no pipelines, and a core module', async () => {
-    await expect(pack({ compute: undefined, pipelines: [] })()).rejects.toThrow('the package ships no WASM');
-    await expect(pack({ compute: new Uint8Array(), pipelines: [] })()).rejects.toThrow('the package ships no WASM');
-    await expect(pack({ compute: Uint8Array.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]) })()).rejects.toThrow(
-      /not a WASM component/,
-    );
+  it('refuses a core module', async () => {
+    await expect(pack({ compute: Uint8Array.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]) })()).rejects.toThrow(/not a WASM component/);
   });
 
   it.each([
@@ -332,7 +317,9 @@ describe('the signed manifest is the archived manifest', () => {
     };
     await expect(checkPackage(flip('fixture compute', 'fixtuRe compute'), await publicOf())).rejects.toThrow(/integrity check/);
     await expect(checkPackage(tar, (await generatePublisherKey()).publicKey)).rejects.toThrow(/not signed by the publisher key/);
-    await expect(checkPackage(tar.subarray(0, 1024 + 512 * 2), await publicOf())).rejects.toThrow(/exactly the files/);
+    const manifestLen = entries(await packComputePackage(base, await key())).get('manifest.json')!.length;
+    const manifestOnly = tar.subarray(0, 512 + Math.ceil(manifestLen / 512) * 512);
+    await expect(checkPackage(manifestOnly, await publicOf())).rejects.toThrow(/exactly the files/);
   });
 
   it('refuses an archive with a second manifest.json', async () => {
@@ -346,13 +333,10 @@ describe('the signed manifest is the archived manifest', () => {
 describe('what the caller hands in', () => {
   it('is copied before any await, so a later write cannot split the hash from the archive', async () => {
     const mine = Uint8Array.from(compute);
-    const sources = [{ path: 'pipelines/a.yaml', source: 'a: 1' }];
-    const pending = packComputePackage({ ...base, compute: mine, pipelines: sources }, await key());
+    const pending = packComputePackage({ ...base, compute: mine }, await key());
     mine[20] ^= 0xff;
-    sources[0].source = 'b: 2';
     const e = entries(await pending);
     expect(Buffer.compare(e.get('compute.wasm')!, Buffer.from(compute))).toBe(0);
-    expect(e.get('pipelines/a.yaml')!.toString()).toBe('a: 1');
   });
 
   it('refuses a key whose publicKey is not its seed\'s', async () => {
@@ -463,15 +447,6 @@ describe('a backup is strict', () => {
 
 describe('names', () => {
   const pack = async (over: object) => packComputePackage({ ...base, ...over } as never, await key());
-
-  it.each(['pipelines/a b.yaml', 'pipelines/é.yaml', 'pipelines/a:b.yaml', 'pipelines/a*.yaml'])('refuses the file name %j', async (path) => {
-    await expect(pack({ pipelines: [{ path, source: 'a: 1' }] })).rejects.toThrow(/must be pipelines\/<name>\.yaml/);
-  });
-
-  it('refuses two names that differ only in case', async () => {
-    const p = (path: string) => ({ path, source: 'a: 1' });
-    await expect(pack({ pipelines: [p('pipelines/A.yaml'), p('pipelines/a.yaml')] })).rejects.toThrow(/same path/);
-  });
 
   it.each(['v1.0.0', '1.0', '01.0.0', '1.0.0.0', '1.0.0-', 'latest'])('refuses the version %j', async (version) => {
     await expect(pack({ version })).rejects.toThrow(/not a semantic version/);

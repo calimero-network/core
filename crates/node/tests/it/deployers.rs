@@ -55,7 +55,6 @@ fn mpk(package: &str, version: &str, wasm: &[u8]) -> Vec<u8> {
         secrets: None,
         uses: None,
         services: None,
-        pipelines: Vec::new(),
         files: None,
         bytes: None,
         recipes: Vec::new(),
@@ -784,18 +783,12 @@ async fn another_orgs_account_cannot_install_a_private_package_from_the_registry
         Ok(v) => leaks.push(format!("bob get now 200: {v}")),
         Err(e) => hidden("get after", e),
     }
-    for (what, r) in [
-        (
-            "pipelines",
-            p.pipelines("com.acme.secret", "1.0.0").await.map(wire),
-        ),
-        (
-            "capabilities",
-            p.capabilities("com.acme.secret", "1.0.0", None)
-                .await
-                .map(wire),
-        ),
-    ] {
+    for (what, r) in [(
+        "capabilities",
+        p.capabilities("com.acme.secret", "1.0.0", None)
+            .await
+            .map(wire),
+    )] {
         if let Ok(v) = r {
             let v = v.to_string();
             leaks.push(format!("bob {what} now 200: {}", &v[..v.len().min(200)]));

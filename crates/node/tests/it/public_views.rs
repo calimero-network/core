@@ -19,7 +19,7 @@ use crate::common::{self, drain, sha256_hex, typed, wire};
 const CSP: &str = "sandbox; default-src 'none'";
 const RATE_BURST: usize = 7_000; // past the node's 6,000 reads a minute
 const NODE_RATE: usize = 6_000; // reads a minute one node serves across every app
-const RESERVED: [&str; 3] = ["__secrets", "__run", "__pipeline_run"]; // views the node answers from its own data
+const RESERVED: [&str; 2] = ["__secrets", "__run"]; // views the node answers from its own data
 const APP_RATE: usize = 600; // reads a minute one app takes from one node
 
 struct Got {

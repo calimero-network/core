@@ -62,21 +62,17 @@ that implements it. A module's own detail is in its `//!` doc. Read
   `a_restarted_node_reads_its_system_state_from_its_rows_without_replaying` and
   `a_lagging_system_replica_installs_a_snapshot_of_roots_rows`.
 - **An app group's own records are tables** (`component/tables.rs`; [storage](../../docs/src/content/docs/protocol/storage.mdx),
-  "An app group's tables"): actions, the xcall outbox and dead letters, compute runs, pipeline
-  runs and their keys, step items, step-run proofs, job reports and attestations and the step
-  cache are `calimero-collections` tables (`AppTables`, a `rows::Store` over the group's hidden
+  "An app group's tables"): actions, the xcall outbox, dead letters and compute runs
+  are `calimero-collections` tables (`AppTables`, a `rows::Store` over the group's hidden
   rows under `rows::TABLES`, `Store::hidden`), so the disk shows no id and no order. The store
-  holds the group's table keys in memory to read a range in order (`runs` by pipeline run and
-  step, so cancelling a step reads its runs only; a step's items as one key range; the step
-  cache's oldest entry as the first of its `age` index). An entry's writes stay pending until
+  holds the group's table keys in memory to read a range in order. An entry's writes stay pending until
   the batch commits, as the system state's: `AppMachine::apply` hands them to the batch
   (`AppTables::flush`, a read fault fails the entry), `committed` lets them go, `restore` opens
   the tables again, and a fork (`AppMachine::fork`) shares the key set by copy. Each table
   writes its layout's version row with its first write; a group whose table holds another
   version than `tables::VERSIONS` names is refused as it opens, naming the table. Idempotency
-  records, blob records, run scopes and the app's own keys stay hidden rows of their own tags.
-  Regressions: `component/tests/pipelines.rs`'s `stopping_a_step_reads_none_of_another_steps_runs`,
-  `component/tests/runs.rs`'s `a_table_at_another_version_is_refused_as_the_group_opens`.
+  records, blob records and the app's own keys stay hidden rows of their own tags.
+  Regression: `component/tests/runs.rs`'s `a_table_at_another_version_is_refused_as_the_group_opens`.
 - **The log decides authority.** System commands carry their `actor` and their proof; `apply`
   judges them on every node, so a node that only sees the log cannot forge a decision
   (the control plane's `proof.rs` and `system::authorize`).
@@ -136,18 +132,18 @@ that implements it. A module's own detail is in its `//!` doc. Read
   `internal/read-index` (`Node::leader_index`, `node/read_index.rs`), and a leader shares one
   confirmation among the peers asking (`led_read_index`); each index is still from a round begun
   after the request arrived. A peer that answers `404` is asked group by group.
-- **Entry format** (`component::ENTRY_FORMAT`, 1). An app entry is its format as one byte (a
+- **Entry format** (`component::ENTRY_FORMAT`, 2). An app entry is its format as one byte (a
   CBOR integer below 24), then the command as CBOR (`component::encode_entry`,
   `decode_entry`), adjacently tagged (`{ "op": <name>, "args": <its fields> }`, the name first,
-  so it decodes in one pass; system entries alike). 1.0.0 started the numbering again: the
-  release candidates' entries (JSON, `{` first, and markers 2 and 3) are from before its hard
-  cutover and are not read. An entry this
+  so it decodes in one pass; system entries alike). Format 1 carried the removed pipeline
+  engine's commands and is not read, nor are the release candidates' entries (JSON, `{` first,
+  and marker 3): a mixed cluster stops at the first entry of the other format. An entry this
   release cannot decode, or of another format, stops the group on that replica
   (`StateTx::fail`), never a partial or skipped apply. A release that raises the format writes
   it only once every replica of the group reads it, or declares a cutover.
 - **Everything stored is CBOR** (`calimero_control_plane::stored`, re-exported as `stored`, through `calimero-cbor`): `stored::row` for a row
-  a replica writes on its own (an app's head and events, idempotency, blob, run, proof and
-  pipeline records, the system state's rows), deterministic so replicas hold the same
+  a replica writes on its own (an app's head and events, idempotency, blob and
+  run records, the system state's rows), deterministic so replicas hold the same
   bytes; `stored::entry` for a log entry (app and system: `system::encode_cmd`,
   `decode_cmd`), its maps in their own order. The HTTP API, peer RPCs and apply's answers stay
   JSON. A decode error is logged by kind (`log_safe::cbor`), never its words.
@@ -209,16 +205,16 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   a tenant's replica of root's records and root's mirror of each tenant
   ([design note](../../docs/design/system-group-sharding.md)).
 - **App groups**: `app.rs` (`AppMachine`), `component.rs` (entries and apply),
-  `component/` (`action`, `blobs`, `runs`, `pipelines`, `proofs`, `step_cache`, `search`, `tables`,
+  `component/` (`action`, `blobs`, `runs`, `search`, `tables`,
   `xcall`), `idempotency.rs`.
 - **Running components**: `node/component.rs` (calls, views, actions, xcalls), `node/engines.rs`
   (`Engines`: the app and compute wasmtime engines and the components prepared on them),
   `action_streams.rs` (an action's live answer, in memory),
   `node/component/{files,uploads,compute}.rs`, `node/component/compute/` (driving compute
-  and pipeline runs), `compile.rs`.
+  runs), `compile.rs`.
   A view that answers `bytes.answer-stream` is served by `api/view_stream.rs` (a record, the segments, a trailer;
   at most `maxViewStreamsPerNode` (a cluster quota, read at each admission) at once, a share each for an account, an app and callers without an account (per app and on the whole node), sent in 256 KiB chunks, a stalled or too slow reader dropped); `Node::view` refuses such an answer, `Node::view_streamed` passes it on.
-  `api/app_export.rs` serves `POST /apps/{app}/export` (the app's state and files as one stream whose record carries a manifest, from one snapshot; one at a time per app; the owner or an organization admin with a passkey step-up, never an API key) and `/export/{ref}` (the owner and members, a pipeline key held to its files by `reach_file`), running no app code and ignoring the egress switch, and logs each export through these two routes in the export log (`GET /apps/{app}/export/log`), apart from the egress log; a stream asks again every `EXPORT_RECHECK`, and at each new file, whether its caller still may export.
+  `api/app_export.rs` serves `POST /apps/{app}/export` (the app's state and files as one stream whose record carries a manifest, from one snapshot; one at a time per app; the owner or an organization admin with a passkey step-up, never an API key) and `/export/{ref}` (the owner and members), running no app code and ignoring the egress switch, and logs each export through these two routes in the export log (`GET /apps/{app}/export/log`), apart from the egress log; a stream asks again every `EXPORT_RECHECK`, and at each new file, whether its caller still may export.
   `api/public_views.rs` serves a view marked `public_view` to anyone at `GET /apps/{app}/public/{method}`, in the clear (a middleware outside the sealed channel and CORS) and over the sealed route: the anonymous caller runs it through `ViewRequest::public_view` once the release declares `bytes.egress` and the owner has it on, a stream goes out as its bytes alone (`view_stream::serve` with `raw`) and is logged as `public`.
 - **HTTP API**: `api.rs` (router, `principal`, `gate`, shared helpers), `api/<area>.rs` (one per
   area, each with its `routes()`), `api/openapi.rs` (`docs/public/openapi.json`),
@@ -234,7 +230,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   client's `intervalMs` can only lengthen it, `watch::interval_of`), skipped when its hash
   is unchanged, a bare
   `view-changed` over `MAX_PUSHED_ANSWER_BYTES`)).
-- **Packages and releases**: `packages.rs`, `packages/pipelines.rs`, `runtime.rs`,
+- **Packages and releases**: `packages.rs`, `runtime.rs`,
   `node/runtime.rs`, `report.rs`, `egress.rs`.
 - **Upgrades**: `node/cluster_version.rs`, `node/auto_updates.rs` (`AutoUpdates`: the passes'
   due time, turn and memory), `node/restore_points.rs`,
@@ -272,7 +268,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 | Secrets, the cluster operator's secrets and their grants | [secrets](../../docs/src/content/docs/protocol/secrets.mdx) | `system/deployments.rs`, `api/ops.rs`, `Node::outbound_for` |
 | Xcalls and delegation | [xcall](../../docs/src/content/docs/protocol/xcall.mdx) | `component/xcall.rs` |
 | Blobs and files | [blobs](../../docs/src/content/docs/protocol/blobs.mdx) | `component/blobs.rs`, `node/component/files.rs` |
-| Compute, job nodes, pipelines | [compute actions](../../docs/src/content/docs/protocol/compute-actions.mdx) | `component/runs.rs`, `job_node.rs` |
+| Compute, job nodes | [compute actions](../../docs/src/content/docs/protocol/compute-actions.mdx) | `component/runs.rs`, `job_node.rs` |
 | Quotes, receipts, peer trust | [TEE attestation](../../docs/src/content/docs/protocol/tee-attestation.mdx) | `attest.rs`, `signing_key.rs` |
 | K_r and K_c | [encryption](../../docs/src/content/docs/protocol/encryption.mdx) | `kms.rs`, `cluster_key.rs` |
 | State on disk, backups, recovery | [storage](../../docs/src/content/docs/protocol/storage.mdx) | `backup.rs`, `recovery_disk.rs` |

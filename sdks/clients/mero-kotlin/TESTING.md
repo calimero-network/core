@@ -23,7 +23,7 @@ The unit tests need no network and no node:
 |---|---|
 | `mero-core` `tee/CalimeroClientTest` | `CalimeroClient` against stand-in cloud nodes, through the real Noise NK sealed channel with a mock attestation: mock quotes refused unless allowed, intents/views, 503 retries with one idempotency key, single-flight refresh on 401, 421 failover, failover of a call whose node stays unavailable (one idempotency key across nodes), `connect` through the node directory, 412 step-ups on invites/members/API keys (and the app layer without a passkey), blob content types and grants, deployments/deployers/xcalls routes, collateral age, sealed SSE, consent, the app backend's mapping, `SoftPasskey` signatures. |
 | `mero-core` `tee/*` | The sealed transport's wire format, DCAP, Sigstore releases and PCCS collateral, against pinned vectors. |
-| `mero-core` `ReceiptsTest` | Pipeline and job receipt verification over core's `receipt_vectors` (`crates/client/tests/fixtures/receipt-vectors.json`, read in place): receipt-key bindings, replica attestation, the receipt's signature and schema, each job's report and job node attestation, and the job receipt's own domain, run order and run ids. |
+| `mero-core` `ReceiptsTest` | Job receipt verification over core's `receipt_vectors` (`crates/client/tests/fixtures/receipt-vectors.json`, read in place): receipt-key bindings, replica attestation, the receipt's signature and schema, each job's report and job node attestation, and the job receipt's own domain, run order and run ids. |
 | `mero-core` `StreamTest` | The streamed-view reader and `viewStream` over core's `stream_vectors` (`fixtures/stream-vectors.json`, copied by `scripts/refresh-vectors.sh`) at chunk sizes 1, 7 and whole, and `callWithBody`, with the `429 Retry-After` and `503` retry rules. |
 | `mero-core` `app/*` | `ContextContract`, `InMemoryAppBackend`. |
 | `mero-core` `agentgate/*` | The agent gate client. |
@@ -47,7 +47,7 @@ sign-in on other nodes, the sealed channel, calls with idempotency keys, views, 
 their `<index>:<seq>` ids), `412` step-ups, API keys, sessions, organizations, teams and their
 deletion, invites, presence, transfer, packages signed here (`Publisher.kt`), upgrade runs,
 moving an app, package origins, the consent page, account recovery, the app layer
-(`CalimeroAppBackend`) and replica attestation (`verifyAppCluster`). Pipeline receipts need a job node and core's compute fixture, which
+(`CalimeroAppBackend`) and replica attestation (`verifyAppCluster`). Job receipts need a job node and core's compute fixture, which
 `merod local` does not run, so only their unit tests (`ReceiptsTest`) cover them. They are skipped unless a cluster is named:
 
 ```bash

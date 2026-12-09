@@ -283,14 +283,11 @@ impl Drive<'_> {
         if reader.finish_expecting(out.size, &plain_hash).is_err() {
             return Err(Staging::Lost);
         }
-        // A step the pipeline's `outputs` do not name goes with its run.
-        let scope = self.g.read_local(|m, _| m.output_scope(self.rec));
         Ok(FileMark {
             id: out.id.clone(),
             size: out.size,
             sha256: Bytes(plain_hash.to_vec()),
             segments: out.segments.clone(),
-            scope,
             // A job node's report names no content type: an output carries none.
             content_type: None,
         })
@@ -339,7 +336,6 @@ mod tests {
             size: 10,
             sha256: Bytes(vec![1; 32]),
             segments: vec![hex::encode(segment)],
-            scope: None,
         };
         let (_, record) = crate::component::blobs::BlobRecord::sealed(&mark, 0).unwrap();
         let jobs = job_file_id("j0-1-0", &hex::encode([2; 32]));

@@ -1363,376 +1363,6 @@ pub struct JobCancelled {
     pub extra: Map<String, Value>,
 }
 
-/// What `POST /apps/{app}/pipeline-runs/{run}/cancel` answers: the run cancelled.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelineCancelled {
-    pub run: String,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// `GET /apps/{app}/pipeline-runs`: the app's recent pipeline runs, newest first.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelineRunList {
-    pub runs: Vec<PipelineRunView>,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// Who started a pipeline run.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind")]
-pub enum PipelineCaller {
-    #[serde(rename = "account")]
-    Account { account: String },
-    #[serde(rename = "apiKey")]
-    ApiKey { account: String, key: String },
-    #[serde(rename = "public")]
-    Public,
-    #[serde(rename = "app")]
-    App { app: String },
-    #[serde(rename = "system")]
-    System,
-    #[serde(rename = "visitor")]
-    Visitor { key: String, link: String },
-}
-
-/// An amount of fuel and wall time, both decimal strings; `wallMs` is the total of the jobs' own wall time, not the clock's.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelineUsage {
-    pub fuel: String,
-    #[serde(rename = "wallMs")]
-    pub wall_ms: String,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// The usage budget of a pipeline run: the most all its jobs may use together, and what the pipeline could use at its caps.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PipelineRunBudget {
-    #[serde(rename = "maxUsage")]
-    pub max_usage: PipelineUsage,
-    #[serde(rename = "worstCase")]
-    pub worst_case: PipelineUsage,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelineRunCostTable {
-    pub version: u64,
-    #[serde(rename = "fuelPerVcpuSecond")]
-    pub fuel_per_vcpu_second: u64,
-    #[serde(rename = "vcpuSecond")]
-    pub vcpu_second: u64,
-    #[serde(rename = "gibSecond")]
-    pub gib_second: u64,
-    #[serde(rename = "connectorGib")]
-    pub connector_gib: u64,
-    #[serde(rename = "storageGibMonth")]
-    pub storage_gib_month: u64,
-    #[serde(rename = "egressGib")]
-    pub egress_gib: u64,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// The cost cap of a pipeline run that started before usage budgets, and the price table it was admitted under; the figures that can pass 2^53 are decimal strings.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelineRunCost {
-    /// an unsigned 64-bit integer as a decimal string, exact past 2^53
-    #[serde(rename = "maxCost")]
-    pub max_cost: String,
-    #[serde(rename = "priceVersion")]
-    pub price_version: u64,
-    pub table: PipelineRunCostTable,
-    /// an unsigned 64-bit integer as a decimal string, exact past 2^53
-    #[serde(rename = "worstCase")]
-    pub worst_case: String,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// A file a pipeline step made or a run took in: its size and hash only to those who handle the app's files.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelineRunOutput {
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sha256: Option<String>,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum PipelineRunStepStatus {
-    /// `pending`.
-    Pending,
-    /// `running`.
-    Running,
-    /// `succeeded`.
-    Succeeded,
-    /// `failed`.
-    Failed,
-    /// `skipped`.
-    Skipped,
-    /// `upstreamFailed`.
-    UpstreamFailed,
-    /// `cancelled`.
-    Cancelled,
-    /// A value this client does not know yet.
-    Other(String),
-}
-
-impl PipelineRunStepStatus {
-    /// The value on the wire.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Pending => "pending",
-            Self::Running => "running",
-            Self::Succeeded => "succeeded",
-            Self::Failed => "failed",
-            Self::Skipped => "skipped",
-            Self::UpstreamFailed => "upstreamFailed",
-            Self::Cancelled => "cancelled",
-            Self::Other(s) => s,
-        }
-    }
-}
-
-impl Serialize for PipelineRunStepStatus {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for PipelineRunStepStatus {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(match String::deserialize(d)?.as_str() {
-            "pending" => Self::Pending,
-            "running" => Self::Running,
-            "succeeded" => Self::Succeeded,
-            "failed" => Self::Failed,
-            "skipped" => Self::Skipped,
-            "upstreamFailed" => Self::UpstreamFailed,
-            "cancelled" => Self::Cancelled,
-            other => Self::Other(other.to_owned()),
-        })
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelineRunStepFan {
-    pub total: u64,
-    pub items: u64,
-    pub batch: u64,
-    pub allowed: u64,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// One step of a pipeline run. `runs`, `outputs`, `result` and `results` come only with one run (`GET /apps/{app}/pipeline-runs/{run}`), not in the list; `result` and `results` are `null` to those who may not handle the app's files. `cost` is a decimal string, under a cost cap of a run that started before usage budgets.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PipelineRunStep {
-    pub status: PipelineRunStepStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runs: Option<Vec<String>>,
-    #[serde(rename = "resultsTooLarge")]
-    pub results_too_large: bool,
-    pub reason: Option<String>,
-    pub fan: PipelineRunStepFan,
-    pub finished: u64,
-    #[serde(rename = "failedItems")]
-    pub failed_items: u64,
-    #[serde(rename = "cachedCount")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cached_count: Option<u64>,
-    #[serde(rename = "cachedItems")]
-    pub cached_items: u64,
-    #[serde(rename = "cachedKeys")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cached_keys: Option<BTreeMap<String, String>>,
-    /// an unsigned 64-bit integer as a decimal string, exact past 2^53
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capped: Option<bool>,
-    #[serde(rename = "legacyItems")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub legacy_items: Option<u64>,
-    pub cached: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outputs: Option<Vec<PipelineRunOutput>>,
-    /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "crate::route::present"
-    )]
-    pub result: Option<Value>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "crate::route::present"
-    )]
-    pub results: Option<Option<Vec<Value>>>,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum PipelineRunViewState {
-    /// `running`.
-    Running,
-    /// `succeeded`.
-    Succeeded,
-    /// `succeededWithFailures`.
-    SucceededWithFailures,
-    /// `failed`.
-    Failed,
-    /// `cancelled`.
-    Cancelled,
-    /// A value this client does not know yet.
-    Other(String),
-}
-
-impl PipelineRunViewState {
-    /// The value on the wire.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Running => "running",
-            Self::Succeeded => "succeeded",
-            Self::SucceededWithFailures => "succeededWithFailures",
-            Self::Failed => "failed",
-            Self::Cancelled => "cancelled",
-            Self::Other(s) => s,
-        }
-    }
-}
-
-impl Serialize for PipelineRunViewState {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for PipelineRunViewState {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(match String::deserialize(d)?.as_str() {
-            "running" => Self::Running,
-            "succeeded" => Self::Succeeded,
-            "succeededWithFailures" => Self::SucceededWithFailures,
-            "failed" => Self::Failed,
-            "cancelled" => Self::Cancelled,
-            other => Self::Other(other.to_owned()),
-        })
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelineRunViewLimitsValue {
-    pub fuel: Option<u64>,
-    #[serde(rename = "memoryMib")]
-    pub memory_mib: Option<u64>,
-    #[serde(rename = "wallSecs")]
-    pub wall_secs: Option<u64>,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// A pipeline run as the app's leader shows it: its stored record (`PipelineRun`), keyed by `id`, reshaped for the reader (results and file hashes only to those who handle the app's files). A param named in `secretParams` is declared `secret`: `params` shows it as `{ hmacSha256 }`, never its value. `costSoFar` is a decimal string, under a cost cap of a run that started before usage budgets. `usage` and `usageSoFar` are under a usage budget.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PipelineRunView {
-    pub id: String,
-    pub pipeline: String,
-    pub version: String,
-    pub hash: String,
-    #[serde(rename = "computeBundle")]
-    pub compute_bundle: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub modules: Option<BTreeMap<String, String>>,
-    pub owner: String,
-    pub inputs: BTreeMap<String, Vec<String>>,
-    #[serde(rename = "inputFiles")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_files: Option<BTreeMap<String, PipelineRunOutput>>,
-    pub params: Map<String, Value>,
-    pub caller: PipelineCaller,
-    pub payer: String,
-    #[serde(rename = "startTsMs")]
-    pub start_ts_ms: u64,
-    pub state: PipelineRunViewState,
-    #[serde(rename = "cancelRequested")]
-    pub cancel_requested: bool,
-    #[serde(rename = "failFast")]
-    pub fail_fast: bool,
-    pub stopping: bool,
-    pub steps: BTreeMap<String, PipelineRunStep>,
-    #[serde(rename = "endTsMs")]
-    pub end_ts_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost: Option<PipelineRunCost>,
-    /// an unsigned 64-bit integer as a decimal string, exact past 2^53
-    #[serde(rename = "costSoFar")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost_so_far: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage: Option<PipelineRunBudget>,
-    #[serde(rename = "usageSoFar")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage_so_far: Option<PipelineUsage>,
-    #[serde(rename = "retryOf")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retry_of: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limits: Option<BTreeMap<String, PipelineRunViewLimitsValue>>,
-    #[serde(rename = "secretParams")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub secret_params: Option<Vec<String>>,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// What adding a pipeline input answers: the file's id (hex), size and SHA-256 (hex).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelineInput {
-    pub id: String,
-    pub size: u64,
-    pub sha256: String,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// What a pipeline run's start (and retry) answers: its id, its worst-case usage under a budget, and the run it retries.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelineStarted {
-    pub run: String,
-    #[serde(rename = "worstCase")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worst_case: Option<PipelineUsage>,
-    #[serde(rename = "retryOf")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retry_of: Option<String>,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
 /// An app's group and replica nodes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlacedApp {
@@ -1881,33 +1511,6 @@ pub struct RecoveryFiles {
     pub extra: Map<String, Value>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ReleasePipelineModulesValue {
-    pub package: String,
-    pub version: String,
-    pub compute: String,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// A registered pipeline: its hash, worst-case fuel (a decimal string), the module releases it pins, and its canonical JSON.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ReleasePipeline {
-    pub hash: String,
-    #[serde(rename = "worstCaseFuel")]
-    pub worst_case_fuel: String,
-    pub modules: BTreeMap<String, ReleasePipelineModulesValue>,
-    /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
-    pub pipeline: Value,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// `GET /packages/{package}/{version}/pipelines`: the release's pipelines by name.
-pub type ReleasePipelines = BTreeMap<String, ReleasePipeline>;
-
 /// A recipe: the SHA-256 of its source (lowercase hex) and the source.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReleaseRecipe {
@@ -1931,47 +1534,11 @@ pub struct ReplicasSet {
     pub extra: Map<String, Value>,
 }
 
-/// What `POST /apps/{app}/pipelines/{name}/estimate` answers: per step its runs and fuel, the whole run's fuel, and its cost and the price table's version when the cluster has one; every figure a decimal string.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct RunEstimate {
-    pub steps: BTreeMap<String, StepEstimate>,
-    pub fuel: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost: Option<String>,
-    #[serde(rename = "priceVersion")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub price_version: Option<u64>,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
 /// `GET /apps/{app}/runs`: a page of the app's compute runs, newest first, and the cursor of the next page (`null`: none).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunList {
     pub runs: Vec<Run>,
     pub next: Option<String>,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// `GET /apps/{app}/pipeline-settings`: the days a pipeline run's final outputs are held after it ends.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelineSettings {
-    #[serde(rename = "resultDays")]
-    pub result_days: u64,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// What `PUT /apps/{app}/pipeline-settings` answers: the days and the app log's entry.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelineSettingsSet {
-    #[serde(rename = "resultDays")]
-    pub result_days: u64,
-    pub index: u64,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2020,18 +1587,6 @@ pub struct ServedOrigins {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct SignedPipelineReceipt {
-    /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
-    pub receipt: Value,
-    pub node: u64,
-    pub signature: String,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
 /// `GET /apps/{app}/jobs/{job}/receipt`: a job's receipt (`calimero_client::receipt::JobReceipt`) with the signature of the answering node's receipt key over it, under its own signature domain.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SignedJobReceipt {
@@ -2039,18 +1594,6 @@ pub struct SignedJobReceipt {
     pub receipt: Value,
     pub node: u64,
     pub signature: String,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// One step's estimate: its runs, fuel and (with a price table) cost, as decimal strings.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct StepEstimate {
-    pub runs: String,
-    pub fuel: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2906,40 +2449,6 @@ pub struct PackageInstalled {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PackageList {
     pub packages: Vec<Package>,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// One error in a pipeline: where (a path into it, empty for the whole), its code and what is wrong.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelineError {
-    pub path: String,
-    pub code: String,
-    pub message: String,
-    /// The fields this client does not name, as the node sent them.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// `POST /pipelines/validate`: whether the pipeline compiles (and, against a release, checks), every error, its canonical JSON, and its worst-case fuel and cost (decimal strings).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelineValidation {
-    pub ok: bool,
-    pub errors: Vec<PipelineError>,
-    /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "crate::route::present"
-    )]
-    pub pipeline: Option<Value>,
-    #[serde(rename = "worstCaseFuel")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worst_case_fuel: Option<String>,
-    #[serde(rename = "worstCaseCost")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worst_case_cost: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -6561,8 +6070,6 @@ pub struct ApiKey {
     pub label: String,
     pub apps: Option<Vec<String>>,
     pub methods: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pipelines: Option<Vec<String>>,
     #[serde(rename = "readOnly")]
     pub read_only: bool,
     #[serde(rename = "allowConfirm")]
@@ -7784,32 +7291,6 @@ pub struct AppMethodRequest {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelinesRetryRequestLimitsValue {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fuel: Option<u64>,
-    #[serde(rename = "memoryMib")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory_mib: Option<u64>,
-    #[serde(rename = "wallSecs")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wall_secs: Option<u64>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelinesRetryRequestMaxUsage {
-    pub fuel: String,
-    #[serde(rename = "wallMs")]
-    pub wall_ms: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PipelinesStartRequestMaxUsage {
-    pub fuel: String,
-    #[serde(rename = "wallMs")]
-    pub wall_ms: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppUpgradeRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle: Option<String>,
@@ -7940,8 +7421,6 @@ pub struct ApikeyCreateRequest {
     pub apps: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub methods: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pipelines: Option<Vec<String>>,
     #[serde(rename = "readOnly")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only: Option<bool>,

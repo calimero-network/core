@@ -54,7 +54,6 @@ crates/node/src/node/cluster_version.rs | "could not raise the cluster version y
 
 # --- calimero-node: compute runs and job nodes ---------------------------------
 crates/node/src/node/component/compute.rs | "assignment not built" | build_assignment: hex decoding, the node's key unwrap and signing; inputs are named by their file ids
-crates/node/src/node/component/compute/pipelines.rs | "step decision not logged" | a proposal error (not leader, timeout, the group stopped)
 crates/node/src/job_node/exec.rs | "cannot start a compute run's thread" | std::thread spawn error (io)
 crates/node/src/job_node/exec.rs | "a compute run could not be served" | TODO(F6): the engine's error (compile, instantiate, inputs); a guest's trap goes to the outcome, not here, but a host error may quote an import name
 crates/node/src/job_node/exec.rs | "cannot sign a report" | the job node's own signing key

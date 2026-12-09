@@ -40,7 +40,6 @@ import kotlinx.serialization.Contextual
  * @param readOnly 
  * @param allowConfirm 
  * @param expiresAt 
- * @param pipelines 
  * @param upgrades 
  */
 @Serializable
@@ -70,9 +69,6 @@ data class ApiKey (
 
     @SerialName(value = "expiresAt")
     val expiresAt: kotlin.Long,
-
-    @SerialName(value = "pipelines")
-    val pipelines: kotlin.collections.List<kotlin.String>? = null,
 
     @SerialName(value = "upgrades")
     val upgrades: ApiKeyUpgrades? = null
