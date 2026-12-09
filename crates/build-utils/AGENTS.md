@@ -28,8 +28,8 @@ flowchart LR
 
 | Function | Sets | Called by |
 | --- | --- | --- |
-| `emit_release_version()` | `CALIMERO_RELEASE_VERSION` | `crates/node/build.rs` (checked against a bundle's `minRuntimeVersion` in `crates/node/src/packages.rs`) |
-| `emit_build_info()` | `CALIMERO_RELEASE_VERSION`, `CALIMERO_BUILD_DESCRIBE`, `CALIMERO_BUILD_COMMIT` | `crates/meroctl/build.rs` (`meroctl --version`, `crates/meroctl/src/main.rs`) |
+| `emit_release_version()` | `CALIMERO_RELEASE_VERSION`, `CALIMERO_BUILD_VERSION` | `crates/node/build.rs` (the release is checked against a bundle's `minRuntimeVersion` in `crates/node/src/packages.rs`; `merod --version` prints the build version), `crates/control-plane/build.rs` |
+| `emit_build_info()` | those two, `CALIMERO_BUILD_DESCRIBE`, `CALIMERO_BUILD_COMMIT` | `crates/meroctl/build.rs` (`meroctl --version`, `crates/meroctl/src/main.rs`) |
 
 Those two functions are the whole public API; everything else is `pub(crate)`.
 
@@ -37,6 +37,7 @@ Example values:
 
 ```text
 CALIMERO_RELEASE_VERSION=1.0.0-rc.40
+CALIMERO_BUILD_VERSION=1.0.0+rc.40      # what --version prints: the cut as SemVer build metadata
 CALIMERO_BUILD_DESCRIBE=1.0.0-rc.40-12-gabc1234-modified   # 12 commits past the tag, uncommitted changes
 CALIMERO_BUILD_COMMIT=abc1234
 ```
@@ -53,6 +54,12 @@ Cargo.toml                       [workspace.metadata.workspaces]
 ```
 
 Starting at `CARGO_MANIFEST_DIR`, it checks that directory and then each parent, and takes the first `Cargo.toml` with a non-empty `[workspace.metadata.workspaces].version`. It prints `cargo:rerun-if-changed` for that file, so a release bump rebuilds the crate.
+
+### The cut's name and the build version (`src/release.rs`)
+
+A release build names its cut in the environment: `CALIMERO_RELEASE=1.0.0-rc.45` (`release.yml`). It replaces the workspace version, which only has to share its `MAJOR.MINOR.PATCH`; anything else fails the build, so no binary is stamped with a release it is not. The script prints `cargo:rerun-if-env-changed=CALIMERO_RELEASE`.
+
+`CALIMERO_RELEASE_VERSION` keeps the release as it is (`1.0.0-rc.45`), for everything that orders versions. `CALIMERO_BUILD_VERSION` is what `--version` prints: the pre-release moved to SemVer build metadata (`1.0.0+rc.45`), so the same binary, promoted to the plain tag `1.0.0`, still names its cut. A final (`1.0.0`) prints as it is.
 
 A build from a published crate tarball has no workspace above it. Then the version falls back to `CARGO_PKG_VERSION` and the build prints a `cargo:warning`.
 
@@ -88,6 +95,7 @@ Outside a git checkout (a source tarball), `GitInfo::of_or_unknown` gives `unkno
 | --- | --- |
 | `src/lib.rs` | Crate docs and the public API: `emit_release_version`, `emit_build_info` |
 | `src/workspace.rs` | `release_version`: walk up to the manifest and parse the version |
+| `src/release.rs` | `resolve` (the cut named in `CALIMERO_RELEASE`, or the workspace version), `build_version` (`1.0.0-rc.45` → `1.0.0+rc.45`) |
 | `src/git.rs` | `GitInfo`: `describe` and `commit`, the watched files, the `unknown` fallback |
 | `src/command.rs` | `run`: spawn a program, return trimmed stdout, or an error naming the command and its stderr |
 | `src/*/tests.rs` | Unit tests for the module of the same name; `src/git/tests.rs` builds throwaway repositories with its `Repo` helper |
