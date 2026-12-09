@@ -25,6 +25,15 @@
 #   UNCLAIMED_OUT      every core pin this run RECOGNISED and did not move,
 #                      grouped by why. Empty is the normal, boring case.
 #
+# --mode cut|promotion (default cut) matters only for a checkout carrying a
+# candidate pin set, `pins/staging/pins.toml` (the apps repository, whose `main`
+# holds production's pins). There a `cut` of the cargo or npm surface writes the
+# release into pins/staging/ and nothing else (fleet-pins.py, beside this
+# script), and `promotion` rewrites the committed files as below. An apps-shaped
+# checkout without pins/staging/ (before the release line landed) falls back to
+# the committed files with a warning. Every other repository, and the mobile
+# surface (apps' pin set does not cover it), is rewritten the same in both modes.
+#
 # Portability: this runs on the macOS bash 3.2 a developer has and on the
 # ubuntu-latest bash a runner has. No mapfile, no associative arrays, no GNU-only
 # sed. Rewrites go through perl, which behaves the same in both places.
@@ -39,6 +48,7 @@ NO_LOCK=0
 NO_CODEGEN=0
 ALLOW_MAJOR=0
 PKGS=""
+MODE="cut"
 
 die() { printf '::error::%s\n' "$*" >&2; exit 1; }
 note() { printf '  %s\n' "$*" >&2; }
@@ -69,6 +79,7 @@ while [ $# -gt 0 ]; do
     --no-lock) NO_LOCK=1; shift ;;
     --no-codegen) NO_CODEGEN=1; shift ;;
     --allow-major) ALLOW_MAJOR=1; shift ;;
+    --mode) MODE="${2:-}"; shift 2 ;;
     -h|--help) usage ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -77,6 +88,10 @@ done
 [ -n "$SURFACE" ] || die "--surface is required (cargo|npm|tee|mobile)"
 [ -n "$DIR" ] || die "--dir is required"
 [ -d "$DIR" ] || die "--dir '$DIR' is not a directory"
+case "$MODE" in
+  cut|promotion) ;;
+  *) die "--mode must be cut or promotion (got '$MODE')" ;;
+esac
 
 # Canonical, so the lockfile-root walk below can compare paths and know when it
 # has reached the top of the repository.
@@ -2021,6 +2036,23 @@ EOF
     exit 4
   fi
 }
+
+# A cut on the apps release line moves the candidate set, not main's pins. Here,
+# before the revert trap: fleet-pins.py writes pins/staging/ only and reverts
+# nothing, so the trap's `git checkout` has nothing of its to undo.
+if [ "$MODE" = cut ] && { [ "$SURFACE" = cargo ] || [ "$SURFACE" = npm ]; }; then
+  if [ -f "$DIR/pins/staging/pins.toml" ]; then
+    set -- --surface "$SURFACE" --dir "$DIR"
+    [ -z "$VERSION" ] || set -- "$@" --version "$VERSION"
+    for spec in $PKGS; do set -- "$@" --pkg "$spec"; done
+    [ "$NO_LOCK" -eq 0 ] || set -- "$@" --no-lock
+    [ "$DRY_RUN" -eq 0 ] || set -- "$@" --dry-run
+    exec python3 "$(dirname "$0")/fleet-pins.py" "$@"
+  fi
+  if [ -f "$DIR/Cargo.toml" ] && grep -q '^\[workspace\.metadata\.mero-apps\]' "$DIR/Cargo.toml"; then
+    printf '::warning::%s\n' "--mode cut: this apps checkout has no pins/staging/pins.toml (its release line has not landed), so the cut rewrites main's committed pins as before" >&2
+  fi
+fi
 
 TMPDIR_RUN=$(mktemp -d)
 
