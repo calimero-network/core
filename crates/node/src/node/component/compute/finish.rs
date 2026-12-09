@@ -212,13 +212,7 @@ impl Drive<'_> {
             match step {
                 Ok(mark) => marks.push(mark),
                 Err(staging) => {
-                    node.discard(
-                        app_id,
-                        Stored {
-                            charged: total,
-                            ..stored_of(&marks)
-                        },
-                    );
+                    node.discard(app_id, stored_of(&marks, total));
                     // The finished outputs were undone; the stored segments of this one stay.
                     watch.fetched.retain(|n, _| *n == i);
                     return staging;
