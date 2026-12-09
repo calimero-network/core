@@ -298,7 +298,7 @@ A job belongs to an account: a caller without one (an app, the system, the publi
 A call submits at most one job (`ONE_JOB_PER_CALL`), so one stated budget funds one job.
 The submission's `maxUsage` may only lower it: the job's budget is the lower of each figure (`BAD_MAX_USAGE` for a zero one).
 An account, with all its API keys, has at most `MAX_OPEN_JOBS_PER_ACCOUNT` (4) jobs open in an app, and an app at most `MAX_OPEN_JOBS` (256) (`TOO_MANY_JOBS`); a job that finished or failed no longer counts.
-An app that keeps `MAX_KEPT_JOBS` (50,000) ended jobs, which stay `JOB_KEEP_MS` for their receipt, submits no more until a sweep drops some (`TOO_MANY_JOBS`).
+An account that keeps `MAX_KEPT_JOBS_PER_SUBMITTER` (20,000) ended jobs in an app, which stay `JOB_KEEP_MS` for their receipt (a release does not free the place), submits no more until a sweep drops some (`TOO_MANY_JOBS`); another account's submits are not affected.
 A call records at most `MAX_JOB_ENDINGS_PER_CALL` (64) cancels and releases together (`TOO_MANY_JOB_ENDINGS`).
 A job's id is `j` and the call's unique id with `-` for `.`: at most 64 bytes, with no `.` or `/`, which apply checks too.
 Apply judges a submit again from the entry and drops one that breaks a rule, so a job exists on every replica or on none.
@@ -311,7 +311,7 @@ A repeat, and a job already gone, answer ok and change nothing.
 The app's owner, in a passkey session, cancels any running job of the app through `POST /apps/{app}/jobs/{job}/cancel` ([Admin API](/operate/admin-api/)); a member, an API key and a visitor are refused.
 However a job ends, each of its runs still active is told to stop, as a cancelled run is.
 A job lives at most 24 hours (`MAX_JOB_LIFE_MS`) from its submit: the first sweep at or past that time ends one still running `failed` with reason `EXPIRED`.
-An app handed to another owner ends its running jobs `cancelled` with reason `APP_TRANSFERRED`.
+An app handed to another owner ends its running jobs `cancelled` with reason `APP_TRANSFERRED`; the leader reads the app's current owner when it logs the command, so a late command ends nothing the current owner submitted.
 Once a job has ended and each of its deliveries has gone out or been dead-lettered, sweeps release it, `JOB_RELEASE_STEP` (1,000) rows at most each, a sweep falling due a minute after the last (`RELEASE_EVERY_MS`) while any job is left to release: its ended runs, then the files it copied or made, each let go by the job; its record, slimmed to its state, reason, `used` and deliveries, answers `jobs.status` for `JOB_KEEP_MS`, then goes, and `jobs.status` answers `NO_SUCH_JOB`.
 The record is kept `JOB_KEEP_MS` (90 days) from the sweep that slimmed it, which follows the job's end by its last delivery, released or not; the app's result days do not apply to jobs.
 A job's files count against the app's file quota as files of their own: its submit is charged its yaml and inputs once each, even those the app holds, and each run's outputs the job does not hold yet; a submit apply drops gives its charge back, and only a charged file gives its bytes back once forgotten.
@@ -371,15 +371,16 @@ The body names the job, the app and its release, the runner's and each step modu
 A version 2 body also names the job's `submitter` (as a run's assignment encodes its caller, in hex) and the app's `owner` when the job was submitted (the leader names it, as it does the release), so a receipt still verifies once the app is handed on.
 A run's assignment names the owner when it is assigned, and an app's transfer ends each of its running jobs of another owner `cancelled` with reason `APP_TRANSFERRED`, its active runs told to stop, so every run of a job names the owner the job was submitted under (an attempt that names another owner is not assigned and ends its job the same way).
 The job's submitter may resume it as for any cancelled job; the resume is a new job under the new owner.
-A verifier refuses a decimal string with a leading zero and an answer holding a lone surrogate anywhere, which JCS cannot write one way.
+A verifier refuses a decimal string with a leading zero, an answer holding a lone surrogate anywhere (which JCS cannot write one way), a `reference` of null, an empty method, a reference with an empty package or method part, and a pinned module named empty; it compares names by code units, so the Kelvin sign is not the letter K, and it builds a run's assignment preimage from the exact integers, so a size of 2^60 bytes does not hash to the digest the job signed.
 Each run's proof is the one a pipeline step has (`StepRunProof`), and a job-signed report in it is checked as a pipeline's is, so a receipt proves what each job node signed, and with the run's `job.assignment` which module and files it ran over.
 The delivered-file list, the content ids and a leader-ended run are the signing replica's word: they are sealed at apply into `jobReceiptFiles` and `jobReceiptProofs`, never read from live records, which a job drops as it settles.
 A job's receipt rows and its pins (cut to their hashes when its record is slimmed) go with that record, `JOB_KEEP_MS` after it slimmed, released or not, so its receipt, state and reason are read for as long as `jobs.status` answers and an app stores nothing.
-No byte quota counts the kept rows: `MAX_KEPT_JOBS` bounds the ended jobs an app keeps, the 90-day age bounds each, and a sweep drops at most `JOB_RELEASE_STEP` rows at a time, a job's rows across sweeps if it has more.
-The jobs row of a slimmed job carries its drop time in the `slim` index, so a sweep reads the due ones first and the head keeps only their count (`keptJobs`).
+No byte quota counts the kept rows: `MAX_KEPT_JOBS_PER_SUBMITTER` bounds the ended jobs an account keeps, the 90-day age bounds each, and a sweep drops at most `JOB_RELEASE_STEP` rows at a time, a job's rows across sweeps if it has more.
+The jobs row of a slimmed job carries its drop time in the `slim` index, so a sweep reads the due ones first, and each account's count of them is a row of `keptJobs`.
+The ended jobs waiting to be released are rows of `jobReleasing`, read a page at a time: a sweep takes at most `JOB_RELEASE_STEP` rows, deleting a job's steps and pins included, and counts a job it slimmed as `JOB_SLIM_ROWS` more.
 A job node's failure message is kept only in `jobReceiptProofs`, because the report's signature covers it; it leaves the node only with `?version=2`, and an export never carries it.
 A client checks it with `calimero_client::receipt::verify_signed_job_receipt` and `verify_job_runs`, and every SDK client has the same verifier, checked against the shared `receipt-vectors.json`.
-Each SDK's one-call verifier (`verifyJobReceipt`, `verify_job_receipt`) takes version 2 and checks every run unless the caller opts out, by asking for version 1 or skipping the runs.
+Each SDK's one-call verifier (`verifyJobReceipt`, `verify_job_receipt`) takes version 2 and checks every run unless the caller opts out by skipping the runs; a version 1 receipt is taken only with `minVersion` 1 and the runs skipped, since only version 2 carries what each job signed.
 The signature check takes the app and job the caller asked for and the lowest version it accepts, and refuses a receipt of another job or app, of a lower version, or of a version other than 1 or 2, so a receipt of one job is never taken for another's.
 The runs check refuses a proof whose `index` is not the one its run id names (a tick's is its tick number, a step's its place in its tick's starts) and a tick's whose `step` is not empty.
 A step's `step` name is the runner's and is not checked against its run id.

@@ -481,8 +481,9 @@ export async function verifyJobReceiptSignature(answer: ReceiptAnswer, key: Uint
 
 /**
  * The one-call check of a job receipt: its signature ({@link verifyJobReceiptSignature}) and every run
- * ({@link verifyJobRuns}). Strict by default: version 2 only. Version 1 needs an explicit `minVersion` of 1
- * and then answers no job keys and checks no runs; `skipRuns` skips the run checks and answers no keys.
+ * ({@link verifyJobRuns}). Strict by default: version 2 only. Version 1 is refused at the runs, even at a
+ * `minVersion` of 1, since only version 2 carries what each job signed; `skipRuns` skips the run checks
+ * and answers no keys, which is the only way to accept version 1 here.
  * Whose key each answered job key is ({@link jobRunAttestation}) is for the caller to verify.
  */
 export async function verifyJobReceipt(
@@ -491,7 +492,7 @@ export async function verifyJobReceipt(
   expect: JobExpect,
 ): Promise<{ receipt: JobReceipt; keys: Map<string, number> }> {
   const receipt = await verifyJobReceiptSignature(answer, key, expect);
-  const keys = expect.skipRuns || receipt.version === RECEIPT_VERSION_SIGNED ? new Map<string, number>() : await verifyJobRuns(receipt);
+  const keys = expect.skipRuns ? new Map<string, number>() : await verifyJobRuns(receipt);
   return { receipt, keys };
 }
 
@@ -560,8 +561,11 @@ function decimal(text: string): bigint {
   return n;
 }
 
+/** A file size as the wire's decimal text reads it (the shortest digits that name the number), so a size past 2^53 hashes as core hashes it. */
+const sizeBytes = (size: number) => u64be(BigInt(String(size)));
+
 function outputBytes(o: JobOutput): Uint8Array {
-  return concat(hashBytes(o.id), u64be(o.size), hashBytes(o.sha256), u32be(o.segments.length), ...o.segments.map(hashBytes));
+  return concat(hashBytes(o.id), sizeBytes(o.size), hashBytes(o.sha256), u32be(o.segments.length), ...o.segments.map(hashBytes));
 }
 
 /**
@@ -612,7 +616,7 @@ export function jobAssignmentMessage(app: string, run: string, attempt: number, 
     u32be(a.memoryMib),
     u32be(a.wallSecs),
     u32be(a.inputs.length),
-    ...a.inputs.flatMap((i) => [hashBytes(i.id), u64be(i.size), hashBytes(i.sha256)]),
+    ...a.inputs.flatMap((i) => [hashBytes(i.id), sizeBytes(i.size), hashBytes(i.sha256)]),
   );
 }
 
@@ -775,7 +779,7 @@ async function checkAssignment(receipt: JobReceipt, known: Set<string>, p: StepR
   const colon = reference.indexOf(':');
   const [module, method] = colon < 0 ? [SELF_MODULE, reference] : [reference.slice(0, colon), reference.slice(colon + 1)];
   const named = colon < 0 || module.includes('@');
-  if (!named || method !== a.method || !hasOwn(receipt.modules, module) || receipt.modules[module] !== a.bundle) {
+  if (!named || method === '' || method !== a.method || !hasOwn(receipt.modules, module) || receipt.modules[module] !== a.bundle) {
     throw new Error(`${p.run} did not run the method and module it was started as`);
   }
   if (a.caller !== (receipt.submitter ?? '') || a.owner !== (receipt.owner ?? '')) {
@@ -827,6 +831,7 @@ export async function verifyJobRuns(receipt: JobReceipt): Promise<Map<string, nu
     noteKey(keys, proved);
     for (const o of p.outputs) known.add(fileKey(o));
   }
+  if (hasOwn(receipt.modules, '')) throw new Error('the receipt pins a module named empty');
   return keys;
 }
 

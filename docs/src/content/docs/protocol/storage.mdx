@@ -114,7 +114,9 @@ holds a record type by its key, with the indexes it reads by:
 | `stepProofs`, `jobReports` | step run id | |
 | `jobAttestations` | (pipeline run, job key) | |
 | `stepCache` | cache key | `age` (a counter in the head, raised with each write or use): the oldest entry is the index's first |
-| `jobs` | job id | |
+| `jobs` | job id | `slim` (when a sweep drops the slimmed row): the due ones first |
+| `keptJobs` | submitting account | how many ended jobs the account keeps; a row goes at zero |
+| `jobReleasing` | job id | none: the ended jobs a sweep is releasing, read a page at a time |
 | `jobPins` | (job, package, version) | none: a job's pins are a range of the key |
 | `jobSteps` | (job, tick, index) | none: a tick's steps are a range of the key, in start order |
 | `jobDeliveries` | (job, delivery index) | `queued` (when it was queued): the deliveries not yet ended, oldest first; a row goes when its delivery ends |

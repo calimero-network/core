@@ -748,6 +748,9 @@ pub fn verify_job_runs(receipt: &JobReceipt) -> eyre::Result<BTreeMap<String, u6
         }
         known.extend(&p.outputs);
     }
+    if receipt.modules.contains_key("") {
+        eyre::bail!("the receipt pins a module named empty");
+    }
     Ok(keys)
 }
 
@@ -778,7 +781,7 @@ fn check_assignment(
         Some(_) => ("", ""),
         None => (SELF_MODULE, reference),
     };
-    if method != a.method || receipt.modules.get(module) != Some(&a.bundle) {
+    if method.is_empty() || method != a.method || receipt.modules.get(module) != Some(&a.bundle) {
         eyre::bail!(
             "{} did not run the method and module it was started as",
             p.run

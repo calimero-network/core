@@ -854,7 +854,8 @@ final class ReceiptTests: XCTestCase {
     private func patched(_ base: JSONValue, _ ops: [JSONValue]) -> JSONValue {
         ops.reduce(base) { acc, op in
             let steps = op.arrayValue ?? []
-            let path = (steps[0].stringValue ?? "").split(separator: "/").map(String.init)
+            let path = (steps[0].stringValue ?? "").split(separator: "/", omittingEmptySubsequences: false)
+                .dropFirst().map(String.init)
             return edited(acc, path[...], steps.dropFirst().first)
         }
     }
@@ -996,9 +997,20 @@ final class ReceiptTests: XCTestCase {
         {
             XCTAssertTrue("\($0)".contains("below the 2 expected"), "\($0)")
         }
-        let (v1Receipt, v1Keys) = try verifyJobReceipt(old, key: keyOf(1), expect: loose)
+        XCTAssertThrowsError(try verifyJobReceipt(old, key: keyOf(1), expect: loose)) {
+            XCTAssertTrue("\($0)".contains("only version 2 carries what each job signed"), "\($0)")
+        }
+        let (v1Receipt, v1Keys) = try verifyJobReceipt(old, key: keyOf(1), expect: loose, skipRuns: true)
         XCTAssertEqual(v1Receipt.version, 1)
         XCTAssertTrue(v1Keys.isEmpty)
+        XCTAssertEqual(try verifyJobReceiptSignature(old, key: keyOf(1), expect: loose).version, 1)
+    }
+
+    func testADeliveredFileOfTwoToTheSixtyThreeBytesVerifiesFully() throws {
+        let answer = jobRun["largeFileAnswer"] ?? .null
+        let (receipt, keys) = try verifyJobReceipt(answer, key: keyOf(1), expect: expectOf(jobRun))
+        XCTAssertGreaterThanOrEqual(receipt.deliveries[0].file.size, UInt64(1) << 63)
+        XCTAssertEqual(keys, try verifyJobRuns(try goodJobReceipt()))
     }
 
     func testTheOneCallJobVerifierRunsTheRunChecksUnlessSkipped() throws {
@@ -1018,8 +1030,6 @@ final class ReceiptTests: XCTestCase {
         var refusedCount = 0
         for entry in jobRun["refused"]?.arrayValue ?? [] {
             let what = entry["what"]?.stringValue ?? ""
-            // The explicit version 1 opt-out accepts a version 1 receipt by design.
-            if what == "version 1" { continue }
             let answer = patched(jobRun["answer"] ?? .null, entry["ops"]?.arrayValue ?? [])
             let held = entry["expect"] == nil ? expectOf(jobRun) : expectOf(entry)
             XCTAssertThrowsError(try verifyJobReceipt(answer, key: keyOf(1), expect: held), what)

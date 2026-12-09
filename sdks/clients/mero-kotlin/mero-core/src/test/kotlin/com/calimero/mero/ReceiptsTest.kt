@@ -141,12 +141,12 @@ class ReceiptsTest {
                     resultSha256 = job.t("resultSha256"),
                     outputs =
                         proof.l("outputs").mapIndexed { i, o ->
-                            JobOutput(o.t("id"), ((o as Map<String, Any?>)["size"] as JsonPrimitive).long, o.t("sha256"), (segments[i] as List<Any?>).map { (it as JsonPrimitive).content })
+                            JobOutput(o.t("id"), BigInteger(((o as Map<String, Any?>)["size"] as JsonPrimitive).content), o.t("sha256"), (segments[i] as List<Any?>).map { (it as JsonPrimitive).content })
                         },
                     usage = listOf(proof.o("usage").t("cpuMicros"), proof.o("usage").t("gibMicros"), proof.o("usage").t("fuel")),
                     log =
                         (job["log"] as? MutableMap<String, Any?>)?.let { l ->
-                            JobOutput(l.t("id"), (l["size"] as JsonPrimitive).long, l.t("sha256"), l.l("segments").map { (it as JsonPrimitive).content })
+                            JobOutput(l.t("id"), BigInteger((l["size"] as JsonPrimitive).content), l.t("sha256"), l.l("segments").map { (it as JsonPrimitive).content })
                         },
                 ),
             )
@@ -512,9 +512,11 @@ class ReceiptsTest {
                 a.getValue("inputs").jsonArray.map {
                     FileRef(
                         s(it.jsonObject, "id"),
-                        it.jsonObject
-                            .getValue("size")
-                            .jsonPrimitive.long,
+                        BigInteger(
+                            it.jsonObject
+                                .getValue("size")
+                                .jsonPrimitive.content,
+                        ),
                         s(it.jsonObject, "sha256"),
                     )
                 },
@@ -542,7 +544,7 @@ class ReceiptsTest {
         refuses("lowercase hex digits") { write(a.copy(bundle = "AB".repeat(32))) }
     }
 
-    private fun outputOf(o: JsonObject) = JobOutput(s(o, "id"), o.getValue("size").jsonPrimitive.long, s(o, "sha256"), o.getValue("segments").jsonArray.map { it.jsonPrimitive.content })
+    private fun outputOf(o: JsonObject) = JobOutput(s(o, "id"), BigInteger(o.getValue("size").jsonPrimitive.content), s(o, "sha256"), o.getValue("segments").jsonArray.map { it.jsonPrimitive.content })
 
     private fun fieldsOf(m: JsonObject) =
         ReportFields(
@@ -932,7 +934,7 @@ class ReceiptsTest {
                 val receipt = verifySignedJobReceipt(answer, keyOf("1"), held)
                 refuses(reason) { verifyJobRuns(receipt) }
             }
-            assertTrue("$what has no stated reason", r.containsKey("error"))
+            assertTrue("$what has no stated reason", r.containsKey("error") || s(r, "stage") == "signature")
         }
     }
 
@@ -964,13 +966,35 @@ class ReceiptsTest {
 
         val v1 = patched(jobRunAnswer, jobRunRefused.first { s(it, "what") == "version 1" }.getValue("ops").jsonArray)
         refuses("below the 2 expected") { verifyJobReceipt(v1, keyOf("1"), strict) }
-        val old = verifyJobReceipt(v1, keyOf("1"), strict.copy(minVersion = 1))
+        refuses("only version 2 carries what each job signed") { verifyJobReceipt(v1, keyOf("1"), strict.copy(minVersion = 1)) }
+        val old = verifyJobReceipt(v1, keyOf("1"), strict.copy(minVersion = 1), skipRuns = true)
         assertEquals(1L, old.receipt.version)
         assertTrue(old.keys.isEmpty())
+        assertEquals(1L, verifySignedJobReceipt(v1, keyOf("1"), strict.copy(minVersion = 1)).version)
 
         val brokenRuns = patched(jobRunAnswer, jobRunRefused.first { s(it, "stage") == "runs" && s(it, "what") != "version 1" }.getValue("ops").jsonArray)
         refuses(Regex(".")) { verifyJobReceipt(brokenRuns, keyOf("1"), strict) }
         assertTrue(verifyJobReceipt(brokenRuns, keyOf("1"), strict, skipRuns = true).keys.isEmpty())
+    }
+
+    @Test
+    fun `reads a delivered file of 2^63 bytes, and the one-call verifier accepts it`() {
+        val answer = jobRun.getValue("largeFileAnswer").jsonObject
+        val receipt = verifySignedJobReceipt(answer, keyOf("1"), held)
+        // Read from the canonical bytes, where an f64 spells 2^63 as 9223372036854776000, as core reads it.
+        assertEquals(BigInteger("9223372036854776000"), receipt.deliveries[0].file.size)
+        assertEquals(verifyJobRuns(receipt), verifyJobReceipt(answer, keyOf("1"), JobExpect(held.app, held.job)).keys)
+    }
+
+    @Test
+    fun `refuses a null evidence reference at the signature stage, and a module or method named empty at the runs stage`() {
+        val refused = { what: String -> jobRunRefused.first { s(it, "what").startsWith(what) } }
+        val nulled = patched(jobRunAnswer, refused("a step whose evidence reference is null").getValue("ops").jsonArray)
+        refuses("reference is not a string") { verifySignedJobReceipt(nulled, keyOf("1"), held) }
+        for ((what, reason) in listOf("a module named empty" to "pins a module named empty", "an empty method" to "did not run the method and module")) {
+            val receipt = verifySignedJobReceipt(patched(jobRunAnswer, refused(what).getValue("ops").jsonArray), keyOf("1"), held)
+            refuses(reason) { verifyJobRuns(receipt) }
+        }
     }
 
     @Test

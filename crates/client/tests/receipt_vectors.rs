@@ -759,6 +759,14 @@ fn edited(receipt: &Value, edit: impl FnOnce(&mut Value)) -> Value {
     r
 }
 
+/// A receipt whose owner is spelled with the Kelvin sign where its runs name the letter K: equal
+/// as Unicode text under canonical equivalence, not as the code units a verifier compares.
+fn job_run_refusal_of_owner_in_kelvin(expect: &Value) -> Value {
+    let mut r = job_run_receipt_of("ownerK");
+    r["owner"] = json!("owner\u{212A}");
+    json!({"what": "an owner spelled with the Kelvin sign where the runs name the letter K", "stage": "runs", "expect": expect, "answer": sign_job(&r, 1, NODE_1_SEED)})
+}
+
 /// Receipts a verifier must refuse, each with the stage it is refused at: `signature` when the
 /// node's signature no longer covers it, `runs` when the node signed it but its runs do not hold.
 fn job_run_refusals(receipt: &Value, answer: &ReceiptAnswer) -> Vec<Value> {
@@ -909,6 +917,34 @@ fn job_run_refusals(receipt: &Value, answer: &ReceiptAnswer) -> Vec<Value> {
         resigned("usage with a leading zero", &|r| {
             r["runs"][1]["usage"]["cpuMicros"] = json!("01500");
         }),
+        resigned_signed("a step whose evidence reference is null", &|r| {
+            r["runs"][1]["job"]["reference"] = Value::Null;
+        }),
+        job_run_refusal_of_owner_in_kelvin(&expect),
+        resigned("a file of 2^60 bytes read as an input", &|r| {
+            let a = job_assignment([0xef; 32], vec![file_ref(3, 1 << 60, 4), output_file("t0")]);
+            r["runs"][1] = job_proof("j7-3-0:s0.0", "load", 0, 0x41, 4, "s00", &a);
+            r["inputs"][0]["size"] = json!(1u64 << 60);
+        }),
+        resigned("an empty method run as an empty reference", &|r| {
+            let mut a = tick0_assignment();
+            a.method = String::new();
+            r["runs"][0] = job_proof("j7-3-0:t0", "", 0, 0x41, 4, "t0", &a);
+            r["runs"][0]["job"]["reference"] = json!("");
+        }),
+        resigned(
+            "a reference with no package, an empty method and a module named empty",
+            &|r| {
+                let mut a = tick0_assignment();
+                a.method = String::new();
+                r["runs"][0] = job_proof("j7-3-0:t0", "", 0, 0x41, 4, "t0", &a);
+                r["runs"][0]["job"]["reference"] = json!("x:");
+                r["modules"][""] = json!(hx([0x12; 32]));
+            },
+        ),
+        resigned("a module named empty", &|r| {
+            r["modules"][""] = json!(hx([0x12; 32]));
+        }),
         spelled("t00"),
         spelled("t+1"),
         spelled("s0.01"),
@@ -982,6 +1018,23 @@ const ERROR_FRAGMENTS: &[(&str, &str)] = &[
     ("a caller spelled", "the caller is not lowercase hex"),
     ("a run without its assignment", "has no assignment evidence"),
     ("version 1", "only version 2"),
+    (
+        "an owner spelled",
+        "ran for a caller or owner the job does not name",
+    ),
+    (
+        "a file of 2^60",
+        "does not hash to the digest the job signed",
+    ),
+    (
+        "an empty method",
+        "did not run the method and module it was started as",
+    ),
+    (
+        "a reference with no package",
+        "did not run the method and module it was started as",
+    ),
+    ("a module named empty", "pins a module named empty"),
 ];
 
 /// What the accepted job receipt is held to.
@@ -1166,6 +1219,16 @@ async fn build() -> Value {
     let parsed = verify_signed_job_receipt(&handed_on, &node1, &held).unwrap();
     assert_eq!(parsed.owner, "former-owner-account");
     verify_job_runs(&parsed).unwrap();
+    // A delivered file of 2^63 bytes is a u64 like any other: every SDK reads it.
+    let large_file = sign_job(
+        &edited(&run_receipt, |r| {
+            r["deliveries"][0]["file"]["size"] = json!(1u64 << 63);
+        }),
+        1,
+        NODE_1_SEED,
+    );
+    let parsed = verify_signed_job_receipt(&large_file, &node1, &held).unwrap();
+    verify_job_runs(&parsed).unwrap();
     let base = serde_json::to_value(&run_answer).unwrap();
     let refused: Vec<Value> = job_run_refusals(&run_receipt, &run_answer)
         .iter()
@@ -1218,6 +1281,7 @@ async fn build() -> Value {
             "expect": expect,
             "answer": run_answer,
             "handedOnAnswer": handed_on,
+            "largeFileAnswer": large_file,
             "refused": refused,
         },
     })
