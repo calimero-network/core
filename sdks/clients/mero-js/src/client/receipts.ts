@@ -18,6 +18,7 @@ import { buf } from './recovery-key.js';
 const PIPELINE_RECEIPT_DOMAIN = 'calimero.pipeline.receipt.v1\0';
 const JOB_RECEIPT_DOMAIN = 'calimero.job.receipt.v1\0';
 const SELF_MODULE = 'self';
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 const utf8 = (s: string) => new TextEncoder().encode(s);
 
 /** A receipt-key attestation: the quote binds the key, the governance, and the cluster and node asked for. */
@@ -408,8 +409,24 @@ const canonicalReceipt = (receipt: unknown) => jcs(receipt as Parameters<typeof 
 /** The bytes a receipt's signature covers (core's `receipt_message`): the domain, then the canonical JSON. */
 export const receiptMessage = (receipt: unknown): Uint8Array => concat(utf8(PIPELINE_RECEIPT_DOMAIN), utf8(canonicalReceipt(receipt)));
 
+/** A copy of `value` (each property read once) that refuses a lone surrogate in any string or key: core's parser refuses them, in signed and unsigned fields alike. */
+function withoutLoneSurrogates<T>(value: T): T {
+  if (typeof value === 'string') {
+    if (LONE_SURROGATE.test(value)) throw new Error('the receipt answer holds a lone surrogate');
+    return value;
+  }
+  if (Array.isArray(value)) return value.map(withoutLoneSurrogates) as T;
+  if (isObject(value)) {
+    return Object.fromEntries(
+      Object.keys(value).map((k) => [withoutLoneSurrogates(k), withoutLoneSurrogates(value[k])]),
+    ) as T;
+  }
+  return value;
+}
+
 /** Checks `answer`'s signature by `key` over `domain` and the receipt's canonical JSON; answers that JSON parsed, as signed. */
-async function verifiedReceipt(answer: ReceiptAnswer, key: Uint8Array, domain: string): Promise<unknown> {
+async function verifiedReceipt(input: ReceiptAnswer, key: Uint8Array, domain: string): Promise<unknown> {
+  const answer = withoutLoneSurrogates(input);
   if (!isObject(answer)) throw new Error('the receipt answer is not an object');
   const unknown = Object.keys(answer).find((k) => !['receipt', 'node', 'signature'].includes(k));
   if (unknown !== undefined) throw new Error(`the receipt answer's ${unknown} is not a known field`);
@@ -874,6 +891,7 @@ export async function verifyPipelineReceipt(
   policy: NodePolicy,
 ): Promise<PipelineReceipt> {
   const { keys, cluster } = await verifyAppCluster(client, app, policy);
+  answer = withoutLoneSurrogates(answer);
   if (!isObject(answer)) throw new Error('the receipt answer is not an object');
   const node = nodeId(answer.node, 'the receipt answer');
   const key = keys.get(node);

@@ -795,8 +795,8 @@ private fun signedReceipt(
     key: ByteArray,
     domain: String,
 ): JsonElement {
-    if (answer !is JsonObject) refuse("the receipt answer is not an object")
     answer.refuseLoneSurrogates()
+    if (answer !is JsonObject) refuse("the receipt answer is not an object")
     answer.keys.firstOrNull { it !in setOf("receipt", "node", "signature") }?.let { refuse("the receipt answer's $it is not a known field") }
     val signature = strictHex(answer["signature"], "the signature", 64)
     val receipt = answer["receipt"] ?: refuse("the receipt answer has no receipt")
@@ -1333,6 +1333,7 @@ internal suspend fun verifyPipelineReceipt(
     policy: CloudPolicy,
     httpClient: OkHttpClient,
 ): PipelineReceipt {
+    answer.refuseLoneSurrogates()
     val attested = verifyAppCluster(attestation, app, policy, httpClient)
     if (answer !is JsonObject) refuse("the receipt answer is not an object")
     val node = nodeId(answer["node"], "the receipt answer")

@@ -956,10 +956,27 @@ final class ReceiptTests: XCTestCase {
         refused({ $0.version = 1 }, "the receipt is version 1", "version 1")
     }
 
+    // A Swift String cannot hold a lone surrogate, so a parsed answer never carries one and the
+    // check is the parse: both vectors (a receipt string, and the unsigned node field) fail to decode.
     func testALoneSurrogateInAnAnswerIsNotText() {
-        let text = v["loneSurrogateAnswerText"]?.stringValue ?? ""
-        XCTAssertTrue(text.contains("\\ud800"))
-        XCTAssertThrowsError(try MeroJSON.decode(JSONValue.self, from: Data(text.utf8)))
+        for name in ["loneSurrogateAnswerText", "loneSurrogateNodeAnswerText"] {
+            let text = v[name]?.stringValue ?? ""
+            XCTAssertTrue(text.contains("\\ud800"), name)
+            XCTAssertThrowsError(try MeroJSON.decode(JSONValue.self, from: Data(text.utf8)), name)
+        }
+    }
+
+    func testAHandedOnAppsReceiptVerifiesAgainstItsOwnOwner() throws {
+        let answer = jobRun["handedOnAnswer"] ?? .null
+        XCTAssertEqual(answer["receipt"]?["owner"]?.stringValue, "former-owner-account")
+        let held = expectOf(jobRun)
+        let receipt = try verifyJobReceiptSignature(answer, key: keyOf(1), expect: held)
+        let keys = try verifyJobRuns(receipt)
+        XCTAssertFalse(keys.isEmpty)
+        let (whole, wholeKeys) = try verifyJobReceipt(answer, key: keyOf(1), expect: held)
+        XCTAssertEqual(whole.owner, "former-owner-account")
+        XCTAssertEqual(wholeKeys, keys)
+        XCTAssertEqual(keys, try verifyJobRuns(try goodJobReceipt()))
     }
 
     func testTheOneCallJobVerifierIsStrictByDefault() throws {

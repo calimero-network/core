@@ -993,6 +993,31 @@ class ReceiptsTest {
         refuses("not signed by that key") { verifyReceiptSignature(pair, keyOf("1")) }
     }
 
+    @Test
+    fun `verifies a receipt of an app handed on after the job was submitted, under its own owner`() {
+        val handed = jobRun.getValue("handedOnAnswer").jsonObject
+        val receipt = verifySignedJobReceipt(handed, keyOf("1"), held)
+        assertEquals("former-owner-account", receipt.owner)
+        val keys = verifyJobRuns(receipt)
+        assertEquals(verifyJobRuns(verifySignedJobReceipt(jobRunAnswer, keyOf("1"), held)).keys, keys.keys)
+        val verified = verifyJobReceipt(handed, keyOf("1"), JobExpect(held.app, held.job))
+        assertEquals(keys, verified.keys)
+    }
+
+    @Test
+    fun `refuses a lone surrogate anywhere in the answer, at every entry point, before the signature or schema`() {
+        val texts = listOf("loneSurrogateAnswerText", "loneSurrogateNodeAnswerText").map { Json.parseToJsonElement(s(v, it)) }
+        val inKey = JsonObject(mapOf("receipt" to JsonObject(mapOf("\ud800" to JsonPrimitive(1))), "signature" to JsonPrimitive("00")))
+        val inNode = JsonObject(jobRunAnswer + ("node" to JsonPrimitive("\ud800")))
+        val inUnknown = JsonObject(jobRunAnswer + ("extra" to JsonArray(listOf(JsonPrimitive("\udc00")))))
+        for (a in texts + inKey + inNode + inUnknown) {
+            refuses("lone surrogate") { verifyReceiptSignature(a, keyOf("1")) }
+            refuses("lone surrogate") { verifySignedJobReceipt(a, keyOf("1"), held) }
+            refuses("lone surrogate") { verifyJobReceipt(a, keyOf("1"), JobExpect(held.app, held.job)) }
+            refuses("lone surrogate") { runBlocking { verifyPipelineReceipt(both, app, run, a, mock, http) } }
+        }
+    }
+
     // ---------------------------------------------------------------- canonical JSON
 
     @Test
