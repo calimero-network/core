@@ -1,4 +1,4 @@
-package calimero:app@1.0.5;
+package calimero:app@1.0.6;
 
 interface types {
   type account-id = string;
@@ -193,6 +193,8 @@ interface jobs {
   receipt: func(id: string, evidence: bool) -> result<string, string>;
   // 1.0.5: resubmits the submitter's own failed or cancelled job as a new job, same runner, pins and files, under a new budget: the caller's stated one, lowered by `max-usage`. Returns the new job id.
   retry: func(id: string, max-usage: option<units>) -> result<string, string>;
+  // 1.0.6: why a job failed or was cancelled, a node code or the runner's own; none otherwise.
+  reason: func(id: string) -> result<option<string>, string>;
 }
 
 // What a compute component sees of its run; the app world does not import it.

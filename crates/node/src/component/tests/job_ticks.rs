@@ -2893,3 +2893,12 @@ fn an_account_over_its_open_jobs_retries_none() {
     call_with(&mut w, person(), None, vec![retry_of("j0-1-0", None)]);
     assert!(retried(&w).is_none());
 }
+
+#[test]
+fn the_host_reads_why_a_job_ended_from_its_record() {
+    let mut w = submitted(None);
+    assert_eq!(status(&w).unwrap().reason, None);
+    let expires = job(&w).expires_ms;
+    sweep_at(&mut w, expires);
+    assert_eq!(status(&w).unwrap().reason.as_deref(), Some(EXPIRED));
+}

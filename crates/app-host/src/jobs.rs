@@ -124,6 +124,8 @@ pub struct JobStatus {
     pub released: bool,
     /// The bytes of its copies of files, each once: what a retry's copies are charged.
     pub copy_bytes: u64,
+    /// Why it failed or was cancelled: a node code or the runner's own reason.
+    pub reason: Option<String>,
 }
 
 /// The app's open jobs: all of them, and those the asking caller's account submitted.

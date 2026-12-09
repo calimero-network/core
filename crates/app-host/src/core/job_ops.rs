@@ -195,6 +195,11 @@ impl HostCore {
         Ok(answer)
     }
 
+    /// Why job `id` failed or was cancelled: none while it runs or when it finished.
+    pub fn job_reason(&mut self, id: &str) -> Result<Result<Option<String>, String>, HostDenied> {
+        Ok(self.job_status(id)?.map(|s| s.reason))
+    }
+
     /// The compute methods of the running component, with their caps.
     fn compute_methods(&self) -> BTreeMap<String, ComputeCaps> {
         (self.abi.methods.iter())

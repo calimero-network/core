@@ -58,6 +58,7 @@ fn j1() -> JobStatus {
         },
         delivered: 2,
         submitter: Some("ada".to_owned()),
+        reason: None,
         released: false,
         copy_bytes: 0,
     }
@@ -88,9 +89,15 @@ impl Runs for Jobs {
             state: JobState::Finished,
             ..j1()
         };
+        let expired = JobStatus {
+            state: JobState::Failed,
+            reason: Some("EXPIRED".to_owned()),
+            ..j1()
+        };
         Ok(match id {
             "j1" => Some(j1()),
             "j9" => Some(ended),
+            "expired" => Some(expired),
             "failed" => Some(self::ended(JobState::Failed, false)),
             "cancelled" => Some(self::ended(JobState::Cancelled, false)),
             "gone" => Some(self::ended(JobState::Failed, true)),
@@ -593,6 +600,31 @@ fn a_refused_oversize_receipt_is_charged_for_the_cap_it_scanned() {
         RECEIPT_TOO_LARGE
     );
     assert!(view.take_host_fuel() >= MAX_RECEIPT_BYTES as u64 * calimero_app_host::FUEL_PER_BYTE);
+}
+
+#[test]
+fn any_run_reads_why_a_job_ended_and_the_read_is_charged() {
+    for kind in [InvocationKind::Call, InvocationKind::View] {
+        let mut h = host(kind, person(), Ok(0));
+        assert_eq!(
+            h.job_reason("expired").unwrap(),
+            Ok(Some("EXPIRED".to_owned()))
+        );
+        assert_eq!(
+            h.job_reason("j1").unwrap(),
+            Ok(None),
+            "a running job has none"
+        );
+        assert_eq!(
+            h.job_reason("j9").unwrap(),
+            Ok(None),
+            "a finished job has none"
+        );
+        assert_eq!(h.job_reason("j2").unwrap().unwrap_err(), NO_SUCH_JOB);
+        assert!(h.take_host_fuel() >= 4 * FUEL_STATE_ACCESS);
+    }
+    let mut broken = host(InvocationKind::View, person(), Err("bad row".to_owned()));
+    broken.job_reason("expired").unwrap_err();
 }
 
 #[test]

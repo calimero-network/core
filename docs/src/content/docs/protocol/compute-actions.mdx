@@ -302,6 +302,7 @@ A job's id is `j` and the call's unique id with `-` for `.`: at most 64 bytes, w
 Apply judges a submit again from the entry and drops one that breaks a rule, so a job exists on every replica or on none.
 `jobs.status(id)`, from any run of the app, answers the job's state (`running`, `finished`, `failed` or `cancelled`), the units its runs used and the files it delivered, or `NO_SUCH_JOB`; the read is charged.
 Its `used` updates as each of the job's runs ends, so it tells app code how many steps ran and when each ended: an app should show it only to the job's submitter.
+`jobs.reason(id)`, from any run of the app, answers why a job failed or was cancelled (a node code such as `EXPIRED` or `BUDGET_EXHAUSTED`, or the runner's own reason), none while it runs or once it finished, or `NO_SUCH_JOB`; the read is charged.
 `jobs.cancel(id)`, in a logged write, cancels a running job its caller's account submitted (`NOT_THE_SUBMITTER`, `JOB_ENDED`, `NO_SUCH_JOB`); apply judges it again, the job ends `cancelled`, and its pending deliveries still go out.
 The app's owner, in a passkey session, cancels any running job of the app through `POST /apps/{app}/jobs/{job}/cancel` ([Admin API](/operate/admin-api/)); a member, an API key and a visitor are refused.
 `jobs.retry(id, maxUsage)`, in a logged write, resubmits a failed or cancelled job its caller's account submitted as a new job (`NOT_THE_SUBMITTER`, `NO_SUCH_JOB`, `JOB_NOT_RETRYABLE` for one running or finished, `INPUTS_RELEASED` for one whose files were released), and answers the new job's id.

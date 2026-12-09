@@ -531,6 +531,7 @@ impl host::Runs for NodeRuns {
             submitter: job.principal.account().map(str::to_owned),
             released: job.released || !super::jobs::copies_listed(&self.tables, &job),
             copy_bytes: job.copy_bytes(),
+            reason: job.reason,
         }))
     }
 
