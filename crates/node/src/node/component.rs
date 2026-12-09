@@ -71,7 +71,7 @@ use crate::component::xcall::{
 };
 use crate::component::{
     parse_hex32, utc_day, Applied, CallBody, CallEntry, ComponentCmd, DayUsage, Egressed, FileMark,
-    Outcome, RunUsage, Spent, SysDirectory, TickEntry, UsageBook, SWEEP_EVERY_MS,
+    Outcome, RunUsage, Spent, SysDirectory, TickEntry, UsageBook,
 };
 use crate::error::ApiError;
 use crate::metrics::CallPhase;
@@ -2428,7 +2428,8 @@ impl Node {
                         logged: egressed.is_some(),
                         judged: true,
                     };
-                    let outcome = ran.outcome;
+                    let mut outcome = ran.outcome;
+                    outcome.charge_job_copies(&records);
                     // A retryable run (wall clock or node unavailable) is not logged and does not spend the
                     // key.
                     if outcome.is_retryable() {
