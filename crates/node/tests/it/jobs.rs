@@ -76,6 +76,42 @@ async fn intent(owner: &Client, app: &str, body: Value) -> calimero_client::Resu
         .await
 }
 
+/// A strong view of `method` as `owner`, answering its result.
+async fn strong_view(owner: &Client, app: &str, method: &str, args: Value) -> Value {
+    let said = owner
+        .apps()
+        .view(
+            app,
+            method,
+            Some(args),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .unwrap();
+    said.result
+}
+
+/// Submits `runner` over `yaml` (a file id) as `owner`, stating `fuel` and `wall_ms`: the job id.
+async fn submit_job(owner: &Client, app: &str, runner: &str, yaml: &Value, fuel: &str) -> String {
+    let args = json!({ "runner": runner, "yaml": yaml, "inputs": [] });
+    let stated = json!({ "fuel": fuel, "wallMs": "900000" });
+    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
+    let answer = intent(owner, app, body).await.unwrap();
+    answer["result"].as_str().unwrap().to_owned()
+}
+
+/// Uploads `bytes` as `app`'s file and submits `runner` over it with a large budget.
+async fn upload_and_submit(owner: &Client, app: &str, runner: &str, bytes: &[u8]) -> String {
+    let yaml = owner.upload_bytes(app, bytes.to_vec()).await.unwrap();
+    submit_job(owner, app, runner, &yaml["id"], "100000000000").await
+}
+
+/// The node leading `app`.
+fn leader<'c>(c: &'c Cluster, app: &str) -> &'c Node {
+    &c.nodes[c.app_leader(app).unwrap()].as_ref().unwrap().node
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_budget_a_call_states_over_http_is_the_budget_of_the_job_it_submits() {
     let (c, owner, app) = cluster_with_app().await;
@@ -92,30 +128,14 @@ async fn the_budget_a_call_states_over_http_is_the_budget_of_the_job_it_submits(
     let job = answer["result"].as_str().unwrap().to_owned();
     assert!(job.starts_with('j'), "{answer}");
 
-    let leader = c.app_leader(&app).unwrap();
-    let node: &Node = &c.nodes[leader].as_ref().unwrap().node;
-    let record = node
-        .hosted(&app)
-        .unwrap()
-        .read_local(|m, _| m.job(&job).unwrap());
+    let record = job_of(leader(&c, &app), &app, &job);
     assert_eq!(
         (record.budget.max.fuel, record.budget.max.wall_ms),
         (10, 60_000)
     );
     assert_eq!(record.yaml.id, job_file_id(&job, yaml));
     assert_eq!(record.inputs[0].id, job_file_id(&job, input));
-    let state = owner
-        .apps()
-        .view(
-            &app,
-            "jobState",
-            Some(json!({ "job": job })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(state.result, "running");
+    assert_eq!(job_state(&owner, &app, &job).await, "running");
 
     let unstated = json!({ "method": "submitJob", "args": args });
     let answer = intent(&owner, &app, unstated).await.unwrap();
@@ -155,34 +175,9 @@ async fn every_bad_budget_is_refused_at_the_route_before_anything_runs() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_jobs_ticks_run_on_job_nodes_carrying_the_runners_state_until_it_finishes() {
     let (c, owner, app) = cluster_with_app().await;
-    for n in c.nodes.iter().flatten() {
-        n.node.set_compute_limits(ComputeLimits {
-            poll: Duration::from_millis(200),
-            ..ComputeLimits::default()
-        });
-    }
-    let job_node = c.start_job_node(4, |_| {}).await;
-    c.register_job_node(4, &job_node.url).await;
-    let yaml = owner
-        .upload_bytes(&app, b"steps: []".to_vec())
-        .await
-        .unwrap();
-    let yaml = yaml["id"].as_str().unwrap().to_owned();
-    let stated = json!({ "fuel": "100000000000", "wallMs": "600000" });
-    let args = json!({ "runner": "runner", "yaml": yaml, "inputs": [] });
-    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
-    let answer = intent(&owner, &app, body).await.unwrap();
-    let job = answer["result"].as_str().unwrap().to_owned();
-
-    let leader = c.app_leader(&app).unwrap();
-    let node: &Node = &c.nodes[leader].as_ref().unwrap().node;
-    let read = || {
-        node.hosted(&app)
-            .unwrap()
-            .read_local(|m, _| m.job(&job).unwrap())
-    };
-    crate::harness::poll::until(WAIT, "the job ended", || read().state != JobState::Running).await;
-    let record = read();
+    let _job_node = with_job_node(&c).await;
+    let (job, node) = ended_job(&c, &owner, &app, "runner", b"steps: []").await;
+    let record = job_of(node, &app, &job);
     assert_eq!(
         (record.state, record.reason.as_deref()),
         (JobState::Finished, None)
@@ -203,18 +198,7 @@ async fn a_jobs_ticks_run_on_job_nodes_carrying_the_runners_state_until_it_finis
     assert!(record.state_file.is_none(), "tick 1 kept no state");
     assert_eq!(record.budget.held.fuel, 0);
     assert!(record.budget.used.fuel > 0);
-    let status = owner
-        .apps()
-        .view(
-            &app,
-            "jobState",
-            Some(json!({ "job": job })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(status.result, "finished");
+    assert_eq!(job_state(&owner, &app, &job).await, "finished");
     let t0 = format!("{job}:t0");
     let listed = owner.apps().runs(&app, None, None).await.unwrap();
     assert!(
@@ -227,7 +211,6 @@ async fn a_jobs_ticks_run_on_job_nodes_carrying_the_runners_state_until_it_finis
         Some("NOT_FOUND"),
         "a job is seen only through jobs.status"
     );
-    drop(job_node);
 }
 
 /// A registered job node with a fast poll on every cluster node; dropping it stops it.
@@ -252,13 +235,8 @@ async fn ended_job<'c>(
     runner: &str,
     yaml: &[u8],
 ) -> (String, &'c Node) {
-    let yaml = owner.upload_bytes(app, yaml.to_vec()).await.unwrap();
-    let args = json!({ "runner": runner, "yaml": yaml["id"], "inputs": [] });
-    let stated = json!({ "fuel": "100000000000", "wallMs": "900000" });
-    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
-    let answer = intent(owner, app, body).await.unwrap();
-    let job = answer["result"].as_str().unwrap().to_owned();
-    let node: &Node = &c.nodes[c.app_leader(app).unwrap()].as_ref().unwrap().node;
+    let job = upload_and_submit(owner, app, runner, yaml).await;
+    let node = leader(c, app);
     let read = || job_of(node, app, &job);
     crate::harness::poll::until(WAIT, "the job ended", || read().state != JobState::Running).await;
     (job, node)
@@ -275,18 +253,8 @@ async fn delivered_to(owner: &Client, node: &Node, app: &str, job: &str) -> Valu
         job_of(node, app, job).delivered == 1 && pending.is_empty()
     };
     crate::harness::poll::until(WAIT, "the file reached the app", reached).await;
-    let said = owner
-        .apps()
-        .view(
-            app,
-            "delivery",
-            Some(json!({ "job": job, "index": 0 })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await
-        .unwrap();
-    serde_json::from_str(said.result.as_str().expect("no delivery recorded")).unwrap()
+    let said = strong_view(owner, app, "delivery", json!({ "job": job, "index": 0 })).await;
+    serde_json::from_str(said.as_str().expect("no delivery recorded")).unwrap()
 }
 
 /// The SHA-256 and uploader of `app`'s own file `id`, as its record on `node` holds them.
@@ -366,18 +334,14 @@ async fn a_jobs_second_step_reads_what_its_first_made_on_a_job_node() {
     );
     assert_eq!(record.budget.held.fuel, 0);
     let other = second_app(&owner).await;
-    let none = owner
-        .apps()
-        .view(
-            &other,
-            "delivery",
-            Some(json!({ "job": job, "index": 0 })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(none.result, Value::Null, "another app got the delivery");
+    let none = strong_view(
+        &owner,
+        &other,
+        "delivery",
+        json!({ "job": job, "index": 0 }),
+    )
+    .await;
+    assert_eq!(none, Value::Null, "another app got the delivery");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -449,32 +413,14 @@ fn drawn_at(job: &str) -> (u64, u64) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_jobs_finals_draw_no_id_app_code_could_count() {
     let (c, owner, app) = cluster_with_app().await;
-    for n in c.nodes.iter().flatten() {
-        n.node.set_compute_limits(ComputeLimits {
-            poll: Duration::from_millis(200),
-            ..ComputeLimits::default()
-        });
-    }
-    let job_node = c.start_job_node(4, |_| {}).await;
-    c.register_job_node(4, &job_node.url).await;
+    let _job_node = with_job_node(&c).await;
     let yaml = owner
         .upload_bytes(&app, b"steps: []".to_vec())
         .await
         .unwrap();
-    let args = json!({ "runner": "runner", "yaml": yaml["id"], "inputs": [] });
-    let stated = json!({ "fuel": "100000000000", "wallMs": "600000" });
-    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
-    let first = intent(&owner, &app, body.clone()).await.unwrap()["result"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let leader = c.app_leader(&app).unwrap();
-    let node: &Node = &c.nodes[leader].as_ref().unwrap().node;
-    let ended = || {
-        node.hosted(&app)
-            .unwrap()
-            .read_local(|m, _| m.job(&first).unwrap().state != JobState::Running)
-    };
+    let first = submit_job(&owner, &app, "runner", &yaml["id"], "100000000000").await;
+    let node = leader(&c, &app);
+    let ended = || job_of(node, &app, &first).state != JobState::Running;
     crate::harness::poll::until(WAIT, "the job ended", ended).await;
     let pending = || {
         node.hosted(&app)
@@ -484,17 +430,13 @@ async fn a_jobs_finals_draw_no_id_app_code_could_count() {
     crate::harness::poll::until(WAIT, "its deliveries ended", pending).await;
     // A delivery runs the app's own method, so it draws an id as any call does.
     let delivered = u64::from(job_of(node, &app, &first).delivered);
-    let second = intent(&owner, &app, body).await.unwrap()["result"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let second = submit_job(&owner, &app, "runner", &yaml["id"], "100000000000").await;
     let (term, seq) = drawn_at(&first);
     assert_eq!(
         drawn_at(&second),
         (term, seq + 1 + delivered),
         "the first job's two tick finals drew ids app code sees"
     );
-    drop(job_node);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -536,7 +478,7 @@ async fn deliveries_pending_across_an_upgrade_that_renames_the_method_reach_the_
         n.hold_deliveries(false);
     }
     for job in [&first, &second] {
-        let node: &Node = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
+        let node = leader(&c, &app);
         let ended = || {
             let pending = node
                 .hosted(&app)
@@ -550,18 +492,8 @@ async fn deliveries_pending_across_an_upgrade_that_renames_the_method_reach_the_
             1,
             "{job} was dead-lettered"
         );
-        let said = owner
-            .apps()
-            .view(
-                &app,
-                "delivery",
-                Some(json!({ "job": job, "index": 0 })),
-                Some(ViewsRequestConsistency::Strong),
-                None,
-            )
-            .await
-            .unwrap();
-        let said: Value = serde_json::from_str(said.result.as_str().unwrap()).unwrap();
+        let said = strong_view(&owner, &app, "delivery", json!({ "job": job, "index": 0 })).await;
+        let said: Value = serde_json::from_str(said.as_str().unwrap()).unwrap();
         assert_eq!(said["method"], "onFiles", "{said}");
     }
 }
@@ -576,10 +508,8 @@ async fn cancel_route(client: &Client, app: &str, job: &str) -> calimero_client:
 
 /// What `jobState` reads for `job`.
 async fn job_state(client: &Client, app: &str, job: &str) -> String {
-    let consistency = Some(ViewsRequestConsistency::Strong);
-    let args = Some(json!({ "job": job }));
-    let said = client.apps().view(app, "jobState", args, consistency, None);
-    said.await.unwrap().result.as_str().unwrap().to_owned()
+    let said = strong_view(client, app, "jobState", json!({ "job": job })).await;
+    said.as_str().unwrap().to_owned()
 }
 
 /// A compute app in an organization of `owner`'s, granted to a team where `member` is a member
@@ -629,17 +559,7 @@ async fn org_job() -> OrgJob {
     let body = json!({ "name": "compute", "package": "com.test.compute", "version": "1.0.0", "org": org, "grants": grants });
     let app = owner.apps().create(typed(body)).await.unwrap().app_id;
 
-    let yaml = owner
-        .upload_bytes(&app, b"steps: []".to_vec())
-        .await
-        .unwrap();
-    let args = json!({ "runner": "digest", "yaml": yaml["id"], "inputs": [] });
-    let stated = json!({ "fuel": "1000", "wallMs": "60000" });
-    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
-    let job = intent(&owner, &app, body).await.unwrap()["result"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let job = upload_and_submit(&owner, &app, "digest", b"steps: []").await;
     OrgJob {
         c,
         owner,
@@ -733,15 +653,8 @@ async fn a_former_owner_cannot_cancel_a_job_once_the_app_is_handed_on() {
 async fn a_submitters_cancel_stops_its_jobs_step_running_on_a_job_node() {
     let (c, owner, app) = cluster_with_app().await;
     let _job_node = with_job_node(&c).await;
-    let yaml = owner.upload_bytes(&app, b"endless".to_vec()).await.unwrap();
-    let args = json!({ "runner": "endless", "yaml": yaml["id"], "inputs": [] });
-    let stated = json!({ "fuel": "1000000000000", "wallMs": "900000" });
-    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
-    let job = intent(&owner, &app, body).await.unwrap()["result"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let node: &Node = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
+    let job = upload_and_submit(&owner, &app, "endless", b"endless").await;
+    let node = leader(&c, &app);
     let step = format!("{job}:s0.0");
     let running = || {
         node.hosted(&app)
@@ -817,7 +730,7 @@ async fn a_jobs_attempt_names_the_apps_owner_when_it_is_assigned() {
         .unwrap();
     let _job_node = with_job_node(&c).await;
     let tick = format!("{job}:t0");
-    let node: &Node = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
+    let node = leader(&c, &app);
     crate::harness::poll::until(WAIT, "tick 0 is assigned", || {
         run_of(node, &app, &tick).attempt(1).is_some()
     })
@@ -1112,19 +1025,9 @@ async fn a_job_receipt_is_refused_without_a_reason_to_read_it() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_receipt_is_refused_for_a_running_or_unknown_job_or_an_unknown_version() {
-    let (c, owner, app) = cluster_with_app().await;
+    let (_c, owner, app) = cluster_with_app().await;
     // No job node is registered, so the job stays running.
-    let yaml = owner
-        .upload_bytes(&app, b"steps: []".to_vec())
-        .await
-        .unwrap();
-    let args = json!({ "runner": "runner", "yaml": yaml["id"], "inputs": [] });
-    let stated = json!({ "fuel": "100000000000", "wallMs": "900000" });
-    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
-    let job = intent(&owner, &app, body).await.unwrap()["result"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let job = upload_and_submit(&owner, &app, "runner", b"steps: []").await;
     for version in [None, Some(2)] {
         assert_eq!(
             receipt_as(&owner, &app, &job, version).await,
@@ -1141,7 +1044,6 @@ async fn a_receipt_is_refused_for_a_running_or_unknown_job_or_an_unknown_version
             refused("BAD_VERSION", 400)
         );
     }
-    drop(c);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1151,18 +1053,9 @@ async fn the_app_reads_its_jobs_signed_receipt_in_a_view_and_never_in_a_call() {
     let (job, node) = ended_job(&c, &owner, &app, "chain", b"two steps").await;
     let _delivered = delivered_to(&owner, node, &app, &job).await;
     for (evidence, version) in [(false, 1), (true, 2)] {
-        let said = owner
-            .apps()
-            .view(
-                &app,
-                "jobReceipt",
-                Some(json!({ "job": job, "evidence": evidence })),
-                Some(ViewsRequestConsistency::Strong),
-                None,
-            )
-            .await
-            .unwrap();
-        let answer: ReceiptAnswer = serde_json::from_str(said.result.as_str().unwrap()).unwrap();
+        let args = json!({ "job": job, "evidence": evidence });
+        let said = strong_view(&owner, &app, "jobReceipt", args).await;
+        let answer: ReceiptAnswer = serde_json::from_str(said.as_str().unwrap()).unwrap();
         let receipt = verify_signed_job_receipt(
             &answer,
             &receipt_key(&c, answer.node).await,
@@ -1185,18 +1078,11 @@ async fn the_app_reads_its_jobs_signed_receipt_in_a_view_and_never_in_a_call() {
             "the view and the route agree"
         );
     }
-    let unknown = owner
-        .apps()
-        .view(
-            &app,
-            "jobReceipt",
-            Some(json!({ "job": "j9-9", "evidence": false })),
-            Some(ViewsRequestConsistency::Strong),
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(unknown.result, "refused:NO_SUCH_JOB");
+    let unknown = json!({ "job": "j9-9", "evidence": false });
+    assert_eq!(
+        strong_view(&owner, &app, "jobReceipt", unknown).await,
+        "refused:NO_SUCH_JOB"
+    );
     let logged = owner
         .apps()
         .call(
