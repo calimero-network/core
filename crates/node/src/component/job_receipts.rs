@@ -12,12 +12,13 @@ use calimero_client::receipt::{Delivered, FileRef, StepRunProof};
 use calimero_collections::encoding::key::KeyPart;
 use serde::{Deserialize, Serialize};
 
-use super::job_ticks::run_position;
+use super::job_ticks::{run_position, MAX_JOB_RUNS};
 use super::jobs::{Job, JobPin, JobState};
 use super::runs::RunInputRef;
 use super::tables::AppTables;
 use super::{parse_hex32, AppMachine};
 use crate::attest::AttestationDoc;
+use crate::system::rows::{Collection, Rows};
 
 pub const FILE_YAML: u32 = 0; // `jobReceiptFiles` kind of the job's pipeline file
 pub const FILE_INPUT: u32 = 1; // kind of an input, by its place in the submit
@@ -25,7 +26,6 @@ pub const FILE_DELIVERY: u32 = 2; // kind of a file the runner delivered, by its
 
 pub const NO_RECEIPT: &str = "NO_RECEIPT"; // the job began before its receipt was kept
 pub use calimero_app_host::{MAX_RECEIPT_BYTES, RECEIPT_TOO_LARGE};
-pub const MAX_RECEIPT_RUNS: u32 = 2_000; // runs a job may have started and still have a receipt
 pub const JOB_NOT_ENDED: &str = "JOB_NOT_ENDED"; // the job or one of its runs is still going
 
 /// A file a job's receipt names, by content id; `name` is the runner's, for a delivered one.
@@ -103,7 +103,7 @@ pub fn receipt_source(
     id: &str,
     evidence: bool,
 ) -> Result<JobReceiptSource, Unready> {
-    receipt_source_within(tables, id, evidence, MAX_RECEIPT_RUNS, MAX_RECEIPT_BYTES)
+    receipt_source_within(tables, id, evidence, MAX_JOB_RUNS, MAX_RECEIPT_BYTES)
 }
 
 /// [`receipt_source`] refusing a job that started over `max_runs` runs before it reads a row of
@@ -238,22 +238,15 @@ impl AppMachine {
         }
     }
 
-    /// Drops every row a job's receipt keeps, with the job's own row.
-    pub(super) fn drop_receipt_rows(&mut self, job: &str) {
+    /// Drops up to `left` of the rows a job's receipt keeps and its pins, counting them off:
+    /// whether none is left.
+    pub(super) fn drop_receipt_rows(&mut self, job: &str, left: &mut usize) -> bool {
         let tables = &self.state.component.tables;
         let at = [KeyPart::Str(job.to_owned())];
-        for (key, _) in tables.job_receipt_proofs().under(&at) {
-            let _gone = tables.job_receipt_proofs().remove(&key);
-        }
-        for (key, _) in tables.job_receipt_keys().under(&at) {
-            let _gone = tables.job_receipt_keys().remove(&key);
-        }
-        for (key, _) in tables.job_receipt_files().under(&at) {
-            let _gone = tables.job_receipt_files().remove(&key);
-        }
-        for (key, _) in tables.job_pins().under(&at) {
-            let _gone = tables.job_pins().remove(&key);
-        }
+        drop_page(tables.job_receipt_proofs(), &at, left)
+            && drop_page(tables.job_receipt_keys(), &at, left)
+            && drop_page(tables.job_receipt_files(), &at, left)
+            && drop_page(tables.job_pins(), &at, left)
     }
 
     /// Keeps delivery `index` of `job`: the name the runner gave `file`, a job file, and its
@@ -273,4 +266,21 @@ impl AppMachine {
                 .insert(key, sealed);
         }
     }
+}
+
+/// Removes up to `left` of `rows` under `at`, counting them off: whether none is left.
+fn drop_page<C: Collection>(mut rows: Rows<C>, at: &[KeyPart], left: &mut usize) -> bool {
+    let (room, mut keys) = (*left, Vec::new());
+    if room == 0 {
+        return false;
+    }
+    rows.under_while(at, |key, _| {
+        keys.push(key);
+        keys.len() < room
+    });
+    *left -= keys.len();
+    for key in &keys {
+        let _gone = rows.remove(key);
+    }
+    keys.len() < room
 }

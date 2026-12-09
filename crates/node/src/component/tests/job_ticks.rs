@@ -100,7 +100,7 @@ fn plant_run(w: &mut World, run: &str) {
 }
 
 /// Rewrites job `j1`'s record, as no entry could, to set up a limit.
-fn edit_job(w: &mut World, edit: impl FnOnce(&mut Job)) {
+pub(super) fn edit_job(w: &mut World, edit: impl FnOnce(&mut Job)) {
     let mut j = job(w);
     edit(&mut j);
     let _old =
@@ -881,6 +881,14 @@ fn a_step_the_budget_cannot_start_stops_its_fail_fast_group() {
 }
 
 #[test]
+fn a_done_step_past_the_kept_outputs_bound_stops_its_fail_fast_group() {
+    let mut w = fail_fast_steps(&[("a", Some("g")), ("b", Some("g"))]);
+    edit_job(&mut w, |j| j.kept_outputs = MAX_JOB_KEPT_OUTPUTS as u32);
+    let _done = end_done(&mut w, "j0-1-0:s0.0", b"\"ok\"", vec![mark(1)]);
+    assert!(stopping(&w, "j0-1-0:s0.1"), "a ended tooManyOutputs");
+}
+
+#[test]
 fn a_failure_stops_none_of_another_groups_steps() {
     let mut w = fail_fast_steps(&[("a", Some("g")), ("b", Some("h")), ("c", Some("g"))]);
     fail_step(&mut w, "j0-1-0:s0.0");
@@ -1593,12 +1601,7 @@ fn the_next_tick_starts_when_the_last_step_ends_whatever_order_they_end_in() {
         .map(|i| i.id.clone())
         .collect();
     let j = job(&w);
-    let want = [
-        j.yaml.id.clone(),
-        job_file_id("j0-1-0", &a.id),
-        job_file_id("j0-1-0", &b.id),
-    ];
-    assert_eq!(inputs, want, "the yaml, then step outputs in start order");
+    assert_eq!(inputs, std::slice::from_ref(&j.yaml.id), "the yaml only");
     assert_eq!((j.open_steps, j.ticks, j.runs), (0, 2, 4));
     assert!(
         w.r.machine.job_steps("j0-1-0", 0).len() == 2,
@@ -1679,7 +1682,7 @@ fn a_step_that_fails_is_lost_times_out_or_is_refused_reaches_the_next_tick_as_a_
 }
 
 #[test]
-fn a_ticks_inputs_stop_at_the_run_limit_and_its_args_still_name_every_output() {
+fn a_ticks_inputs_are_its_document_and_state_only_and_its_args_name_every_output() {
     let mut w = with_steps(2);
     let first: Vec<FileMark> = (0..40).map(mark).collect();
     let second: Vec<FileMark> = (40..80).map(mark).collect();
@@ -1688,15 +1691,9 @@ fn a_ticks_inputs_stop_at_the_run_limit_and_its_args_still_name_every_output() {
     let steps = args_of(&w, "j0-1-0:t1")["steps"].clone();
     assert_eq!(steps[0]["outputs"], json!(ids(&first)));
     assert_eq!(steps[1]["outputs"], json!(ids(&second)));
-    let inputs = w.record("j0-1-0:t1").inputs;
-    assert_eq!(inputs.len(), calimero_app_host::MAX_RUN_INPUTS);
-    let last = &first
-        .iter()
-        .chain(&second)
-        .nth(calimero_app_host::MAX_RUN_INPUTS - 2)
-        .unwrap()
-        .id;
-    assert_eq!(inputs.last().unwrap().id, job_file_id("j0-1-0", last));
+    let j = job(&w);
+    let expected: Vec<_> = std::iter::once(j.yaml).chain(j.state_file).collect();
+    assert_eq!(w.record("j0-1-0:t1").inputs, expected, "no step output");
 }
 
 #[test]
@@ -2466,6 +2463,37 @@ fn an_ended_jobs_runs_and_files_go_at_a_sweep_and_its_slimmed_row_after_the_keep
     sweep_at(&mut w, gone);
     assert!(w.r.machine.job("j0-1-0").is_none());
     assert!(status(&w).is_none(), "jobs.status answers NO_SUCH_JOB");
+}
+
+#[test]
+fn a_slimmed_jobs_receipt_rows_go_a_bounded_page_per_sweep_and_its_row_after_the_last() {
+    let mut w = submitted(None);
+    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+    let mut at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    sweep_at(&mut w, at);
+    let mut proofs = w.r.machine.state.component.tables.job_receipt_proofs();
+    let at_job = [KeyPart::Str("j0-1-0".into())];
+    let (_, proof) = proofs
+        .under(&at_job)
+        .into_iter()
+        .next()
+        .expect("tick 0's proof");
+    for i in 0..5_000 {
+        let _new = proofs.insert(("j0-1-0".into(), format!("p{i}")), proof.clone());
+    }
+    at += JOB_KEEP_MS;
+    let mut seen = vec![receipt_rows(&w)];
+    while w.r.machine.job("j0-1-0").is_some() && seen.len() < 20 {
+        sweep_at(&mut w, at);
+        seen.push(receipt_rows(&w));
+        at += SWEEP_EVERY_MS;
+    }
+    assert!(
+        seen.windows(2).all(|p| p[0] - p[1] <= JOB_RELEASE_STEP),
+        "{seen:?}"
+    );
+    assert_eq!(*seen.last().unwrap(), 0, "{seen:?}");
+    assert!(w.r.machine.job("j0-1-0").is_none());
 }
 
 /// How many rows job `j0-1-0` keeps for its receipt: files, proofs, attestations and pins.

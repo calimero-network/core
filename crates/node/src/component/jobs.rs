@@ -432,8 +432,14 @@ impl AppMachine {
         for change in changes {
             match change {
                 // A call submits at most one job; any further submit in the outcome is dropped.
-                JobChange::Submit { job, charged, .. } if submitted => {
-                    self.refund_job(job, *charged);
+                JobChange::Submit {
+                    job,
+                    submission,
+                    charged,
+                    ..
+                } if submitted => {
+                    let charged = self.submit_charge(submission, *charged);
+                    self.refund_job(job, charged);
                 }
                 JobChange::Submit {
                     job,
@@ -444,13 +450,14 @@ impl AppMachine {
                     charged,
                 } => {
                     submitted = true;
+                    let charged = self.submit_charge(submission, *charged);
                     self.submit_job(
                         tx,
                         ts_ms,
                         acting,
                         job,
                         (submission, methods, modules, release),
-                        *charged,
+                        charged,
                     );
                 }
                 JobChange::Cancel { job } => self.cancel_job(job, acting.caller),
@@ -527,6 +534,11 @@ impl AppMachine {
         self.start_tick(tx, ts_ms, record);
     }
 
+    /// What a submit may refund: the leader states it, so it is never more than its copies cost.
+    fn submit_charge(&self, submission: &Submission, charged: u64) -> u64 {
+        charged.min(copy_bytes(&self.state.component.blobs.records, submission))
+    }
+
     /// Gives back through the collect queue bytes `job`'s entries were charged and no copy holds.
     pub(super) fn refund_job(&mut self, job: &str, bytes: u64) {
         if bytes > 0 {
@@ -599,7 +611,7 @@ impl AppMachine {
 
     /// Releases the queued jobs' rows, [`JOB_RELEASE_STEP`] at most: each job's ended runs,
     /// then (none left) its files, each unpinned, then its row slimmed to keep `JOB_KEEP_MS`.
-    /// Slimmed rows whose time came go too.
+    /// Slimmed rows whose time came go too, their receipt rows first, a page at a time.
     pub(super) fn release_jobs(&mut self, tx: &mut StateTx<'_>, now_ms: u64) {
         let mut left = JOB_RELEASE_STEP;
         let queued: Vec<String> = self
@@ -628,9 +640,11 @@ impl AppMachine {
             else {
                 break;
             };
-            let _was = head.slim_jobs.remove(&due);
+            if !self.drop_receipt_rows(&due.1, &mut left) {
+                break;
+            }
+            let _was = self.state.component.head.slim_jobs.remove(&due);
             let _gone = self.state.component.tables.jobs().remove(&due.1);
-            self.drop_receipt_rows(&due.1);
             left -= 1;
         }
     }

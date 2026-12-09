@@ -12,6 +12,14 @@ use crate::blob::BlobRef;
 use crate::error::{AppError, Result};
 use crate::AbiType;
 
+// The node's own limits on a start and on a job runner's command list, so a runner checks the same.
+pub use calimero_app_wit::jobs::{
+    MAX_DELIVER_NAME_BYTES, MAX_FAIL_REASON_BYTES, MAX_JOB_DELIVERIES, MAX_JOB_KEPT_OUTPUTS,
+    MAX_JOB_RUNS, MAX_START_INPUTS, MAX_STEP_NAME_BYTES, MAX_TICK_DELIVERS, MAX_TICK_LOOKUPS,
+    MAX_TICK_STARTS, MAX_TICK_START_INPUTS, MAX_TICK_STEP_OUTPUTS,
+};
+pub use calimero_app_wit::{MAX_COMPUTE_ARGS_BYTES, MAX_RUN_INPUTS};
+
 /// The id of a compute run: opaque, safe to store and to send in JSON.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, AbiType)]
 #[serde(transparent)]
