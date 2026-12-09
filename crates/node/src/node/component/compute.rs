@@ -74,7 +74,7 @@ pub(crate) fn unready_error(why: Unready) -> ApiError {
         Unready::TooLarge => ApiError::new(
             413,
             RECEIPT_TOO_LARGE,
-            "the job has more runs than one receipt can carry",
+            "the job has more runs, or its receipt more bytes, than one receipt can carry",
         ),
         Unready::Unreadable(e) => ApiError::internal(&e),
     }
