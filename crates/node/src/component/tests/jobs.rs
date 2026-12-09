@@ -783,8 +783,9 @@ fn drop_refund(w: &World, job: &str) -> Option<u64> {
 }
 
 #[test]
-fn a_dropped_submit_gives_back_its_charge_and_a_kept_one_what_no_copy_holds() {
+fn a_submits_charge_is_clamped_at_apply_to_its_copies_bytes() {
     let mut w = world();
+    let charged = copy_bytes(&w.r.machine.state.component.blobs.records, &submission());
     let unknown = Submission {
         runner: "nope".into(),
         ..submission()
@@ -793,18 +794,21 @@ fn a_dropped_submit_gives_back_its_charge_and_a_kept_one_what_no_copy_holds() {
         &mut w,
         person(),
         None,
-        vec![charging(submit_of("j0-1-0", unknown), 30)],
+        vec![charging(submit_of("j0-1-0", unknown), charged + 5)],
     );
     assert!(w.r.machine.job("j0-1-0").is_none());
-    assert_eq!(drop_refund(&w, "j0-1-0"), Some(30));
-    let charged = copy_bytes(&w.r.machine.state.component.blobs.records, &submission());
+    assert_eq!(
+        drop_refund(&w, "j0-1-0"),
+        Some(charged),
+        "a dropped submit gives back its copies' bytes, no more"
+    );
     let over = charging(submit_of("j0-2-0", submission()), charged + 5);
     call_with(&mut w, person(), None, vec![over]);
     assert!(w.r.machine.job("j0-2-0").is_some());
     assert_eq!(
         drop_refund(&w, "j0-2-0"),
-        Some(5),
-        "the leader saw a copy apply did not make"
+        None,
+        "the extra 5 is the leader's word"
     );
     let exact = charging(submit_of("j0-3-0", submission()), charged);
     call_with(&mut w, person(), None, vec![exact]);

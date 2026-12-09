@@ -26,18 +26,12 @@ use super::tables::AppTables;
 use super::{parse_hex32, FileMark, FinalEntry};
 use crate::app::AppMachine;
 
-pub const MAX_TICK_STARTS: usize = 256; // steps one tick starts
-pub const MAX_TICK_DELIVERS: usize = 256; // files one tick delivers
-pub const MAX_TICK_LOOKUPS: usize = 4_096; // job files one tick's commands name, all told
-pub const MAX_START_INPUTS: usize = 10_000; // files one start's inputs name, selectors expanded
-pub const MAX_TICK_START_INPUTS: usize = 40_000; // inputs named and selector rows read, one tick's starts all told
-pub const MAX_JOB_KEPT_OUTPUTS: usize = 50_000; // output ids a job's step rows keep, all told
-pub const MAX_STEP_NAME_BYTES: usize = 128; // a step's name
-pub const MAX_DELIVER_NAME_BYTES: usize = 255; // a delivered file's name
-pub const MAX_FAIL_REASON_BYTES: usize = 128; // the runner's own fail reason
-pub const MAX_JOB_RUNS: u32 = 20_000; // ticks and steps one job starts, bounding empty ticks
-pub const MAX_JOB_DELIVERIES: usize = 4_096; // files one job delivers in all
-pub const MAX_TICK_STEP_OUTPUTS: usize = 512; // step outputs one tick's args name, all told
+pub use calimero_app_wit::jobs::{
+    MAX_DELIVER_NAME_BYTES, MAX_FAIL_REASON_BYTES, MAX_JOB_DELIVERIES, MAX_JOB_KEPT_OUTPUTS,
+    MAX_JOB_RUNS, MAX_START_INPUTS, MAX_STEP_NAME_BYTES, MAX_TICK_DELIVERS, MAX_TICK_LOOKUPS,
+    MAX_TICK_STARTS, MAX_TICK_START_INPUTS, MAX_TICK_STEP_OUTPUTS,
+};
+
 pub const JOB_RUN_MARK: char = ':'; // only a job's run ids hold it, so no other run takes one
 pub const MAX_JOB_LIFE_MS: u64 = super::DAY_MS; // a job still running past it ends EXPIRED
 pub const JOB_KEEP_MS: u64 = 90 * super::DAY_MS; // how long an ended job's row and receipt rows stay unless released
@@ -586,11 +580,10 @@ impl AppMachine {
             return self.end_job(job, JobState::Failed, refused);
         };
         let n = job.ticks;
-        let (steps, outputs) = self.last_steps(&job.id, n);
+        let steps = self.last_steps(&job.id, n);
+        // The runner reads the document and its state only; steps' outputs stay off its node.
         let inputs = std::iter::once(&job.yaml)
             .chain(&job.state_file)
-            .chain(&outputs)
-            .take(host::MAX_RUN_INPUTS)
             .cloned()
             .collect();
         let start = ComputeStart {
@@ -797,11 +790,11 @@ impl AppMachine {
         let key = (job.id.clone(), tick, index);
         let row = self.state.component.tables.job_steps().get(&key);
         if let Some(mut row) = row.filter(|r| r.end.is_none()) {
-            let end = step_end(entry);
+            let end = keep_within_bound(&mut job, step_end(entry), MAX_JOB_KEPT_OUTPUTS);
             if let (StepStatus::Failed, Some(group)) = (end.status, &row.fail_fast) {
                 self.stop_group(&job.id, tick, group);
             }
-            row.end = Some(keep_within_bound(&mut job, end, MAX_JOB_KEPT_OUTPUTS));
+            row.end = Some(end);
             let _new = self.state.component.tables.job_steps().insert(key, row);
             job.open_steps = job.open_steps.saturating_sub(1);
         }
@@ -828,16 +821,15 @@ impl AppMachine {
     }
 
     /// How tick `tick - 1`'s steps of `job` ended, in start order, as tick `tick`'s args name
-    /// them, and the job files they forward; their rows stay until the job is released, for later
-    /// ticks' selectors. A done step that would pass
-    /// `MAX_TICK_STEP_OUTPUTS` forwarded outputs, counted in start order, ends `tooManyOutputs`.
-    fn last_steps(&mut self, job: &str, tick: u32) -> (Vec<Value>, Vec<RunInputRef>) {
+    /// them; their rows stay until the job is released, for later ticks' selectors. A done step
+    /// that would pass `MAX_TICK_STEP_OUTPUTS` named outputs, counted in start order, ends `tooManyOutputs`.
+    fn last_steps(&self, job: &str, tick: u32) -> Vec<Value> {
         let Some(last) = tick.checked_sub(1) else {
-            return (Vec::new(), Vec::new());
+            return Vec::new();
         };
         let prefix = [KeyPart::Str(job.to_owned()), KeyPart::Int(i128::from(last))];
         let rows = self.state.component.tables.job_steps().under(&prefix);
-        let (mut steps, mut files, mut forwarded) = (Vec::new(), Vec::new(), 0);
+        let (mut steps, mut forwarded) = (Vec::new(), 0);
         for (_, row) in rows {
             let mut end = row.end.unwrap_or(StepEnd {
                 status: StepStatus::Failed,
@@ -852,12 +844,11 @@ impl AppMachine {
                 };
             }
             forwarded += end.outputs.len();
-            files.extend(end.outputs.iter().filter_map(|cid| self.job_file(job, cid)));
             steps.push(
                 json!({ "status": end.status, "reason": end.reason, "outputs": end.outputs }),
             );
         }
-        (steps, files)
+        steps
     }
 
     /// Deletes `job`'s run records of ticks before `tick - 1`: each ended before the last tick

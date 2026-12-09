@@ -456,8 +456,14 @@ impl AppMachine {
         for change in changes {
             match change {
                 // A call submits at most one job; any further submit in the outcome is dropped.
-                JobChange::Submit { job, charged, .. } if submitted => {
-                    self.refund_job(job, *charged);
+                JobChange::Submit {
+                    job,
+                    submission,
+                    charged,
+                    ..
+                } if submitted => {
+                    let charged = self.submit_charge(submission, *charged);
+                    self.refund_job(job, charged);
                 }
                 JobChange::Submit {
                     job,
@@ -469,13 +475,14 @@ impl AppMachine {
                     charged,
                 } => {
                     submitted = true;
+                    let charged = self.submit_charge(submission, *charged);
                     self.submit_job(
                         tx,
                         ts_ms,
                         acting,
                         job,
                         (submission, methods, modules, (release, owner)),
-                        *charged,
+                        charged,
                     );
                 }
                 // The host core records each ending once and at most `MAX_JOB_ENDINGS_PER_CALL`;
@@ -564,6 +571,11 @@ impl AppMachine {
         self.add_job_pins(&mut record, modules.clone());
         let _new = self.state.component.head.open_jobs.insert(job.to_owned());
         self.start_tick(tx, ts_ms, record);
+    }
+
+    /// What a submit may refund: the leader states it, so it is never more than its copies cost.
+    fn submit_charge(&self, submission: &Submission, charged: u64) -> u64 {
+        charged.min(copy_bytes(&self.state.component.blobs.records, submission))
     }
 
     /// Gives back through the collect queue bytes `job`'s entries were charged and no copy holds.
