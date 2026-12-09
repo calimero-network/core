@@ -454,6 +454,92 @@ async fn an_apps_request_through_a_node_without_its_organization_reaches_a_repli
     );
 }
 
+/// An app whose first holder, for a client of `via`, is reached but slow to answer its first
+/// request, and whose second holder is not.
+async fn app_with_a_slow_first_holder() -> (Cluster, Client, String) {
+    let c = Cluster::start_with(5, |cfg| {
+        calimero_node::testing::shared_http_timeout(
+            &cfg.data_dir,
+            std::time::Duration::from_secs(2),
+        );
+    })
+    .await;
+    let (alice, _pk) = signed_up(&c, 0, "alice").await;
+    let bundle = alice
+        .packages()
+        .bundle_put(harness::kv_wasm())
+        .await
+        .map(|b| b.hash)
+        .unwrap();
+    let app = alice
+        .apps()
+        .create(harness::typed(json!({ "name": "kv", "bundle": &bundle })))
+        .await
+        .map(|a| a.app_id)
+        .unwrap();
+    let record = c.nodes[0]
+        .as_ref()
+        .unwrap()
+        .node
+        .sys(|s| s.apps.records.get(&app).cloned())
+        .unwrap();
+    // The leader prepared the app; a replica that did not prepares it on its first view. The
+    // reading node is the lowest replica, so the next two are its holders, in this order.
+    let mut replicas = record.replicas.iter().copied();
+    let via = replicas.next().unwrap();
+    let holders: Vec<u64> = replicas.collect();
+    let node_of = |id: u64| c.nodes[(id - 1) as usize].as_ref().unwrap().node.clone();
+    node_of(via).read_org_remotely(&record.org, true);
+    assert!(
+        !node_of(holders[0]).has_prepared(&record),
+        "the first holder has not prepared the app"
+    );
+    calimero_node::testing::slow_prepares(
+        &node_of(holders[0]).config.public_url,
+        std::time::Duration::from_secs(10),
+    );
+
+    let reader = c.client((via - 1) as usize);
+    reader.use_session(alice.session().await.unwrap()).await;
+    (c, reader, app)
+}
+
+/// A view relayed to a replica that is reached but does not answer in time goes on to the next
+/// replica, as a `GET` does: a view cannot write, so asking twice is safe. Before, only a
+/// replica never reached let a `POST` go on, and the view failed `503` with a replica that could
+/// have answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_relayed_view_goes_on_to_the_next_replica_when_one_is_too_slow() {
+    let (_c, reader, app) = app_with_a_slow_first_holder().await;
+    // Sent once: the client's own retries would hide a first try that timed out.
+    let seen = reader
+        .transport()
+        .json(
+            calimero_client::Request::new(reqwest::Method::POST, format!("apps/{app}/views"))
+                .json(json!({ "method": "get", "args": { "key": "a" } })),
+        )
+        .await
+        .map_err(|e| e.to_string());
+    assert!(seen.is_ok(), "a view through the relay: {seen:?}");
+}
+
+/// A call relayed to a replica that may have run it is never sent to the next: it may have
+/// applied, and a second send would apply it twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_relayed_call_is_not_sent_to_the_next_replica_when_one_is_too_slow() {
+    let (_c, reader, app) = app_with_a_slow_first_holder().await;
+    let seen = reader
+        .transport()
+        .json(
+            calimero_client::Request::new(reqwest::Method::POST, format!("apps/{app}/intents"))
+                .json(json!({ "method": "set", "args": { "key": "a", "value": "1" } })),
+        )
+        .await
+        .map_err(|e| e.to_string());
+    let err = seen.expect_err("the call is not retried on the next replica");
+    assert!(err.contains("UNAVAILABLE"), "{err}");
+}
+
 /// A five-node cluster with placement on, an organization Alice owns, and a node that holds no
 /// copy of it (one of its voters' complement): the
 /// organization, its owner's client and passkey, and that node's index.
