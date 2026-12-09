@@ -338,7 +338,8 @@ A tick's result is its command list, which apply judges from the result, the job
 { "v": 1,
   "state": "<content id of one of this tick's outputs>",
   "commands": [
-    { "start":   { "step": "s1", "method": "m", "args": {}, "inputs": ["<content id>"] } },
+    { "start":   { "step": "s1", "method": "m", "args": {}, "inputs": ["<content id>"],
+                   "limits": { "fuel": 1000000, "wallMs": 60000, "memoryMib": 512 } } },
     { "deliver": { "file": "<content id>", "name": "report.csv" } },
     { "finish":  {} } ] }
 ```
@@ -346,6 +347,7 @@ A tick's result is its command list, which apply judges from the result, the job
 `v` is 1 and no field is unknown; `state`, when given, is one of the tick's own outputs, kept for the next tick.
 A tick starts at most 256 steps and delivers at most 256 files, and a job delivers at most `MAX_JOB_DELIVERIES` (4,096).
 A step's name is 1 to 128 bytes with no `.` or `/`, once per tick; its method is a module reference, as `runner` is, to a compute method of the app's own component or of a pinned package; its arguments at most 64 KiB as the node writes them; its inputs at most 64 content ids, each written once, and any number of selectors (below).
+A start's `limits`, each optional, cut its step's caps below its method's: the step runs on, and the job's budget grants it, at most the lower of the two for each of fuel, wall time (whole seconds, rounded down) and memory; a limit above the method's cap changes nothing, and a limit of 0, a wall under a second or a field it does not know fails the job `BAD_COMMANDS`.
 A delivered file's name is 1 to 255 bytes with no `/` or NUL.
 Every file named is a file of the job by its content id, and a tick looks up at most `MAX_TICK_LOOKUPS` (4,096) in all.
 
