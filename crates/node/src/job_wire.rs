@@ -1008,4 +1008,17 @@ mod tests {
         assert!((usage.gib_seconds() - 6.0).abs() < f64::EPSILON);
         assert_eq!(usage.fuel, 7);
     }
+
+    /// An earlier release's job node signs its report over the SHA-256 of the whole assignment
+    /// message; the leader now holds a report to the digest of the public fields, so it refuses one.
+    #[test]
+    fn a_report_signed_over_the_old_whole_message_digest_is_not_the_assignments() {
+        let a = sample_assignment();
+        let old = calimero_identity::sha256(&assignment_message(&a).unwrap());
+        let new = assignment_digest(&a).unwrap();
+        assert_ne!(old, new);
+        let signed = sign_report(&key(7), &old, &report()).unwrap();
+        assert!(!verify_report(&public(7), &new, &report(), &signed));
+        assert!(verify_report(&public(7), &old, &report(), &signed));
+    }
 }
