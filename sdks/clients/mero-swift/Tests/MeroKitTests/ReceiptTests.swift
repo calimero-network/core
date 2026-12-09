@@ -956,6 +956,57 @@ final class ReceiptTests: XCTestCase {
         refused({ $0.version = 1 }, "the receipt is version 1", "version 1")
     }
 
+    func testALoneSurrogateInAnAnswerIsNotText() {
+        let text = v["loneSurrogateAnswerText"]?.stringValue ?? ""
+        XCTAssertTrue(text.contains("\\ud800"))
+        XCTAssertThrowsError(try MeroJSON.decode(JSONValue.self, from: Data(text.utf8)))
+    }
+
+    func testTheOneCallJobVerifierIsStrictByDefault() throws {
+        let answer = jobRun["answer"] ?? .null
+        let held = expectOf(jobRun)
+        let (receipt, keys) = try verifyJobReceipt(answer, key: keyOf(1), expect: held)
+        XCTAssertEqual(keys, try verifyJobRuns(receipt))
+        XCTAssertFalse(keys.isEmpty)
+        XCTAssertEqual(JobExpect(app: "a", job: "j").minVersion, 2)
+
+        let entry = (jobRun["refused"]?.arrayValue ?? []).first { $0["what"]?.stringValue == "version 1" }
+        let old = patched(answer, entry?["ops"]?.arrayValue ?? [])
+        let loose = expectOf(entry ?? .null)
+        XCTAssertEqual(loose.minVersion, 1)
+        XCTAssertThrowsError(try verifyJobReceipt(old, key: keyOf(1), expect: JobExpect(app: held.app, job: held.job))) {
+            XCTAssertTrue("\($0)".contains("below the 2 expected"), "\($0)")
+        }
+        let (v1Receipt, v1Keys) = try verifyJobReceipt(old, key: keyOf(1), expect: loose)
+        XCTAssertEqual(v1Receipt.version, 1)
+        XCTAssertTrue(v1Keys.isEmpty)
+    }
+
+    func testTheOneCallJobVerifierRunsTheRunChecksUnlessSkipped() throws {
+        let entry = (jobRun["refused"]?.arrayValue ?? []).first { $0["what"]?.stringValue == "an output the job did not sign" }
+        let answer = patched(jobRun["answer"] ?? .null, entry?["ops"]?.arrayValue ?? [])
+        XCTAssertThrowsError(try verifyJobReceipt(answer, key: keyOf(1), expect: expectOf(jobRun))) {
+            XCTAssertTrue("\($0)".contains("is not that of what the proof says"), "\($0)")
+        }
+        let (receipt, keys) = try verifyJobReceipt(answer, key: keyOf(1), expect: expectOf(jobRun), skipRuns: true)
+        XCTAssertEqual(receipt.version, 2)
+        XCTAssertTrue(keys.isEmpty)
+    }
+
+    func testEveryRefusedJobVectorIsRefusedByTheOneCallVerifier() {
+        var refusedCount = 0
+        for entry in jobRun["refused"]?.arrayValue ?? [] {
+            let what = entry["what"]?.stringValue ?? ""
+            // The explicit version 1 opt-out accepts a version 1 receipt by design.
+            if what == "version 1" { continue }
+            let answer = patched(jobRun["answer"] ?? .null, entry["ops"]?.arrayValue ?? [])
+            let held = entry["expect"] == nil ? expectOf(jobRun) : expectOf(entry)
+            XCTAssertThrowsError(try verifyJobReceipt(answer, key: keyOf(1), expect: held), what)
+            refusedCount += 1
+        }
+        XCTAssertGreaterThan(refusedCount, 30)
+    }
+
     func testAJobKeyOnTwoNodesIsRefusedInAJobReceipt() throws {
         var receipt = try goodJobReceipt()
         receipt.runs[1].node = 5

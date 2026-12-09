@@ -27,9 +27,14 @@ KEY = VECTORS["nodes"]["1"]
 JOB = VECTORS["jobRunReceipt"]
 
 
-def verify(answer, key=KEY, expect=JOB["expect"]):
+def verify(answer, key=KEY, expect=JOB["expect"], **opts):
     return verify_job_receipt(
-        json.dumps(answer), key, expect["app"], expect["job"], expect["minVersion"]
+        json.dumps(answer),
+        key,
+        expect["app"],
+        expect["job"],
+        expect["minVersion"],
+        **opts,
     )
 
 
@@ -73,3 +78,22 @@ def test_another_nodes_key_or_malformed_input_is_refused():
         verify(JOB["answer"], "00")
     with pytest.raises(ValueError):
         verify_job_receipt("{}", KEY, "app-1", "j7-3-0", 2)
+
+
+def test_a_version_one_receipt_is_refused_unless_the_caller_opts_out():
+    v1 = next(r for r in JOB["refused"] if r["what"] == "version 1")
+    answer = patched(JOB["answer"], v1["ops"])
+    with pytest.raises(ValueError, match="^signature: .*below the 2"):
+        verify_job_receipt(json.dumps(answer), KEY, "app-1", "j7-3-0")
+    assert verify(answer, expect=v1["expect"], skip_runs=True)["keys"] == {}
+
+
+def test_a_receipt_whose_runs_fail_is_taken_only_when_the_caller_skips_them():
+    runs = next(r for r in JOB["refused"] if r["stage"] == "runs" and "ops" in r)
+    answer = patched(JOB["answer"], runs["ops"])
+    with pytest.raises(ValueError, match="^runs: "):
+        verify(answer, expect=runs.get("expect", JOB["expect"]))
+    assert (
+        verify(answer, expect=runs.get("expect", JOB["expect"]), skip_runs=True)["keys"]
+        == {}
+    )

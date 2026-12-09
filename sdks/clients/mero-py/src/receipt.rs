@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use calimero_client::receipt::{
-    verify_job_runs, verify_signed_job_receipt, JobExpect, ReceiptAnswer,
+    verify_job_runs, verify_signed_job_receipt, JobExpect, ReceiptAnswer, RECEIPT_VERSION_JOBS,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -46,6 +46,7 @@ pub(crate) fn check_job_receipt(
     answer: &str,
     key: &str,
     expect: &JobExpect<'_>,
+    skip_runs: bool,
 ) -> Result<(Value, BTreeMap<String, u64>), Refusal> {
     let answer: ReceiptAnswer = serde_json::from_str(answer)
         .map_err(|e| Refusal::Malformed(format!("not a receipt answer: {e}")))?;
@@ -55,15 +56,20 @@ pub(crate) fn check_job_receipt(
         .ok_or_else(|| Refusal::Malformed("a receipt key is 32 bytes of hex".to_owned()))?;
     let receipt = verify_signed_job_receipt(&answer, &key, expect)
         .map_err(|e| Refusal::Signature(format!("{e:#}")))?;
-    let keys = verify_job_runs(&receipt).map_err(|e| Refusal::Runs(format!("{e:#}")))?;
+    let keys = if skip_runs {
+        BTreeMap::new()
+    } else {
+        verify_job_runs(&receipt).map_err(|e| Refusal::Runs(format!("{e:#}")))?
+    };
     Ok((answer.receipt, keys))
 }
 
 /// Checks a job receipt answer offline: `ValueError` unless the receipt key signed it, it is
-/// of job `expected_job` of app `expected_app` at `min_version` or later, and every run's proof
-/// holds; the message starts with the failed check, `malformed`, `signature` or `runs`. Answers `{"receipt": ..., "keys": {job key: node}}`.
+/// of job `expected_job` of app `expected_app` at `min_version` (2 unless given) or later, and
+/// every run's proof holds unless `skip_runs`; the message starts with the failed check,
+/// `malformed`, `signature` or `runs`. Answers `{"receipt": ..., "keys": {job key: node}}`.
 #[pyfunction]
-#[pyo3(signature = (answer, key, expected_app, expected_job, min_version))]
+#[pyo3(signature = (answer, key, expected_app, expected_job, min_version=RECEIPT_VERSION_JOBS, skip_runs=false))]
 pub(crate) fn verify_job_receipt(
     py: Python<'_>,
     answer: &str,
@@ -71,13 +77,14 @@ pub(crate) fn verify_job_receipt(
     expected_app: &str,
     expected_job: &str,
     min_version: u32,
+    skip_runs: bool,
 ) -> PyResult<Py<PyAny>> {
     let expect = JobExpect {
         app: expected_app,
         job: expected_job,
         min_version,
     };
-    let (receipt, keys) = check_job_receipt(answer, key, &expect)
+    let (receipt, keys) = check_job_receipt(answer, key, &expect, skip_runs)
         .map_err(|e| PyValueError::new_err(format!("{}: {e}", e.stage())))?;
     to_py(py, &json!({ "receipt": receipt, "keys": keys }))
 }
@@ -110,7 +117,7 @@ mod tests {
         let v = vectors();
         let answer = v["jobRunReceipt"]["answer"].to_string();
         let expect = &v["jobRunReceipt"]["expect"];
-        let (receipt, keys) = check_job_receipt(&answer, &key(&v), &held(expect)).unwrap();
+        let (receipt, keys) = check_job_receipt(&answer, &key(&v), &held(expect), false).unwrap();
         assert_eq!(receipt["version"], 2);
         assert!(!keys.is_empty());
     }
@@ -149,6 +156,7 @@ mod tests {
                 &answer.to_string(),
                 &key(&v),
                 &held(r.get("expect").unwrap_or(&run["expect"])),
+                false,
             )
             .unwrap_err();
             let what = r["what"].as_str().unwrap();
@@ -168,15 +176,15 @@ mod tests {
         let other = v["nodes"]["2"].as_str().unwrap();
         let e = held(&v["jobRunReceipt"]["expect"]);
         assert!(matches!(
-            check_job_receipt(&answer, other, &e),
+            check_job_receipt(&answer, other, &e, false),
             Err(Refusal::Signature(_))
         ));
         assert!(matches!(
-            check_job_receipt(&answer, "00", &e),
+            check_job_receipt(&answer, "00", &e, false),
             Err(Refusal::Malformed(_))
         ));
         assert!(matches!(
-            check_job_receipt("{}", &key(&v), &e),
+            check_job_receipt("{}", &key(&v), &e, false),
             Err(Refusal::Malformed(_))
         ));
     }
