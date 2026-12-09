@@ -716,7 +716,7 @@ impl AppMachine {
 
     /// Starts tick `tick`'s `steps` of `job` in start order, each granted from what the budget has
     /// left past the runner's caps, kept for the next tick; one with no grant ends `budget`
-    /// unstarted. False, starting none, when a step's run id is already known.
+    /// unstarted and stops its fail-fast group. False, starting none, when a run id is known.
     fn start_steps(
         &mut self,
         tx: &mut StateTx<'_>,
@@ -734,6 +734,7 @@ impl AppMachine {
             job.reserve = Units::of(runner.caps);
         }
         let principal = job.principal.clone();
+        let mut failed = Vec::new();
         for (index, s) in (0u32..).zip(steps) {
             let end = match pool.grant(s.resolved.caps) {
                 Some(grant) => {
@@ -755,11 +756,14 @@ impl AppMachine {
                     job.open_steps += 1;
                     None
                 }
-                None => Some(StepEnd {
-                    status: StepStatus::Failed,
-                    reason: Some(STEP_BUDGET.to_owned()),
-                    outputs: Vec::new(),
-                }),
+                None => {
+                    failed.extend(s.fail_fast.clone());
+                    Some(StepEnd {
+                        status: StepStatus::Failed,
+                        reason: Some(STEP_BUDGET.to_owned()),
+                        outputs: Vec::new(),
+                    })
+                }
             };
             let row = StepRow {
                 job: job.id.clone(),
@@ -770,6 +774,9 @@ impl AppMachine {
             };
             let _new = (self.state.component.tables.job_steps())
                 .insert((job.id.clone(), tick, index), row);
+        }
+        for group in failed {
+            self.stop_group(&job.id, tick, &group);
         }
         true
     }

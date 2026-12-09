@@ -857,6 +857,21 @@ fn a_failing_step_outside_a_fail_fast_group_stops_no_other_step() {
 }
 
 #[test]
+fn a_step_the_budget_cannot_start_stops_its_fail_fast_group() {
+    // 200 left after tick 0, 100 kept for the next tick: a gets 100, b nothing.
+    let mut w = submitted(Some(Units {
+        fuel: 205,
+        wall_ms: 600_000,
+    }));
+    let start =
+        |step: &str| json!({ "start": { "step": step, "method": "step", "failFast": "g" } });
+    let list = json!({ "v": 1, "commands": [start("a"), start("b")] });
+    end_tick(&mut w, T0, &list, Vec::new());
+    assert!(w.r.machine.run_record("j0-1-0:s0.1").is_none());
+    assert!(stopping(&w, "j0-1-0:s0.0"));
+}
+
+#[test]
 fn a_failure_stops_none_of_another_groups_steps() {
     let mut w = fail_fast_steps(&[("a", Some("g")), ("b", Some("h")), ("c", Some("g"))]);
     fail_step(&mut w, "j0-1-0:s0.0");
