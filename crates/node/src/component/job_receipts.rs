@@ -24,9 +24,8 @@ pub const FILE_INPUT: u32 = 1; // kind of an input, by its place in the submit
 pub const FILE_DELIVERY: u32 = 2; // kind of a file the runner delivered, by its delivery index
 
 pub const NO_RECEIPT: &str = "NO_RECEIPT"; // the job began before its receipt was kept
-pub const RECEIPT_TOO_LARGE: &str = "RECEIPT_TOO_LARGE"; // more runs or bytes than one receipt carries
+pub use calimero_app_host::{MAX_RECEIPT_BYTES, RECEIPT_TOO_LARGE};
 pub const MAX_RECEIPT_RUNS: u32 = 2_000; // runs a job may have started and still have a receipt
-pub const MAX_RECEIPT_BYTES: usize = 4 << 20; // size of the receipt's JSON
 pub const JOB_NOT_ENDED: &str = "JOB_NOT_ENDED"; // the job or one of its runs is still going
 
 /// A file a job's receipt names, by content id; `name` is the runner's, for a delivered one.
@@ -79,6 +78,24 @@ impl Unready {
     }
 }
 
+/// What a receipt's rows may still add up to as they are read.
+struct Budget {
+    left: usize,
+    over: bool,
+}
+
+impl Budget {
+    /// Takes `row`'s JSON size; whether the rows so far are still within the cap.
+    fn take<T: Serialize>(&mut self, row: &T) -> bool {
+        let size = serde_json::to_vec(row).map_or(0, |json| json.len());
+        match self.left.checked_sub(size) {
+            Some(left) => self.left = left,
+            None => self.over = true,
+        }
+        !self.over
+    }
+}
+
 /// The receipt source of job `id` from `tables`: only a job that has ended and whose every run
 /// has ended has one, so what it states never changes after.
 pub fn receipt_source(
@@ -99,48 +116,64 @@ pub fn receipt_source_within(
     max_bytes: usize,
 ) -> Result<JobReceiptSource, Unready> {
     let job = tables.jobs().get(id).ok_or(Unready::NoSuchJob)?;
-    let prefix = [KeyPart::Str(id.to_owned())];
-    let running = (tables.job_runs().find("job", &prefix, None, None))
-        .iter()
-        .any(|(_, r)| r.state.is_active());
-    if job.state == JobState::Running || running {
-        return Err(Unready::NotEnded);
-    }
     if job.runs > max_runs {
         return Err(Unready::TooLarge);
     }
+    let prefix = [KeyPart::Str(id.to_owned())];
+    let running = job.state == JobState::Running
+        || tables
+            .job_runs()
+            .any("job", &prefix, |r| r.state.is_active());
+    if running {
+        return Err(Unready::NotEnded);
+    }
+    let mut budget = Budget {
+        left: max_bytes,
+        over: false,
+    };
     let (mut yaml, mut inputs, mut deliveries) = (None, Vec::new(), Vec::new());
-    for ((_, kind, index), sealed) in tables.job_receipt_files().under(&prefix) {
-        match kind {
-            FILE_YAML => yaml = Some(sealed.file),
-            FILE_INPUT => inputs.push(sealed.file),
-            _ => deliveries.push(Delivered {
-                index,
-                name: sealed.name,
-                file: sealed.file,
-            }),
-        }
+    tables
+        .job_receipt_files()
+        .under_while(&prefix, |(_, kind, index), sealed| {
+            let fits = budget.take(&sealed);
+            match kind {
+                FILE_YAML => yaml = Some(sealed.file),
+                FILE_INPUT => inputs.push(sealed.file),
+                _ => deliveries.push(Delivered {
+                    index,
+                    name: sealed.name,
+                    file: sealed.file,
+                }),
+            }
+            fits
+        });
+    let mut runs: Vec<StepRunProof> = Vec::new();
+    tables
+        .job_receipt_proofs()
+        .under_while(&prefix, |_, mut p| {
+            if !evidence {
+                p.job = None;
+            }
+            let fits = budget.take(&p);
+            runs.push(p);
+            fits
+        });
+    let mut attestations = BTreeMap::new();
+    if evidence {
+        tables
+            .job_receipt_keys()
+            .under_while(&prefix, |(_, key), doc| {
+                let fits = budget.take(&doc);
+                let _old = attestations.insert(key, doc);
+                fits
+            });
+    }
+    if budget.over {
+        return Err(Unready::TooLarge);
     }
     let kept = deliveries.len() == job.delivery_count as usize;
     let yaml = yaml.filter(|_| kept).ok_or(Unready::NoRecord)?;
-    let mut runs: Vec<StepRunProof> = tables
-        .job_receipt_proofs()
-        .under(&prefix)
-        .into_iter()
-        .map(|(_, p)| p)
-        .collect();
     runs.sort_by_key(|p| run_position(id, &p.run));
-    let attestations = if evidence {
-        (tables.job_receipt_keys().under(&prefix))
-            .into_iter()
-            .map(|((_, key), doc)| (key, doc))
-            .collect()
-    } else {
-        for p in &mut runs {
-            p.job = None;
-        }
-        BTreeMap::new()
-    };
     let pins = (tables.job_pins().under(&prefix))
         .into_iter()
         .map(|(_, p)| p)

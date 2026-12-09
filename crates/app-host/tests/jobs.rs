@@ -14,10 +14,10 @@ use calimero_app_host::{
     Submission, TimerCtx, Units, Usage, BAD_MAX_USAGE, BAD_RUNNER, FUEL_STATE_ACCESS, JOB_ENDED,
     JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE, JOB_SUBMITTER_UNKNOWN, MAX_JOB_ID_BYTES,
     MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_MODULE_REF_BYTES, MAX_OPEN_JOBS,
-    MAX_OPEN_JOBS_PER_ACCOUNT, MAX_USAGE_REQUIRED, MODULE_NOT_ALLOWED, MODULE_UNAVAILABLE,
-    NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER, NO_COMPUTE_COMPONENT,
-    NO_SUCH_JOB, ONE_JOB_PER_CALL, RECEIPT_VIEW_ONLY, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS,
-    TOO_MANY_JOB_INPUTS,
+    MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RECEIPT_BYTES, MAX_USAGE_REQUIRED, MODULE_NOT_ALLOWED,
+    MODULE_UNAVAILABLE, NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER,
+    NO_COMPUTE_COMPONENT, NO_SUCH_JOB, ONE_JOB_PER_CALL, RECEIPT_TOO_LARGE, RECEIPT_VIEW_ONLY,
+    TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
 };
 use serde_json::json;
 
@@ -86,6 +86,8 @@ impl Runs for Jobs {
         let _open = self.0.clone()?;
         Ok(if id == "j1" {
             Ok(format!("receipt:{evidence}"))
+        } else if id == "huge" {
+            Err(RECEIPT_TOO_LARGE.to_owned())
         } else if id == "big" {
             Ok("x".repeat(100_000))
         } else {
@@ -565,6 +567,16 @@ fn a_receipts_read_is_charged_by_its_size() {
         view.take_host_fuel()
     };
     assert!(fuel("big") >= fuel("j1") + 100_000 * calimero_app_host::FUEL_PER_BYTE - 1_000);
+}
+
+#[test]
+fn a_refused_oversize_receipt_is_charged_for_the_cap_it_scanned() {
+    let mut view = host(InvocationKind::View, person(), Ok(0));
+    assert_eq!(
+        view.job_receipt("huge", true).unwrap().unwrap_err(),
+        RECEIPT_TOO_LARGE
+    );
+    assert!(view.take_host_fuel() >= MAX_RECEIPT_BYTES as u64 * calimero_app_host::FUEL_PER_BYTE);
 }
 
 #[test]
