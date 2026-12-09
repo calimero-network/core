@@ -12,6 +12,7 @@ fn blob_row(seal: serde_json::Value) -> PortableRow {
         refs: 1,
         idle_since_ms: 0,
         file,
+        uncharged: false,
     };
     PortableRow::Hidden {
         tag: rows::CBLOB,

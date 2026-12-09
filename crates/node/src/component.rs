@@ -1283,7 +1283,7 @@ impl ComponentState {
 
     /// Queue the forgotten blob `id` for the leader to collect, with the quota bytes it held;
     /// a file's segments are left to every node's sweep.
-    fn queue_collect(&mut self, id: String, charged: Option<u64>) {
+    pub(super) fn queue_collect(&mut self, id: String, charged: Option<u64>) {
         if let Some(size) = charged {
             let _prev = self.head.collect_files.insert(id.clone(), size);
         }

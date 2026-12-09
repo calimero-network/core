@@ -270,6 +270,9 @@ pub enum JobChange {
         owner: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         modules: Vec<JobPin>,
+        /// The bytes of the job's copies the leader charged with the entry ([`copy_bytes`]).
+        #[serde(default, skip_serializing_if = "super::is_zero")]
+        charged: u64,
     },
     /// The submitter cancels its running job.
     Cancel { job: String },
@@ -287,6 +290,7 @@ impl From<host::JobChange> for JobChange {
                 job,
                 methods: run_caps(methods),
                 owner: String::new(),
+                charged: 0,
                 modules: (modules.into_iter())
                     .map(|m| JobPin {
                         package: m.package,
@@ -414,13 +418,16 @@ impl AppMachine {
         for change in changes {
             match change {
                 // A call submits at most one job; any further submit in the outcome is dropped.
-                JobChange::Submit { .. } if submitted => {}
+                JobChange::Submit { job, charged, .. } if submitted => {
+                    self.refund_submit(job, *charged);
+                }
                 JobChange::Submit {
                     job,
                     submission,
                     methods,
                     owner,
                     modules,
+                    charged,
                 } => {
                     submitted = true;
                     self.submit_job(
@@ -429,6 +436,7 @@ impl AppMachine {
                         acting,
                         job,
                         (submission, methods, owner, modules),
+                        *charged,
                     );
                 }
                 JobChange::Cancel { job } => self.cancel_job(job, acting.caller),
@@ -449,6 +457,7 @@ impl AppMachine {
             &String,
             &Vec<JobPin>,
         ),
+        charged: u64,
     ) {
         let pinned =
             methods.len() <= host::MAX_JOB_METHODS && runner_pinned(submission, methods, modules);
@@ -462,8 +471,14 @@ impl AppMachine {
         );
         let files = self.submitted_files(submission);
         let (true, Some(max), Some((yaml, inputs))) = (pinned, max, files) else {
-            return;
+            return self.refund_submit(job, charged);
         };
+        let mut left = charged;
+        let yaml = self.job_copy(tx, job, yaml, ts_ms, &mut left);
+        let inputs = (inputs.into_iter())
+            .map(|input| self.job_copy(tx, job, input, ts_ms, &mut left))
+            .collect();
+        self.refund_submit(job, left);
         let mut record = Job {
             id: job.to_owned(),
             principal: acting.caller.clone(),
@@ -474,10 +489,8 @@ impl AppMachine {
             budget: Budget::new(max),
             compute_bundle: self.state.component.head.compute_bundle.clone(),
             runner: submission.runner.clone(),
-            yaml: self.job_copy(tx, job, yaml, ts_ms),
-            inputs: (inputs.into_iter())
-                .map(|input| self.job_copy(tx, job, input, ts_ms))
-                .collect(),
+            yaml,
+            inputs,
             delivered: 0,
             owner: owner.clone(),
             methods: methods.clone(),
@@ -494,6 +507,13 @@ impl AppMachine {
         self.add_job_pins(&mut record, modules.clone());
         let _new = self.state.component.head.open_jobs.insert(job.to_owned());
         self.start_tick(tx, ts_ms, record);
+    }
+
+    /// Gives back through the collect queue what `job`'s submit was charged and no copy holds.
+    fn refund_submit(&mut self, job: &str, bytes: u64) {
+        if bytes > 0 {
+            (self.state.component).queue_collect(format!("job-drop:{job}"), Some(bytes));
+        }
     }
 
     /// The submitter's cancel of its running `job`: it ends `cancelled`, its runs are told to
@@ -668,12 +688,21 @@ impl AppMachine {
         job: &str,
         input: RunInputRef,
         ts_ms: u64,
+        charged: &mut u64,
     ) -> RunInputRef {
         let id = job_file_id(job, &input.id);
         let blobs = &mut self.state.component.blobs;
         let file = (super::parse_hex32(&input.id)).and_then(|raw| blobs.records.get(&raw).cloned());
         let added = match (file, super::parse_hex32(&id)) {
-            (Some(file), Some(key)) => blobs.add_job_file(tx, key, file, ts_ms),
+            (Some(mut file), Some(key)) => {
+                let paid = *charged >= file.size;
+                file.uncharged = !paid;
+                let added = blobs.add_job_file(tx, key, file.clone(), ts_ms);
+                if added && paid {
+                    *charged -= file.size;
+                }
+                added
+            }
             _ => false,
         };
         if added {
@@ -780,6 +809,16 @@ pub fn job_file_id(job: &str, id: &str) -> String {
     hex::encode(calimero_identity::sha256(
         format!("calimero.job-file\0{job}\0{id}").as_bytes(),
     ))
+}
+
+/// The bytes of the copies submit `s` makes of the app's files in `records`, each file once: the
+/// job's copy is a file of its own, charged though the app holds the content.
+#[must_use]
+pub fn copy_bytes(records: &super::blobs::Blobs, s: &Submission) -> u64 {
+    let ids: BTreeSet<&String> = std::iter::once(&s.yaml).chain(&s.inputs).collect();
+    (ids.into_iter())
+        .filter_map(|id| records.get(&super::parse_hex32(id)?))
+        .fold(0, |sum, r| sum.saturating_add(r.size))
 }
 
 /// Whether `id` may name a job: `j`, then at most its byte limit with no `.`, `/` or the mark a

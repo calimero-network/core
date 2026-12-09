@@ -4,7 +4,7 @@
 use super::runs::{job_key, World, INPUT};
 use super::*;
 use crate::component::budget::Units;
-use crate::component::jobs::{job_file_id, JobChange, JobState, Submission};
+use crate::component::jobs::{copy_bytes, job_file_id, JobChange, JobState, Submission};
 
 pub(super) const BUDGET: Units = Units {
     fuel: 1_000,
@@ -34,7 +34,16 @@ pub(super) fn submit_of(job: &str, submission: Submission) -> JobChange {
         methods: methods(),
         owner: "alice".into(),
         modules: Vec::new(),
+        charged: 0,
     }
+}
+
+/// `change`, a submit, as charged `bytes` by its leader.
+pub(super) fn charging(mut change: JobChange, bytes: u64) -> JobChange {
+    if let JobChange::Submit { charged, .. } = &mut change {
+        *charged = bytes;
+    }
+    change
 }
 
 /// The caps of the compute methods the leader read off the pinned component.
@@ -733,8 +742,62 @@ fn a_submit_whose_pinned_methods_lack_its_runner_or_pass_their_limit_is_dropped_
             methods,
             owner: owner.clone(),
             modules: Vec::new(),
+            charged: 0,
         };
         call_with(&mut w, person(), None, vec![change]);
         assert!(w.r.machine.job(j).is_none(), "{j}");
     }
+}
+
+/// What the collect queue gives back for job `job`'s submit.
+fn drop_refund(w: &World, job: &str) -> Option<u64> {
+    let queued = &w.r.machine.state.component.head.collect_files;
+    queued.get(&format!("job-drop:{job}")).copied()
+}
+
+#[test]
+fn a_dropped_submit_gives_back_its_charge_and_a_kept_one_what_no_copy_holds() {
+    let mut w = world();
+    let unknown = Submission {
+        runner: "nope".into(),
+        ..submission()
+    };
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![charging(submit_of("j0-1-0", unknown), 30)],
+    );
+    assert!(w.r.machine.job("j0-1-0").is_none());
+    assert_eq!(drop_refund(&w, "j0-1-0"), Some(30));
+    let charged = copy_bytes(&w.r.machine.state.component.blobs.records, &submission());
+    let over = charging(submit_of("j0-2-0", submission()), charged + 5);
+    call_with(&mut w, person(), None, vec![over]);
+    assert!(w.r.machine.job("j0-2-0").is_some());
+    assert_eq!(
+        drop_refund(&w, "j0-2-0"),
+        Some(5),
+        "the leader saw a copy apply did not make"
+    );
+    let exact = charging(submit_of("j0-3-0", submission()), charged);
+    call_with(&mut w, person(), None, vec![exact]);
+    assert_eq!(drop_refund(&w, "j0-3-0"), None);
+}
+
+#[test]
+fn a_submit_charges_each_file_once_though_the_app_holds_it() {
+    let w = world();
+    let records = &w.r.machine.state.component.blobs.records;
+    let size = |n: u8| records[&FileMark::fixture_id(n)].size;
+    let both = size(INPUT) + size(2);
+    assert_eq!(copy_bytes(records, &submission()), both);
+    let twice = Submission {
+        inputs: vec![fid(INPUT), fid(2)],
+        ..submission()
+    };
+    assert_eq!(
+        copy_bytes(records, &twice),
+        both,
+        "the yaml named as an input too"
+    );
 }

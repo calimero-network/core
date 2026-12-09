@@ -755,3 +755,39 @@ async fn a_submitters_cancel_stops_its_jobs_step_running_on_a_job_node() {
     assert_eq!(job_of(node, &app, &job).state, JobState::Cancelled);
     assert_eq!(job_state(&owner, &app, &job).await, "cancelled");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_submit_charges_its_jobs_copies_though_the_app_holds_the_files() {
+    let (c, owner, app) = cluster_with_app().await;
+    let counted = || {
+        c.nodes[0]
+            .as_ref()
+            .unwrap()
+            .node
+            .sys(|s| s.apps.app_file_bytes.get(&app).copied().unwrap_or(0))
+    };
+    let yaml = owner
+        .upload_bytes(&app, b"steps: []".to_vec())
+        .await
+        .unwrap();
+    let input = owner.upload_bytes(&app, vec![7; 1_000]).await.unwrap();
+    let files = 9 + 1_000;
+    crate::harness::poll::until(Duration::from_secs(10), "the uploads are charged", || {
+        counted() == files
+    })
+    .await;
+    let args = json!({ "runner": "runner", "yaml": yaml["id"], "inputs": [input["id"]] });
+    let stated = json!({ "fuel": "100000000000", "wallMs": "600000" });
+    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
+    let answer = intent(&owner, &app, body).await.unwrap();
+    assert!(
+        answer["result"].as_str().unwrap().starts_with('j'),
+        "{answer}"
+    );
+    crate::harness::poll::until(
+        Duration::from_secs(10),
+        "the job's copies are charged",
+        || counted() == 2 * files,
+    )
+    .await;
+}
