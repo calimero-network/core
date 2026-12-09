@@ -234,16 +234,16 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * An app's bytes egress switch
-         * @description Whether the app's release declares `bytes.egress`, whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.
+         * Whether an app allows public file links
+         * @description Whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend).
          */
         get: operations["bytes_egress_read"];
         put?: never;
         /**
-         * Turn an app's bytes egress on or off
-         * @description Whether a view's stream may go to a caller outside the instance, one neither the owner, a member of its organization nor admitted by its grants (an account its `team`, `account` or `anyone` grant reaches, a `site` session): off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the streams of callers inside are never affected, logged or limited. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
+         * Allow or stop public file links for an app
+         * @description "Allow public file links": whether a view's stream may go to a caller outside the instance, one neither the owner, a member of its organization nor admitted by its grants (an account its `team`, `account` or `anyone` grant reaches, a `site` session): off on every new install, even when the release declares `bytes.egress`; while off or undeclared such a stream is `404`, and the streams of callers inside are never affected, logged or limited. The app's owner or an admin of its organization, with a passkey over `{ on }` either way (`412` first; the retry's body adds `confirm`). Turning it on for a release that does not declare it is `409 BYTES_EGRESS_NOT_DECLARED`.
          *
          *     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
@@ -963,7 +963,7 @@ export interface paths {
         };
         /**
          * Read a public view
-         * @description A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, `413 TOO_LARGE`), a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has it on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any other method is `405`; `Range` is not supported.
+         * @description A view the app's release marks `public_view`, run as an anonymous visitor with no credentials: a value answers as JSON (at most 64 KiB, `413 TOO_LARGE`), a stream as its bytes with the first file's content type (`application/octet-stream` for none). Egress: the release declares `bytes.egress` and the owner has "Allow public file links" on, else `404` with no hint whether the method exists, as for a method not marked `public_view`. `args` is the view's arguments as URL-encoded JSON (at most 16 KiB of query; `400 BAD_QUERY`), `minIndex` an entry the view waits for (`503 NOT_CAUGHT_UP`). Also served in the clear (a `GET` or `HEAD` outside the sealed channel, `Access-Control-Allow-Origin: *`), so a browser's `<img>` reads it; every answer carries `Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`, and a success is cached at most 60 s. A stream is logged in the egress log as `public` and is cut when the owner turns egress off. A read that reaches a marked method of an app this node holds open takes from 600 a minute per app on each node and 6,000 per node (`429 TOO_MANY_READS`); each default read is served through the app's leader, which carries the sum over nodes. A value is not logged or counted, so with the switch on up to about 37.5 MiB a minute per app per node (600 values of 64 KiB) leave unlogged; streams are logged. The operator rate-limits per client at the TLS front. A `HEAD` of a stream sends its headers only: no body, no stream slot, no log row. Anything short of a declaring app, a marked method and the switch on (as this node holds it) is the same `404`, before `args` is read and before a read token is taken. Any other method is `405`; `Range` is not supported.
          *
          *     **Who:** anyone.
          */
@@ -5691,7 +5691,7 @@ export interface components {
             pending: number;
             deadLetters: components["schemas"]["DeadLetter"][];
         };
-        /** @description `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress`, whether callers outside the instance's grants may receive the app's bytes (declared and switched on; callers its grants admit stream regardless), and the switch as last set (absent while it never was: off, and for a member). */
+        /** @description `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (declared and switched on; callers its grants admit stream regardless), and the switch as last set (absent while it never was: off, and for a member). */
         BytesEgress: {
             declared: boolean;
             on?: boolean;
@@ -6568,7 +6568,7 @@ export interface components {
             /** Format: int64 */
             retryAfter: number;
         };
-        /** @description `details` of a `400 UNSUPPORTED_BUNDLE`, `400 BAD_BUNDLE`, `400 COMPUTE_ABI_MISMATCH` or `422 COMPILE_TIMEOUT` refusing one service of a release: the service, and `compute: true` when it was that service's compute component. Absent when the refusal is of a raw bundle. */
+        /** @description `details` of a `400 UNSUPPORTED_BUNDLE`, `400 BAD_BUNDLE`, `400 COMPUTE_ABI_MISMATCH`, `400 PUBLIC_VIEW_NEEDS_EGRESS` or `422 COMPILE_TIMEOUT` refusing one service of a release: the service, and `compute: true` when it was that service's compute component. Absent when the refusal is of a raw bundle. */
         ServiceRefused: {
             service: string;
             compute?: boolean;
@@ -20057,7 +20057,7 @@ export interface operations {
                     "application/json": components["schemas"]["PackageInstalled"];
                 };
             };
-            /** @description `BAD_BUNDLE`; `BAD_PACKAGE`; `BAD_REQUEST`: the request is malformed; `COMPUTE_ABI_MISMATCH`; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `COMPUTE_ABI_MISMATCH`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
+            /** @description `BAD_BUNDLE`; `BAD_PACKAGE`; `BAD_REQUEST`: the request is malformed; `COMPUTE_ABI_MISMATCH`; `PUBLIC_VIEW_NEEDS_EGRESS`; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `COMPUTE_ABI_MISMATCH`: a `ServiceRefused`, `PUBLIC_VIEW_NEEDS_EGRESS`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -20147,7 +20147,7 @@ export interface operations {
                     "application/json": components["schemas"]["PackageInstalled"];
                 };
             };
-            /** @description `BAD_BUNDLE`; `BAD_REQUEST`: the request is malformed; `COMPUTE_ABI_MISMATCH`; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `COMPUTE_ABI_MISMATCH`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
+            /** @description `BAD_BUNDLE`; `BAD_REQUEST`: the request is malformed; `COMPUTE_ABI_MISMATCH`; `PUBLIC_VIEW_NEEDS_EGRESS`; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `COMPUTE_ABI_MISMATCH`: a `ServiceRefused`, `PUBLIC_VIEW_NEEDS_EGRESS`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -26374,7 +26374,7 @@ export interface operations {
                     "application/json": components["schemas"]["PackageInstalled"];
                 };
             };
-            /** @description `BAD_BUNDLE`; `BAD_PACKAGE`; `BAD_REQUEST`: the request is malformed; `COMPUTE_ABI_MISMATCH`; `ORG_REQUIRED`; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `COMPUTE_ABI_MISMATCH`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
+            /** @description `BAD_BUNDLE`; `BAD_PACKAGE`; `BAD_REQUEST`: the request is malformed; `COMPUTE_ABI_MISMATCH`; `ORG_REQUIRED`; `PUBLIC_VIEW_NEEDS_EGRESS`; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `COMPUTE_ABI_MISMATCH`: a `ServiceRefused`, `PUBLIC_VIEW_NEEDS_EGRESS`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -26483,7 +26483,7 @@ export interface operations {
                     "application/json": components["schemas"]["PackageInstalled"];
                 };
             };
-            /** @description `BAD_BUNDLE`; `BAD_PACKAGE`; `BAD_REQUEST`: the request is malformed; `COMPUTE_ABI_MISMATCH`; `NO_REGISTRY`; `ORG_REQUIRED`; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `COMPUTE_ABI_MISMATCH`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
+            /** @description `BAD_BUNDLE`; `BAD_PACKAGE`; `BAD_REQUEST`: the request is malformed; `COMPUTE_ABI_MISMATCH`; `NO_REGISTRY`; `ORG_REQUIRED`; `PUBLIC_VIEW_NEEDS_EGRESS`; `UNSUPPORTED_BUNDLE`. `details` of `BAD_BUNDLE`: a `ServiceRefused`, `COMPUTE_ABI_MISMATCH`: a `ServiceRefused`, `PUBLIC_VIEW_NEEDS_EGRESS`: a `ServiceRefused`, `UNSUPPORTED_BUNDLE`: a `ServiceRefused`. */
             400: {
                 headers: {
                     [name: string]: unknown;
