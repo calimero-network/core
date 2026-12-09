@@ -6,10 +6,8 @@ import XCTest
 @testable import MeroKit
 
 /// Pipeline receipts as core's `calimero-client` checks them, over core's own
-/// vectors (`Fixtures/receipts/receipt-vectors.json`, a copy of core's
-/// `crates/client/tests/fixtures/receipt-vectors.json` that
-/// `scripts/refresh-vectors.sh` makes). Port of mero-js
-/// `client/receipts.test.ts`.
+/// vectors (core's `crates/client/tests/fixtures/receipt-vectors.json`, read in
+/// place). Port of mero-js `client/receipts.test.ts`.
 final class ReceiptTests: XCTestCase {
     private var v: JSONValue = .null
     private let mock = CloudPolicy(allowMock: true)
@@ -17,7 +15,9 @@ final class ReceiptTests: XCTestCase {
     private let run = "run-1"
 
     override func setUpWithError() throws {
-        v = try MeroJSON.decode(JSONValue.self, from: try fixture("receipts/receipt-vectors.json"))
+        let vectors = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../../crates/client/tests/fixtures/receipt-vectors.json").standardized
+        v = try MeroJSON.decode(JSONValue.self, from: try Data(contentsOf: vectors))
     }
 
     override func tearDown() {
@@ -817,6 +817,37 @@ final class ReceiptTests: XCTestCase {
             minVersion: UInt32(e["minVersion"]?.intValue ?? 0))
     }
 
+    /// `base` with the `[pointer, value]` sets and `[pointer]` removals of `ops` applied.
+    private func patched(_ base: JSONValue, _ ops: [JSONValue]) -> JSONValue {
+        ops.reduce(base) { acc, op in
+            let steps = op.arrayValue ?? []
+            let path = (steps[0].stringValue ?? "").split(separator: "/").map(String.init)
+            return edited(acc, path[...], steps.dropFirst().first)
+        }
+    }
+
+    private func edited(_ node: JSONValue, _ path: ArraySlice<String>, _ value: JSONValue?) -> JSONValue {
+        guard let key = path.first else { return value ?? .null }
+        let rest = path.dropFirst()
+        switch node {
+        case .object(var fields):
+            if !rest.isEmpty {
+                fields[key] = edited(fields[key] ?? .null, rest, value)
+            } else if let value {
+                fields[key] = value
+            } else {
+                fields.removeValue(forKey: key)
+            }
+            return .object(fields)
+        case .array(var items):
+            let at = Int(key) ?? 0
+            items[at] = edited(items[at], rest, value)
+            return .array(items)
+        default:
+            return node
+        }
+    }
+
     private func goodJobReceipt() throws -> JobReceipt {
         try verifyJobReceiptSignature(jobRun["answer"] ?? .null, key: keyOf(1), expect: expectOf(jobRun))
     }
@@ -849,9 +880,9 @@ final class ReceiptTests: XCTestCase {
         let refused = jobRun["refused"]?.arrayValue ?? []
         XCTAssertFalse(refused.isEmpty)
         for entry in refused {
-            let (what, stage, answer) = (
-                entry["what"]?.stringValue ?? "", entry["stage"]?.stringValue, entry["answer"] ?? .null
-            )
+            let (what, stage) = (entry["what"]?.stringValue ?? "", entry["stage"]?.stringValue)
+            let answer = patched(jobRun["answer"] ?? .null, entry["ops"]?.arrayValue ?? [])
+            let held = entry["expect"] == nil ? expectOf(jobRun) : expectOf(entry)
             let reason = entry["error"]?.stringValue
             XCTAssertNotNil(reason, "\(what) has no stated reason")
             func said(_ run: () throws -> Void) -> String {
@@ -860,12 +891,12 @@ final class ReceiptTests: XCTestCase {
                 return ""
             }
             if stage == "signature" {
-                let message = said { _ = try verifyJobReceiptSignature(answer, key: keyOf(1), expect: expectOf(entry)) }
+                let message = said { _ = try verifyJobReceiptSignature(answer, key: keyOf(1), expect: held) }
                 XCTAssertTrue(message.contains(reason ?? "?"), "\(what): \(message)")
                 continue
             }
             XCTAssertEqual(stage, "runs", what)
-            let receipt = try verifyJobReceiptSignature(answer, key: keyOf(1), expect: expectOf(entry))
+            let receipt = try verifyJobReceiptSignature(answer, key: keyOf(1), expect: held)
             let message = said { _ = try verifyJobRuns(receipt) }
             XCTAssertTrue(message.contains(reason ?? "?"), "\(what): \(message)")
         }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Copies core's receipt and stream vectors (crates/client/tests/fixtures/, in the
-# core checkout this SDK sits in) into Tests/MeroKitTests/Fixtures/, which
-# ReceiptTests and StreamTests check MeroKit against. Part of sdk.json's
+# Copies core's stream vectors (crates/client/tests/fixtures/, in the core checkout
+# this SDK sits in) into Tests/MeroKitTests/Fixtures/, which StreamTests checks
+# MeroKit against (ReceiptTests reads receipt-vectors.json from crates/client in place). Part of sdk.json's
 # `generate`; never edit the copies by hand.
 #
 #   scripts/refresh-vectors.sh          copy them
@@ -11,7 +11,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$ROOT/../../../crates/client/tests/fixtures"
 DEST="$ROOT/Tests/MeroKitTests/Fixtures"
-VECTORS=(receipts/receipt-vectors streams/stream-vectors)
+VECTORS=(streams/stream-vectors)
 
 for vector in "${VECTORS[@]}"; do
   file="$SRC/$(basename "$vector").json"
