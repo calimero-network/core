@@ -1193,7 +1193,9 @@ stage = root / "pins/staging"
 if "--check" in sys.argv:
     # Stands in for the real check: the lockfile must say what pinned.json says.
     want = "# " + json.loads((root / "pinned.json").read_text()).get("Cargo.toml:workspace.dependencies.calimero-sdk", "")
-    sys.exit(0 if want in (root / "Cargo.lock").read_text() else 1)
+    good = want in (root / "Cargo.lock").read_text()
+    print("ok: stub check" if good else "error: stub check")
+    sys.exit(0 if good else 1)
 (root / "pinned.json").write_text(json.dumps(tomllib.loads((stage / "pins.toml").read_text())))
 shutil.copy2(stage / "Cargo.lock", root / "Cargo.lock")
 EOF
@@ -1270,6 +1272,62 @@ expect_exit 4 "a second promotion finds main already on the staged set" \
 expect_exit 3 "the npm leg of a promotion has nothing to do (the cargo leg copies the set)" \
   bash "$BUMP" --mode promotion --surface npm --version 0.11.0-rc.2 --dir "$D" \
     --pkg @calimero-network/mero-js=0.11.0-rc.2
+
+expect_exit 1 "promoting a version older than production is refused (a rollback is a revert)" \
+  bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.1 --dir "$D"
+if [ -z "$(cd "$D" && git status --porcelain)" ]; then ok "  ...with nothing written"
+else bad "  ...with nothing written" "$(cd "$D" && git status --porcelain | tr '\n' ' ')"; fi
+
+# A promotion regenerates what is generated from the pins, as a bump does:
+# the committed ABIs, then the web and mobile clients, with the promoted
+# release's meroctl, against the copied lockfiles.
+mkpromotable() {
+  local d; d=$(mkreleaseline "$1")
+  mkworld "$d"
+  python3 -c 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))))' "$d/pins/staging/pins.toml" > "$d/pinned.json"
+  printf '# 0.11.0-rc.1\n' > "$d/Cargo.lock"; printf '# 0.11.0-rc.1\n' > "$d/pins/staging/Cargo.lock"
+  commit "$d" >/dev/null
+  bash "$BUMP" --surface cargo --version 0.11.0-rc.2 --dir "$d" --no-lock >/dev/null 2>&1
+  bash "$BUMP" --surface npm --version 0.11.0-rc.2 --dir "$d" --no-lock --pkg @calimero-network/mero-js=0.11.0-rc.2 >/dev/null 2>&1
+  printf '# 0.11.0-rc.2 resolved in staging\n' > "$d/pins/staging/Cargo.lock"
+  ( cd "$d" && git add -A && git -c user.email=t@t -c user.name=t commit -qm staged )
+  printf '%s\n' "$d"
+}
+D=$(mkpromotable release-promotion-regen)
+CH="$ROOT/changed-promotion-regen.txt"
+expect_exit 0 "a promotion regenerates the ABIs and clients with the promoted meroctl" \
+  env PATH="$STUBS/pnpm-world:$PATH" MERO_APP_BUILD_BIN="$STUBS/meroctl-world/meroctl" CHANGED_FILES_OUT="$CH" \
+  bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.2 --dir "$D"
+expect_file "$D/apps/kv/logic/res/abi.json" '"world":"calimero:app@0.5.8"' "  the committed ABI is the promoted release's"
+expect_file "$D/apps/kv/app/src/generated/client.ts" '// from calimero:app@0.5.8' "  ...the web client"
+expect_file "$D/apps/kv/mobile/android/generated/KvClient.kt" '// from calimero:app@0.5.8' "  ...and the mobile client"
+expect_file "$CH" 'apps/kv/logic/res/abi.json' "  the ABI is staged with the promotion"
+expect_file "$CH" 'pinned.json' "  ...beside the copied pins"
+if cmp -s "$D/Cargo.lock" "$D/pins/staging/Cargo.lock"; then ok "  the lockfile is still the staged one"
+else bad "  the lockfile is still the staged one" "$(cat "$D/Cargo.lock")"; fi
+
+D=$(mkpromotable release-promotion-regen-fails)
+expect_exit 1 "a promotion whose ABIs cannot be rebuilt is refused" \
+  env PATH="$STUBS/pnpm-world:$PATH" MERO_APP_BUILD_BIN="$STUBS/meroctl-nobuild/meroctl" \
+  bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.2 --dir "$D"
+if [ -z "$(cd "$D" && git status --porcelain)" ]; then ok "  ...and every file it wrote is put back"
+else bad "  ...and every file it wrote is put back" "$(cd "$D" && git status --porcelain | tr '\n' ' ')"; fi
+
+D=$(mkpromotable release-promotion-dirty); echo x >> "$D/Cargo.toml"
+expect_exit 1 "a promotion refuses a tree with uncommitted changes" \
+  bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.2 --dir "$D"
+
+D=$(mkpromotable release-promotion-dry)
+out=$(bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.2 --dir "$D" --dry-run 2>&1); code=$?
+case "$code:$out" in
+  "0:"*"ok: stub check"*) ok "a dry-run promotion runs the production check (exit 0)" ;;
+  *) bad "a dry-run promotion runs the production check" "exit $code: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)" ;;
+esac
+if [ -z "$(cd "$D" && git status --porcelain)" ]; then ok "  ...and writes nothing"
+else bad "  ...and writes nothing" "$(cd "$D" && git status --porcelain | tr '\n' ' ')"; fi
+printf '# not what the pins say\n' > "$D/pins/staging/Cargo.lock"; commit "$D" >/dev/null
+expect_exit 1 "a dry-run promotion whose check fails says so" \
+  bash "$BUMP" --mode promotion --surface cargo --version 0.11.0-rc.2 --dir "$D" --dry-run
 
 # A staged lockfile that does not agree with its pins fails the check, and the
 # promotion puts back everything it wrote.

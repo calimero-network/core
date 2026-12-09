@@ -31,9 +31,12 @@
 # release into pins/staging/ and nothing else (fleet-pins.py, beside this
 # script), and a `promotion` (cargo surface) copies that staged set, pins and
 # lockfiles, onto the committed files unchanged, refusing unless it is the
-# promoted version. An apps-shaped checkout without pins/staging/ (before the
-# release line landed) gets the rewrite below in both modes, with a warning. Every other repository, and the mobile
-# surface (apps' pin set does not cover it), is rewritten the same in both modes.
+# promoted version and not older than production, then regenerates the ABIs and
+# clients against them, putting everything back if any step fails. An
+# apps-shaped checkout without pins/staging/ (before the release line landed)
+# gets the rewrite below in both modes, with a warning. Every other repository,
+# and the mobile surface (apps' pin set does not cover it), is rewritten the
+# same in both modes.
 #
 # Portability: this runs on the macOS bash 3.2 a developer has and on the
 # ubuntu-latest bash a runner has. No mapfile, no associative arrays, no GNU-only
@@ -912,7 +915,7 @@ regenerate_clients() {
 # list and should normally be empty.
 report_unclaimed() {
   local raw
-  raw=$( cd "$DIR" && NEW="$VERSION" perl -e '
+  raw=$( cd "$DIR" && NEW="$VERSION" SKIP="${UNCLAIMED_SKIP:-}" perl -e '
     use File::Find;
     my $new = $ENV{NEW};
     my @out;
@@ -922,6 +925,7 @@ report_unclaimed() {
       return if $p =~ m{(^|/)(\.git|node_modules|target|dist|\.venv)/};
       return if $p =~ m{\.(lock|png|jpg|jpeg|gif|svg|ico|wasm|mpk|woff2?|zip|gz)$};
       return if $p =~ m{(^|/)(Cargo\.lock|pnpm-lock\.yaml)$};
+      return if $ENV{SKIP} ne "" && $p =~ m{$ENV{SKIP}};
       open my $fh, "<", $_ or return;
       my $n = 0;
       while (my $l = <$fh>) {
@@ -2038,23 +2042,86 @@ EOF
   fi
 }
 
-# The apps release line: a cut moves the candidate set, not main's pins, and a
-# promotion copies that set onto main as staging tested it. Here, before the
-# revert trap: fleet-pins.py restores what it wrote itself on failure and
-# writes nothing on --dry-run, so the trap has nothing of its to undo.
+# The apps release line: a checkout with pins/staging/pins.toml. A cut moves the
+# candidate set there, not main's pins; a promotion copies that set onto main
+# as staging tested it, then regenerates what is generated from it. Before the
+# release line lands, both modes fall back to the rewrite below, with a warning.
+RELEASE_LINE=0
 if [ "$SURFACE" = cargo ] || [ "$SURFACE" = npm ]; then
   if [ -f "$DIR/pins/staging/pins.toml" ]; then
-    set -- --mode "$MODE" --surface "$SURFACE" --dir "$DIR"
-    [ -z "$VERSION" ] || set -- "$@" --version "$VERSION"
-    for spec in $PKGS; do set -- "$@" --pkg "$spec"; done
-    [ "$NO_LOCK" -eq 0 ] || set -- "$@" --no-lock
-    [ "$DRY_RUN" -eq 0 ] || set -- "$@" --dry-run
-    exec python3 "$(dirname "$0")/fleet-pins.py" "$@"
-  fi
-  if [ -f "$DIR/Cargo.toml" ] && grep -q '^\[workspace\.metadata\.mero-apps\]' "$DIR/Cargo.toml"; then
+    RELEASE_LINE=1
+  elif [ -f "$DIR/Cargo.toml" ] && grep -q '^\[workspace\.metadata\.mero-apps\]' "$DIR/Cargo.toml"; then
     printf '::warning::%s\n' "--mode $MODE: this apps checkout has no pins/staging/pins.toml (its release line has not landed), so the $MODE rewrites main's committed pins as before" >&2
   fi
 fi
+# Everything a promotion writes is put back with `git checkout`, so it starts
+# from a tree with no tracked changes (a CI checkout always is).
+if [ "$RELEASE_LINE" -eq 1 ] && [ "$MODE" = promotion ] && [ "$DRY_RUN" -eq 0 ] \
+    && ! ( cd "$DIR" && git diff --quiet HEAD -- ); then
+  die "--mode promotion refuses to run: '$DIR' has uncommitted changes to tracked files, and a failed promotion restores by checking out"
+fi
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P)
+
+# fleet-pins.py does the pin work (see its header); this adds what only this
+# script knows how to do: the promoted release's ABIs and clients, and the
+# report of core pins left in the tree.
+release_line() {
+  local code=0 p
+  set -- --mode "$MODE" --surface "$SURFACE" --dir "$DIR"
+  [ -z "$VERSION" ] || set -- "$@" --version "$VERSION"
+  for p in $PKGS; do set -- "$@" --pkg "$p"; done
+  [ "$NO_LOCK" -eq 0 ] || set -- "$@" --no-lock
+  [ "$DRY_RUN" -eq 0 ] || set -- "$@" --dry-run
+  : > "$TMPDIR_RUN/fleet-pins.changed"
+  CHANGED_FILES_OUT="$TMPDIR_RUN/fleet-pins.changed" UNCLAIMED_OUT="$TMPDIR_RUN/fleet-pins.unclaimed" \
+    python3 "$SCRIPT_DIR/fleet-pins.py" "$@" || code=$?
+  # 1, 3 and 4 are fleet-pins.py's verdict, which is this script's contract too.
+  [ "$code" -eq 0 ] || exit "$code"
+  while IFS= read -r p; do
+    [ -n "$p" ] && record_change "$p"
+  done < "$TMPDIR_RUN/fleet-pins.changed"
+
+  if [ "$MODE" = promotion ] && [ "$DRY_RUN" -eq 0 ]; then
+    promote_regenerate
+  fi
+
+  # The same report as every other repository, over the files no pin set owns:
+  # after a cut main's pins are production's on purpose, and pins/staging/ is
+  # the candidate on purpose, so neither is a leftover.
+  UNCLAIMED_SKIP='^pins/'
+  [ "$MODE" = promotion ] \
+    || UNCLAIMED_SKIP='^(pins/|Cargo\.toml$|apps/[^/]+/logic/Cargo\.toml$|\.github/actions/install-cargo-mero/|scripts/install-meroctl\.sh$|pnpm-workspace\.yaml$)'
+  report_unclaimed
+  if [ -s "$TMPDIR_RUN/fleet-pins.unclaimed" ] && [ -n "${UNCLAIMED_OUT:-}" ]; then
+    { cat "$TMPDIR_RUN/fleet-pins.unclaimed"; [ -s "$UNCLAIMED_OUT" ] && { echo; cat "$UNCLAIMED_OUT"; }; } > "$TMPDIR_RUN/unclaimed.all"
+    cp "$TMPDIR_RUN/unclaimed.all" "$UNCLAIMED_OUT"
+  fi
+}
+
+# After a promotion's copy (and its --check production): the committed ABIs and
+# the web and mobile clients, regenerated with the promoted release's generator,
+# exactly as a bump does (regenerate_clients). They build against the copied
+# lockfiles; a lockfile that comes out different from its staged copy means
+# something re-resolved, and fails the promotion like any other step. On any
+# failure every file the promotion wrote is put back: nothing is half-done.
+promote_regenerate() {
+  local lock bad=""
+  generator_installer || return 0
+  regenerate_clients
+  for lock in $(cd "$DIR/pins/staging" && find . -type f \( -name Cargo.lock -o -name pnpm-lock.yaml \) | sed 's#^\./##' | sort); do
+    cmp -s "$DIR/pins/staging/$lock" "$DIR/$lock" || bad="$bad $lock"
+  done
+  if [ "$NO_CODEGEN" -eq 1 ]; then
+    CODEGEN_PENDING=""
+    note "--no-codegen: the ABIs and clients are not regenerated"
+  fi
+  if [ -n "$CODEGEN_PENDING" ] || [ -n "$bad" ]; then
+    [ -z "$bad" ] || note "re-resolved during regeneration, so not the staged set:$bad"
+    [ -z "$CODEGEN_PENDING" ] || printf '%s\n' "$CODEGEN_PENDING" | sed 's/^/  not regenerated: /' >&2
+    ( cd "$DIR" && git checkout -- . )
+    die "promotion of $VERSION failed while regenerating the ABIs and clients; every file it wrote is put back"
+  fi
+}
 
 TMPDIR_RUN=$(mktemp -d)
 
@@ -2073,10 +2140,10 @@ trap cleanup EXIT
 case "$SURFACE" in
   cargo)
     [ -n "$VERSION" ] || die "--surface cargo needs --version"
-    bump_cargo
+    if [ "$RELEASE_LINE" -eq 1 ]; then release_line; else bump_cargo; fi
     ;;
   npm)
-    bump_npm
+    if [ "$RELEASE_LINE" -eq 1 ]; then release_line; else bump_npm; fi
     ;;
   tee)
     [ -n "$VERSION" ] || die "--surface tee needs --version"

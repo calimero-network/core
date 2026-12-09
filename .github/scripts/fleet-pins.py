@@ -14,7 +14,11 @@ those the committed tree carries at production's core tag, picked by apps'
 Then it writes the staged values with apps' `pins.write`, copies every lockfile
 from pins/staging/ unchanged (nothing re-resolved), and runs
 `scripts/apply-pins.py --check production`; on any failure it puts back every
-file it wrote. pins/staging/ is not touched.
+file it wrote. A version older than production's core pin (semver order) is
+refused: a rollback is a revert pull request on apps' main. With --dry-run the
+copy and the check run in a scratch copy and the tree is not touched.
+bump-fleet.sh then regenerates the ABIs and clients (regenerate_clients).
+pins/staging/ is not touched.
 
   fleet-pins.py --surface cargo --version 1.0.0-rc.45 --dir ../apps
   fleet-pins.py --surface npm --version 1.0.0-rc.45 --dir ../apps \\
@@ -285,6 +289,29 @@ def cut(a, root: Path, stage: Path, pins, pkgs: dict[str, str]) -> int:
 
 
 
+def semver_key(v: str) -> tuple:
+    """Semver precedence (1.0.0-rc.9 < 1.0.0-rc.18 < 1.0.0), as bump-fleet.sh's version_after."""
+    core, _, pre = v.partition("-")
+    nums = tuple(int(x) if x.isdigit() else 0 for x in (core.split(".") + ["0", "0", "0"])[:3])
+    if not pre:
+        return (nums, 1, ())
+    ids = tuple((0, int(x), "") if x.isdigit() else (1, 0, x) for x in pre.split("."))
+    return (nums, 0, ids)
+
+
+def copy_staged(root: Path, stage: Path, pins, staging: dict[str, str], locks: list[str]) -> None:
+    """Write the staged values and copy the staged lockfiles over root, then require --check production."""
+    pins.write(root, staging)
+    for lock in locks:
+        shutil.copy2(stage / lock, root / lock)
+    if pins.read(root) != staging:
+        raise RuntimeError("the tree does not read back as the staging set after pins.write")
+    r = subprocess.run([sys.executable, "scripts/apply-pins.py", "--check", "production", "--root", str(root)], cwd=root, capture_output=True, text=True)
+    sys.stderr.write(r.stdout + r.stderr)
+    if r.returncode != 0:
+        raise RuntimeError("`scripts/apply-pins.py --check production` failed on the promoted tree")
+
+
 def promote(a, root: Path, stage: Path, pins) -> int:
     """Ship exactly the staged set: check it is the promoted version, copy it, verify."""
     text = (stage / "pins.toml").read_text()
@@ -298,6 +325,9 @@ def promote(a, root: Path, stage: Path, pins) -> int:
         err("the committed pins carry no core tag (Cargo.toml:workspace.dependencies.*)")
         return 1
     print(f"promotion: production {prod} -> {a.version}, copied from pins/staging/", file=sys.stderr)
+    if semver_key(a.version) < semver_key(prod):
+        err(f"{a.version} is older than production's {prod}: a promotion only moves forward; nothing written. A rollback is a revert pull request on apps' main")
+        return 1
 
     # The core-version pins are those production carries at its core version,
     # chosen by apps' own rule (staging_bump) on the committed values. Each must
@@ -323,20 +353,20 @@ def promote(a, root: Path, stage: Path, pins) -> int:
         note(f"main already carries the staged {a.version} set")
         return 4
     if a.dry_run:
+        # The same copy and check, in a scratch copy: the tree is not touched.
+        with tempfile.TemporaryDirectory(prefix="fleet-pins-dry-") as tmp:
+            scratch = Path(tmp) / root.name
+            shutil.copytree(root, scratch, symlinks=True, ignore=shutil.ignore_patterns("node_modules", "target", ".git"))
+            copy_staged(scratch, scratch / STAGING, pins, staging, locks)
         for k in sorted(k for k in staging if committed[k] != staging[k]):
             print(f"  {k}: {committed[k]} -> {staging[k]}")
+        for lock in locks:
+            if (stage / lock).read_bytes() != backup[lock]:
+                print(f"  {lock}: copied from {STAGING / lock}")
         return 0
 
     try:
-        pins.write(root, staging)
-        for lock in locks:
-            shutil.copy2(stage / lock, root / lock)
-        if pins.read(root) != staging:
-            raise RuntimeError("the tree does not read back as the staging set after pins.write")
-        r = subprocess.run([sys.executable, "scripts/apply-pins.py", "--check", "production", "--root", str(root)], cwd=root, capture_output=True, text=True)
-        sys.stderr.write(r.stdout + r.stderr)
-        if r.returncode != 0:
-            raise RuntimeError("`scripts/apply-pins.py --check production` failed on the promoted tree")
+        copy_staged(root, stage, pins, staging, locks)
     except Exception:
         for rel, data in backup.items():
             (root / rel).write_bytes(data)

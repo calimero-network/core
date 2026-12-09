@@ -440,7 +440,9 @@ jobs:
           is \`$VERSION\`, then wrote those values with \`scripts/pins.py\` and
           copied every lockfile from \`pins/staging/\`. Nothing was re-resolved: no
           \`cargo update\`, no \`pnpm install\`. \`scripts/apply-pins.py --check
-          production\` passed on the result. \`pins/staging/\` is unchanged.
+          production\` passed on the result. Then the committed ABIs and the web
+          and mobile clients were regenerated with \`$VERSION\`'s meroctl against
+          those lockfiles, which came out unchanged. \`pins/staging/\` is unchanged.
 
           **Merging this publishes the apps to production** (\`release.yml\` fans
           out on a \`main\` push touching \`Cargo.toml\` or \`Cargo.lock\`).

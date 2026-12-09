@@ -255,8 +255,8 @@ on the branch `chore/core-X`, as the organization's GitHub App, with
   app, `pnpm install --lockfile-only` when a catalog entry moved) and copies the
   lockfiles, then the values, back. Caret ranges (`^1.0.0-rc.N`) are not moved
   by fleet-bump; the lockfiles decide what they resolve to. A cut moves pins and
-  lockfiles only: ABIs and generated clients follow when an app's own pull
-  request regenerates them.
+  lockfiles only: it does not regenerate the ABIs or clients, so staging builds
+  run the committed (production) ABIs and clients and skip the ABI comparison.
 - `main`'s committed pins move only at `promotion`, and only to the set staging
   tested: dispatch `fleet-bump.yml` with `mode: promotion`, `only: apps`,
   `surfaces: cargo`, `dry_run: false` and the promoted version `X`. It refuses,
@@ -265,21 +265,28 @@ on the branch `chore/core-X`, as the organization's GitHub App, with
   `pins.staging_bump` picks them); then it writes the staged values with apps'
   `pins.write`, copies every lockfile from `pins/staging/` unchanged (no
   `cargo update`, no `pnpm install`), and requires
-  `scripts/apply-pins.py --check production` to pass, putting back what it
-  wrote if not. `pins/staging/` stays as it is. The pull request is
+  `scripts/apply-pins.py --check production` to pass. Then it regenerates the
+  committed ABIs and the web and mobile clients with `X`'s meroctl, as the
+  `cargo` bullet below describes, against the copied lockfiles; a lockfile that
+  comes out different from its staged copy, or any step that cannot run, fails
+  the promotion. On any failure it puts back every file it wrote (it starts
+  from a clean tree). It refuses a version older than production's core pin, in
+  semver order: a rollback is a revert pull request on apps' `main`.
+  `pins/staging/` stays as it is. The pull request is
   `chore/core-X` (`chore(pins): promote core X: main takes the staged pins and
   lockfiles`), and merging it publishes the apps.
 - Every other repository, and apps' `mobile` surface, is bumped the same in both
   modes, as described below. An apps `main` without `pins/staging/` gets that
   committed-pin rewrite in both modes, with a warning.
 
-- `cargo` surface (apps, calimero-studio): pins
+- `cargo` surface (calimero-studio, and apps before its release line): pins
   `calimero-network/core` to the tag `X` (`chore(deps): pin the Calimero SDK to X`).
   A source-level break makes that pull request red until someone writes the code.
   Where the repository pins the client generator in `scripts/install-meroctl.sh`
   (`TAG="${MEROCTL_TAG:-X}"`, the apps repository; `scripts/install-mero-app-build.sh`
   with `MERO_APP_BUILD_TAG` before it moved to meroctl), the pin moves to `X` too,
-  unless it runs ahead, and what is generated with it is regenerated with `X`'s released
+  unless it runs ahead (on the apps release line the pin moves with the staged
+  set instead, and the regeneration runs at promotion only), and what is generated with it is regenerated with `X`'s released
   `meroctl` (or `mero-app-build`) binary, after the lockfiles, in order: every committed
   ABI (`apps/*/logic/res/abi.json`, rebuilt by `scripts/component-build.sh`, since the
   SDK writes it, WIT world `calimero:app@X` included, when the app is compiled), every
