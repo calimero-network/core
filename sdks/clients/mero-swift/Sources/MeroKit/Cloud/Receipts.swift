@@ -82,6 +82,8 @@ public struct JobEvidence: Codable, Sendable, Equatable {
     public var segments: [[String]]
     public var log: JobOutput?
     public var assignment: JobAssignment?
+    /// What the run was started as: `<method>`, or `<package>@<version>:<method>` (version 2 only).
+    public var reference: String?
 }
 
 /// What one step run's proof records: which job node ran which assignment,
@@ -193,6 +195,10 @@ public struct JobReceipt: Codable, Sendable, Equatable {
     public var state: String
     public var reason: String?
     public var createdTsMs: UInt64
+    /// The submitter as a run's assignment encodes its caller, hex (version 2 only).
+    public var submitter: String?
+    /// The app's owner every run's assignment names (version 2 only).
+    public var owner: String?
     public var yaml: ReceiptFileRef
     public var inputs: [ReceiptFileRef]
     public var modules: [String: String]
@@ -257,6 +263,8 @@ private let jobKeyDomain = Data("calimero.tee-attest.job-key.v1".utf8)
 private let receiptKeyDomain = Data("calimero.tee-attest.receipt-key.v3".utf8)
 private let receiptVersionSigned: UInt32 = 1
 private let receiptVersionJobs: UInt32 = 2
+/// The `modules` name of the app's own compute component.
+private let selfModule = "self"
 private let jobFailReasons: Set<String> = ["fuel", "memory", "trap", "app-error", "integrity", "cancelled"]
 private let leaderFailReasons: Set<String> = ["lost", "refused", "timeout", "quota", "not-granted", "too-large"]
 /// Leader reasons whose proof may carry the job's signed report of the same reason (a wall-capped attempt).
@@ -339,9 +347,9 @@ private func nodeId(_ value: JSONValue?, _ label: String) throws -> UInt64 {
     return UInt64(n)
 }
 
-/// A decimal `u64` as the receipt spells usage: digits only.
+/// A decimal `u64` as the receipt spells usage: its digits without a leading zero.
 private func decimal(_ text: String) throws -> UInt64 {
-    guard !text.isEmpty, text.utf8.allSatisfy({ (0x30...0x39).contains($0) }), let n = UInt64(text) else {
+    guard text.utf8.allSatisfy({ (0x30...0x39).contains($0) }), let n = UInt64(text), String(n) == text else {
         throw ReceiptError("\(CanonicalJSON.quote(text)) is not a decimal integer")
     }
     return n
@@ -508,7 +516,8 @@ public struct JobExpect: Sendable, Equatable {
     public let job: String
     public let minVersion: UInt32
 
-    public init(app: String, job: String, minVersion: UInt32) {
+    /// `minVersion` defaults to 2: accepting a version 1 receipt is an explicit `minVersion: 1`.
+    public init(app: String, job: String, minVersion: UInt32 = 2) {
         (self.app, self.job, self.minVersion) = (app, job, minVersion)
     }
 }
@@ -531,6 +540,19 @@ public func verifyJobReceiptSignature(_ answer: JSONValue, key: Data, expect: Jo
             "the receipt is of job \(receipt.job) of app \(receipt.app), not job \(expect.job) of app \(expect.app)")
     }
     return receipt
+}
+
+/// The one-call job receipt check (core's client): the signature, the app, job and version it is
+/// held to, then every run (``verifyJobRuns(_:)``), answering the receipt and each job key that
+/// signed a report with its node. `expect.minVersion` is 2 unless given as 1, which accepts a
+/// version 1 receipt with no keys and no run checks; `skipRuns` opts out of the run checks.
+/// Whose key each is (``verifyJobRunAttestation``) is for the caller to verify.
+public func verifyJobReceipt(
+    _ answer: JSONValue, key: Data, expect: JobExpect, skipRuns: Bool = false
+) throws -> (receipt: JobReceipt, keys: [String: UInt64]) {
+    let receipt = try verifyJobReceiptSignature(answer, key: key, expect: expect)
+    guard !skipRuns, receipt.version == receiptVersionJobs else { return (receipt, [:]) }
+    return (receipt, try verifyJobRuns(receipt))
 }
 
 private func verifiedReceipt<T: Decodable>(
@@ -674,8 +696,8 @@ public func verifyJobReports(_ receipt: PipelineReceipt) throws -> [String: UInt
 
 /// What a run's job-signed report binds, held to the job (core's
 /// `check_assignment`): its assignment evidence hashes to the digest the report
-/// names, runs a module the receipt pins and reads only files the receipt names
-/// as an input, the yaml or an output of an earlier run (`known`).
+/// names, runs the method and module it was started as for the job's submitter and
+/// owner, and reads only files the receipt names as an input, the yaml or an output of an earlier run (`known`).
 private func checkAssignment(_ receipt: JobReceipt, _ known: Set<ReceiptFileRef>, _ p: StepRunProof) throws {
     guard let a = p.job?.assignment else { throw ReceiptError("\(p.run) has no assignment evidence") }
     let hashed: Data
@@ -687,8 +709,19 @@ private func checkAssignment(_ receipt: JobReceipt, _ known: Set<ReceiptFileRef>
     guard Hex.encode(sha256(hashed)) == p.assignmentDigest else {
         throw ReceiptError("\(p.run): the assignment evidence does not hash to the digest the job signed")
     }
-    guard receipt.modules.values.contains(a.bundle) else {
-        throw ReceiptError("\(p.run) ran a module the receipt does not pin")
+    let reference = p.job?.reference ?? ""
+    let (module, method): (String, String)
+    if let colon = reference.firstIndex(of: ":") {
+        let release = String(reference[..<colon])
+        (module, method) = release.contains("@") ? (release, String(reference[reference.index(after: colon)...])) : ("", "")
+    } else {
+        (module, method) = (selfModule, reference)
+    }
+    guard method == a.method, receipt.modules[module] == a.bundle else {
+        throw ReceiptError("\(p.run) did not run the method and module it was started as")
+    }
+    guard a.caller == (receipt.submitter ?? ""), a.owner == (receipt.owner ?? "") else {
+        throw ReceiptError("\(p.run) ran for a caller or owner the job does not name")
     }
     if let input = a.inputs.first(where: { !known.contains($0) }) {
         throw ReceiptError("\(p.run) read file \(input.id), which is no input of the job nor output of an earlier run")
@@ -1039,7 +1072,7 @@ enum ReceiptSchema {
         "memoryMib": u32, "wallSecs": u32, "inputs": list(fileRef),
     ])
     static let jobEvidence = structure(
-        ["resultSha256": str, "segments": list(list(str))], optional: ["log": jobOutput, "assignment": jobAssignment],
+        ["resultSha256": str, "segments": list(list(str))], optional: ["log": jobOutput, "assignment": jobAssignment, "reference": str],
         defaulted: ["message": str])
     static let attestationDoc = structure(
         [
@@ -1074,7 +1107,7 @@ enum ReceiptSchema {
             "deliveries": list(structure(["index": u32, "name": str, "file": fileRef])),
             "runs": list(stepRun), "usage": structure(["fuel": str, "wallMs": str]),
         ],
-        optional: ["reason": str],
+        optional: ["reason": str, "submitter": str, "owner": str],
         defaulted: ["jobAttestations": map(attestationDoc)])
     static let pipelineReceipt = structure(
         [

@@ -19,6 +19,7 @@ import {
   verifyAppCluster,
   verifyJobAttestation,
   verifyJobReceipt,
+  verifyJobReceiptSignature,
   type JobAssignment,
   type JobExpect,
   verifyJobReports,
@@ -46,6 +47,7 @@ interface Vectors {
   /** Raw JSON of answers signed over params with floats, and with integers past 2^53. */
   floatAnswerText: string;
   bigNumberAnswerText: string;
+  loneSurrogateAnswerText: string;
   reportMessages: (ReportFields & { messageHex: string; sha256: string })[];
   assignmentMessages: { app: string; run: string; attempt: number; assignment: JobAssignment; messageHex: string; sha256: string }[];
   jobKeyBindings: { transportKey: string; jobKey: string; release: string; cluster: string; node: number; clusterIdentity: string | null; binding: string }[];
@@ -871,7 +873,7 @@ describe('a job receipt (core receipt_vectors jobRunReceipt)', () => {
   const { answer, refused, jobNonce, expect: held } = v.jobRunReceipt;
 
   it('verifies: its signature, its runs, and each job key attestation', async () => {
-    const receipt = await verifyJobReceipt(answer, keyOf('1'), held);
+    const receipt = await verifyJobReceiptSignature(answer, keyOf('1'), held);
     const keys = await verifyJobRuns(receipt);
     expect(keys.size).toBeGreaterThan(0);
     for (const [key, node] of keys) {
@@ -892,12 +894,12 @@ describe('a job receipt (core receipt_vectors jobRunReceipt)', () => {
       const refusedAnswer = patched(answer, r.ops);
       const heldTo = r.expect ?? held;
       if (r.stage === 'signature') {
-        said = await verifyJobReceipt(refusedAnswer, keyOf('1'), heldTo).then(
+        said = await verifyJobReceiptSignature(refusedAnswer, keyOf('1'), heldTo).then(
           () => expect.fail(`${r.what} was not refused`),
           reason,
         );
       } else {
-        const receipt = await verifyJobReceipt(refusedAnswer, keyOf('1'), heldTo);
+        const receipt = await verifyJobReceiptSignature(refusedAnswer, keyOf('1'), heldTo);
         said = await verifyJobRuns(receipt).then(() => expect.fail(`${r.what} was not refused`), reason);
       }
       if (r.error) expect(said, r.what).toContain(r.error);
@@ -905,18 +907,18 @@ describe('a job receipt (core receipt_vectors jobRunReceipt)', () => {
   });
 
   it('refuses a minVersion that is not a positive integer', async () => {
-    for (const minVersion of [undefined, null, '2', 0, -1, 1.5, NaN]) {
-      await expect(verifyJobReceipt(answer, keyOf('1'), { ...held, minVersion } as unknown as JobExpect), String(minVersion)).rejects.toThrow('minVersion');
+    for (const minVersion of [null, '2', 0, -1, 1.5, NaN]) {
+      await expect(verifyJobReceiptSignature(answer, keyOf('1'), { ...held, minVersion } as unknown as JobExpect), String(minVersion)).rejects.toThrow('minVersion');
     }
   });
 
   it('is not a pipeline receipt, and a pipeline receipt is not a job receipt', async () => {
-    await expect(verifyJobReceipt(jobAnswer, keyOf('1'), held)).rejects.toThrow('not signed by that key');
+    await expect(verifyJobReceiptSignature(jobAnswer, keyOf('1'), held)).rejects.toThrow('not signed by that key');
     await expect(verifyReceiptSignature(answer, keyOf('1'))).rejects.toThrow('not signed by that key');
   });
 
   it('refuses a run id spelled with a leading zero, a sign or another job', async () => {
-    const receipt = await verifyJobReceipt(answer, keyOf('1'), held);
+    const receipt = await verifyJobReceiptSignature(answer, keyOf('1'), held);
     for (const run of ['t00', 't+1', 's0.01', 's0.', 'x0', '']) {
       const bad = { ...receipt, runs: [{ ...receipt.runs[0], run: `${receipt.job}:${run}` }] };
       await expect(verifyJobRuns(bad), run).rejects.toThrow('is no run of job');
@@ -925,8 +927,42 @@ describe('a job receipt (core receipt_vectors jobRunReceipt)', () => {
   });
 
   it('refuses a run listed twice and a version 1 receipt', async () => {
-    const receipt = await verifyJobReceipt(answer, keyOf('1'), held);
+    const receipt = await verifyJobReceiptSignature(answer, keyOf('1'), held);
     await expect(verifyJobRuns({ ...receipt, runs: [receipt.runs[0], receipt.runs[0]] })).rejects.toThrow('out of start order or twice');
     await expect(verifyJobRuns({ ...receipt, version: 1 })).rejects.toThrow('only version 2');
+  });
+
+  it('is held to the one-call verifier: strict by default, every refused vector refused', async () => {
+    const ok = await verifyJobReceipt(answer, keyOf('1'), { app: held.app, job: held.job });
+    expect(ok.keys.size).toBeGreaterThan(0);
+    expect(ok.receipt.version).toBe(2);
+    for (const r of refused.filter((r) => r.expect?.minVersion !== 1)) {
+      await expect(verifyJobReceipt(patched(answer, r.ops), keyOf('1'), r.expect ?? held), r.what).rejects.toThrow(r.error ?? '');
+    }
+  });
+
+  it('refuses version 1 by default and accepts it only with an explicit minVersion of 1, with no keys and no run checks', async () => {
+    const v1 = refused.find((r) => r.what === 'version 1')!;
+    const v1Answer = patched(answer, v1.ops);
+    await expect(verifyJobReceipt(v1Answer, keyOf('1'), { app: held.app, job: held.job })).rejects.toThrow('below the 2 expected');
+    const accepted = await verifyJobReceipt(v1Answer, keyOf('1'), v1.expect!);
+    expect(accepted.receipt.version).toBe(1);
+    expect(accepted.keys.size).toBe(0);
+  });
+
+  it('refuses a receipt whose runs fail, and accepts it with skipRuns', async () => {
+    const bad = refused.find((r) => r.stage === 'runs')!;
+    const badAnswer = patched(answer, bad.ops);
+    await expect(verifyJobReceipt(badAnswer, keyOf('1'), held)).rejects.toThrow(bad.error ?? '');
+    const skipped = await verifyJobReceipt(badAnswer, keyOf('1'), { ...held, skipRuns: true });
+    expect(skipped.keys.size).toBe(0);
+  });
+
+  it('refuses an answer holding a lone surrogate before the signature is looked at', async () => {
+    const text = JSON.parse(v.loneSurrogateAnswerText) as ReceiptAnswer;
+    await expect(verifyReceiptSignature(text, keyOf('1'))).rejects.toThrow('lone surrogate');
+    await expect(verifyJobReceipt(text, keyOf('1'), held)).rejects.toThrow('lone surrogate');
+    const inKey = { ...answer, receipt: { ...(answer.receipt as object), ['k\ud800']: 1 } } as ReceiptAnswer;
+    await expect(verifyJobReceipt(inKey, keyOf('1'), held)).rejects.toThrow('lone surrogate');
   });
 });

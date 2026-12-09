@@ -44,6 +44,7 @@ private const val JOB_KEY_DOMAIN = "calimero.tee-attest.job-key.v1"
 private const val RECEIPT_KEY_DOMAIN = "calimero.tee-attest.receipt-key.v3"
 private const val RECEIPT_VERSION_SIGNED = 1L
 private const val RECEIPT_VERSION_JOBS = 2L
+private const val SELF_MODULE = "self" // the `modules` name of the app's own compute component
 private val JOB_FAIL_REASONS = setOf("fuel", "memory", "trap", "app-error", "integrity", "cancelled")
 private val LEADER_FAIL_REASONS = setOf("lost", "refused", "timeout", "quota", "not-granted", "too-large")
 
@@ -95,6 +96,8 @@ data class JobEvidence(
     val segments: List<List<String>>,
     val log: JobOutput? = null,
     val assignment: JobAssignment? = null,
+    /** What the run was started as: `<method>`, or `<package>@<version>:<method>` (a job receipt's runs only). */
+    val reference: String = "",
 )
 
 /** A run's usage: CPU micros, GiB micros and fuel, as decimal strings. */
@@ -208,6 +211,10 @@ data class JobReceipt(
     val state: String,
     val reason: String? = null,
     val createdTsMs: Long,
+    /** The submitter as a run's assignment encodes its caller, hex (version 2 only). */
+    val submitter: String = "",
+    /** The app's owner every run's assignment names (version 2 only). */
+    val owner: String = "",
     val yaml: FileRef,
     val inputs: List<FileRef>,
     val modules: Map<String, String>,
@@ -322,7 +329,7 @@ private val jobEvidence =
     struct(
         mapOf("resultSha256" to str, "segments" to list(list(str))),
         mapOf("log" to jobOutput, "assignment" to jobAssignment),
-        mapOf("message" to str),
+        mapOf("message" to str, "reference" to str),
     )
 private val attestationDoc =
     struct(
@@ -403,7 +410,7 @@ private val jobReceiptSchema =
             "usage" to struct(mapOf("fuel" to str, "wallMs" to str)),
         ),
         mapOf("reason" to str),
-        mapOf("jobAttestations" to map(attestationDoc)),
+        mapOf("jobAttestations" to map(attestationDoc), "submitter" to str, "owner" to str),
     )
 
 // ---------------------------------------------------------------- reading a checked receipt
@@ -459,6 +466,7 @@ private fun stepRunOf(o: JsonObject): StepRunProof {
                     segments = (j.getValue("segments") as JsonArray).map { it.strings() },
                     log = (j["log"] as? JsonObject)?.let(::jobOutputOf),
                     assignment = (j["assignment"] as? JsonObject)?.let(::jobAssignmentOf),
+                    reference = j.textOrNull("reference").orEmpty(),
                 )
             },
     )
@@ -530,6 +538,8 @@ internal fun jobReceiptOf(value: JsonElement): JobReceipt {
         state = r.text("state"),
         reason = r.textOrNull("reason"),
         createdTsMs = r.long("createdTsMs"),
+        submitter = r.textOrNull("submitter").orEmpty(),
+        owner = r.textOrNull("owner").orEmpty(),
         yaml = fileRefOf(r.getValue("yaml") as JsonObject),
         inputs = (r.getValue("inputs") as JsonArray).map { fileRefOf(it as JsonObject) },
         modules = (r.getValue("modules") as JsonObject).mapValues { (it.value as JsonPrimitive).content },
@@ -584,11 +594,11 @@ private fun hashBytes(text: String?): ByteArray {
 
 private val DECIMAL = Regex("^[0-9]+$")
 
-/** A decimal `u64` as the receipt spells usage: digits only. */
+/** A decimal `u64` as the receipt spells usage: its digits without a leading zero. */
 private fun decimal(text: String): BigInteger {
     if (!DECIMAL.matches(text)) refuse("\"$text\" is not a decimal integer")
     val n = BigInteger(text)
-    if (n > U64_MAX) refuse("\"$text\" is not a decimal integer")
+    if (n > U64_MAX || n.toString() != text) refuse("\"$text\" is not a decimal integer")
     return n
 }
 
@@ -757,6 +767,28 @@ fun receiptMessage(receipt: JsonElement): ByteArray = concat(utf8(PIPELINE_RECEI
 /** The bytes a job receipt's signature covers (core's `job_receipt_message`): its own domain, then the canonical JSON. */
 fun jobReceiptMessage(receipt: JsonElement): ByteArray = concat(utf8(JOB_RECEIPT_DOMAIN), utf8(canonicalReceipt(receipt)))
 
+private fun String.hasLoneSurrogate(): Boolean {
+    var i = 0
+    while (i < length) {
+        val c = this[i]
+        if (c.isHighSurrogate() && i + 1 < length && this[i + 1].isLowSurrogate()) i++ else if (c.isSurrogate()) return true
+        i++
+    }
+    return false
+}
+
+private fun JsonElement.refuseLoneSurrogates() {
+    when (this) {
+        is JsonObject ->
+            for ((k, x) in this) {
+                if (k.hasLoneSurrogate()) refuse("the receipt answer has a lone surrogate in a key")
+                x.refuseLoneSurrogates()
+            }
+        is JsonArray -> forEach { it.refuseLoneSurrogates() }
+        is JsonPrimitive -> if (isString && content.hasLoneSurrogate()) refuse("the receipt answer has a lone surrogate in a string")
+    }
+}
+
 /** The receipt of [answer] as parsed from the canonical bytes [key] signed under [domain]. */
 private fun signedReceipt(
     answer: JsonElement,
@@ -764,6 +796,7 @@ private fun signedReceipt(
     domain: String,
 ): JsonElement {
     if (answer !is JsonObject) refuse("the receipt answer is not an object")
+    answer.refuseLoneSurrogates()
     answer.keys.firstOrNull { it !in setOf("receipt", "node", "signature") }?.let { refuse("the receipt answer's $it is not a known field") }
     val signature = strictHex(answer["signature"], "the signature", 64)
     val receipt = answer["receipt"] ?: refuse("the receipt answer has no receipt")
@@ -786,7 +819,7 @@ fun verifyReceiptSignature(
 data class JobExpect(
     val app: String,
     val job: String,
-    val minVersion: Long,
+    val minVersion: Long = RECEIPT_VERSION_JOBS,
 )
 
 /**
@@ -807,6 +840,28 @@ fun verifySignedJobReceipt(
         refuse("the receipt is of job ${receipt.job} of app ${receipt.app}, not job ${expect.job} of app ${expect.app}")
     }
     return receipt
+}
+
+/** A job receipt [verifyJobReceipt] accepted, and each job key its runs proved with its node (empty for version 1 or skipped runs). */
+data class VerifiedJobReceipt(
+    val receipt: JobReceipt,
+    val keys: Map<String, Long>,
+)
+
+/**
+ * The one-call check of a job receipt: [verifySignedJobReceipt], then [verifyJobRuns]. Version 2 is
+ * required unless [expect] names a `minVersion` of 1, and a version 1 receipt carries no run
+ * proofs to check. [skipRuns] opts out of the run checks.
+ */
+fun verifyJobReceipt(
+    answer: JsonElement,
+    key: ByteArray,
+    expect: JobExpect,
+    skipRuns: Boolean = false,
+): VerifiedJobReceipt {
+    val receipt = verifySignedJobReceipt(answer, key, expect)
+    val keys = if (skipRuns || receipt.version == RECEIPT_VERSION_SIGNED) emptyMap() else verifyJobRuns(receipt)
+    return VerifiedJobReceipt(receipt, keys)
 }
 
 // ---------------------------------------------------------------- each job's report
@@ -1108,8 +1163,8 @@ fun verifyJobReports(receipt: PipelineReceipt): Map<String, Long> {
 
 /**
  * What a run's job-signed report binds, held to the job (core's `check_assignment`): its assignment
- * evidence hashes to the digest the report names, runs a module the receipt pins and reads only
- * files the receipt names as an input, the yaml or an output of an earlier run ([known]).
+ * evidence hashes to the digest the report names, runs the method and module it was started as for the
+ * job's submitter and owner, and reads only files the receipt names as an input, the yaml or an output of an earlier run ([known]).
  */
 private fun checkAssignment(
     receipt: JobReceipt,
@@ -1126,7 +1181,18 @@ private fun checkAssignment(
     if (Hex.encode(sha256(message)) != p.assignmentDigest) {
         refuse("${p.run}: the assignment evidence does not hash to the digest the job signed")
     }
-    if (a.bundle !in receipt.modules.values) refuse("${p.run} ran a module the receipt does not pin")
+    val reference = p.job?.reference.orEmpty()
+    val release = reference.substringBefore(':')
+    val (module, method) =
+        when {
+            ':' !in reference -> SELF_MODULE to reference
+            '@' in release -> release to reference.substringAfter(':')
+            else -> "" to ""
+        }
+    if (method != a.method || receipt.modules[module] != a.bundle) {
+        refuse("${p.run} did not run the method and module it was started as")
+    }
+    if (a.caller != receipt.submitter || a.owner != receipt.owner) refuse("${p.run} ran for a caller or owner the job does not name")
     a.inputs.firstOrNull { it !in known }?.let {
         refuse("${p.run} read file ${it.id}, which is no input of the job nor output of an earlier run")
     }
@@ -1135,7 +1201,7 @@ private fun checkAssignment(
 /**
  * Checks every run of a version 2 job receipt (core's `verify_job_runs`): each is one of the job's
  * own runs, listed once in start order, and carries what its job node signed ([checkReport]) over
- * an assignment that ran a pinned module on files of the job ([checkAssignment]).
+ * an assignment that ran the module it names on files of the job ([checkAssignment]).
  * Answers each job key that signed a report with its node; a key named on two nodes is refused.
  * Whose key each is (its attestation, [jobRunAttestation]) is for the caller to verify. What a job
  * signed is proven; the rest (a leader-ended run's node and key, the delivered files, the usage in

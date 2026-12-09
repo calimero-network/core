@@ -955,6 +955,44 @@ class ReceiptsTest {
         refuses("is version 1") { verifyJobRuns(receipt.copy(version = 1)) }
     }
 
+    @Test
+    fun `the one-call verifier needs version 2 unless version 1 is asked for, and checks the runs unless they are skipped`() {
+        val strict = JobExpect(held.app, held.job)
+        val verified = verifyJobReceipt(jobRunAnswer, keyOf("1"), strict)
+        assertTrue(verified.keys.isNotEmpty())
+        assertEquals(verifyJobRuns(verified.receipt), verified.keys)
+
+        val v1 = patched(jobRunAnswer, jobRunRefused.first { s(it, "what") == "version 1" }.getValue("ops").jsonArray)
+        refuses("below the 2 expected") { verifyJobReceipt(v1, keyOf("1"), strict) }
+        val old = verifyJobReceipt(v1, keyOf("1"), strict.copy(minVersion = 1))
+        assertEquals(1L, old.receipt.version)
+        assertTrue(old.keys.isEmpty())
+
+        val brokenRuns = patched(jobRunAnswer, jobRunRefused.first { s(it, "stage") == "runs" && s(it, "what") != "version 1" }.getValue("ops").jsonArray)
+        refuses(Regex(".")) { verifyJobReceipt(brokenRuns, keyOf("1"), strict) }
+        assertTrue(verifyJobReceipt(brokenRuns, keyOf("1"), strict, skipRuns = true).keys.isEmpty())
+    }
+
+    @Test
+    fun `the one-call verifier refuses every refused job receipt`() {
+        for (r in jobRunRefused) {
+            val answer = patched(jobRunAnswer, r.getValue("ops").jsonArray)
+            val strict = (if (r.containsKey("expect")) expectOf(r) else held).let { JobExpect(it.app, it.job) }
+            refuses(Regex(".")) { verifyJobReceipt(answer, keyOf("1"), strict) }
+        }
+    }
+
+    @Test
+    fun `refuses an answer with a lone surrogate before checking its signature`() {
+        val text = s(v, "loneSurrogateAnswerText")
+        refuses("lone surrogate") { verifyReceiptSignature(Json.parseToJsonElement(text), keyOf("1")) }
+        refuses("lone surrogate") { verifyReceiptSignature(Json.parseToJsonElement(text.replace("\\ud800", "\\udc00")), keyOf("1")) }
+        val key = JsonObject(mapOf("\ud800" to JsonPrimitive(1)))
+        refuses("lone surrogate") { verifyReceiptSignature(JsonObject(mapOf("receipt" to key, "signature" to JsonPrimitive("00"))), keyOf("1")) }
+        val pair = JsonObject(mapOf("receipt" to JsonPrimitive("\ud83d\ude00"), "signature" to JsonPrimitive("00".repeat(64))))
+        refuses("not signed by that key") { verifyReceiptSignature(pair, keyOf("1")) }
+    }
+
     // ---------------------------------------------------------------- canonical JSON
 
     @Test
