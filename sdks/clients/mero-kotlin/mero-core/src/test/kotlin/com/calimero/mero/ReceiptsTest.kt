@@ -825,9 +825,13 @@ class ReceiptsTest {
     private val jobRunAnswer = jobRun.getValue("answer").jsonObject
     private val jobRunRefused = jobRun.getValue("refused").jsonArray.map { it.jsonObject }
 
+    private fun expectOf(o: JsonObject) = o.getValue("expect").jsonObject.let { JobExpect(s(it, "app"), s(it, "job"), it.getValue("minVersion").jsonPrimitive.long) }
+
+    private val held = expectOf(jobRun)
+
     @Test
     fun `verifies a job receipt - its signature, its runs, and each job key attestation`() {
-        val receipt = verifySignedJobReceipt(jobRunAnswer, keyOf("1"))
+        val receipt = verifySignedJobReceipt(jobRunAnswer, keyOf("1"), held)
         val keys = verifyJobRuns(receipt)
         assertTrue(keys.isNotEmpty())
         for ((key, node) in keys) {
@@ -844,9 +848,9 @@ class ReceiptsTest {
             val what = s(r, "what")
             val answer = r.getValue("answer")
             if (s(r, "stage") == "signature") {
-                assertThrows(what) { verifySignedJobReceipt(answer, keyOf("1")) }
+                assertThrows(what) { verifySignedJobReceipt(answer, keyOf("1"), expectOf(r)) }
             } else {
-                val receipt = verifySignedJobReceipt(answer, keyOf("1"))
+                val receipt = verifySignedJobReceipt(answer, keyOf("1"), expectOf(r))
                 assertThrows(what) { verifyJobRuns(receipt) }
             }
         }
@@ -854,13 +858,13 @@ class ReceiptsTest {
 
     @Test
     fun `a job receipt is not a pipeline receipt, and a pipeline receipt is not a job receipt`() {
-        refuses("not signed by that key") { verifySignedJobReceipt(jobAnswer, keyOf("1")) }
+        refuses("not signed by that key") { verifySignedJobReceipt(jobAnswer, keyOf("1"), held) }
         refuses("not signed by that key") { verifyReceiptSignature(jobRunAnswer, keyOf("1")) }
     }
 
     @Test
     fun `refuses a job run id spelled with a leading zero, a sign or another job, and an unordered or repeated one`() {
-        val receipt = verifySignedJobReceipt(jobRunAnswer, keyOf("1"))
+        val receipt = verifySignedJobReceipt(jobRunAnswer, keyOf("1"), held)
         val first = receipt.runs[0]
         for (id in listOf("t00", "t+1", "t-0", "s0.01", "s0.", "s0", "x0", "")) {
             refuses("is no run of job") { verifyJobRuns(receipt.copy(runs = listOf(first.copy(run = "${receipt.job}:$id")))) }

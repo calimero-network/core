@@ -394,17 +394,36 @@ export async function verifyReceiptSignature(answer: ReceiptAnswer, key: Uint8Ar
   return receipt as PipelineReceipt;
 }
 
-/** {@link verifyReceiptSignature} for a job receipt, under its own domain (core's `verify_signed_job_receipt`). */
-export async function verifyJobReceipt(answer: ReceiptAnswer, key: Uint8Array): Promise<JobReceipt> {
+/** What a caller holds a job receipt to besides its signature: the app and job it is of, and the lowest version. */
+export interface JobExpect {
+  app: string;
+  job: string;
+  minVersion: number;
+}
+
+/**
+ * {@link verifyReceiptSignature} for a job receipt, under its own domain (core's `verify_signed_job_receipt`):
+ * a known version (1 or 2), at least `expect.minVersion`, of `expect.app` and `expect.job`.
+ */
+export async function verifyJobReceipt(answer: ReceiptAnswer, key: Uint8Array, expect: JobExpect): Promise<JobReceipt> {
   const receipt = await verifiedReceipt(answer, key, JOB_RECEIPT_DOMAIN);
   jobReceipt(receipt, 'receipt');
-  return receipt as JobReceipt;
+  const r = receipt as JobReceipt;
+  if (r.version !== RECEIPT_VERSION_SIGNED && r.version !== RECEIPT_VERSION_JOBS) {
+    throw new Error(`version ${r.version} is not a job receipt version`);
+  }
+  if (r.version < expect.minVersion) throw new Error(`the receipt is version ${r.version}, below the ${expect.minVersion} expected`);
+  if (r.app !== expect.app || r.job !== expect.job) {
+    throw new Error(`the receipt is of job ${r.job} of app ${r.app}, not job ${expect.job} of app ${expect.app}`);
+  }
+  return r;
 }
 
 const JOB_REPORT_DOMAIN = 'calimero.compute.report.v1\0';
 const JOB_REPORT_LOG_DOMAIN = 'calimero.compute.report.log.v1\0';
 const JOB_KEY_DOMAIN = 'calimero.tee-attest.job-key.v1';
 const JOB_SCRATCH_DOMAIN = 'calimero.tee-attest.job-scratch.v1';
+const RECEIPT_VERSION_SIGNED = 1;
 const RECEIPT_VERSION_JOBS = 2;
 const JOB_FAIL_REASONS = ['fuel', 'memory', 'trap', 'app-error', 'integrity', 'cancelled'];
 const LEADER_FAIL_REASONS = ['lost', 'refused', 'timeout', 'quota', 'not-granted', 'too-large'];
@@ -657,6 +676,11 @@ export async function verifyJobRuns(receipt: JobReceipt): Promise<Map<string, nu
     if (!at) throw new Error(`${p.run} is no run of job ${receipt.job}`);
     if (last && (last[0] > at[0] || (last[0] === at[0] && last[1] >= at[1]))) throw new Error(`${p.run} is listed out of start order or twice`);
     last = at;
+    // A tick has no step and its tick number for index; a step's index is its own.
+    const tick = at[1] === 0;
+    if (p.index !== (tick ? at[0] : at[1] - 1) || (tick && p.step !== '')) {
+      throw new Error(`the proof of ${p.run} names the wrong step or index`);
+    }
     noteKey(keys, await checkReport(receipt.app, p));
   }
   return keys;

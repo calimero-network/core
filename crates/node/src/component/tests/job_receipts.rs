@@ -10,7 +10,7 @@ use super::*;
 use crate::component::job_receipts::{JobReceiptSource, Unready};
 use crate::component::jobs::{JobPin, JobState};
 use calimero_client::receipt::{
-    job_receipt_message, verify_job_runs, verify_signed_job_receipt, ReceiptAnswer,
+    job_receipt_message, verify_job_runs, verify_signed_job_receipt, JobExpect, ReceiptAnswer,
 };
 use ed25519_dalek::Signer;
 
@@ -261,8 +261,16 @@ fn signed(w: &World, key: &ed25519_dalek::SigningKey) -> ReceiptAnswer {
 fn the_receipt_the_node_builds_verifies_offline_under_the_clients_checks() {
     let key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
     let w = finished();
-    let receipt =
-        verify_signed_job_receipt(&signed(&w, &key), &key.verifying_key().to_bytes()).unwrap();
+    let receipt = verify_signed_job_receipt(
+        &signed(&w, &key),
+        &key.verifying_key().to_bytes(),
+        &JobExpect {
+            app: "app",
+            job: "j0-1-0",
+            min_version: 2,
+        },
+    )
+    .unwrap();
     let keys = verify_job_runs(&receipt).unwrap();
     assert_eq!(keys.len(), 1, "one job key signed every run: {keys:?}");
     assert_eq!(receipt.runs.len(), 3);
@@ -277,8 +285,16 @@ fn the_receipt_the_node_builds_verifies_offline_under_the_clients_checks() {
     let failed = list_failing(&mut w, T0, "the input was empty");
     let a = w.finish(failed);
     assert!(a.status == Status::Ok, "{a:?}");
-    let receipt =
-        verify_signed_job_receipt(&signed(&w, &key), &key.verifying_key().to_bytes()).unwrap();
+    let receipt = verify_signed_job_receipt(
+        &signed(&w, &key),
+        &key.verifying_key().to_bytes(),
+        &JobExpect {
+            app: "app",
+            job: "j0-1-0",
+            min_version: 2,
+        },
+    )
+    .unwrap();
     verify_job_runs(&receipt).unwrap();
     assert_eq!(receipt.state, "failed");
     assert_eq!(

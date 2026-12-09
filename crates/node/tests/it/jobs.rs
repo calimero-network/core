@@ -9,7 +9,9 @@
 
 use std::time::Duration;
 
-use calimero_client::receipt::{verify_job_runs, verify_signed_job_receipt, ReceiptAnswer};
+use calimero_client::receipt::{
+    verify_job_runs, verify_signed_job_receipt, JobExpect, ReceiptAnswer,
+};
 use calimero_client::types::{TeamJoin, ViewsRequestConsistency};
 use calimero_client::visitor::Visitor;
 use calimero_client::{Client, Request};
@@ -874,7 +876,16 @@ async fn the_owner_reads_the_signed_receipt_of_an_ended_job_and_it_verifies_offl
     let default_is_one = receipt_as(&owner, &app, &job, Some(1)).await.unwrap();
     assert_eq!(default_is_one.receipt["version"], 1);
     let key = receipt_key(&c, v1.node).await;
-    let r1 = verify_signed_job_receipt(&v1, &key).unwrap();
+    let r1 = verify_signed_job_receipt(
+        &v1,
+        &key,
+        &JobExpect {
+            app: &app,
+            job: &job,
+            min_version: 1,
+        },
+    )
+    .unwrap();
     assert_eq!(
         (r1.version, r1.job.as_str(), r1.app.as_str()),
         (1, job.as_str(), app.as_str())
@@ -899,7 +910,16 @@ async fn the_owner_reads_the_signed_receipt_of_an_ended_job_and_it_verifies_offl
     assert!(r1.runs.iter().all(|r| r.job.is_none()) && r1.job_attestations.is_empty());
 
     let v2 = receipt_as(&owner, &app, &job, Some(2)).await.unwrap();
-    let r2 = verify_signed_job_receipt(&v2, &receipt_key(&c, v2.node).await).unwrap();
+    let r2 = verify_signed_job_receipt(
+        &v2,
+        &receipt_key(&c, v2.node).await,
+        &JobExpect {
+            app: &app,
+            job: &job,
+            min_version: 1,
+        },
+    )
+    .unwrap();
     assert_eq!((r2.version, r2.job.as_str()), (2, job.as_str()));
     assert_eq!(r2.deliveries, r1.deliveries);
     assert!(
@@ -913,7 +933,16 @@ async fn the_owner_reads_the_signed_receipt_of_an_ended_job_and_it_verifies_offl
     let mut changed = v2.clone();
     changed.receipt["runner"] = json!("chaim");
     assert!(
-        verify_signed_job_receipt(&changed, &key).is_err(),
+        verify_signed_job_receipt(
+            &changed,
+            &key,
+            &JobExpect {
+                app: &app,
+                job: &job,
+                min_version: 1
+            }
+        )
+        .is_err(),
         "a changed receipt"
     );
     let mut resigned = v2.clone();
@@ -924,11 +953,29 @@ async fn the_owner_reads_the_signed_receipt_of_an_ended_job_and_it_verifies_offl
     };
     resigned.signature.replace_range(..1, flipped);
     assert!(
-        verify_signed_job_receipt(&resigned, &key).is_err(),
+        verify_signed_job_receipt(
+            &resigned,
+            &key,
+            &JobExpect {
+                app: &app,
+                job: &job,
+                min_version: 1
+            }
+        )
+        .is_err(),
         "a changed signature"
     );
     assert!(
-        verify_signed_job_receipt(&v2, &[7; 32]).is_err(),
+        verify_signed_job_receipt(
+            &v2,
+            &[7; 32],
+            &JobExpect {
+                app: &app,
+                job: &job,
+                min_version: 1
+            }
+        )
+        .is_err(),
         "another key"
     );
 }
@@ -1116,8 +1163,16 @@ async fn the_app_reads_its_jobs_signed_receipt_in_a_view_and_never_in_a_call() {
             .await
             .unwrap();
         let answer: ReceiptAnswer = serde_json::from_str(said.result.as_str().unwrap()).unwrap();
-        let receipt =
-            verify_signed_job_receipt(&answer, &receipt_key(&c, answer.node).await).unwrap();
+        let receipt = verify_signed_job_receipt(
+            &answer,
+            &receipt_key(&c, answer.node).await,
+            &JobExpect {
+                app: &app,
+                job: &job,
+                min_version: 1,
+            },
+        )
+        .unwrap();
         assert_eq!(
             (receipt.version, receipt.job.as_str()),
             (version, job.as_str())

@@ -18,8 +18,8 @@ use calimero_client::attest::{
 };
 use calimero_client::receipt::{
     job_receipt_message, job_run_attestation, receipt_message, report_message, verify_job_reports,
-    verify_job_runs, verify_pipeline_receipt, verify_signed_job_receipt, JobOutput, ReceiptAnswer,
-    ReportFields,
+    verify_job_runs, verify_pipeline_receipt, verify_signed_job_receipt, JobExpect, JobOutput,
+    ReceiptAnswer, ReportFields,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};
@@ -619,6 +619,7 @@ fn job_run_receipt() -> Value {
         "deliveries": [
             {"index": 0, "name": "report.csv", "file": {"id": hx([7; 32]), "size": 11, "sha256": hx([8; 32])}},
             {"index": 1, "name": "caf\u{e9}.txt", "file": {"id": hx([9; 32]), "size": 1, "sha256": hx([10; 32])}},
+            {"index": 2, "name": "\u{1}\"\\\u{7f} \u{1f600}", "file": {"id": hx([11; 32]), "size": 2, "sha256": hx([12; 32])}},
         ],
         "runs": [
             job_proof("j7-3-0:t0", "", 0, 0x41, node, "t0"),
@@ -640,15 +641,26 @@ fn edited(receipt: &Value, edit: impl FnOnce(&mut Value)) -> Value {
 /// Receipts a verifier must refuse, each with the stage it is refused at: `signature` when the
 /// node's signature no longer covers it, `runs` when the node signed it but its runs do not hold.
 fn job_run_refusals(receipt: &Value, answer: &ReceiptAnswer) -> Vec<Value> {
+    let expect = job_run_expect();
     let forged = |what: &str, edit: &dyn Fn(&mut Value)| {
         let mut a = answer.clone();
         edit(&mut a.receipt);
-        json!({"what": what, "stage": "signature", "answer": a})
+        json!({"what": what, "stage": "signature", "expect": expect, "answer": a})
     };
     let resigned = |what: &str, edit: &dyn Fn(&mut Value)| {
         let r = edited(receipt, |r| edit(r));
-        json!({"what": what, "stage": "runs", "answer": sign_job(&r, 1, NODE_1_SEED)})
+        json!({"what": what, "stage": "runs", "expect": expect, "answer": sign_job(&r, 1, NODE_1_SEED)})
     };
+    let resigned_signed = |what: &str, edit: &dyn Fn(&mut Value)| {
+        let r = edited(receipt, |r| edit(r));
+        json!({"what": what, "stage": "signature", "expect": expect, "answer": sign_job(&r, 1, NODE_1_SEED)})
+    };
+    let held_to = |what: &str, held: Value, a: &ReceiptAnswer| json!({"what": what, "stage": "signature", "expect": held, "answer": a});
+    let v1 = sign_job(
+        &edited(receipt, |r| r["version"] = json!(1)),
+        1,
+        NODE_1_SEED,
+    );
     let mut cross = answer.clone();
     cross.signature = hx(key(NODE_1_SEED).sign(&receipt_message(receipt)).to_bytes());
     vec![
@@ -663,11 +675,37 @@ fn job_run_refusals(receipt: &Value, answer: &ReceiptAnswer) -> Vec<Value> {
             r["modules"]["self"] = json!(hx([0; 32]))
         }),
         forged("an input", &|r| r["inputs"][1]["id"] = json!(hx([0; 32]))),
-        json!({"what": "a pipeline receipt's signature", "stage": "signature", "answer": cross}),
+        json!({"what": "a pipeline receipt's signature", "stage": "signature", "expect": expect, "answer": cross}),
+        resigned_signed("an unknown top-level field", &|r| r["extra"] = json!(1)),
+        resigned_signed("version 3", &|r| r["version"] = json!(3)),
+        held_to(
+            "another job",
+            json!({"app": "app-1", "job": "j8-3-0", "minVersion": 2}),
+            answer,
+        ),
+        held_to(
+            "another app",
+            json!({"app": "app-2", "job": "j7-3-0", "minVersion": 2}),
+            answer,
+        ),
+        held_to(
+            "version 1 held to version 2",
+            json!({"app": "app-1", "job": "j7-3-0", "minVersion": 2}),
+            &v1,
+        ),
+        resigned("a tick with another tick's index", &|r| {
+            r["runs"][0]["index"] = json!(7)
+        }),
+        resigned("a step with another step's index", &|r| {
+            r["runs"][1]["index"] = json!(1)
+        }),
+        resigned("a tick that names a step", &|r| {
+            r["runs"][0]["step"] = json!("load")
+        }),
         resigned("runs out of order", &|r| {
             r["runs"].as_array_mut().unwrap().swap(0, 3)
         }),
-        resigned("a run of another job", &|r| r["job"] = json!("j8-3-0")),
+        resigned_signed("a receipt of another job", &|r| r["job"] = json!("j8-3-0")),
         resigned("usage the job did not sign", &|r| {
             r["runs"][1]["usage"]["fuel"] = json!("3501")
         }),
@@ -683,8 +721,13 @@ fn job_run_refusals(receipt: &Value, answer: &ReceiptAnswer) -> Vec<Value> {
         resigned("a run without its evidence", &|r| {
             r["runs"][1].as_object_mut().unwrap().remove("job");
         }),
-        resigned("version 1", &|r| r["version"] = json!(1)),
+        json!({"what": "version 1", "stage": "runs", "expect": {"app": "app-1", "job": "j7-3-0", "minVersion": 1}, "answer": v1}),
     ]
+}
+
+/// What the accepted job receipt is held to.
+fn job_run_expect() -> Value {
+    json!({"app": "app-1", "job": "j7-3-0", "minVersion": 2})
 }
 
 async fn build() -> Value {
@@ -742,7 +785,13 @@ async fn build() -> Value {
 
     let run_receipt = job_run_receipt();
     let run_answer = sign_job(&run_receipt, 1, NODE_1_SEED);
-    let parsed = verify_signed_job_receipt(&run_answer, &node1).unwrap();
+    let expect = job_run_expect();
+    let held = JobExpect {
+        app: "app-1",
+        job: "j7-3-0",
+        min_version: 2,
+    };
+    let parsed = verify_signed_job_receipt(&run_answer, &node1, &held).unwrap();
     let keys = verify_job_runs(&parsed).unwrap();
     assert_eq!(keys.len(), 1);
     assert_eq!(keys.get(&job_key), Some(&4));
@@ -751,9 +800,19 @@ async fn build() -> Value {
     let refusals = job_run_refusals(&run_receipt, &run_answer);
     for r in &refusals {
         let a: ReceiptAnswer = serde_json::from_value(r["answer"].clone()).unwrap();
-        let checked = verify_signed_job_receipt(&a, &node1).and_then(|p| verify_job_runs(&p));
-        assert!(checked.is_err(), "{}", r["what"]);
-        let signed = verify_signed_job_receipt(&a, &node1).is_ok();
+        let (app, job) = (r["expect"]["app"].as_str(), r["expect"]["job"].as_str());
+        let expect = JobExpect {
+            app: app.unwrap(),
+            job: job.unwrap(),
+            min_version: r["expect"]["minVersion"].as_u64().unwrap() as u32,
+        };
+        let held = verify_signed_job_receipt(&a, &node1, &expect);
+        let signed = held.is_ok();
+        assert!(
+            held.and_then(|p| verify_job_runs(&p)).is_err(),
+            "{}",
+            r["what"]
+        );
         assert_eq!(signed, r["stage"] == "runs", "{}", r["what"]);
     }
 
@@ -779,6 +838,7 @@ async fn build() -> Value {
         "jobRunReceipt": {
             "clusterIdentity": hx([0x21; 32]),
             "jobNonce": hx(JOB_NONCE),
+            "expect": expect,
             "answer": run_answer,
             "refused": refusals,
         },

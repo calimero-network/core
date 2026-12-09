@@ -16,8 +16,10 @@ KEY = VECTORS["nodes"]["1"]
 JOB = VECTORS["jobRunReceipt"]
 
 
-def verify(answer, key=KEY):
-    return verify_job_receipt(json.dumps(answer), key)
+def verify(answer, key=KEY, expect=JOB["expect"]):
+    return verify_job_receipt(
+        json.dumps(answer), key, expect["app"], expect["job"], expect["minVersion"]
+    )
 
 
 def test_the_vectors_are_the_ones_core_builds():
@@ -36,7 +38,7 @@ def test_a_signed_job_receipt_verifies_and_names_its_job_keys():
 @pytest.mark.parametrize("refused", JOB["refused"], ids=lambda r: r["what"])
 def test_a_refused_vector_is_refused(refused):
     with pytest.raises(ValueError):
-        verify(refused["answer"])
+        verify(refused["answer"], expect=refused["expect"])
 
 
 def test_another_nodes_key_or_malformed_input_is_refused():
@@ -45,4 +47,4 @@ def test_another_nodes_key_or_malformed_input_is_refused():
     with pytest.raises(ValueError):
         verify(JOB["answer"], "00")
     with pytest.raises(ValueError):
-        verify_job_receipt("{}", KEY)
+        verify_job_receipt("{}", KEY, "app-1", "j7-3-0", 2)
