@@ -128,7 +128,7 @@ syn = { version = "3.0", features = ["full"] }
 tantivy = { version = "0.27.0", default-features = false, features = ["lz4-compression"] }
 tar = "0.4"
 tempfile = "3.10"
-windows-sys = "0.61"
+windows-sys = "0.101"
 time = { version = "0.3.47", features = ["formatting", "parsing", "macros"] }
 thiserror = "2.0.20"
 tokio = "1.47.1"
