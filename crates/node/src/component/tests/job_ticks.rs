@@ -643,7 +643,10 @@ fn judge_held(
         job,
         held,
         0,
-        outputs,
+        Received {
+            outputs,
+            ..Received::default()
+        },
         pins,
         |cid| {
             cid.starts_with('f').then(|| RunInputRef {
@@ -797,9 +800,26 @@ fn a_steps_args_past_their_limit_once_written_are_refused() {
     };
     let n = 15_000;
     assert!(list(n).len() <= calimero_app_host::MAX_COMPUTE_RESULT_BYTES);
-    let judged = judge_commands(list(n).as_bytes(), &j, &[], 0, &[], &[], |_| None);
+    let judged = judge_commands(
+        list(n).as_bytes(),
+        &j,
+        &[],
+        0,
+        Received::default(),
+        &[],
+        |_| None,
+    );
     assert_eq!(judged, Err(BAD_COMMANDS));
-    let fits = judge_commands(list(10_000).as_bytes(), &j, &[], 0, &[], &[], |_| None).unwrap();
+    let fits = judge_commands(
+        list(10_000).as_bytes(),
+        &j,
+        &[],
+        0,
+        Received::default(),
+        &[],
+        |_| None,
+    )
+    .unwrap();
     assert!(fits.starts[0].args.0.len() <= calimero_app_host::MAX_COMPUTE_ARGS_BYTES);
 }
 
@@ -816,7 +836,10 @@ fn a_command_list_at_each_limit_is_followed() {
         &j,
         &[],
         0,
-        &outputs,
+        Received {
+            outputs: &outputs,
+            ..Received::default()
+        },
         &[],
         |cid| {
             (cid.starts_with('f') || cid == outputs[0].id).then(|| RunInputRef {
@@ -1421,8 +1444,8 @@ fn the_next_tick_starts_when_the_last_step_ends_whatever_order_they_end_in() {
     assert_eq!(inputs, want, "the yaml, then step outputs in start order");
     assert_eq!((j.open_steps, j.ticks, j.runs), (0, 2, 4));
     assert!(
-        w.r.machine.job_steps("j0-1-0", 0).is_empty(),
-        "tick 0's rows go"
+        w.r.machine.job_steps("j0-1-0", 0).len() == 2,
+        "tick 0's rows stay for tick 1's selectors"
     );
     assert_eq!(j.budget.held, Units::of(RUNNER_CAPS), "only tick 1's grant");
 }
@@ -1534,6 +1557,104 @@ fn a_ticks_steps_forward_at_most_its_limit_of_outputs_counted_in_start_order() {
     );
     assert_eq!(steps[2]["outputs"], json!([mark(9_000).id]));
     const { assert!(300 < MAX_TICK_STEP_OUTPUTS && 600 > MAX_TICK_STEP_OUTPUTS) };
+}
+
+/// Job `j1` at tick 1, after its tick 0's steps made `outputs` each (a run writes at most 1,000
+/// files); `list` is what tick 1 returns.
+fn collect_after(outputs: &[Vec<FileMark>], list: &Value) -> World {
+    let mut w = wide_tick(outputs.len());
+    for (i, made) in outputs.iter().enumerate() {
+        let _done = end_done(&mut w, &format!("j0-1-0:s0.{i}"), b"\"ok\"", made.clone());
+    }
+    end_tick(&mut w, "j0-1-0:t1", list, Vec::new());
+    w
+}
+
+/// `steps` steps of `per` distinct outputs each.
+fn made(steps: usize, per: usize) -> Vec<Vec<FileMark>> {
+    let n = |i: usize, j: usize| u16::try_from(i * per + j).unwrap();
+    (0..steps)
+        .map(|i| (0..per).map(|j| mark(n(i, j))).collect())
+        .collect()
+}
+
+fn collecting(selector: &Value) -> Value {
+    json!({ "v": 1, "commands": [
+        { "start": { "step": "c", "method": "step", "inputs": [selector] } }] })
+}
+
+#[test]
+fn a_collect_names_its_inputs_by_selector_past_the_run_and_list_limits() {
+    let per_run = calimero_app_host::MAX_NEW_FILES;
+    let outputs = made(MAX_START_INPUTS / per_run, per_run);
+    let all: Vec<&FileMark> = outputs.iter().flatten().collect();
+    assert_eq!(all.len(), MAX_START_INPUTS);
+    let cases = [
+        (json!({ "outputsOf": { "tick": 0 } }), all.clone()),
+        (
+            json!({ "outputsOf": { "step": "s3" } }),
+            outputs[3].iter().collect(),
+        ),
+    ];
+    for (selector, want) in cases {
+        let w = collect_after(&outputs, &collecting(&selector));
+        let want: Vec<String> = want.iter().map(|o| job_file_id("j0-1-0", &o.id)).collect();
+        let got = w.record("j0-1-0:s1.0").inputs;
+        let got: Vec<String> = got.iter().map(|i| i.id.clone()).collect();
+        assert_eq!(got, want, "{selector}");
+        assert!(want.len() >= per_run && per_run > calimero_app_host::MAX_RUN_INPUTS);
+        assert_eq!(job(&w).state, JobState::Running, "{selector}");
+    }
+}
+
+#[test]
+fn a_selector_names_only_this_jobs_steps() {
+    let refused = [
+        json!({ "outputsOf": { "step": "theirs" } }),
+        json!({ "outputsOf": { "step": "s0", "job": "j9-9-9" } }),
+        json!({ "outputsOf": { "tick": 5 } }),
+    ];
+    for selector in refused {
+        let mut w = with_steps(1);
+        let theirs = StepRow {
+            step: "theirs".into(),
+            run: "j9-9-9:s0.0".into(),
+            end: Some(StepEnd {
+                status: StepStatus::Done,
+                reason: None,
+                outputs: vec![file_mark(3).id],
+            }),
+        };
+        let mut rows = w.r.machine.state.component.tables.job_steps();
+        let _new = rows.insert(("j9-9-9".into(), 0, 0), theirs);
+        let _done = end_done(&mut w, "j0-1-0:s0.0", b"\"ok\"", vec![file_mark(3)]);
+        end_tick(&mut w, "j0-1-0:t1", &collecting(&selector), Vec::new());
+        let j = job(&w);
+        assert_eq!(
+            (j.state, j.reason.as_deref()),
+            (JobState::Failed, Some(BAD_COMMANDS)),
+            "{selector}"
+        );
+        assert!(
+            w.r.machine.run_record("j0-1-0:s1.0").is_none(),
+            "{selector}"
+        );
+    }
+}
+
+#[test]
+fn a_selector_past_the_input_bound_fails_the_job_with_its_own_code() {
+    let per_run = calimero_app_host::MAX_NEW_FILES;
+    let mut outputs = made(MAX_START_INPUTS / per_run, per_run);
+    outputs.push(vec![mark(u16::try_from(MAX_START_INPUTS).unwrap())]);
+    let selector = json!({ "outputsOf": { "tick": 0 } });
+    let w = collect_after(&outputs, &collecting(&selector));
+    let j = job(&w);
+    assert_eq!(
+        (j.state, j.reason.as_deref()),
+        (JobState::Failed, Some(TOO_MANY_START_INPUTS))
+    );
+    assert!(w.r.machine.run_record("j0-1-0:s1.0").is_none());
 }
 
 #[test]
