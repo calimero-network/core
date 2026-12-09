@@ -87,6 +87,8 @@ struct StartCommand {
     inputs: Vec<Input>,
     #[serde(default)]
     limits: Limits,
+    #[serde(default, rename = "failFast")]
+    fail_fast: Option<String>,
 }
 
 /// What a start allows its step at most, below its method's caps.
@@ -403,6 +405,7 @@ pub fn judge_commands(
             Command::Start(s) => {
                 let fits = tick_out.starts.len() < MAX_TICK_STARTS
                     && step_name_fits(&s.step)
+                    && s.fail_fast.as_deref().is_none_or(step_name_fits)
                     && names.insert(s.step.clone())
                     && s.inputs
                         .iter()
@@ -431,6 +434,7 @@ pub fn judge_commands(
                     resolved,
                     args: Bytes(args),
                     inputs: inputs.ok_or(BAD_COMMANDS)?,
+                    fail_fast: s.fail_fast,
                 });
             }
             Command::Deliver(d) => {
@@ -763,6 +767,7 @@ impl AppMachine {
                 step: s.step,
                 run: s.run,
                 end,
+                fail_fast: s.fail_fast,
             };
             let _new = (self.state.component.tables.job_steps())
                 .insert((job.id.clone(), tick, index), row);
@@ -783,6 +788,9 @@ impl AppMachine {
         let row = self.state.component.tables.job_steps().get(&key);
         if let Some(mut row) = row.filter(|r| r.end.is_none()) {
             let end = step_end(entry);
+            if let (StepStatus::Failed, Some(group)) = (end.status, &row.fail_fast) {
+                self.stop_group(&job.id, tick, group);
+            }
             row.end = Some(keep_within_bound(&mut job, end, MAX_JOB_KEPT_OUTPUTS));
             let _new = self.state.component.tables.job_steps().insert(key, row);
             job.open_steps = job.open_steps.saturating_sub(1);
@@ -791,6 +799,22 @@ impl AppMachine {
             return self.start_tick(tx, entry.ts_ms, job);
         }
         let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
+    }
+
+    /// Flags for the leader to cancel each step of `job`'s tick `tick` in fail-fast `group` that has
+    /// not ended: one of them failed.
+    fn stop_group(&self, job: &str, tick: u32, group: &str) {
+        let at = [KeyPart::Str(job.to_owned()), KeyPart::Int(i128::from(tick))];
+        let mut runs = self.state.component.tables.job_runs();
+        for (_, row) in self.state.component.tables.job_steps().under(&at) {
+            if row.end.is_some() || row.fail_fast.as_deref() != Some(group) {
+                continue;
+            }
+            if let Some(mut record) = runs.get(&row.run).filter(|r| r.state.is_active()) {
+                record.cancel_requested = true;
+                let _new = runs.insert(row.run, record);
+            }
+        }
     }
 
     /// How tick `tick - 1`'s steps of `job` ended, in start order, as tick `tick`'s args name

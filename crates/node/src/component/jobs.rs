@@ -203,6 +203,7 @@ pub struct JobStep {
     pub resolved: Resolved,
     pub args: calimero_log::Bytes,
     pub inputs: Vec<RunInputRef>,
+    pub fail_fast: Option<String>,
 }
 
 /// A step of tick `tick`, by `(job, tick, index)` in `jobSteps`, `index` its place in start order.
@@ -216,6 +217,9 @@ pub struct StepRow {
     pub run: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<StepEnd>,
+    /// The fail-fast group its start named: a failed step stops its group's others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fail_fast: Option<String>,
 }
 
 /// How a step ended, as the next tick reads it: a fixed status and code, never a step's text.
