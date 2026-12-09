@@ -293,6 +293,13 @@ jobs:
             staged=true
           fi
           echo "staged=$staged" >> "$GITHUB_OUTPUT"
+          # Promoted: the staged set was copied onto main (bump-fleet.sh routes a
+          # promotion of a checkout with pins/staging/ to fleet-pins.py).
+          promoted=false
+          if [ "$code" = 0 ] && [ "$MODE" = promotion ] && [ "$SURFACE" = cargo ] && [ -f consumer/pins/staging/pins.toml ]; then
+            promoted=true
+          fi
+          echo "promoted=$promoted" >> "$GITHUB_OUTPUT"
           case "$code" in
             0) echo "::notice::${{ matrix.repo }}: rewritten" ;;
             3) echo "::notice::${{ matrix.repo }}: nothing here to bump for this surface — skipped" ;;
@@ -336,6 +343,7 @@ jobs:
           APP_UID: ${{ steps.app.outputs.uid }}
           SURFACE: ${{ matrix.surface }}
           STAGED: ${{ steps.bump.outputs.staged }}
+          PROMOTED: ${{ steps.bump.outputs.promoted }}
         run: |
           set -euo pipefail
 
@@ -361,6 +369,8 @@ jobs:
             else
               title="chore(pins): stage the Calimero SDK $VERSION as the candidate pins"
             fi
+          elif [ "$PROMOTED" = "true" ]; then
+            title="chore(pins): promote core $VERSION: main takes the staged pins and lockfiles"
           fi
 
           git config user.name "${SLUG}[bot]"
@@ -411,14 +421,29 @@ jobs:
           - the lockfiles in \`pins/staging/\` those pins feed, regenerated after
             \`scripts/apply-pins.py staging\` in a scratch copy
 
-          Not moved here, because the candidate set does not carry them: generated
-          ABIs and clients, cargo-mero installer checksums and dev scripts. They
-          move with the committed pins at promotion. The mobile pins get their own
-          pull request, as before.
+          A cut moves pins and lockfiles only, and caret ranges are not moved.
+          Generated ABIs and clients follow when an app's own pull request
+          regenerates them. The mobile pins get their own pull request, as before.
 
           Merging this publishes nothing to production; staging builds pick it up
           through \`scripts/apply-pins.py staging\`. Check that
           \`scripts/apply-pins.py --check staging\` passes on this pull request.
+          PR_BODY
+          elif [ "$PROMOTED" = "true" ]; then
+          cat > "$RUNNER_TEMP/pr-body.md" <<PR_BODY
+          Promotes core \`$VERSION\`: \`main\`'s committed pins and lockfiles become
+          exactly the set \`pins/staging/\` holds, the one staging built and tested.
+
+          Written by \`fleet-bump\` (\`mode: promotion\`) in
+          [calimero-network/core](https://github.com/calimero-network/core). It
+          refused to run unless every core-version pin in \`pins/staging/pins.toml\`
+          is \`$VERSION\`, then wrote those values with \`scripts/pins.py\` and
+          copied every lockfile from \`pins/staging/\`. Nothing was re-resolved: no
+          \`cargo update\`, no \`pnpm install\`. \`scripts/apply-pins.py --check
+          production\` passed on the result. \`pins/staging/\` is unchanged.
+
+          **Merging this publishes the apps to production** (\`release.yml\` fans
+          out on a \`main\` push touching \`Cargo.toml\` or \`Cargo.lock\`).
           PR_BODY
           elif [ "$SURFACE" = "tee" ]; then
           cat > "$RUNNER_TEMP/pr-body.md" <<PR_BODY

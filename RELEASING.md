@@ -245,21 +245,33 @@ on the branch `chore/core-X`, as the organization's GitHub App, with
   matters only for the apps repository, whose `main` holds production's pins
   and `pins/staging/` (`pins.toml` plus a copy of every lockfile) the candidate
   set. A `cut` writes `X` into `pins/staging/` only, on the branch
-  `chore/core-staging-X` (`chore(pins): stage the Calimero SDK X as the
-  candidate pins`): [`.github/scripts/fleet-pins.py`](.github/scripts/fleet-pins.py)
-  applies the staging set in a scratch copy with apps' own
-  `scripts/apply-pins.py`, moves every pin of the surface whose staging value
-  is exactly the previous candidate (apps' `pins.staging_bump` decides which: a
-  caret range stays) and writes them with apps' `pins.write`, regenerates the
-  lockfiles (`cargo update -p` for the core dependencies of each app,
-  `pnpm install --lockfile-only` when a catalog entry moved) and copies the
-  values and lockfiles back. `main`'s committed pins move only at
-  `promotion`: dispatch `fleet-bump.yml` with `mode: promotion`, `only: apps`,
-  `surfaces: cargo,npm`, `dry_run: false` and the promoted version, which
-  rewrites them as described below. Every other
-  repository, and apps' `mobile` surface, is bumped the same in both modes. An
-  apps `main` without `pins/staging/` gets the committed-pin rewrite on a cut,
-  with a warning.
+  `chore/core-staging-X` for cargo and `chore/core-staging-sdks-X` for npm
+  (`chore(pins): stage the Calimero SDK X as the candidate pins`):
+  [`.github/scripts/fleet-pins.py`](.github/scripts/fleet-pins.py) applies the
+  staging set in a scratch copy with apps' own `scripts/apply-pins.py`, moves
+  every pin of the surface whose staging value is exactly the previous
+  candidate (apps' `pins.staging_bump` decides which) with apps' `pins.write`,
+  regenerates the lockfiles (`cargo update -p` for the core dependencies of each
+  app, `pnpm install --lockfile-only` when a catalog entry moved) and copies the
+  lockfiles, then the values, back. Caret ranges (`^1.0.0-rc.N`) are not moved
+  by fleet-bump; the lockfiles decide what they resolve to. A cut moves pins and
+  lockfiles only: ABIs and generated clients follow when an app's own pull
+  request regenerates them.
+- `main`'s committed pins move only at `promotion`, and only to the set staging
+  tested: dispatch `fleet-bump.yml` with `mode: promotion`, `only: apps`,
+  `surfaces: cargo`, `dry_run: false` and the promoted version `X`. It refuses,
+  writing nothing, unless every core-version pin in `pins/staging/pins.toml` is
+  `X` (the pins production carries at its core version, as apps'
+  `pins.staging_bump` picks them); then it writes the staged values with apps'
+  `pins.write`, copies every lockfile from `pins/staging/` unchanged (no
+  `cargo update`, no `pnpm install`), and requires
+  `scripts/apply-pins.py --check production` to pass, putting back what it
+  wrote if not. `pins/staging/` stays as it is. The pull request is
+  `chore/core-X` (`chore(pins): promote core X: main takes the staged pins and
+  lockfiles`), and merging it publishes the apps.
+- Every other repository, and apps' `mobile` surface, is bumped the same in both
+  modes, as described below. An apps `main` without `pins/staging/` gets that
+  committed-pin rewrite in both modes, with a warning.
 
 - `cargo` surface (apps, calimero-studio): pins
   `calimero-network/core` to the tag `X` (`chore(deps): pin the Calimero SDK to X`).

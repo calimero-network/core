@@ -29,9 +29,10 @@
 # candidate pin set, `pins/staging/pins.toml` (the apps repository, whose `main`
 # holds production's pins). There a `cut` of the cargo or npm surface writes the
 # release into pins/staging/ and nothing else (fleet-pins.py, beside this
-# script), and `promotion` rewrites the committed files as below. An apps-shaped
-# checkout without pins/staging/ (before the release line landed) falls back to
-# the committed files with a warning. Every other repository, and the mobile
+# script), and a `promotion` (cargo surface) copies that staged set, pins and
+# lockfiles, onto the committed files unchanged, refusing unless it is the
+# promoted version. An apps-shaped checkout without pins/staging/ (before the
+# release line landed) gets the rewrite below in both modes, with a warning. Every other repository, and the mobile
 # surface (apps' pin set does not cover it), is rewritten the same in both modes.
 #
 # Portability: this runs on the macOS bash 3.2 a developer has and on the
@@ -2037,12 +2038,13 @@ EOF
   fi
 }
 
-# A cut on the apps release line moves the candidate set, not main's pins. Here,
-# before the revert trap: fleet-pins.py writes pins/staging/ only and reverts
-# nothing, so the trap's `git checkout` has nothing of its to undo.
-if [ "$MODE" = cut ] && { [ "$SURFACE" = cargo ] || [ "$SURFACE" = npm ]; }; then
+# The apps release line: a cut moves the candidate set, not main's pins, and a
+# promotion copies that set onto main as staging tested it. Here, before the
+# revert trap: fleet-pins.py restores what it wrote itself on failure and
+# writes nothing on --dry-run, so the trap has nothing of its to undo.
+if [ "$SURFACE" = cargo ] || [ "$SURFACE" = npm ]; then
   if [ -f "$DIR/pins/staging/pins.toml" ]; then
-    set -- --surface "$SURFACE" --dir "$DIR"
+    set -- --mode "$MODE" --surface "$SURFACE" --dir "$DIR"
     [ -z "$VERSION" ] || set -- "$@" --version "$VERSION"
     for spec in $PKGS; do set -- "$@" --pkg "$spec"; done
     [ "$NO_LOCK" -eq 0 ] || set -- "$@" --no-lock
@@ -2050,7 +2052,7 @@ if [ "$MODE" = cut ] && { [ "$SURFACE" = cargo ] || [ "$SURFACE" = npm ]; }; the
     exec python3 "$(dirname "$0")/fleet-pins.py" "$@"
   fi
   if [ -f "$DIR/Cargo.toml" ] && grep -q '^\[workspace\.metadata\.mero-apps\]' "$DIR/Cargo.toml"; then
-    printf '::warning::%s\n' "--mode cut: this apps checkout has no pins/staging/pins.toml (its release line has not landed), so the cut rewrites main's committed pins as before" >&2
+    printf '::warning::%s\n' "--mode $MODE: this apps checkout has no pins/staging/pins.toml (its release line has not landed), so the $MODE rewrites main's committed pins as before" >&2
   fi
 fi
 

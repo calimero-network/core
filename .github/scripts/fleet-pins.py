@@ -1,17 +1,28 @@
 #!/usr/bin/env python3
-"""A core release cut, written into the apps repository's candidate pin set.
+"""A core release on the apps release line: cut into the candidate set, or promoted from it.
 
 The apps repository's `main` carries production's pins; `pins/staging/` holds
 the candidate set (`pins.toml`, keyed as the repository's `scripts/pins.py`
 names them, plus a copy of every lockfile). A cut moves the candidate set only;
-promotion moves `main`'s committed files (bump-fleet.sh's ordinary rewrite).
+a promotion copies it onto `main`.
+
+Promotion (`--mode promotion`, cargo surface; the npm leg exits 3) ships exactly
+what staging tested. It refuses, writing nothing, unless every core-version pin
+in pins/staging/pins.toml is the promoted version: the core-version pins are
+those the committed tree carries at production's core tag, picked by apps'
+`staging_bump` rule, and each must be what that rule makes of it at --version.
+Then it writes the staged values with apps' `pins.write`, copies every lockfile
+from pins/staging/ unchanged (nothing re-resolved), and runs
+`scripts/apply-pins.py --check production`; on any failure it puts back every
+file it wrote. pins/staging/ is not touched.
 
   fleet-pins.py --surface cargo --version 1.0.0-rc.45 --dir ../apps
   fleet-pins.py --surface npm --version 1.0.0-rc.45 --dir ../apps \\
       --pkg @calimero-network/mero-js=1.0.0-rc.45 ...
+  fleet-pins.py --mode promotion --surface cargo --version 1.0.0-rc.45 --dir ../apps
 
-bump-fleet.sh runs this for `--mode cut` when the checkout has
-`pins/staging/pins.toml`. In a scratch copy of the checkout it:
+bump-fleet.sh runs this for the cargo and npm surfaces when the checkout has
+`pins/staging/pins.toml`. A cut, in a scratch copy of the checkout:
 
   1. applies the staging set (the apps repository's `scripts/apply-pins.py staging`);
   2. moves every pin of the surface whose staging value is the old version, with
@@ -19,10 +30,10 @@ bump-fleet.sh runs this for `--mode cut` when the checkout has
   3. regenerates the lockfiles that depend on what moved: `cargo update -p` for
      the core git dependencies of each app workspace, `pnpm install
      --lockfile-only` when a pnpm catalog entry moved;
-  4. copies the moved values into `pins/staging/pins.toml` and every lockfile
-     that changed into `pins/staging/`.
+  4. copies every lockfile that changed into `pins/staging/`, then the moved
+     values into `pins/staging/pins.toml`.
 
-Nothing outside `pins/staging/` is written.
+A cut writes nothing outside `pins/staging/`.
 
 Which pins move. Two rules, each owned where it belongs:
 
@@ -190,41 +201,7 @@ def rewrite_toml(text: str, values: dict[str, str]) -> str:
     return "\n".join(out)
 
 
-def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--surface", required=True, choices=["cargo", "npm"])
-    ap.add_argument("--version", default="")
-    ap.add_argument("--dir", required=True, type=Path)
-    ap.add_argument("--pkg", action="append", default=[])
-    ap.add_argument("--no-lock", action="store_true")
-    ap.add_argument("--dry-run", action="store_true")
-    a = ap.parse_args(argv[1:])
-
-    root = a.dir.resolve()
-    stage = root / STAGING
-    for need in (stage / "pins.toml", root / "scripts/pins.py", root / "scripts/apply-pins.py"):
-        if not need.exists():
-            err(f"{need.relative_to(root)} is missing: not the apps release line")
-            return 1
-    pins = load(root / "scripts/pins.py", "apps_pins")
-
-    pkgs: dict[str, str] = {}
-    if a.surface == "cargo":
-        if not a.version:
-            err("--surface cargo needs --version")
-            return 1
-        pkgs[""] = a.version
-    else:
-        for spec in a.pkg:
-            name, _, ver = spec.rpartition("=")
-            if not name or not ver:
-                err(f"--pkg expects name=version, got '{spec}'")
-                return 1
-            pkgs[name] = ver
-        if not pkgs:
-            err("--surface npm needs at least one --pkg name=version")
-            return 1
-
+def cut(a, root: Path, stage: Path, pins, pkgs: dict[str, str]) -> int:
     text = (stage / "pins.toml").read_text()
     staging = tomllib.loads(text)
     keys = surface_keys(staging, a.surface, pkgs)
@@ -283,13 +260,9 @@ def main(argv: list[str]) -> int:
         if tomllib.loads(new_text) != want:
             err("rewriting pins/staging/pins.toml did not produce the moved set")
             return 1
+        # Lockfiles first, pins.toml last: a failure part way leaves the pins
+        # where they were, never moved pins over stale locks.
         changed: list[str] = []
-        if a.dry_run:
-            for k, v in moved.items():
-                print(f"  {k}: {staging[k]} -> {v}")
-        else:
-            (stage / "pins.toml").write_text(new_text)
-        changed.append(str(STAGING / "pins.toml"))
         for lock in pins.lockfiles(scratch):
             src, dst = scratch / lock, stage / lock
             if dst.exists() and dst.read_bytes() == src.read_bytes():
@@ -299,10 +272,130 @@ def main(argv: list[str]) -> int:
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
             note(f"{STAGING / lock} refreshed")
+        if a.dry_run:
+            for k, v in moved.items():
+                print(f"  {k}: {staging[k]} -> {v}")
+        else:
+            (stage / "pins.toml").write_text(new_text)
+        changed.insert(0, str(STAGING / "pins.toml"))
 
     if os.environ.get("CHANGED_FILES_OUT"):
         Path(os.environ["CHANGED_FILES_OUT"]).write_text("".join(c + "\n" for c in changed))
     return 0
+
+
+
+def promote(a, root: Path, stage: Path, pins) -> int:
+    """Ship exactly the staged set: check it is the promoted version, copy it, verify."""
+    text = (stage / "pins.toml").read_text()
+    staging = tomllib.loads(text)
+    committed = pins.read(root)
+    if set(committed) != set(staging):
+        err("pins/staging/pins.toml and the committed pins have different keys; run `scripts/apply-pins.py staging` to see which")
+        return 1
+    prod = old_version(committed, "cargo")
+    if prod is None:
+        err("the committed pins carry no core tag (Cargo.toml:workspace.dependencies.*)")
+        return 1
+    print(f"promotion: production {prod} -> {a.version}, copied from pins/staging/", file=sys.stderr)
+
+    # The core-version pins are those production carries at its core version,
+    # chosen by apps' own rule (staging_bump) on the committed values. Each must
+    # already be, in staging, what that rule makes of it at the promoted version.
+    if prod != a.version:
+        rule = value_rule(pins, committed, rewrite_toml(text, committed), prod, a.version)
+    else:
+        rule = {k: v for k, v in committed.items() if same_rule(k, v, prod, prod) is not None}
+    off = sorted(f"  {k} = {staging[k]} (want {v})" for k, v in rule.items() if staging[k] != v)
+    if not rule or off:
+        err(f"pins/staging/ is not the {a.version} candidate, so it cannot be promoted; nothing written")
+        for line in off:
+            print(line, file=sys.stderr)
+        return 1
+
+    files = pins.pin_files(root)
+    locks = pins.lockfiles(stage)
+    if sorted(locks) != sorted(pins.lockfiles(root)):
+        err("pins/staging/ and the tree have different lockfiles; run `scripts/apply-pins.py staging` to see which")
+        return 1
+    backup = {rel: (root / rel).read_bytes() for rel in files + locks}
+    if all(committed[k] == staging[k] for k in staging) and all((stage / lock).read_bytes() == backup[lock] for lock in locks):
+        note(f"main already carries the staged {a.version} set")
+        return 4
+    if a.dry_run:
+        for k in sorted(k for k in staging if committed[k] != staging[k]):
+            print(f"  {k}: {committed[k]} -> {staging[k]}")
+        return 0
+
+    try:
+        pins.write(root, staging)
+        for lock in locks:
+            shutil.copy2(stage / lock, root / lock)
+        if pins.read(root) != staging:
+            raise RuntimeError("the tree does not read back as the staging set after pins.write")
+        r = subprocess.run([sys.executable, "scripts/apply-pins.py", "--check", "production", "--root", str(root)], cwd=root, capture_output=True, text=True)
+        sys.stderr.write(r.stdout + r.stderr)
+        if r.returncode != 0:
+            raise RuntimeError("`scripts/apply-pins.py --check production` failed on the promoted tree")
+    except Exception:
+        for rel, data in backup.items():
+            (root / rel).write_bytes(data)
+        raise
+
+    changed = [rel for rel in files + locks if (root / rel).read_bytes() != backup[rel]]
+    for rel in changed:
+        note(f"{rel} now carries the staged set")
+    if os.environ.get("CHANGED_FILES_OUT"):
+        Path(os.environ["CHANGED_FILES_OUT"]).write_text("".join(c + "\n" for c in changed))
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--surface", required=True, choices=["cargo", "npm"])
+    ap.add_argument("--version", default="")
+    ap.add_argument("--dir", required=True, type=Path)
+    ap.add_argument("--pkg", action="append", default=[])
+    ap.add_argument("--no-lock", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--mode", default="cut", choices=["cut", "promotion"])
+    a = ap.parse_args(argv[1:])
+
+    root = a.dir.resolve()
+    stage = root / STAGING
+    for need in (stage / "pins.toml", root / "scripts/pins.py", root / "scripts/apply-pins.py"):
+        if not need.exists():
+            err(f"{need.relative_to(root)} is missing: not the apps release line")
+            return 1
+    pins = load(root / "scripts/pins.py", "apps_pins")
+
+    if a.mode == "promotion":
+        if a.surface != "cargo":
+            note("a promotion copies the whole staging set on the cargo surface; nothing for npm here")
+            return 3
+        if not a.version:
+            err("--mode promotion needs --version")
+            return 1
+        return promote(a, root, stage, pins)
+
+    pkgs: dict[str, str] = {}
+    if a.surface == "cargo":
+        if not a.version:
+            err("--surface cargo needs --version")
+            return 1
+        pkgs[""] = a.version
+    else:
+        for spec in a.pkg:
+            name, _, ver = spec.rpartition("=")
+            if not name or not ver:
+                err(f"--pkg expects name=version, got '{spec}'")
+                return 1
+            pkgs[name] = ver
+        if not pkgs:
+            err("--surface npm needs at least one --pkg name=version")
+            return 1
+
+    return cut(a, root, stage, pins, pkgs)
 
 
 if __name__ == "__main__":
