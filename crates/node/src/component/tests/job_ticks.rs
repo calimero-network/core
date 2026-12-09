@@ -1672,6 +1672,65 @@ fn a_selector_past_the_input_bound_fails_the_job_with_its_own_code() {
     assert!(w.r.machine.run_record("j0-1-0:s1.0").is_none());
 }
 
+/// `per_run` outputs from each of `steps` steps, then a tick whose `starts` start steps each name `inputs`.
+fn collecting_starts(starts: usize, inputs: &[Value]) -> World {
+    let per_run = calimero_app_host::MAX_NEW_FILES;
+    let outputs = made(MAX_START_INPUTS / per_run, per_run);
+    let commands: Vec<Value> = (0..starts)
+        .map(
+            |i| json!({ "start": { "step": format!("c{i}"), "method": "step", "inputs": inputs } }),
+        )
+        .collect();
+    collect_after(&outputs, &json!({ "v": 1, "commands": commands }))
+}
+
+fn tick_selector() -> Value {
+    json!({ "outputsOf": { "tick": 0 } })
+}
+
+#[test]
+fn a_ticks_selectors_are_charged_for_every_id_they_expand_overlaps_included() {
+    let steps = MAX_START_INPUTS / calimero_app_host::MAX_NEW_FILES;
+    let mut inputs = vec![tick_selector()];
+    inputs.extend((0..steps).map(|i| json!({ "outputsOf": { "step": format!("s{i}") } })));
+    let starts = MAX_TICK_START_INPUTS / MAX_START_INPUTS;
+    let w = collecting_starts(starts, &inputs);
+    let j = job(&w);
+    assert_eq!(
+        (j.state, j.reason.as_deref()),
+        (JobState::Failed, Some(TOO_MANY_START_INPUTS)),
+        "each start expands twice the files it names: {starts} starts pass the tick's bound"
+    );
+}
+
+#[test]
+fn a_selector_a_start_repeats_is_expanded_and_charged_once() {
+    let repeated = vec![tick_selector(); 3];
+    let starts = MAX_TICK_START_INPUTS / MAX_START_INPUTS;
+    let w = collecting_starts(starts, &repeated);
+    assert_eq!(job(&w).state, JobState::Running);
+    for i in 0..starts {
+        let run = w.record(&format!("j0-1-0:s1.{i}"));
+        assert_eq!(run.inputs.len(), MAX_START_INPUTS, "start {i}");
+    }
+}
+
+#[test]
+fn a_written_id_a_selector_also_names_is_taken_once_in_either_order() {
+    let named = json!(mark(7).id);
+    for inputs in [
+        vec![tick_selector(), named.clone()],
+        vec![named.clone(), tick_selector()],
+    ] {
+        let w = collecting_starts(1, &inputs);
+        assert_eq!(job(&w).state, JobState::Running, "{inputs:?}");
+        let run = w.record("j0-1-0:s1.0");
+        assert_eq!(run.inputs.len(), MAX_START_INPUTS, "{inputs:?}");
+    }
+    let twice = collecting_starts(1, &[named.clone(), named]);
+    assert_eq!(job(&twice).reason.as_deref(), Some(BAD_COMMANDS));
+}
+
 #[test]
 fn replicas_applying_the_same_ticks_and_steps_hold_identical_tables() {
     let run = || {
