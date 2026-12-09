@@ -83,6 +83,8 @@ pub struct JobModule {
     /// The compute component, as a bundle hash.
     pub compute: String,
     pub methods: BTreeMap<String, ComputeCaps>,
+    /// Allowed only because the submitter belongs to an organization the release was installed for.
+    pub by_org: bool,
 }
 
 /// A compute method as a runner or a step names it.
@@ -126,10 +128,10 @@ pub struct OpenJobs {
 }
 
 /// What `reference` names: `<method>`, or `<package>@<version>:<method>` with an exact semver
-/// version (so a 64-hex-digit hash form stays free to add).
+/// version (so a 64-hex-digit hash form stays free to add). A name holding `:`, `@` or `/` is none.
 #[must_use]
 pub fn module_ref(reference: &str) -> Option<ModuleRef<'_>> {
-    let bare = |s: &str| !s.is_empty() && !s.contains([':', '@']);
+    let bare = |s: &str| !s.is_empty() && !s.contains([':', '@', '/']);
     if reference.len() > MAX_MODULE_REF_BYTES {
         return None;
     }

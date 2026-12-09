@@ -19,7 +19,7 @@ use super::runs::{RunCaps, RunInputRef};
 use super::tables::AppTables;
 use crate::app::AppMachine;
 use crate::system::{SystemState, Visibility};
-use crate::types::{AppRecord, Caller};
+use crate::types::{AppRecord, Caller, Org, OrgId};
 
 /// Where a job is in its life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +107,10 @@ pub struct JobPin {
     pub version: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refused: bool,
+    /// Allowed only because the job's submitter belongs to an organization the release was
+    /// installed for; the leader judges it again at every tick that names it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_org: bool,
     /// The release's compute component, as a bundle hash.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub compute: String,
@@ -157,6 +161,15 @@ impl Job {
             Some(_) => self.budget.left().minus(self.reserve),
             None => self.budget.left(),
         }
+    }
+
+    /// Whether the job's runner is `package@version`'s module.
+    #[must_use]
+    pub fn runs_module(&self, package: &str, version: &str) -> bool {
+        matches!(
+            host::module_ref(&self.runner),
+            Some(host::ModuleRef::Package { package: p, version: v, .. }) if p == package && v == version
+        )
     }
 
     /// What `reference` runs for this job: a method of the app's own component, or of a package
@@ -309,6 +322,7 @@ impl From<host::JobChange> for JobChange {
                         package: m.package,
                         version: m.version,
                         refused: false,
+                        by_org: m.by_org,
                         compute: m.compute,
                         methods: run_caps(m.methods),
                     })
@@ -815,7 +829,14 @@ fn runner_pinned(s: &Submission, methods: &BTreeMap<String, RunCaps>, modules: &
 /// such release ships a compute component with recorded methods; refused unless it is the app's
 /// own release or `SystemState::may_pin` allows it for the app's owner, release signer and orgs.
 #[must_use]
-pub fn pin_for(s: &SystemState, app: &AppRecord, package: &str, version: &str) -> Option<JobPin> {
+pub fn pin_for(
+    s: &SystemState,
+    app: &AppRecord,
+    submitter: Option<&str>,
+    orgs: &BTreeMap<OrgId, Org>,
+    package: &str,
+    version: &str,
+) -> Option<JobPin> {
     let record = s.packages.records.get(package)?;
     let release = record.versions.get(version)?;
     let compute = release.own_compute()?.clone();
@@ -835,10 +856,14 @@ pub fn pin_for(s: &SystemState, app: &AppRecord, package: &str, version: &str) -
         package: package.to_owned(),
         version: version.to_owned(),
         refused: true,
+        by_org: false,
         compute: String::new(),
         methods: BTreeMap::new(),
     };
-    if same || s.may_pin(record, release, &app.owner, signer, private_for) {
+    let allowed = same || s.may_pin(record, release, &app.owner, signer, private_for);
+    pin.by_org =
+        !allowed && submitter.is_some_and(|who| s.installed_for_member(release, who, orgs));
+    if allowed || pin.by_org {
         pin.refused = false;
         pin.compute = compute;
         pin.methods = (release.compute_methods.iter())
@@ -853,6 +878,37 @@ pub fn pin_for(s: &SystemState, app: &AppRecord, package: &str, version: &str) -
             .collect();
     }
     Some(pin)
+}
+
+/// The pins the leader sends with a tick that names `named`: each package the job has not pinned,
+/// within `MAX_JOB_MODULES`, resolved for `submitter`; and a refused pin for each held one that
+/// only the submitter's organization allowed and no longer does.
+#[must_use]
+pub fn leader_pins(
+    s: &SystemState,
+    app: &AppRecord,
+    submitter: Option<&str>,
+    orgs: &BTreeMap<OrgId, Org>,
+    held: &[JobPin],
+    named: &[(String, String)],
+) -> Vec<JobPin> {
+    let room = host::MAX_JOB_MODULES.saturating_sub(held.len());
+    let revoked = held.iter().filter(|h| h.by_org).filter_map(|h| {
+        let now = pin_for(s, app, submitter, orgs, &h.package, &h.version);
+        let kept = named.iter().all(|(p, v)| !h.names(p, v)) || now.is_some_and(|p| !p.refused);
+        (!kept).then(|| JobPin {
+            refused: true,
+            by_org: false,
+            compute: String::new(),
+            methods: BTreeMap::new(),
+            ..h.clone()
+        })
+    });
+    let new = (named.iter())
+        .filter(|(p, v)| !held.iter().any(|x| x.names(p, v)))
+        .filter_map(|(p, v)| pin_for(s, app, submitter, orgs, p, v))
+        .take(room);
+    revoked.chain(new).collect()
 }
 
 /// The key of a job's own record of file `id`: never an app file's, so nothing the job does to

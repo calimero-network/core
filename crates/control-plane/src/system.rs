@@ -3239,6 +3239,20 @@ impl SystemState {
             }
     }
 
+    /// Whether the release `m` is private to organizations and `who` belongs to one of them, an
+    /// organization read from `extra` when it holds it ([`Self::member_of_with`]).
+    #[must_use]
+    pub fn installed_for_member(
+        &self,
+        m: &PackageVersion,
+        who: &str,
+        extra: &BTreeMap<OrgId, Org>,
+    ) -> bool {
+        who != OPERATOR
+            && m.visibility == Some(Visibility::Private)
+            && m.orgs.iter().any(|o| self.member_of_with(o, who, extra))
+    }
+
     /// Whether `hash` is a release's compute component, which no app runs.
     #[must_use]
     pub fn is_compute_bundle(&self, hash: &str) -> bool {

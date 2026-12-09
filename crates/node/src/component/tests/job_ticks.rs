@@ -15,8 +15,8 @@ use crate::component::budget::Units;
 use crate::component::job_receipts::Unready;
 use crate::component::job_ticks::*;
 use crate::component::jobs::{
-    copy_bytes, job_file_id, pin_for, Job, JobChange, JobPin, JobState, StepEnd, StepRow,
-    StepStatus, Submission,
+    copy_bytes, job_file_id, leader_pins, pin_for, Job, JobChange, JobPin, JobState, StepEnd,
+    StepRow, StepStatus, Submission,
 };
 use crate::job_wire::{sign_report, FailReason, ReportStatus};
 use crate::types::AppRecord;
@@ -1162,6 +1162,7 @@ fn pin(n: u8) -> JobPin {
         package: "pkg".into(),
         version: "1.0.0".into(),
         refused: false,
+        by_org: false,
         compute: format!("{n:02x}").repeat(32),
         methods: [("drive".to_owned(), RUNNER_CAPS)].into_iter().collect(),
     }
@@ -1355,29 +1356,37 @@ fn packages(visibility: &str, installed: bool) -> (crate::system::SystemState, A
 #[test]
 fn a_leader_pins_what_the_app_may_use_and_refuses_the_rest() {
     let (s, app) = packages("public", true);
-    let public = pin_for(&s, &app, "other", "2.0.0").unwrap();
+    let public = pin_for(&s, &app, None, &Default::default(), "other", "2.0.0").unwrap();
     assert!(
         !public.refused && public.compute == "cc".repeat(32),
         "{public:?}"
     );
     assert_eq!(public.methods["drive"], RUNNER_CAPS);
-    assert!(pin_for(&s, &app, "other", "2.0.1").is_none());
-    let own = pin_for(&s, &app, "app", "1.0.0").unwrap();
+    assert!(pin_for(&s, &app, None, &Default::default(), "other", "2.0.1").is_none());
+    let own = pin_for(&s, &app, None, &Default::default(), "app", "1.0.0").unwrap();
     assert!(!own.refused, "the app's own release");
 
     let (s, app) = packages("private", true);
-    let private = pin_for(&s, &app, "other", "2.0.0").unwrap();
+    let private = pin_for(&s, &app, None, &Default::default(), "other", "2.0.0").unwrap();
     assert_eq!(
         private,
         refused(other(0)),
         "a private release of another org"
     );
-    assert!(pin_for(&packages("public", false).0, &app, "other", "2.0.0").is_none());
+    assert!(pin_for(
+        &packages("public", false).0,
+        &app,
+        None,
+        &Default::default(),
+        "other",
+        "2.0.0"
+    )
+    .is_none());
 
     // Alice belongs to `o2` too; the app's release is still private to `o1` alone.
     let (mut s, app) = packages("private", true);
     let _prev = s.orgs.records.insert("o2".into(), member_of_o2());
-    let private = pin_for(&s, &app, "other", "2.0.0").unwrap();
+    let private = pin_for(&s, &app, None, &Default::default(), "other", "2.0.0").unwrap();
     assert_eq!(private, refused(other(0)), "the owner's membership in o2");
 }
 
@@ -1388,6 +1397,220 @@ fn member_of_o2() -> crate::types::Org {
     .unwrap()
 }
 
+fn org_of(id: &str, members: &[&str]) -> crate::types::Org {
+    let members: serde_json::Map<String, Value> = (members.iter())
+        .map(|m| ((*m).to_owned(), json!("member")))
+        .collect();
+    serde_json::from_value(json!({ "orgId": id, "name": id, "members": members, "teams": {} }))
+        .unwrap()
+}
+
+/// `packages("private", true)`: `other@2.0.0` private to `o2`, with `dave` in `o2` and `erin` in
+/// `o3`; the app's owner, alice, is in neither.
+fn private_to_o2() -> (crate::system::SystemState, AppRecord) {
+    let (mut s, app) = packages("private", true);
+    let _o2 = s.orgs.records.insert("o2".into(), org_of("o2", &["dave"]));
+    let _o3 = s.orgs.records.insert("o3".into(), org_of("o3", &["erin"]));
+    (s, app)
+}
+
+fn by_org(p: JobPin) -> JobPin {
+    JobPin { by_org: true, ..p }
+}
+
+#[test]
+fn a_start_naming_a_method_with_a_separator_is_never_read_as_another_module() {
+    let j = submitted_job();
+    let held = [pin(0xaa)];
+    for method in [
+        "pkg@1.0.0:drive@1:x",
+        "pkg@1.0.0:dri/ve",
+        "pkg@1.0.0:a:b",
+        "pkg/x@1.0.0:drive",
+    ] {
+        assert_eq!(
+            judge_held(&j, &held, &starting(method), &[], &[]),
+            Err(BAD_COMMANDS),
+            "{method}"
+        );
+    }
+    judge_held(&j, &held, &starting("pkg@1.0.0:drive"), &[], &[]).unwrap();
+}
+
+#[test]
+fn a_member_of_an_org_the_release_was_installed_for_may_pin_it_and_no_one_else() {
+    let (s, app) = private_to_o2();
+    let for_dave = pin_for(
+        &s,
+        &app,
+        Some("dave"),
+        &Default::default(),
+        "other",
+        "2.0.0",
+    )
+    .unwrap();
+    assert_eq!(for_dave, by_org(other(0xcc)));
+    for who in [Some("erin"), Some("alice"), Some("nobody"), None] {
+        let p = pin_for(&s, &app, who, &Default::default(), "other", "2.0.0").unwrap();
+        assert_eq!(p, refused(other(0)), "{who:?}");
+    }
+    let (mut s, app) = private_to_o2();
+    s.orgs.records.get_mut("o2").unwrap().members.clear();
+    let p = pin_for(
+        &s,
+        &app,
+        Some("dave"),
+        &Default::default(),
+        "other",
+        "2.0.0",
+    )
+    .unwrap();
+    assert_eq!(p, refused(other(0)), "dave left o2");
+}
+
+#[test]
+fn a_release_allowed_by_another_rule_is_not_marked_as_the_orgs() {
+    let (mut s, app) = private_to_o2();
+    let _o1 = s.orgs.records.insert("o1".into(), org_of("o1", &["dave"]));
+    let own = pin_for(&s, &app, Some("dave"), &Default::default(), "app", "1.0.0").unwrap();
+    assert!(!own.refused && !own.by_org, "the app's own release");
+    let (mut s, app) = packages("public", true);
+    let _o2 = s.orgs.records.insert("o2".into(), org_of("o2", &["dave"]));
+    let public = pin_for(
+        &s,
+        &app,
+        Some("dave"),
+        &Default::default(),
+        "other",
+        "2.0.0",
+    )
+    .unwrap();
+    assert!(!public.refused && !public.by_org, "a public release");
+}
+
+#[test]
+fn a_submitter_who_left_the_org_is_refused_at_the_next_start() {
+    let (mut s, app) = private_to_o2();
+    let held = [by_org(other(0xcc))];
+    let named = [("other".to_owned(), "2.0.0".to_owned())];
+    assert_eq!(
+        leader_pins(&s, &app, Some("dave"), &Default::default(), &held, &named),
+        []
+    );
+
+    let mut w = world();
+    submit_pinned(&mut w, "other@2.0.0:drive", held.to_vec());
+    assert_eq!(w.r.machine.job_pins("j0-1-0"), held);
+    end_pinned(&mut w, T0, &json!({ "v": 1, "commands": [] }), Vec::new());
+    assert_eq!(job(&w).state, JobState::Running, "dave is still in o2");
+
+    s.orgs.records.get_mut("o2").unwrap().members.clear();
+    let revoked = leader_pins(&s, &app, Some("dave"), &Default::default(), &held, &named);
+    assert_eq!(revoked, [refused(other(0))]);
+    end_pinned(&mut w, "j0-1-0:t1", &starting("other@2.0.0:drive"), revoked);
+    let j = job(&w);
+    assert_eq!(
+        (j.state, j.reason.as_deref()),
+        (JobState::Failed, Some(MODULE_NOT_ALLOWED))
+    );
+    assert_eq!(w.r.machine.job_pins("j0-1-0"), held, "the pin is kept");
+}
+
+#[test]
+fn a_runner_the_org_alone_allowed_stops_the_job_when_the_submitter_leaves() {
+    let (mut s, app) = private_to_o2();
+    let held = [by_org(other(0xcc))];
+    let runner = "other@2.0.0:drive";
+    let idle = json!({ "v": 1, "commands": [] });
+    let named = named_packages(idle.to_string().as_bytes(), runner);
+    assert_eq!(named, [("other".to_owned(), "2.0.0".to_owned())]);
+    let orgs = Default::default();
+    assert_eq!(
+        leader_pins(&s, &app, Some("dave"), &orgs, &held, &named),
+        []
+    );
+
+    s.orgs.records.get_mut("o2").unwrap().members.clear();
+    let revoked = leader_pins(&s, &app, Some("dave"), &orgs, &held, &named);
+    assert_eq!(revoked, [refused(other(0))]);
+    let mut w = world();
+    submit_pinned(&mut w, runner, held.to_vec());
+    end_pinned(&mut w, T0, &idle, revoked);
+    let j = job(&w);
+    assert_eq!(
+        (j.state, j.reason.as_deref()),
+        (JobState::Failed, Some(MODULE_NOT_ALLOWED)),
+        "the runner's next tick never starts"
+    );
+}
+
+#[test]
+fn an_org_read_from_its_own_shard_overrides_the_roots_copy_of_its_members() {
+    let (s, app) = private_to_o2();
+    let shard: std::collections::BTreeMap<_, _> =
+        [("o2".to_owned(), org_of("o2", &["erin"]))].into();
+    let p = pin_for(&s, &app, Some("dave"), &shard, "other", "2.0.0").unwrap();
+    assert_eq!(
+        p,
+        refused(other(0)),
+        "root still lists dave, the shard does not"
+    );
+    let p = pin_for(&s, &app, Some("erin"), &shard, "other", "2.0.0").unwrap();
+    assert_eq!(
+        p,
+        by_org(other(0xcc)),
+        "the shard lists erin, root does not"
+    );
+}
+
+#[test]
+fn a_leader_revokes_only_a_pin_the_org_alone_allowed_and_apply_takes_no_other_revocation() {
+    let (s, app) = private_to_o2();
+    let named = [("other".to_owned(), "2.0.0".to_owned())];
+    let plain = [other(0xcc)];
+    assert_eq!(
+        leader_pins(&s, &app, Some("erin"), &Default::default(), &plain, &named),
+        []
+    );
+    let held = [by_org(other(0xcc))];
+    let j = submitted_job();
+    let list = starting("other@2.0.0:drive");
+    assert_eq!(
+        judge_held(&j, &plain, &list, &[], &[refused(other(0))]),
+        Ok(judge_held(&j, &plain, &list, &[], &[]).unwrap()),
+        "a pin of another rule cannot be revoked by a tick's list"
+    );
+    assert_eq!(
+        judge_held(&j, &held, &list, &[], &[refused(other(0))]),
+        Err(MODULE_NOT_ALLOWED)
+    );
+    let rebuilt = judge_held(&j, &held, &list, &[], &[other(0xdd)]).unwrap();
+    assert_eq!(rebuilt.starts[0].resolved.bundle, Some("cc".repeat(32)));
+    assert!(
+        rebuilt.pins.is_empty(),
+        "a held pin is never replaced by another build"
+    );
+}
+
+#[test]
+fn a_private_release_the_submitters_org_lacks_is_refused_however_the_module_is_named() {
+    let (s, app) = private_to_o2();
+    for who in [Some("erin"), None] {
+        let p = pin_for(&s, &app, who, &Default::default(), "other", "2.0.0").unwrap();
+        assert!(p.refused, "{who:?}");
+        let j = submitted_job();
+        let own = starting("other@2.0.0:drive");
+        assert_eq!(
+            judge_pinned(&j, &own, &[], std::slice::from_ref(&p)),
+            Err(MODULE_NOT_ALLOWED),
+            "a start naming the release that a pipeline's `self` resolved to"
+        );
+        let mut w = world();
+        submit_pinned(&mut w, "other@2.0.0:drive", vec![p]);
+        assert!(w.r.machine.job("j0-1-0").is_none(), "as the runner");
+    }
+}
+
 #[test]
 fn module_refusals_are_decided_by_the_log_not_by_a_replicas_packages() {
     // The leader's store refuses `other@2.0.0`, or lacks it; a follower's allows it.
@@ -1396,14 +1619,28 @@ fn module_refusals_are_decided_by_the_log_not_by_a_replicas_packages() {
         (packages("public", false), MODULE_UNAVAILABLE),
     ] {
         let follower = packages("public", true);
-        let theirs = pin_for(&follower.0, &follower.1, "other", "2.0.0");
+        let theirs = pin_for(
+            &follower.0,
+            &follower.1,
+            None,
+            &Default::default(),
+            "other",
+            "2.0.0",
+        );
         assert!(
             theirs.is_some_and(|p| !p.refused),
             "the follower would allow it"
         );
-        let pins: Vec<JobPin> = pin_for(&leader.0, &leader.1, "other", "2.0.0")
-            .into_iter()
-            .collect();
+        let pins: Vec<JobPin> = pin_for(
+            &leader.0,
+            &leader.1,
+            None,
+            &Default::default(),
+            "other",
+            "2.0.0",
+        )
+        .into_iter()
+        .collect();
         let outcomes: Vec<(Job, Vec<JobPin>)> = (0..2)
             .map(|_| {
                 let mut w = submitted(None);
@@ -1439,7 +1676,7 @@ fn the_owners_org_membership_never_widens_what_an_app_may_pin() {
             v.visibility = Some(crate::system::Visibility::Public);
         }
         v.orgs.clear();
-        let pin = pin_for(&s, &app, "other", "2.0.0").unwrap();
+        let pin = pin_for(&s, &app, None, &Default::default(), "other", "2.0.0").unwrap();
         assert!(
             pin.refused,
             "{app_vis} app pinned org o2's private release: {pin:?}"
@@ -1453,6 +1690,7 @@ fn wide_pin(n: usize) -> JobPin {
         package: format!("p{n}"),
         version: "1.0.0".into(),
         refused: false,
+        by_org: false,
         compute: format!("{:02x}", n + 1).repeat(32),
         methods: (0..calimero_app_host::MAX_JOB_METHODS)
             .map(|m| (format!("method-{m:03}"), RUNNER_CAPS))
@@ -2491,6 +2729,7 @@ fn an_ended_jobs_receipt_rows_and_pins_go_with_its_slimmed_row_after_the_keep_wi
         package: "com.test.load".into(),
         version: "1.0.0".into(),
         refused: false,
+        by_org: false,
         compute: "ef".repeat(32),
         methods: BTreeMap::from([("m".to_owned(), RUNNER_CAPS)]),
     };

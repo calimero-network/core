@@ -111,7 +111,9 @@ impl HostCore {
             return Ok(Vec::new());
         };
         self.burn(FUEL_STATE_ACCESS);
-        let module = self.dir.job_module(package, version)?;
+        let module = self
+            .dir
+            .job_module(self.inv.caller.account(), package, version)?;
         if module.methods.len() > MAX_JOB_METHODS {
             return Err(TOO_MANY_COMPUTE_METHODS);
         }

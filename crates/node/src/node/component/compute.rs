@@ -27,7 +27,7 @@ use crate::app::{AppMachine, Status};
 use crate::component::blobs::{files_overflow, taint_of, Blobs};
 use crate::component::job_receipts::{Unready, JOB_NOT_ENDED, NO_RECEIPT, RECEIPT_TOO_LARGE};
 use crate::component::job_ticks::{is_tick, named_packages};
-use crate::component::jobs::{pin_for, JobPin};
+use crate::component::jobs::{leader_pins, JobPin};
 use crate::component::xcall::TOO_MANY_ORIGINS;
 use crate::component::{
     Applied, Attempt, AttemptEntry, ComponentCmd, FailedReason, FileMark, FinalEntry, FinalOutcome,
@@ -1041,17 +1041,14 @@ fn tick_pins(
         return Vec::new();
     };
     let held = m.job_pins(&job.id);
-    let room = host::MAX_JOB_MODULES.saturating_sub(held.len());
-    let named = named_packages(&report.result);
-    let missing = (named.iter()).filter(|(p, v)| !held.iter().any(|x| x.names(p, v)));
+    let submitter = job.principal.account();
+    let named = named_packages(&report.result, &job.runner);
+    let orgs: std::collections::BTreeMap<_, _> = (named.iter())
+        .flat_map(|(package, _)| node.release_org_view(package))
+        .collect();
     node.sys(|s| {
         let app = s.apps.records.get(app_id)?;
-        Some(
-            missing
-                .filter_map(|(p, v)| pin_for(s, app, p, v))
-                .take(room)
-                .collect(),
-        )
+        Some(leader_pins(s, app, submitter, &orgs, &held, &named))
     })
     .unwrap_or_default()
 }

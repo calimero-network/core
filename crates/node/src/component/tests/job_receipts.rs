@@ -168,6 +168,7 @@ fn a_receipt_names_the_component_hash_of_the_app_and_of_each_package_the_job_pin
         package: package.into(),
         version: "2.0.0".into(),
         refused,
+        by_org: false,
         compute: compute.into(),
         methods: BTreeMap::new(),
     };

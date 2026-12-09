@@ -409,6 +409,11 @@ fn the_runner_is_a_compute_method_of_the_apps_own_component() {
         "pkg@1.0.0:",
         "@1.0.0:runner",
         "pkg@1.0.0:a:b",
+        "pkg@1.0.0:a@1:b",
+        "pkg@1.0.0:a@1",
+        "pkg@1.0.0:a/b",
+        "pkg/x@1.0.0:runner",
+        "a/b",
         "pkg:runner",
         "runner@abc",
         long.as_str(),
@@ -682,10 +687,20 @@ impl Directory for Packages {
     fn orgs_of(&self, _account: &str) -> Vec<(String, OrgRole)> {
         Vec::new()
     }
-    fn job_module(&self, package: &str, version: &str) -> Result<JobModule, &'static str> {
+    fn job_module(
+        &self,
+        submitter: Option<&str>,
+        package: &str,
+        version: &str,
+    ) -> Result<JobModule, &'static str> {
         match (package, version) {
             ("pkg", "1.0.0") => Ok(pkg_module()),
             ("priv", "1.0.0") => Err(MODULE_NOT_ALLOWED),
+            ("org", "1.0.0") if submitter == Some("dave") => Ok(JobModule {
+                by_org: true,
+                ..pkg_module()
+            }),
+            ("org", "1.0.0") => Err(MODULE_NOT_ALLOWED),
             _ => Err(MODULE_UNAVAILABLE),
         }
     }
@@ -696,6 +711,7 @@ fn pkg_module() -> JobModule {
         package: "pkg".to_owned(),
         version: "1.0.0".to_owned(),
         compute: "ab".repeat(32),
+        by_org: false,
         methods: BTreeMap::from([(
             "drive".to_owned(),
             ComputeCaps {
@@ -744,6 +760,51 @@ fn a_package_runner_is_pinned_at_submit_by_exact_version() {
         panic!("one submit")
     };
     assert_eq!(modules, &[pkg_module()]);
+}
+
+#[test]
+fn a_package_is_asked_for_the_account_whose_call_submits_even_through_another_app() {
+    let packages = |kind, caller| {
+        let h = host_in(kind, caller, Ok(OpenJobs::default()), Arc::new(Packages));
+        h.with_compute_component(false)
+    };
+    let dave = || Caller::Account("dave".to_owned());
+    let mut direct = packages(InvocationKind::Call, dave());
+    submit_runner(&mut direct, "org@1.0.0:drive").unwrap();
+    let out = direct.finish(Status::Ok, Vec::new(), Usage::default());
+    let [JobChange::Submit { modules, .. }] = &out.job_changes[..] else {
+        panic!("one submit")
+    };
+    assert!(modules[0].by_org);
+
+    // Another app that dave called delivers his call: the run's caller is dave, so the rule holds.
+    let mut delivered = packages(InvocationKind::XcallDeliver, dave())
+        .with_via(Some("front".to_owned()))
+        .unwrap();
+    submit_runner(&mut delivered, "org@1.0.0:drive").unwrap();
+
+    assert_eq!(
+        submit_runner(
+            &mut packages(InvocationKind::Call, person()),
+            "org@1.0.0:drive"
+        )
+        .unwrap_err(),
+        MODULE_NOT_ALLOWED,
+        "another account"
+    );
+    for (kind, caller) in [
+        (InvocationKind::Timer, Caller::System),
+        (
+            InvocationKind::XcallDeliver,
+            Caller::App("front".to_owned()),
+        ),
+    ] {
+        assert_eq!(
+            submit_runner(&mut packages(kind, caller), "org@1.0.0:drive").unwrap_err(),
+            JOB_SUBMITTER_UNKNOWN,
+            "no account submits no job"
+        );
+    }
 }
 
 #[test]

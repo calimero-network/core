@@ -266,6 +266,10 @@ detail.
    `GET /packages/{package}/{version}/recipes` answers each recipe's `hash` and `source` by name, from a listing the node keeps at install.
    A node before recipes verifies the manifest (the signature covers `recipes`) and ignores the field.
 
+   A release installed for an organization (private to it) is a module its members' jobs may use.
+   A job may name such a release as its runner or in a step when the account that submitted the job belongs to an organization the release was installed for, whichever app submits it.
+   The node judges that membership when the job is submitted and again at each tick that names the release.
+
 4. **Install it.**
 
    A real cluster installs releases from its operator's registry
