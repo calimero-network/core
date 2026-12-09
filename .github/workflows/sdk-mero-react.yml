@@ -132,10 +132,15 @@ jobs:
           set -euo pipefail
           name=$(node -p "require('./package.json').name")
           version=$(node -p "require('./package.json').version")
-          # The SDKs are on core's release line: core's newest release, an rc
-          # included, is `latest` (the pre-1.0 numbers, 36.x and the like, are
-          # retired; npm installs `latest`, not the highest version).
-          tag=latest
+          # A cut publishes candidates, never `latest`: master -> `next`,
+          # release/X.Y -> `next-X.Y` (a promotion sets `latest`). A dry run on a
+          # PR (ref is not master or release/X.Y) uploads nothing, so it falls
+          # back to `next`; a real publish that gets no tag stops here.
+          if ! tag=$(python3 "$GITHUB_WORKSPACE/scripts/sdks.py" dist-tag "$version" "$GITHUB_REF"); then
+            [ "$DRY_RUN" = "true" ] || exit 1
+            echo "::warning::dist-tag failed for $version at $GITHUB_REF; this dry run uses \`next\`"
+            tag=next
+          fi
           if [ "$DRY_RUN" != "true" ] \
             && [ "$(npm view "$name@$version" version 2>/dev/null || true)" = "$version" ]; then
             echo "::notice::$name@$version is already on npm; nothing to publish"

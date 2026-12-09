@@ -440,8 +440,8 @@ impl SealedTransport {
             Some((key, _)) => (
                 noise_builder(NOISE_PARAMS_IDENTIFIED)?
                     .local_private_key(key.secret())
-                    .remote_public_key(transport_key)
-                    .build_initiator()
+                    .and_then(|b| b.remote_public_key(transport_key))
+                    .and_then(snow::Builder::build_initiator)
                     .map_err(start)?,
                 IDENTIFIED_VERSION,
                 IDENTIFIED_MESSAGE_1_LEN,
@@ -449,7 +449,7 @@ impl SealedTransport {
             None => (
                 noise_builder(NOISE_PARAMS)?
                     .remote_public_key(transport_key)
-                    .build_initiator()
+                    .and_then(snow::Builder::build_initiator)
                     .map_err(start)?,
                 VERSION,
                 MESSAGE_1_LEN,
@@ -515,7 +515,9 @@ fn noise_builder(pattern: &str) -> Result<snow::Builder<'static>> {
     let params = pattern
         .parse()
         .map_err(|err| eyre!("invalid Noise parameters: {err:?}"))?;
-    Ok(snow::Builder::new(params).prologue(PROLOGUE))
+    snow::Builder::new(params)
+        .prologue(PROLOGUE)
+        .map_err(|err| eyre!("invalid Noise prologue: {err}"))
 }
 
 /// Finish the handshake with the node's reply.

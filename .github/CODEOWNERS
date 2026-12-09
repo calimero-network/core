@@ -1,0 +1,9 @@
+# Code owners: one of these approves every change (release process v3.2, Phase 0a).
+*                                  @xilosada @chefsale @frdomovic @rtb-12
+
+# Release, CI and the external API consumed by mero-tee at a pinned rev.
+/.github/                          @xilosada @chefsale @frdomovic @rtb-12
+/Cargo.toml                        @xilosada @chefsale @frdomovic @rtb-12
+/rust-toolchain.toml               @xilosada @chefsale @frdomovic @rtb-12
+/crates/tee-attestation/           @xilosada @chefsale @frdomovic @rtb-12
+/crates/server/primitives/         @xilosada @chefsale @frdomovic @rtb-12

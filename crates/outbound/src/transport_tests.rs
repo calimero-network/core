@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use calimero_primitives::outbound::{OutboundMethod, MAX_RESPONSE_BODY};
-use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -50,7 +50,7 @@ fn serve(respond: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static) -> S
     let leaf_key = KeyPair::generate().unwrap();
     let leaf = CertificateParams::new(vec![HOST.to_owned()])
         .unwrap()
-        .signed_by(&leaf_key, &ca, &ca_key)
+        .signed_by(&leaf_key, &Issuer::new(ca_params, &ca_key))
         .unwrap();
 
     // ring lacks post-quantum key exchange, which a local test TLS server does not need.
