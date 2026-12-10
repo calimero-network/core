@@ -94,6 +94,7 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'ci:e2e') }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
           FROM: ${{ github.event.before }}
           TO: ${{ github.sha }}
         run: |
@@ -124,10 +125,14 @@ jobs:
           grep -qE '^(\.github/workflows/e2e\.yml|\.github/actions/)' <<<"$files" && all=true
           wanted=true
           # A PR that cuts a release runs everything: release.yml publishes on its merge,
-          # before the push run could fail. A cut is what release.yml calls one: the
-          # workspace version has no GitHub Release yet.
+          # before the push run could fail. A cut is what release.yml calls one: a PR
+          # titled `chore(release): cut X.Y.Z` (scripts/release-cut.py), or, as before,
+          # one whose workspace version has no GitHub Release yet.
           release_cut=false
-          if [ "$EVENT" = pull_request ] && grep -qx 'Cargo.toml' <<<"$files"; then
+          if [ "$EVENT" = pull_request ] && [[ "$PR_TITLE" == "chore(release): cut "* ]]; then
+            release_cut=true
+            all=true
+          elif [ "$EVENT" = pull_request ] && grep -qx 'Cargo.toml' <<<"$files"; then
             version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["metadata"]["workspaces"]["version"])') \
               || version=""
             if [ -z "$version" ] || ! gh api "repos/$REPO/releases/tags/$version" --silent 2>/dev/null; then

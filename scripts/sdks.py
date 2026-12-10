@@ -39,8 +39,9 @@ Commands:
 VERSION is core's release version, the one `[workspace.metadata.workspaces]`
 `version` in the root Cargo.toml states (the release cut, see RELEASING.md):
 `version-check` fails while the two differ, and `version-sync` with no
-argument copies Cargo's into VERSION and every SDK. A release cut bumps
-Cargo's version and runs `scripts/sdks.py version-sync` in the same commit.
+argument copies Cargo's into VERSION and every SDK. A release cut's publish
+jobs write the cut's name (`1.0.0-rc.45`) over it with
+`scripts/release-cut.py stamp`, which calls `version-sync NAME`.
 
 Scope fails closed, as ci-scope.py does: no input runs every SDK. A change
 reaches an SDK when it touches the SDK's directory, an SDK it depends on (and

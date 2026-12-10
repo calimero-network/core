@@ -1,31 +1,27 @@
 name: Release
 
-# A release cut builds and publishes: a push to master whose version (the root
-# Cargo.toml's) has no GitHub release yet. It publishes the binaries (Linux
+# A release cut builds and publishes: the push to master of a commit titled
+# `chore(release): cut X.Y.Z` (its pull request's title), where X.Y.Z
+# is the release the root Cargo.toml carries. `prepare` names the cut X.Y.Z-rc.N, N
+# one more than the highest -rc.N of any tag (one counter, never reset), and creates its tag and GitHub pre-release, holding a lock no other cut
+# can take meanwhile (scripts/release-cut.py, RELEASING.md). Every job builds and
+# publishes under that name (CALIMERO_RELEASE for the binaries, `release-cut.py
+# stamp` for the crates and the SDKs). It publishes the binaries (Linux
 # x86_64 and aarch64; the command-line tools for macOS), crates, the App Bundle,
 # the Homebrew tap, the SDKs under sdks/ (npm, PyPI and Maven Central; Swift
-# installs from this repository's tag; the cut's commit runs scripts/sdks.py version-sync) and the
-# downstream bump PRs (cargo and tee; npm and mobile once those SDKs are published), and the merod image (amd64 and arm64) under
-# the version and `latest` or `prerelease`, once that image passed its smoke e2e.
-# Any other push builds nothing: `prepare` decides in seconds. PRs and the merge
+# installs from this repository's tag) and the downstream bump PRs (cargo and tee;
+# npm and mobile once those SDKs are published), and the merod image (amd64 and
+# arm64) under the cut's name and `prerelease`, once that image passed its smoke e2e.
+# Cuts run from master only. Any other push builds nothing: `prepare` decides in seconds. PRs and the merge
 # queue build no release: ci-checks tests every crate, and e2e.yml runs a release
 # merod in the queue. `workflow_dispatch` builds and tests a release on any branch
 # and publishes nothing.
 on:
+  # No `paths:` filter: a cut is decided by its commit's title, and its pull request
+  # may change no code at all.
   push:
     branches:
       - master
-    paths:
-      - Cargo.toml
-      - Cargo.lock
-      - "crates/**"
-      - ".github/workflows/release.yml"
-      - ".github/workflows/deps/**"
-      - ".github/actions/**"
-      # Documentation builds nothing (scripts/tests/ci-paths-test.py).
-      - "!**/*.md"
-      - "!**/*.mdx"
-      - "crates/meroctl/sign/README.md"
   workflow_dispatch:
 
 permissions:
@@ -59,6 +55,14 @@ jobs:
     name: Prepare
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # The lock every cut takes from naming to creating its tag, so two cuts (two
+    # quick merges) never take the same number. A push
+    # that is no cut gets a group of its own and never waits. A third cut that
+    # arrives while one runs and one waits cancels the waiting one (GitHub keeps one
+    # pending run per group): re-run that one, and it takes the next number.
+    concurrency:
+      group: "${{ (github.event_name == 'push' && contains(toJSON(github.event.commits.*.message), 'chore(release): cut ')) && 'release-cut-name' || format('release-prepare-{0}', github.run_id) }}"
+      cancel-in-progress: false
     permissions:
       # Needed by "Create release at trigger time" below.
       contents: write
@@ -72,6 +76,10 @@ jobs:
       # Whether this run builds: a release cut, or a run by hand (which publishes nothing).
       build: ${{ github.event_name == 'workflow_dispatch' || steps.version_info.outputs.binary_release == 'true' }}
       target_commit: ${{ steps.version_info.outputs.target_commit }}
+      # Whether this push is a release cut, and whether its name was already given to
+      # this commit by an earlier attempt (a re-run reuses it).
+      cut: ${{ steps.version_info.outputs.cut }}
+      reused: ${{ steps.version_info.outputs.reused }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,8 +90,12 @@ jobs:
         id: version_info
         env:
           GH_TOKEN: ${{ github.token }}
+          # The commits this push added: a cut is one of them whose title is
+          # `chore(release): cut X.Y.Z`, wherever the merge queue put it.
+          COMMITS: ${{ toJSON(github.event.commits) }}
         run: |
-          echo "target_commit=${GITHUB_SHA}" >> $GITHUB_OUTPUT
+          set -euo pipefail
+          echo "target_commit=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
 
           version=$(cargo metadata --format-version 1 --no-deps | jq -r '.metadata.workspaces.version')
 
@@ -91,35 +103,59 @@ jobs:
           binary_release=false
           crate_release=false
           docker_release=false
+          cut=false
+          reused=false
 
           # Only the push of a cut releases: a run by hand (workflow_dispatch) builds and
-          # tests, and publishes nothing, on master too.
-          if [ "${GITHUB_REF}" == "refs/heads/master" ] && [ "${GITHUB_EVENT_NAME}" == "push" ]; then
-            if [[ "$version" =~ -[a-z]+(\.[0-9]+)?$ ]]; then
-              prerelease=true
-            fi
-
-            if ! gh release view "$version" --repo ${GITHUB_REPOSITORY} >/dev/null 2>&1; then
-              binary_release=true
-              crate_release=true
-              docker_release=true
-            elif [ "${GITHUB_RUN_ATTEMPT}" != "1" ] \
-              && [ "$(gh release view "$version" --repo ${GITHUB_REPOSITORY} --json assets --jq '.assets | length')" = "0" ]; then
-              # Re-arm only on a re-run: on a first attempt, a shell with no assets is
-              # just a release still building, owned by another run.
-              binary_release=true
-            elif [ "$(gh release view "$version" --repo ${GITHUB_REPOSITORY} --json assets --jq '.assets | length')" = "0" ]; then
-              # A failed release build must be fixed by re-running its own run, since the
-              # tag points at that commit.
-              echo "::warning::Release $version exists with no assets. If its build failed, re-run that run; this push will not upload binaries."
+          # tests the version the tree states, and publishes nothing, on master too.
+          if [ "${GITHUB_EVENT_NAME}" == "push" ]; then
+            subject=$(jq -r '[.[]? | select(.distinct) | .message | split("\n")[0]
+              | select(test("^chore\\(release\\): cut "))] | last // ""' <<<"${COMMITS:-[]}")
+            if [ -n "$subject" ]; then
+              # Every tag, read now, under the lock: the highest -rc.N names this cut.
+              git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" > "$RUNNER_TEMP/tags.ls"
+              sed -E 's#^[0-9a-f]+[[:space:]]+refs/tags/##; s#\^\{\}$##' "$RUNNER_TEMP/tags.ls" | sort -u > "$RUNNER_TEMP/tags"
+              awk -v sha="$GITHUB_SHA" '$1 == sha { sub("^refs/tags/", "", $2); sub("\\^\\{\\}$", "", $2); print $2 }' \
+                "$RUNNER_TEMP/tags.ls" | sort -u > "$RUNNER_TEMP/here"
+              plan=$(python3 scripts/release-cut.py plan --version "$version" --ref "$GITHUB_REF" \
+                --subject "$subject" --tags "$RUNNER_TEMP/tags" --here "$RUNNER_TEMP/here")
+              echo "$plan"
+              cut=$(sed -n 's/^cut=//p' <<<"$plan")
+              reused=$(sed -n 's/^reused=//p' <<<"$plan")
+              version=$(sed -n 's/^name=//p' <<<"$plan")
             fi
           fi
 
-          echo "version=$version" >> $GITHUB_OUTPUT
-          echo "prerelease=$prerelease" >> $GITHUB_OUTPUT
-          echo "binary_release=$binary_release" >> $GITHUB_OUTPUT
-          echo "crate_release=$crate_release" >> $GITHUB_OUTPUT
-          echo "docker_release=$docker_release" >> $GITHUB_OUTPUT
+          if [ "$cut" = "true" ]; then
+            # A cut is always a candidate: only a promotion makes a final.
+            prerelease=true
+            if [ "$reused" != "true" ]; then
+              binary_release=true
+              crate_release=true
+              docker_release=true
+            elif ! assets=$(gh release view "$version" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets | length' 2>/dev/null); then
+              echo "::error::This commit carries the tag $version but there is no release $version; create it by hand (RELEASING.md, manual steps) and re-run."
+              exit 1
+            elif [ "${GITHUB_RUN_ATTEMPT}" != "1" ] && [ "$assets" = "0" ]; then
+              # Re-arm only on a re-run: on a first attempt, a shell with no assets is
+              # just a release still building, owned by another run.
+              binary_release=true
+            elif [ "$assets" = "0" ]; then
+              # A failed release build must be fixed by re-running its own run, since the
+              # tag points at that commit.
+              echo "::warning::Release $version exists with no assets. If its build failed, re-run that run; this push will not upload binaries."
+            else
+              echo "::notice::This commit is already released as $version; nothing to cut."
+            fi
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "binary_release=$binary_release" >> "$GITHUB_OUTPUT"
+          echo "crate_release=$crate_release" >> "$GITHUB_OUTPUT"
+          echo "docker_release=$docker_release" >> "$GITHUB_OUTPUT"
+          echo "cut=$cut" >> "$GITHUB_OUTPUT"
+          echo "reused=$reused" >> "$GITHUB_OUTPUT"
 
       # Every build is a release's (or a run by hand that checks one): Linux x86_64
       # and aarch64 (the release archives and the image's two platforms), and macOS
@@ -139,9 +175,10 @@ jobs:
           jq -r '.[].name' <<<"$matrix"
 
       # GITHUB_TOKEN is an integration token, and GitHub rejects release/tag creation whose target
-      # is not the branch head; create it now, before master moves, so the later upload only attaches.
+      # is not the branch head; create it now, before the branch moves, so the later upload only
+      # attaches. Still under the lock: the next cut reads this tag.
       - name: Create release at trigger time
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.version_info.outputs.binary_release == 'true'
+        if: steps.version_info.outputs.cut == 'true' && steps.version_info.outputs.reused != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version_info.outputs.version }}
@@ -158,7 +195,7 @@ jobs:
             args+=(--prerelease)
           fi
           if ! gh release create "$VERSION" "${args[@]}"; then
-            echo "::error::Could not create release $VERSION. If master moved past ${GITHUB_SHA} already, create the tag+release manually and re-run failed jobs: gh api -X POST repos/${GITHUB_REPOSITORY}/git/refs -f ref=refs/tags/$VERSION -f sha=${GITHUB_SHA} && gh api -X POST repos/${GITHUB_REPOSITORY}/releases -f tag_name=$VERSION -f name=$VERSION -F prerelease=$PRERELEASE"
+            echo "::error::Could not create release $VERSION. If the branch moved past ${GITHUB_SHA} already, create the tag+release manually and re-run failed jobs: gh api -X POST repos/${GITHUB_REPOSITORY}/git/refs -f ref=refs/tags/$VERSION -f sha=${GITHUB_SHA} && gh api -X POST repos/${GITHUB_REPOSITORY}/releases -f tag_name=$VERSION -f name=$VERSION -F prerelease=$PRERELEASE"
             exit 1
           fi
 
@@ -220,9 +257,12 @@ jobs:
           fi
 
       # What ships: the release profile (fat LTO, one codegen unit).
+      # CALIMERO_RELEASE: the cut's name, which the binaries carry (calimero-build-utils):
+      # `--version` prints it as 1.0.0+rc.45, whatever suffix the commit still has.
       - name: Build binaries
         env:
           MATRIX_TARGET: ${{ matrix.target }}
+          CALIMERO_RELEASE: ${{ needs.prepare.outputs.version }}
         run: |
           readarray -t binaries <<< "$TARGET_BINARIES"
 
@@ -268,6 +308,7 @@ jobs:
         if: ${{ matrix.target == 'x86_64-unknown-linux-gnu' || matrix.target == 'aarch64-unknown-linux-gnu' }}
         env:
           MATRIX_TARGET: ${{ matrix.target }}
+          NEEDS_PREPARE_OUTPUTS_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           # With mock-attestation compiled in, the verifier would accept a forged
           # MOCK_TDX_QUOTE_V1 blob.
@@ -277,7 +318,8 @@ jobs:
           fi
           echo "OK: mock-attestation is not enabled in calimero-tee-verify"
 
-          cargo build -p calimero-tee-attestation --bin calimero-tee-verify \
+          CALIMERO_RELEASE="${NEEDS_PREPARE_OUTPUTS_VERSION}" \
+            cargo build -p calimero-tee-attestation --bin calimero-tee-verify \
             --features cli --release --target ${MATRIX_TARGET}
 
           tar -czf artifacts/calimero-tee-verify_${MATRIX_TARGET}.tar.gz \
@@ -292,7 +334,7 @@ jobs:
 
   release-binaries:
     name: Release Binaries
-    if: github.ref == 'refs/heads/master' && needs.prepare.outputs.binary_release == 'true'
+    if: needs.prepare.outputs.binary_release == 'true'
     runs-on: ubuntu-latest
     # The merod these archives hold passed the image's smoke e2e first: the image copies
     # the very same binary.
@@ -361,7 +403,7 @@ jobs:
     name: Release App Bundle
     runs-on: ubuntu-latest
     needs: [prepare]
-    if: github.ref == 'refs/heads/master' && needs.prepare.outputs.binary_release == 'true'
+    if: needs.prepare.outputs.binary_release == 'true'
     concurrency:
       # Per-commit, not per-version: a version key would cancel an older, still-good master push.
       group: ${{ github.workflow }}-release-app-bundle-${{ github.sha }}
@@ -391,6 +433,7 @@ jobs:
             --out dist/kv-store-test-fixture.mpk
         env:
           NEEDS_PREPARE_OUTPUTS_VERSION: ${{ needs.prepare.outputs.version }}
+          CALIMERO_RELEASE: ${{ needs.prepare.outputs.version }}
 
       - name: Upload the bundle to the release
         uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
@@ -404,7 +447,7 @@ jobs:
 
   release-crates:
     name: Release Crates
-    if: github.ref == 'refs/heads/master' && needs.prepare.outputs.crate_release == 'true'
+    if: needs.prepare.outputs.crate_release == 'true'
     runs-on: ubuntu-latest
     needs: [prepare, build-binaries]
 
@@ -427,6 +470,12 @@ jobs:
 
       - name: Verify Rust installation
         run: rustc --version
+
+      # The crates go out under the cut's name, whatever suffix the commit still has.
+      - name: Stamp the cut's version
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 scripts/release-cut.py stamp "$VERSION"
 
       - name: Publish calimero-workspaces on crates.io
         env:
@@ -501,7 +550,7 @@ jobs:
   release-merod-container:
     name: Release Merod container
     needs: [prepare, build-binaries, image-e2e]
-    if: github.ref == 'refs/heads/master' && needs.prepare.outputs.docker_release == 'true'
+    if: needs.prepare.outputs.docker_release == 'true'
     concurrency:
       # Per-commit, not per-version: a version key would cancel an older, still-good master push.
       group: ${{ github.workflow }}-merod-container-${{ github.sha }}
@@ -560,6 +609,7 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          CALIMERO_RELEASE: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           cargo build --release -p meroctl
@@ -765,13 +815,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # The tree states one version everywhere; each SDK's publish job then stamps the
+      # cut's name over it (scripts/release-cut.py stamp), as the crates do.
       - name: Every SDK states this release
         env:
           RELEASE: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           python3 scripts/sdks.py version-check
-          if [ "$(cat VERSION)" != "$RELEASE" ]; then
+          if [ "$(cut -d- -f1 VERSION)" != "${RELEASE%%-*}" ]; then
             echo "::error::VERSION is $(cat VERSION), this release is $RELEASE: run scripts/sdks.py version-sync in the release cut"
             exit 1
           fi
@@ -789,6 +841,7 @@ jobs:
     with:
       publish: true
       dry-run: ${{ needs.prepare.outputs.binary_release != 'true' }}
+      version: ${{ needs.prepare.outputs.version }}
 
   sdk-mero-react:
     name: Publish mero-react
@@ -802,6 +855,7 @@ jobs:
     with:
       publish: true
       dry-run: ${{ needs.prepare.outputs.binary_release != 'true' }}
+      version: ${{ needs.prepare.outputs.version }}
 
   # The components after what they build on: icons and tokens, then ui, then charts.
   sdk-mero-icons:
@@ -815,6 +869,7 @@ jobs:
     with:
       publish: true
       dry-run: ${{ needs.prepare.outputs.binary_release != 'true' }}
+      version: ${{ needs.prepare.outputs.version }}
 
   sdk-mero-tokens:
     name: Publish mero-tokens
@@ -827,6 +882,7 @@ jobs:
     with:
       publish: true
       dry-run: ${{ needs.prepare.outputs.binary_release != 'true' }}
+      version: ${{ needs.prepare.outputs.version }}
 
   sdk-mero-design:
     name: Publish mero-design
@@ -839,6 +895,7 @@ jobs:
     with:
       publish: true
       dry-run: ${{ needs.prepare.outputs.binary_release != 'true' }}
+      version: ${{ needs.prepare.outputs.version }}
 
   sdk-mero-charts:
     name: Publish mero-charts
@@ -851,6 +908,7 @@ jobs:
     with:
       publish: true
       dry-run: ${{ needs.prepare.outputs.binary_release != 'true' }}
+      version: ${{ needs.prepare.outputs.version }}
 
   sdk-mero-py:
     name: Publish mero-py
@@ -863,6 +921,7 @@ jobs:
     with:
       publish: true
       dry-run: ${{ needs.prepare.outputs.binary_release != 'true' }}
+      version: ${{ needs.prepare.outputs.version }}
 
   sdk-mero-kotlin:
     name: Publish mero-kotlin
@@ -874,6 +933,7 @@ jobs:
     with:
       publish: true
       dry-run: ${{ needs.prepare.outputs.binary_release != 'true' }}
+      version: ${{ needs.prepare.outputs.version }}
     secrets:
       MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
       MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
