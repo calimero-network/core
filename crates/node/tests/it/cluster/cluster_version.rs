@@ -99,7 +99,11 @@ async fn the_cluster_version_rises_to_what_every_node_supports() {
 /// backup taken before the upgrade must still open on the new nodes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
+    // A timed-out test prints nothing but what it logged: each step says when it was reached.
+    let started = std::time::Instant::now();
+    let at = |step: &str| eprintln!("[{:>5.1}s] {step}", started.elapsed().as_secs_f32());
     let mut c = Cluster::start(3).await;
+    at("three founders are up");
     let (alice, _pk) = signed_up(&c, 0, "alice").await;
     let (kv, _) = deploy(&alice, "kv", kv_wasm(), json!({})).await;
     let _ = alice
@@ -113,16 +117,19 @@ async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
         )
         .await
         .unwrap();
+    at("alice signed up, the app is deployed and written");
     let old_leader = c.app_leader(&kv).unwrap();
     let old = &c.nodes[old_leader].as_ref().unwrap().node;
     assert!(old.backup().await.unwrap().written >= 1);
     let backups = old.config.backup_dir.clone().unwrap();
+    at("a backup is taken before the upgrade");
 
     // The next release: its own KMS, so another K_r.
     let next = c
         .join_many_with(3, |config| config.storage_key = [43; 32])
         .await;
     let next_ids: Vec<u64> = next.iter().map(|i| *i as u64 + 1).collect();
+    at("the next release's nodes are up");
     let sys_leader = |c: &Cluster| {
         c.nodes.iter().enumerate().find_map(|(i, r)| {
             r.as_ref()
@@ -145,6 +152,7 @@ async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
     )
     .await;
 
+    at("the next release's nodes caught up");
     // Every app moves onto the next release's nodes.
     for app in [&kv] {
         let mut moved = None;
@@ -167,13 +175,14 @@ async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert!(moved.is_some(), "{app} never moved to the next release");
+        at("the app moved to the next release's nodes");
     }
 
     // The founders leave. Each is asked to go every round, so they drain together: their
     // tenant and session groups move off all three at once rather than once per founder, as
     // an operator retiring a release's nodes may ask for them all.
     let mut left: Vec<usize> = (0..3).collect();
-    for _ in 0..200 {
+    for round in 0..200 {
         if left.is_empty() {
             break;
         }
@@ -204,10 +213,15 @@ async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
         }
         if let Some(gone) = removed {
             c.stop(gone).await;
+            at(&format!(
+                "founder {} removed and stopped (round {round}, still to leave {left:?})",
+                gone + 1
+            ));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(left.is_empty(), "nodes {left:?} were never removed");
+    at("every founder has left");
 
     // Only the next release's nodes are left, and they hold everything.
     let cl = c.client(next[0]);
@@ -215,6 +229,7 @@ async fn nodes_on_the_next_release_keep_the_data_of_the_ones_before() {
     // The founders signed alice's session: with them gone, it refreshes into
     // one a node of the next release signs.
     let _fresh = cl.refresh().await.unwrap();
+    at("alice's session refreshed on the next release");
     let v = eventually(&cl, &kv, "get", json!({ "key": "a" }), |v| v == &json!("1")).await;
     assert_eq!(v, json!("1"), "the app's state");
     let new = &c.nodes[next[0]].as_ref().unwrap().node;
