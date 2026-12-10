@@ -86,6 +86,11 @@ leaders of their own.
 
 ## Search
 
+:::caution[Deprecated]
+Core's full-text search is deprecated and keeps working unchanged.
+Full-text search moves to Confidential Docs (`$text` / `$search`); core keeps only the primitives it is built on.
+:::
+
 An app names the text fields to index on a table (`#[table(search = [..])]`),
 and a view asks with `Table::search(text, SearchOpts)`, which goes to the host
 through the WIT `search` interface (`words`, `prefix`, `substring` or `fuzzy`,
@@ -251,8 +256,8 @@ getting answers at once.
 
 - Watches of the same view, arguments and caller share one run per state. When
   the view did not read who called it, every caller's watch shares the run.
-  A run that opened files is never shared, not even between two watches of one account (the
-  console's and the app's own page's): each is logged for itself ([Bytes egress](/protocol/blobs/#bytes-egress)).
+  A run that opened files is never shared, not even between two watches of one account: each
+  is judged, and for a caller outside the instance logged, for itself ([Bytes egress](/protocol/blobs/#bytes-egress)).
 - At most 16 runs at once (fewer on a machine with fewer cores) and 2,000 runs
   a second, over every stream. Past the per-second budget a due watch waits one
   more interval for each run put off in a row, and its changes coalesce: a burst
@@ -495,7 +500,7 @@ round trip a follower's access check already pays
 Any other request naming such an organization (`{org}`) or one of its apps (`{app}`) is
 passed whole to a node that holds it (`api/relay.rs`): the organization's leader or voters, or
 the app's replicas. That node judges the caller and the request, and its answer streams back; a
-read tries the next holder when one does not answer, a write is sent once (it goes on to the next
+read (a `GET`, or a `POST` to `/apps/{app}/views`) tries the next holder when one does not answer, a write is sent once (it goes on to the next
 holder only past one it never reached: no channel, a refused connection, so it never ran there),
 and a relayed request that reaches another node without a copy is answered `503`. The operator's
 routes (`/ops/*`) relay the same way, but each node checks its own ops token, so the node the

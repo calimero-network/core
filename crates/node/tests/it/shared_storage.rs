@@ -94,6 +94,7 @@ async fn a_non_writers_map_write_is_refused_and_a_writers_lands() {
             Some(json!({ "key": "evil", "value": "forged" })),
             None,
             None,
+            None,
         )
         .await;
     let err = forged.expect_err("a non-writer's map write is refused");
@@ -117,6 +118,7 @@ async fn a_non_writers_map_write_is_refused_and_a_writers_lands() {
             &app,
             "mapSet",
             Some(json!({ "key": "theme", "value": "dark" })),
+            None,
             None,
             None,
         )

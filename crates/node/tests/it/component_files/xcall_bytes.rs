@@ -5,9 +5,9 @@
 
 use super::*;
 
-use crate::common::egress::{join, on_page_of, BIG_LEN, BIG_PARTS};
-use crate::component_cluster::mpk_bound;
-use crate::harness::poll::{found, until, EVENTUALLY};
+use crate::common::egress::{hold_mirrors, join, on_page_of, BIG_LEN, BIG_PARTS};
+use crate::component_cluster::{mpk_bound, mpk_bound_for};
+use crate::harness::poll::{eventually, found, until, EVENTUALLY};
 use calimero_node::component::xcall::{XcallFrom, UNRESOLVED_REF};
 use calimero_node::component::CallBody;
 
@@ -55,7 +55,11 @@ fn id_of(v: &Value) -> String {
 /// The package `package` at `version` with the `uses` the sender and the peer name, from a
 /// release that declares `bytes.egress` when asked.
 fn release(package: &str, version: &str, uses: Value, egress: bool) -> Vec<u8> {
-    let wasm = common::component("fixture-files");
+    let wasm = if egress {
+        common::component("fixture-files")
+    } else {
+        common::component_without_public_views("fixture-files")
+    };
     release_of(package, version, (&wasm, None), uses, egress)
 }
 
@@ -125,6 +129,9 @@ async fn build(
     configure: impl Fn(&mut calimero_node::Config),
 ) -> World {
     let c = Cluster::start_with(3, configure).await;
+    for cfg in &c.configs {
+        calimero_node::testing::grants_inside(&cfg.data_dir, false);
+    }
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let (bob, mut bob_pk) = signed_up(&c, 1, "bob").await;
     let (carol, _carol_pk) = signed_up(&c, 2, "carol").await;
@@ -277,7 +284,7 @@ impl World {
         let args = json!({ "app": to, "method": method, "ids": ids });
         self.alice
             .apps()
-            .call(from, "sendBytes", Some(args), None, None)
+            .call(from, "sendBytes", Some(args), None, None, None)
             .await
     }
 
@@ -302,6 +309,11 @@ impl World {
     /// Moves `app` to `version` of `package`, a release that declares `bytes.egress`.
     async fn upgrade_declaring(&self, app: &str, package: &str, version: &str, uses: Value) {
         let mpk = release(package, version, uses, true);
+        self.upgrade_to(app, version, mpk).await;
+    }
+
+    /// Moves `app` to `version`, the release `mpk` of its package.
+    async fn upgrade_to(&self, app: &str, version: &str, mpk: Vec<u8>) {
         let org = id_of(&wire(self.alice.apps().get(app).await.unwrap())["org"]);
         let _ok = self.alice.packages().upload(mpk, Some(&org)).await.unwrap();
         let body = typed(json!({ "version": version }));
@@ -425,7 +437,7 @@ async fn an_app_sends_a_ref_to_an_app_it_uses_and_the_receiver_holds_it_as_its_o
     let _ok = w
         .alice
         .apps()
-        .call(&w.sender, "forgetFile", Some(forgot), None, None)
+        .call(&w.sender, "forgetFile", Some(forgot), None, None, None)
         .await
         .unwrap();
     assert_eq!(w.streamed(&w.peer, &w.id).await, w.bytes);
@@ -659,6 +671,35 @@ async fn a_received_ref_leaves_to_a_non_member_only_while_its_origin_has_egress_
     assert_eq!(w.public_parts(&peer, &id).await.0, 404);
 }
 
+/// A non-member the grants admit is inside: it streams a received ref with no switch on the
+/// holder, only while the app it came from has egress open; a member streams it whatever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_inside_non_member_streams_a_received_ref_only_while_its_origin_has_egress_open() {
+    let w = world(true, true).await;
+    for cfg in &w.c.configs {
+        calimero_node::testing::grants_inside(&cfg.data_dir, true);
+    }
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    w.assert_carol_refused(&peer, &id).await;
+    assert_eq!(
+        w.stream_by(&w.bob, &peer, &id).await.unwrap(),
+        w.bytes,
+        "a member"
+    );
+
+    w.egress(&sender, true).await;
+    assert_eq!(w.stream_by(&w.carol, &peer, &id).await.unwrap(), w.bytes);
+
+    w.egress(&sender, false).await;
+    w.assert_carol_refused(&peer, &id).await;
+    assert_eq!(
+        w.stream_by(&w.bob, &peer, &id).await.unwrap(),
+        w.bytes,
+        "a member"
+    );
+}
+
 /// A non-member's call that read a received ref is not answered when the app it came from
 /// closes after the run, though the holder stays open.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -675,7 +716,10 @@ async fn a_non_members_call_of_a_received_ref_is_withheld_when_its_origin_closes
     };
     hold(true);
     let args = Some(json!({ "id": id }));
-    let call = w.carol.apps().call(&peer, "touchFile", args, None, None);
+    let call = w
+        .carol
+        .apps()
+        .call(&peer, "touchFile", args, None, None, None);
     let close_after_the_run = async {
         let parked = || {
             (w.c.configs.iter())
@@ -756,8 +800,9 @@ async fn refs_a_receiver_held_before_it_declared_egress_do_not_leave_until_their
     assert_eq!(w.stream_by(&w.carol, &peer, &id).await.unwrap(), w.bytes);
 }
 
-/// A member on the receiver's own page streams the receiver's own files under its declaration
-/// alone, but a received ref still needs egress open, switch included, at the app it came from.
+/// A member on the receiver's own page streams the receiver's own files with no declaration
+/// check, but a received ref still needs egress open, switch included, at the app it came from;
+/// off the page a member skips origins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_member_on_the_receivers_own_page_streams_a_received_ref_only_once_its_origin_is_open() {
     let w = world_with(true, true, |cfg| {
@@ -787,12 +832,203 @@ async fn a_member_on_the_receivers_own_page_streams_a_received_ref_only_once_its
     );
     let e = w.stream_by(&page, &peer, &id).await.unwrap_err();
     assert_eq!(e.code(), Some("NOT_FOUND"), "the origin's switch off: {e}");
-    w.egress(&sender, true).await;
     assert_eq!(
-        w.stream_by(&page, &peer, &id).await.unwrap(),
+        w.stream_by(&dave, &peer, &id).await.unwrap(),
         w.bytes,
-        "the origin's switch on, the receiver's still off"
+        "off the page"
     );
+    w.egress(&sender, true).await;
+    assert_eq!(w.stream_by(&page, &peer, &id).await.unwrap(), w.bytes);
+}
+
+/// An action a member on the receiver's own page starts is bound by the origins of a received
+/// ref as the page is: its nested call is withheld when the origin closes after the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_action_a_member_on_the_receivers_page_starts_is_withheld_when_a_received_refs_origin_closes(
+) {
+    let w = world_with(true, true, |cfg| {
+        more_fuel(cfg);
+        cfg.apps_domain = Some("localhost".into());
+    })
+    .await;
+    let (sender, peer, id) = (w.sender.clone(), w.peer.clone(), w.id.clone());
+    w.hand_over(&peer, &id).await;
+    w.egress(&peer, true).await;
+    w.egress(&sender, true).await;
+    let (dave, mut dave_pk) = signed_up(&w.c, 0, "dave").await;
+    join(
+        &w.alice,
+        &mut *w.alice_pk.lock().await,
+        &w.org,
+        "member",
+        &dave,
+    )
+    .await;
+    let _s = dave.sign_in(&mut dave_pk).await;
+    let page = on_page_of(&w.c, 0, &dave_pk, PEER_PACKAGE).await;
+    let noted = || async {
+        let strong = Some(ViewsRequestConsistency::Strong);
+        let got = (w.alice.apps())
+            .view(&peer, "lastNoted", None, strong, None)
+            .await
+            .unwrap();
+        got.result.as_str().map(str::to_owned)
+    };
+    let start = |id: String| {
+        let (page, peer) = (&page, &peer);
+        async move {
+            let args = json!({ "id": id, "method": "call" });
+            let _ok = (page.apps())
+                .call(peer, "startReadNoted", Some(args), None, None, None)
+                .await
+                .unwrap();
+        }
+    };
+    let own_bytes = stream(LEN, 9);
+    let own = w.own(own_bytes.clone()).await;
+    start(own).await;
+    let digest = sha256_hex(&own_bytes);
+    let seen = eventually(EVENTUALLY, "the action runs", || async {
+        noted().await.ok_or("not yet")
+    })
+    .await;
+    assert_eq!(seen, digest, "the receiver's own file");
+
+    let hold = |on| {
+        for cfg in &w.c.configs {
+            calimero_node::testing::hold_call_answers(&cfg.data_dir, on);
+        }
+    };
+    hold(true);
+    let parked = || {
+        let n =
+            |c: &calimero_node::Config| calimero_node::testing::parked_call_answers(&c.data_dir);
+        w.c.configs.iter().map(n).sum::<u32>()
+    };
+    let close_after_the_run = async {
+        // The starting call's answer and the nested call's.
+        until(EVENTUALLY, "both answers are parked", || parked() >= 2).await;
+        w.egress(&sender, false).await;
+        hold(false);
+    };
+    tokio::join!(start(id), close_after_the_run);
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert_eq!(
+        noted().await,
+        Some(digest),
+        "the origin closed after the run"
+    );
+}
+
+/// A guest taken off a unit parent's list is outside the child at once, before root's mirror of
+/// the parent has it: the child's guest list is the parent's, read from the tenant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_guest_removed_from_a_units_parent_is_outside_its_child_before_the_mirror_lands() {
+    let w = world(true, true).await;
+    for cfg in &w.c.configs {
+        calimero_node::testing::grants_inside(&cfg.data_dir, true);
+    }
+    let (sender, peer) = (w.sender.clone(), w.peer.clone());
+    let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
+    let wasm = common::component("fixture-files");
+    let args = (
+        SENDER_PACKAGE,
+        "0.1.1",
+        (&wasm[..], None),
+        &key,
+        &[][..],
+        None,
+        uses(PEER_PACKAGE),
+        (declares(true), None),
+    );
+    let mpk = mpk_bound_for(args, Some(calimero_bundle::GuestPolicy::Allowed));
+    w.upgrade_to(&sender, "0.1.1", mpk).await;
+    let _ok = (w.alice.orgs())
+        .settings(
+            &w.org,
+            Some(true),
+            None,
+            Some(&mut *w.alice_pk.lock().await),
+        )
+        .await
+        .unwrap();
+    let (gus, _pk) = signed_up(&w.c, 1, "gus").await;
+    let gus_id = id_of(&wire(gus.auth().me().await.unwrap())["accountId"]);
+    let listed = typed(json!([{ "kind": "account", "account": gus_id }]));
+    let _ok = w.alice.apps().access(&sender, listed).await.unwrap();
+    let _ok = w
+        .alice
+        .apps()
+        .access(&peer, typed(json!([])))
+        .await
+        .unwrap();
+    let own = w.own(stream(LEN, 9)).await;
+    assert!(
+        w.stream_by(&gus, &peer, &own).await.is_ok(),
+        "listed on the parent"
+    );
+
+    hold_mirrors(&w.c, true);
+    let _ok = w
+        .alice
+        .apps()
+        .access(&sender, typed(json!([])))
+        .await
+        .unwrap();
+    let got = w.stream_by(&gus, &peer, &own).await;
+    hold_mirrors(&w.c, false);
+    let e = got.expect_err("taken off the parent's list, mirror behind");
+    assert!(e.to_string().contains("no such stream"), "{e}");
+}
+
+/// Turning the origin's switch off ends an inside non-member's running stream of a received
+/// ref, as it ends an outside caller's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn turning_the_origin_off_cuts_a_running_inside_stream_of_a_received_ref() {
+    let w = world_with(true, true, |cfg| {
+        more_fuel(cfg);
+        calimero_node::testing::egress_starts_per_minute(&cfg.data_dir, 1);
+    })
+    .await;
+    for cfg in &w.c.configs {
+        calimero_node::testing::grants_inside(&cfg.data_dir, true);
+    }
+    let (sender, peer) = (w.sender.clone(), w.peer.clone());
+    let body: Vec<u8> = (0..BIG_LEN).map(|n| (n % 253) as u8).collect();
+    let put = (w.alice)
+        .call_with_body(&sender, "putBody", &json!({}), None, body)
+        .await
+        .unwrap();
+    let big = id_of(&put.result);
+    w.until_held(&sender, &big).await;
+    w.hand_over(&peer, &big).await;
+    w.egress(&sender, true).await;
+    for _ in 0..3 {
+        assert!(w.stream_by(&w.carol, &peer, &big).await.is_ok(), "inside");
+    }
+    let rows = w.alice.apps().bytes_egress_log(&peer).await.unwrap().rows;
+    assert!(rows.is_empty(), "an inside caller is not logged: {rows:?}");
+
+    let parts = vec![json!({ "id": big }); BIG_PARTS];
+    let req = calimero_client::Request::new(reqwest::Method::POST, format!("apps/{peer}/views"))
+        .json(json!({ "method": "streamParts", "args": { "parts": parts } }));
+    let mut open = w.carol.transport().send(req).await.unwrap();
+    let first = open.chunk().await.unwrap().unwrap();
+    w.egress(&sender, false).await;
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    let (mut rest, mut whole) = (0, false);
+    loop {
+        match open.chunk().await {
+            Ok(Some(chunk)) => rest += chunk.len(),
+            Ok(None) => {
+                whole = true;
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    assert!(!whole, "the stream ended whole");
+    assert!(first.len() + rest < BIG_PARTS * BIG_LEN);
 }
 
 /// `bytes.open` of a received ref in a view follows the sender's switch as well as the holder's.
@@ -985,7 +1221,7 @@ async fn a_sender_that_drops_its_file_before_the_delivery_does_not_stop_it() {
         .unwrap();
     let forgot = json!({ "id": id });
     let _ok = (w.alice.apps())
-        .call(&w.sender, "forgetFile", Some(forgot), None, None)
+        .call(&w.sender, "forgetFile", Some(forgot), None, None, None)
         .await
         .unwrap();
     for dir in &dirs {
@@ -1011,13 +1247,13 @@ async fn a_send_whose_file_is_gone_by_the_delivery_moves_no_bytes() {
         .unwrap();
     let forgot = json!({ "id": id });
     let _ok = (w.alice.apps())
-        .call(&sender, "forgetFile", Some(forgot), None, None)
+        .call(&sender, "forgetFile", Some(forgot), None, None, None)
         .await
         .unwrap();
     w.c.advance_all(PAST_HOUR_MS);
     let unkept = json!({ "len": "8", "seed": "123" });
     let _ok = (w.alice.apps())
-        .call(&sender, "putUnkept", Some(unkept), None, None)
+        .call(&sender, "putUnkept", Some(unkept), None, None, None)
         .await
         .unwrap();
     until(EVENTUALLY, "the sender's file is collected", || {
@@ -1105,7 +1341,7 @@ async fn a_sender_cannot_fill_the_receiver_with_refs_it_never_references() {
     assert!(own.is_ok());
     let kept = json!({ "id": id });
     let _ok = (w.alice.apps())
-        .call(&peer, "keepFile", Some(kept), None, None)
+        .call(&peer, "keepFile", Some(kept), None, None, None)
         .await
         .unwrap();
     let _sent = w.send(&peer, "dropBytes", ids).await.unwrap();
@@ -1134,14 +1370,14 @@ async fn collecting_the_senders_file_keeps_the_segments_the_receiver_holds() {
     for file in [&id, &alone] {
         let forgot = json!({ "id": file });
         let _ok = (w.alice.apps())
-            .call(&sender, "forgetFile", Some(forgot), None, None)
+            .call(&sender, "forgetFile", Some(forgot), None, None, None)
             .await
             .unwrap();
     }
     w.c.advance_all(PAST_HOUR_MS);
     let unkept = json!({ "len": "8", "seed": "123" });
     let _ok = (w.alice.apps())
-        .call(&sender, "putUnkept", Some(unkept), None, None)
+        .call(&sender, "putUnkept", Some(unkept), None, None, None)
         .await
         .unwrap();
     let held = |hashes: &[String]| {
@@ -1180,7 +1416,7 @@ impl World {
     async fn run(&self, method: &str, ids: &[String]) -> Value {
         let args = json!({ "inputs": ids });
         let run = (self.alice.apps())
-            .call(&self.peer, method, Some(args), None, None)
+            .call(&self.peer, method, Some(args), None, None, None)
             .await
             .unwrap();
         let run = run.result.as_str().expect("a run id").to_owned();
@@ -1310,7 +1546,7 @@ async fn a_result_method_whose_file_would_pass_the_origin_cap_is_denied_and_the_
     let dirs: Vec<_> = w.c.configs.iter().map(|c| c.data_dir.clone()).collect();
     let args = json!({ "inputs": [id] });
     let started = (w.alice.apps())
-        .call(&peer, "startMake", Some(args), None, None)
+        .call(&peer, "startMake", Some(args), None, None, None)
         .await
         .unwrap();
     // After the start, which needs to see the input; the run takes longer than this to end.

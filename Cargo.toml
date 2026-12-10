@@ -9,7 +9,7 @@ description = "Core Calimero infrastructure and tools"
 # Update workspace metadata (see RELEASING.md, "How a release is cut", for versioning and release)
 [workspace.metadata.workspaces]
 # Shared version of all public crates; bump this when cutting a release.
-version = "1.0.0-rc.44"
+version = "1.0.0-rc.45"
 exclude = [
     "./crates/git-hooks",
     "./crates/build-utils",
@@ -28,6 +28,7 @@ members = [
     "./crates/app-wit",
     "./crates/build-utils",
     "./crates/bundle",
+    "./crates/bundle-wasm",
     "./crates/cbor",
     "./crates/collections",
     "./crates/control-plane",
@@ -284,6 +285,11 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.ppv-lite86]
+opt-level = 3
+
+# The generic ChaCha blocks (no NEON backend on aarch64) are instantiated in this crate, so
+# the opt-level above does not reach them.
+[profile.dev.package.calimero-app-host]
 opt-level = 3
 
 [profile.release]

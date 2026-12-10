@@ -565,6 +565,20 @@ pub(super) struct DeploymentOwner {
     name: Option<String>,
 }
 
+/// `GET /ops/deployments/{id}`: a deployment and its owner's id.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct OpsDeployment {
+    id: String,
+    owner: DeploymentOwnerId,
+}
+
+/// The owner of an [`OpsDeployment`]: its kind and id.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct DeploymentOwnerId {
+    kind: String,
+    id: String,
+}
+
 /// One offer of a [`PublicDeployment`].
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct PublicDeploymentApp {
@@ -1086,6 +1100,33 @@ async fn deployment_get(
     .ok_or_else(|| ApiError::not_found("no such deployment"))
 }
 
+/// Whose deployment `id` is, by the owner's id: the operator confirms whom a
+/// deployment's instances bill ([`crate::usage::developer`]) before granting it a secret.
+async fn ops_deployment(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Json<OpsDeployment>> {
+    operator(&node, &headers)?;
+    let _caught_up = node.sys_fresh().await;
+    node.sys(|s| {
+        let d = s.deployments.records.get(&id)?;
+        let (kind, owner) = match &d.owner {
+            Deployer::Org(o) => ("org", o),
+            Deployer::Account(a) => ("account", a),
+        };
+        Some(OpsDeployment {
+            id: d.id.clone(),
+            owner: DeploymentOwnerId {
+                kind: kind.to_owned(),
+                id: owner.clone(),
+            },
+        })
+    })
+    .map(Json)
+    .ok_or_else(|| ApiError::not_found("no such deployment"))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct DeploymentSecretBody {
@@ -1330,6 +1371,7 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         // The same revoke for an HTTP client whose DELETE carries no body
         // (calimero-client-py's), which the operator's proof needs.
         .route("/ops/deployers/{key}/revoke", post(ops_deployer_revoke))
+        .route("/ops/deployments/{id}", get(ops_deployment))
         .route("/ops/deployments/granted", post(ops_deployments_granted))
         .route("/ops/cluster-owner", post(ops_cluster_owner))
         .route("/deployers", post(deployer_grant).get(deployer_list))

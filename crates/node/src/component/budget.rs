@@ -50,6 +50,15 @@ impl Units {
         }
     }
 
+    /// The lower of each figure.
+    #[must_use]
+    pub fn min(self, o: Self) -> Self {
+        Self {
+            fuel: self.fuel.min(o.fuel),
+            wall_ms: self.wall_ms.min(o.wall_ms),
+        }
+    }
+
     /// Whether `self` has at least as much of both as `need`.
     #[must_use]
     pub fn covers(self, need: Self) -> bool {
@@ -135,16 +144,6 @@ impl Budget {
     /// An attempt granted `caps` started.
     pub fn hold(&mut self, caps: RunCaps) {
         self.held = self.held.plus(Units::of(caps));
-    }
-
-    /// Another attempt of a run granted `caps` holds one more grant; false, holding nothing, when
-    /// what is left does not cover it.
-    pub fn hold_retry(&mut self, caps: RunCaps) -> bool {
-        let fits = self.left().covers(Units::of(caps));
-        if fits {
-            self.hold(caps);
-        }
-        fits
     }
 
     /// The run of `record` ended: it gives back every grant its attempts held and is charged
@@ -272,6 +271,7 @@ mod tests {
                 reported: false,
             }),
             pipeline: None,
+            job: None,
             cache_key: None,
             pool: None,
             log: None,
@@ -330,17 +330,6 @@ mod tests {
     }
 
     #[test]
-    fn a_retry_holds_another_grant_only_while_one_is_left() {
-        let mut b = budget(150, u64::MAX);
-        b.hold(CAPS);
-        assert!(!b.hold_retry(CAPS), "50 left, a grant is 100");
-        assert_eq!(b.held.fuel, 100, "a refused retry holds nothing");
-        b.max.fuel = 200;
-        assert!(b.hold_retry(CAPS));
-        assert_eq!(b.held.fuel, 200);
-    }
-
-    #[test]
     fn runs_ending_out_of_order_give_back_every_grant_and_are_charged_what_they_used() {
         let mut b = budget(1_000, u64::MAX);
         for _ in 0..3 {
@@ -386,7 +375,7 @@ mod tests {
     fn every_attempt_is_charged_and_each_retry_gives_back_its_own_grant() {
         let mut b = budget(1_000, u64::MAX);
         b.hold(CAPS);
-        assert!(b.hold_retry(CAPS));
+        b.hold(CAPS);
         let r = ended(CAPS, &[0, 10_000], FinalOutcome::Done, 20, 13_000);
         b.settle(&r);
         assert!(b.held.is_zero(), "{b:?}");

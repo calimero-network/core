@@ -27,7 +27,7 @@ use calimero_sdk::prelude::*;
 | `#[app::view(subscribable)]` / `subscribable(interval = "500ms")` | `&self` method | A view clients may watch: the node pushes its new answer when what it read changes, at most once per the interval. |
 | `#[app::confirm]` | method | The caller confirms with a fresh passkey assertion. |
 | `#[app::public]` / `#[app::public(rate = "10/min")]` | method | Callable without signing in, where the instance admits a caller without an account (no access grant does), optionally rate-limited. |
-| `#[app::public_view]` | `&self` view | Served to anyone, with no credentials, at `GET /apps/{app}/public/{method}`, once the release declares `bytes.egress` and the owner turned it on ([Public views](/protocol/blobs/#public-views)); on a view only, and not the same as `#[app::public]`. |
+| `#[app::public_view]` | `&self` view | Served to anyone, with no credentials, at `GET /apps/{app}/public/{method}`, once the release declares `bytes.egress` (a release marking a public view without it is refused at upload) and the owner turned on "Allow public file links" ([Public views](/protocol/blobs/#public-views)); on a view only, and not the same as `#[app::public]`. |
 | `#[app::every("1m")]` | method | A timer the node runs on that interval (`<n>s`, `<n>m` or `<n>h`). |
 | `#[app::accepts_body]` | call method | The call may carry a byte body of up to 16 MiB, read with `files::body()`; not on a `confirm` method. |
 | `#[app::answers_stream]` | `&self` view returning `()` | The view answers with `app::stream`, not a value; the ABI says so (`"answersStream": true`), so a typed client reads the answer as a stream. Goes beside `#[app::public_view]` on a public stream. |
@@ -256,7 +256,7 @@ A table row. The derive writes the serde impls itself, so do not also derive
 | `unique(name = ["f", ..])` | A unique constraint; an insert that breaks it fails. |
 | `index(name = ["f", ..])` | An index, read with `Table::find`. |
 | `count(name = ["f", ..])` | A count kept on every write, read with `Table::count`. |
-| `search = ["f", ..]` | Fields indexed for [full-text search](/build/guides/search/). |
+| `search = ["f", ..]` | Deprecated: fields indexed for [full-text search](/build/guides/search/), which moves to Confidential Docs. |
 
 Index, count and unique names are used in camelCase (`by_room` → `"byRoom"`).
 The fields a key, unique constraint, index or count names must be key types

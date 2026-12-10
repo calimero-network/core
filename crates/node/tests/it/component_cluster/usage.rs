@@ -75,6 +75,7 @@ async fn actions_and_timed_out_calls_are_metered() {
             Some(json!({ "key": "acme", "value": "acme.com" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -105,7 +106,7 @@ async fn actions_and_timed_out_calls_are_metered() {
     // An action that fails with an app error: one attempt, then `onActionFailed` (a call).
     let _r = alice
         .apps()
-        .call(&app, "explode", Some(json!({})), None, None)
+        .call(&app, "explode", Some(json!({})), None, None, None)
         .await
         .unwrap();
     let f = eventually(&alice, &app, "actionFailures", json!({}), |f| {
@@ -139,6 +140,7 @@ async fn actions_and_timed_out_calls_are_metered() {
                 "method": "explode",
                 "reason": f["explode"].as_str().unwrap().split_once('|').unwrap().1,
             })),
+            None,
             None,
             None,
         )
@@ -211,6 +213,7 @@ async fn actions_and_timed_out_calls_are_metered() {
             Some(json!({ "key": "k", "value": "v" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -248,6 +251,7 @@ async fn a_timed_out_call_built_again_is_metered_for_every_run() {
             &app,
             "set",
             Some(json!({ "key": "a", "value": "1" })),
+            None,
             None,
             None,
         )
@@ -368,19 +372,25 @@ async fn usage_survives_a_leader_change_and_a_snapshot_install() {
     let lagging_applied = c.applied_on(lagging, &app);
     c.stop(lagging).await;
 
-    // While it is down: a tick, and enough calls that the leader's log no longer
-    // reaches back to it (it keeps 100 entries past a snapshot).
+    // While it is down: a tick and some calls, then the two live nodes snapshot and purge
+    // their logs, so only a snapshot brings the lagging one up.
     c.advance_all(HOUR);
     let cl = c.client(other);
     let _s = cl.sign_in(&mut pk).await.unwrap();
     let _t = beats_reach(&cl, &app, 1, 10).await;
-    for _ in 0..300 {
+    for _ in 0..5 {
         let _id = new_id(&cl, &app).await;
         calls += 1;
     }
-    {
-        let g = c.nodes[leader].as_ref().unwrap().node.hosted(&app).unwrap();
-        g.snapshot_now().await.unwrap();
+    let behind = c.applied_on(leader, &app);
+    for i in [leader, other] {
+        let g = hosted_on(&c, i, &app).await;
+        g.snapshot_through(behind, Duration::from_secs(30))
+            .await
+            .unwrap();
+        g.purge_log_through(behind, Duration::from_secs(30))
+            .await
+            .unwrap();
     }
     c.restart(lagging, |cfg| {
         cfg.raft.snapshot_every = 1_000_000;
@@ -504,6 +514,7 @@ async fn only_the_owner_and_org_admins_read_an_apps_usage() {
             &in_org,
             "set",
             Some(json!({ "key": "k", "value": "v" })),
+            None,
             None,
             None,
         )
@@ -738,6 +749,7 @@ async fn an_actions_reported_usage_is_counted_on_the_leader_that_ran_it() {
                 &app,
                 "reportUsage",
                 Some(json!({ "unit": unit, "amount": amount })),
+                None,
                 None,
                 None,
             )

@@ -61,6 +61,7 @@ async fn an_instances_origin_signs_people_in_to_that_instance_only() {
             Some(json!({ "key": "dark", "value": "on" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -752,6 +753,7 @@ async fn a_site_grant_admits_the_instances_own_site_sessions_only() {
                 &store,
                 "set",
                 Some(json!({ "key": "dark", "value": "on" })),
+                None,
                 None,
                 None,
             )

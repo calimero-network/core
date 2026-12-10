@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use calimero_app_host::{Invocation, InvocationKind, TrapKind};
+use calimero_app_host::{self as host, Invocation, InvocationKind, TrapKind};
 use calimero_log::{Group, GroupId, NodeId, Proposal, Stage, Staged};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -27,6 +27,8 @@ use super::files::{holds_file, Blob, Stored};
 use super::{entry_bytes, LoggedRun, Node, Ran, RunExtras};
 use crate::app::{AppMachine, Status};
 use crate::component::blobs::{files_overflow, taint_of, Blobs};
+use crate::component::job_ticks::{is_tick, named_packages};
+use crate::component::jobs::{pin_for, JobPin};
 use crate::component::xcall::TOO_MANY_ORIGINS;
 use crate::component::{
     Applied, Attempt, AttemptEntry, ComponentCmd, FailedReason, FileMark, FinalEntry, FinalOutcome,
@@ -545,16 +547,19 @@ fn run_path(app: &str, run: &str, attempt: u32) -> String {
 }
 
 /// The record of a run as the API shows it: no arguments, no keys, and the plaintext sizes and
-/// hashes of its files, its progress, queue state and failure text only when `files`.
+/// hashes of its files, its progress, queue state and failure text only when `files`. A job's run
+/// names no file, message or progress to anyone: the runner and its steps write them.
 fn run_json(
     rec: &RunRecord,
     progress: Option<(u8, String)>,
     queue: Option<Value>,
     files: bool,
 ) -> RunView {
+    let open = rec.job.is_none();
     let marks = |outputs: &[FileMark]| -> Vec<RunFileView> {
         outputs
             .iter()
+            .filter(|_| open)
             .map(|o| RunFileView {
                 id: o.id.clone(),
                 size: files.then_some(o.size),
@@ -572,6 +577,7 @@ fn run_json(
         inputs: rec
             .inputs
             .iter()
+            .filter(|_| open)
             .map(|i| RunFileView {
                 id: i.id.clone(),
                 size: files.then_some(i.size),
@@ -593,10 +599,10 @@ fn run_json(
             outputs: marks(&f.outputs),
             usage: f.usage,
             ts_ms: f.ts_ms,
-            message: (files && !f.message.is_empty()).then(|| f.message.clone()),
+            message: (files && open && !f.message.is_empty()).then(|| f.message.clone()),
         }),
         progress: progress
-            .filter(|_| files)
+            .filter(|_| files && open)
             .map(|(percent, step)| ProgressView { percent, step }),
         queue: queue.filter(|_| files && rec.state == RunState::Queued),
         // A run keeps no log (an app's log lines may hold user data); one an earlier release
@@ -763,7 +769,8 @@ impl Node {
             return;
         }
         self.release_strays(g, &app_id).await;
-        for run in g.read_local(|m, _| m.active_runs()) {
+        let active = g.read_local(|m, _| [m.active_runs(), m.active_job_runs()].concat());
+        for run in active {
             let key = (app_id.clone(), run.clone());
             if !locked(&self.compute.stepping).insert(key.clone()) {
                 continue;
@@ -792,7 +799,8 @@ impl Node {
             let stray = g.read_local(|m, _| {
                 let known = m.run_record(&run).is_some();
                 let caught_up = status.last_log.is_none_or(|last| status.applied >= last);
-                !m.active_runs().contains(&run) && (known || caught_up)
+                let active = m.active_runs().contains(&run) || m.active_job_runs().contains(&run);
+                !active && (known || caught_up)
             });
             if stray {
                 self.release_slot(app_id, &run).await;
@@ -856,7 +864,8 @@ impl Node {
         let run = req.args["run"]
             .as_str()
             .ok_or_else(|| ApiError::bad_request("BAD_RUN", "name the run"))?;
-        let (record, applied) = g.read_local(|m, applied| (m.run_record(run), applied));
+        let (record, applied) =
+            g.read_local(|m, applied| (m.run_record(run).filter(|r| r.job.is_none()), applied));
         let status = g.status();
         let progress = record
             .as_ref()
@@ -960,6 +969,36 @@ impl Node {
             opened: Vec::new(),
         })
     }
+}
+
+/// The packages a job tick's commands name that its job has not pinned, resolved from this node's
+/// system state; apply takes them as they are, so followers never read their own.
+fn tick_pins(
+    node: &Node,
+    app_id: &str,
+    m: &AppMachine,
+    rec: &RunRecord,
+    plan: &FinalPlan,
+) -> Vec<JobPin> {
+    let job = (rec.job.as_ref()).and_then(|id| m.job(id));
+    let tick = job.filter(|j| is_tick(&j.id, &rec.run));
+    let (Some(job), Some(report)) = (tick, plan.report.as_ref()) else {
+        return Vec::new();
+    };
+    let held = m.job_pins(&job.id);
+    let room = host::MAX_JOB_MODULES.saturating_sub(held.len());
+    let named = named_packages(&report.result);
+    let missing = (named.iter()).filter(|(p, v)| !held.iter().any(|x| x.names(p, v)));
+    node.sys(|s| {
+        let app = s.apps.records.get(app_id)?;
+        Some(
+            missing
+                .filter_map(|(p, v)| pin_for(s, app, p, v))
+                .take(room)
+                .collect(),
+        )
+    })
+    .unwrap_or_default()
 }
 
 /// One run being driven: the node, the app's group and the run's record as the round read it.
@@ -1349,9 +1388,12 @@ impl Drive<'_> {
         }
     }
 
-    /// Whether the run's pipeline budget has what another attempt would hold; a run outside a
-    /// budgeted pipeline run always does. A retry it could not hold ends the run `timeout`.
+    /// Whether the run's pipeline or job budget has what another attempt would hold; a run of
+    /// neither always does. A retry it could not hold ends the run `timeout`.
     fn retry_affordable(&self) -> bool {
+        if !self.g.read_local(|m, _| m.job_affords_attempt(self.rec)) {
+            return false;
+        }
         let Some(link) = &self.rec.pipeline else {
             return true;
         };
@@ -1618,6 +1660,7 @@ impl Drive<'_> {
         let args = finish::result_args(rec, plan, origins.closed);
         let (mut superseded, mut unfit, mut moved) = (false, false, false);
         let mut persisted = Stored::default();
+        let mut pins = Vec::new();
         let egress_fenced = node.egress_fenced(app_id, &bundle).await;
         let proposed = self
             .g
@@ -1721,6 +1764,7 @@ impl Drive<'_> {
                             id_term,
                             id_seq,
                             origins: origins.clone(),
+                            pins: pins.clone(),
                         };
                         let built = node.logged_entry(
                             app_id,
@@ -1768,9 +1812,14 @@ impl Drive<'_> {
                     superseded = true;
                     return Staged::Done(Proposal::Reply(Vec::new()));
                 };
+                pins = tick_pins(node, app_id, m, &current, plan);
                 let ts_ms = node.stamp(m);
-                let (id_term, id_seq) =
-                    node.next_id(self.g.id(), leadership.term, &m.state.component.head);
+                let head = &m.state.component.head;
+                // A job run's final draws no id: app code would see its seq jump.
+                let (id_term, id_seq) = match rec.job {
+                    Some(_) => (leadership.term.saturating_add(head.id_term_base), 0),
+                    None => node.next_id(self.g.id(), leadership.term, head),
+                };
                 // Noted before it is proposed: a final of this term is this node's alone.
                 node.compute
                     .ledger(app_id, &rec.run, |l| l.final_built(id_term));
@@ -2151,6 +2200,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_jobs_run_names_no_file_message_or_progress_to_anyone() {
+        let mut rec = ended((1, 1));
+        rec.job = Some("j1".into());
+        rec.inputs = vec![crate::component::RunInputRef {
+            id: "a".repeat(64),
+            size: 10,
+            sha256: "b".repeat(64),
+        }];
+        if let Some(f) = rec.final_.as_mut() {
+            f.message = "rows: 12".into();
+            f.outputs = vec![crate::component::FileMark::fixture(3, 10)];
+        }
+        let progress = Some((40, "step a".to_owned()));
+        for files in [true, false] {
+            let seen = json!(run_json(&rec, progress.clone(), None, files));
+            assert_eq!(seen["inputs"], json!([]), "{seen}");
+            assert_eq!(seen["final"]["outputs"], json!([]), "{seen}");
+            assert!(seen["final"]["message"].is_null(), "{seen}");
+            assert!(seen["progress"].is_null(), "{seen}");
+        }
+        rec.job = None;
+        let open = json!(run_json(&rec, progress, None, true));
+        assert_eq!(open["final"]["message"], json!("rows: 12"), "{open}");
     }
 
     #[test]

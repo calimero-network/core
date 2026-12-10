@@ -16,9 +16,6 @@ use serde_json::{json, Value};
 use crate::env::Home;
 use crate::make::is_loopback;
 
-/// The public app registry.
-pub const DEFAULT_REGISTRY: &str = "https://apps.calimero.network";
-
 /// The most of a registry answer read: the whole listing is a few hundred
 /// KiB today; anything near this is not a registry.
 const MAX_ANSWER_BYTES: usize = 32 << 20;
@@ -28,9 +25,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Args)]
 pub struct RegistryArgs {
-    /// The registry.
-    #[arg(long, global = true, env = "CALIMERO_REGISTRY_URL", default_value = DEFAULT_REGISTRY)]
-    pub registry: String,
+    /// The registry (default: the `--profile`'s).
+    #[arg(long, global = true, env = "CALIMERO_REGISTRY_URL")]
+    pub registry: Option<String>,
     /// The registry API key (the registry's Organizations page, CLI Access);
     /// default: the one `meroctl registry login` saved for the registry.
     #[arg(
@@ -46,8 +43,8 @@ pub struct RegistryArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum RegistryCmd {
-    /// Save a registry API key for this registry (in `{home}/meroctl/registry.json`,
-    /// 0600) after checking it; read from `--api-key`, stdin, or a prompt that
+    /// Save a registry API key for this registry (in `registry.json` in the
+    /// profile's state directory, 0600) after checking it; read from `--api-key`, stdin, or a prompt that
     /// does not echo it. Every registry command, `app publish` and `app
     /// release --publish` then use it.
     Login,
@@ -281,14 +278,15 @@ pub fn search(bundles: &[Value], term: &[String], category: Option<&str>) -> Vec
 }
 
 pub async fn run(args: RegistryArgs, home: &Home) -> eyre::Result<Value> {
-    let registry = Registry::new(&args.registry, args.api_key.clone(), home)?;
+    let url = home.registry_url(args.registry.as_deref());
+    let registry = Registry::new(&url, args.api_key.clone(), home)?;
     Ok(match args.cmd {
         RegistryCmd::Login => {
             let key = match args.api_key {
                 Some(key) => key,
                 None => crate::deployment::read_secret("registry API key")?.to_string(),
             };
-            let registry = Registry::new(&args.registry, Some(key.clone()), home)?;
+            let registry = Registry::new(&url, Some(key.clone()), home)?;
             // `?mine=1` is answered only for a key the registry accepts.
             let mine = registry.list(true).await?;
             home.save_registry_key(&registry.url, Some(&key))?;

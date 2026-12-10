@@ -1,6 +1,6 @@
 //! The node's own records in a component app's group, as `calimero-collections` tables over the
 //! group's hidden rows: actions, the xcall outbox and dead letters, compute runs, pipeline runs
-//! with their keys, step items, proofs, reports and job attestations, and the step cache.
+//! with their keys, step items, proofs, reports and job attestations, the step cache, and jobs.
 //!
 //! Spec: [An app group's tables](https://calimero-network.github.io/core/protocol/storage/#an-app-groups-tables)
 //!
@@ -20,6 +20,7 @@ use calimero_collections::table::FieldSet;
 use calimero_log::{GroupState, StateTx};
 
 use super::action::ActionRecord;
+use super::jobs::{Delivery, Job, JobPin, StepRow};
 use super::pipelines::{ItemRow, PipelineRun};
 use super::runs::RunRecord;
 use super::step_cache::CacheEntry;
@@ -76,9 +77,45 @@ table!(
     JobReports, "jobReports", String, JobEvidence
 );
 table!(
+    /// Jobs, open or ended, by job id.
+    Jobs, "jobs", String, Job
+);
+table!(
+    /// The packages each job pinned, by `(job, package, version)`.
+    JobPins, "jobPins", (String, String, String), JobPin
+);
+table!(
+    /// The steps of each job's ticks, by `(job, tick, index in start order)`.
+    JobSteps, "jobSteps", (String, u32, u32), StepRow
+);
+table!(
+    /// The files each job delivered, by `(job, delivery index)`.
+    JobDeliveries, "jobDeliveries", (String, u32), Delivery
+);
+table!(
     /// The attestation of each job node a pipeline run's steps ran on, by `(pipeline run, job key)`.
     JobAttestations, "jobAttestations", (String, String), AttestationDoc
 );
+
+/// The runs jobs started, ticks and steps, by run id, its `active` index listing those not ended
+/// and its `job` index each job's:
+/// never in `runs`, so no run set, index or export of the app's names one.
+pub struct JobRuns;
+
+impl Collection for JobRuns {
+    const NAME: &'static str = "jobRuns";
+    type Key = String;
+    type Value = RunRecord;
+    const INDEXES: &'static [FieldSet] = &[("active", &["active"]), ("job", &["job"])];
+
+    fn field(value: &RunRecord, field: &str) -> KeyPart {
+        match field {
+            "active" => KeyPart::Bool(value.state.is_active()),
+            "job" => KeyPart::Str(value.job.clone().unwrap_or_default()),
+            _ => KeyPart::None,
+        }
+    }
+}
 
 /// Compute run records, active or among the last finished, by run id, indexed by the pipeline
 /// run and step a run belongs to (none for a run a call started): a pipeline run's runs, or one
@@ -136,6 +173,11 @@ pub const VERSIONS: &[(&str, u32)] = &[
     (JobReports::NAME, JobReports::VERSION),
     (JobAttestations::NAME, JobAttestations::VERSION),
     (StepCache::NAME, StepCache::VERSION),
+    (Jobs::NAME, Jobs::VERSION),
+    (JobPins::NAME, JobPins::VERSION),
+    (JobSteps::NAME, JobSteps::VERSION),
+    (JobDeliveries::NAME, JobDeliveries::VERSION),
+    (JobRuns::NAME, JobRuns::VERSION),
 ];
 
 /// An app group's tables over its store. With no group (a state not yet opened) the store holds
@@ -231,9 +273,34 @@ impl AppTables {
         Rows::over(self.store.clone())
     }
 
+    pub fn jobs(&self) -> Rows<Jobs> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_pins(&self) -> Rows<JobPins> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_steps(&self) -> Rows<JobSteps> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_deliveries(&self) -> Rows<JobDeliveries> {
+        Rows::over(self.store.clone())
+    }
+
+    pub fn job_runs(&self) -> Rows<JobRuns> {
+        Rows::over(self.store.clone())
+    }
+
     /// Forget a fault a reader outside the log met: it is not the next entry's.
     pub(crate) fn forget_fault(&self) {
-        let _before = self.store.take_fault();
+        let _before = self.take_fault();
+    }
+
+    /// The fault a reader outside the log met, taken: a row it could not read.
+    pub(crate) fn take_fault(&self) -> Option<String> {
+        self.store.take_fault()
     }
 
     /// Hand the rows the entry wrote to its batch; a row it could not read or write fails it.

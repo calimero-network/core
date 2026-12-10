@@ -2,13 +2,16 @@
 //! and `onDone` receives the run's outcome and keeps its outputs by `BlobRef`, which is what
 //! retains them. The output is the input XOR the run's seeded random stream, so two runs of
 //! one assignment write the same bytes. `spin`, `hog`, `burn` and `peek` each break one
-//! limit of a run.
+//! limit of a run. `runner` drives a job through two ticks; `chain` through two steps of
+//! `append`, and `redacting` through a step of the `com.test.redact` package.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
 use calimero_sdk::blob::BlobRef;
 use calimero_sdk::compute::{self, ComputeOutcome, ComputeStatus, RunId};
 use calimero_sdk::prelude::*;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 #[app::error]
@@ -21,6 +24,63 @@ const PIECE: usize = 64 * 1024;
 
 /// The bytes the result method of `digestMake` writes.
 pub const MADE: &[u8] = b"made by the result method";
+
+/// A job tick's command list, as the node reads a runner's result.
+#[derive(Serialize, AbiType)]
+pub struct Commands {
+    v: u32,
+    state: Option<String>,
+    commands: Vec<Command>,
+}
+
+#[derive(Serialize, AbiType)]
+#[serde(rename_all = "lowercase")]
+pub enum Command {
+    Start {
+        step: String,
+        method: String,
+        args: Option<RedactArgs>,
+        inputs: Vec<String>,
+    },
+    Deliver {
+        file: String,
+        name: String,
+    },
+    Finish {},
+}
+
+/// The arguments of `com.test.redact`'s `redact`.
+#[derive(Serialize, AbiType)]
+pub struct RedactArgs {
+    policy: RedactPolicy,
+    job: String,
+    start: u32,
+    rows: u32,
+}
+
+#[derive(Serialize, AbiType)]
+pub struct RedactPolicy {
+    salt: String,
+    columns: BTreeMap<String, String>,
+}
+
+/// How a step of the last tick ended, as a tick's arguments name it.
+#[derive(Deserialize, AbiType)]
+pub struct StepEnd {
+    status: String,
+    reason: Option<String>,
+    outputs: Vec<String>,
+}
+
+const REDACT: &str = "com.test.redact@1.0.0:redact"; // the package step `redacting` starts
+
+/// The one output of the last tick's only step, when it ended done.
+fn done_output(steps: &[StepEnd]) -> Option<String> {
+    match steps {
+        [s] if s.status == "done" && s.reason.is_none() => s.outputs.first().cloned(),
+        _ => None,
+    }
+}
 
 #[app::state(version = 1)]
 pub struct Compute {
@@ -107,6 +167,103 @@ impl Compute {
         writer.write_all(b"!")?;
         writer.finish()?;
         Ok(total)
+    }
+
+    /// A job's runner: the first tick checks the yaml and keeps a state file; the tick that reads
+    /// it delivers it and finishes.
+    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    pub fn runner(tick: u32, state: bool, steps: Vec<StepEnd>) -> app::Result<Commands> {
+        let inputs = compute::inputs();
+        let mut yaml = Vec::new();
+        calimero_sdk::files::open(&inputs[0])?.read_to_end(&mut yaml)?;
+        if yaml != b"steps: []" || !steps.is_empty() || state != (tick > 0) {
+            app::bail!(Error::Failed);
+        }
+        if !state {
+            let mut writer = calimero_sdk::files::create()?;
+            writer.write_all(b"state")?;
+            let kept = writer.finish()?;
+            return Ok(Commands {
+                v: 1,
+                state: Some(kept.id()),
+                commands: Vec::new(),
+            });
+        }
+        let delivered = Command::Deliver {
+            file: inputs[1].id(),
+            name: "state.txt".into(),
+        };
+        Ok(Commands {
+            v: 1,
+            state: None,
+            commands: vec![delivered, Command::Finish {}],
+        })
+    }
+
+    /// A job's runner over two steps: `append` the yaml, `append` what that made, deliver it.
+    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    pub fn chain(tick: u32, state: bool, steps: Vec<StepEnd>) -> app::Result<Commands> {
+        let start = |step: &str, input: String| Command::Start {
+            step: step.into(),
+            method: "append".into(),
+            args: None,
+            inputs: vec![input],
+        };
+        let commands = match (tick, done_output(&steps)) {
+            (0, None) if steps.is_empty() => vec![start("a", compute::inputs()[0].id())],
+            (1, Some(made)) => vec![start("b", made)],
+            (2, Some(made)) => vec![
+                Command::Deliver {
+                    file: made,
+                    name: "out.txt".into(),
+                },
+                Command::Finish {},
+            ],
+            _ => app::bail!(Error::Failed),
+        };
+        let _ = state;
+        Ok(Commands {
+            v: 1,
+            state: None,
+            commands,
+        })
+    }
+
+    /// A job's runner over one step of the `com.test.redact` package, which empties the yaml's
+    /// `secret` cells; it delivers what that made.
+    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    pub fn redacting(tick: u32, state: bool, steps: Vec<StepEnd>) -> app::Result<Commands> {
+        let args = RedactArgs {
+            policy: RedactPolicy {
+                salt: "s".into(),
+                columns: [("secret".to_owned(), "drop".to_owned())].into_iter().collect(),
+            },
+            job: "j".into(),
+            start: 0,
+            rows: 100,
+        };
+        let commands = match (tick, done_output(&steps)) {
+            (0, None) if steps.is_empty() => vec![Command::Start {
+                step: "r".into(),
+                method: REDACT.into(),
+                args: Some(args),
+                inputs: vec![compute::inputs()[0].id()],
+            }],
+            (1, Some(made)) => vec![
+                Command::Deliver {
+                    file: made,
+                    name: "redacted.csv".into(),
+                },
+                Command::Finish {},
+            ],
+            _ => app::bail!(Error::Failed),
+        };
+        let _ = state;
+        Ok(Commands {
+            v: 1,
+            state: None,
+            commands,
+        })
     }
 
     /// Returns its argument, so a pipeline test sees what a step was given.
@@ -252,6 +409,33 @@ impl Compute {
     /// Starts the argument-less compute method `method` with no input.
     pub fn start_run(&mut self, method: String) -> app::Result<RunId> {
         compute::start(&method, &(), &[])
+    }
+
+    /// Submits a job of `runner` over `yaml` and `inputs`, its fuel lowered to `fuel` when given;
+    /// answers its id, or `refused:<code>`.
+    pub fn submit_job(
+        &mut self,
+        runner: String,
+        yaml: BlobRef,
+        inputs: Vec<BlobRef>,
+        fuel: Option<u64>,
+    ) -> app::Result<String> {
+        let job = compute::JobSubmit {
+            runner: &runner,
+            yaml: &yaml,
+            inputs: &inputs,
+            max_usage: fuel.map(|f| (f, u64::MAX)),
+        };
+        Ok(compute::submit_job(job).unwrap_or_else(|code| format!("refused:{code}")))
+    }
+
+    /// Job `job`'s state in lowercase, or `refused:<code>`.
+    #[app::view]
+    pub fn job_state(&self, job: String) -> app::Result<String> {
+        Ok(compute::job_status(&job).map_or_else(
+            |code| format!("refused:{code}"),
+            |s| format!("{:?}", s.state).to_lowercase(),
+        ))
     }
 
     /// Asks for the active run `run` to end.

@@ -8,7 +8,7 @@ async fn retry(w: &World, client: &Client, key: &str) -> Result<Value, calimero_
     let args = Some(json!({ "id": w.file }));
     let got = client
         .apps()
-        .call(&w.app, "touchFile", args, Some(key), None)
+        .call(&w.app, "touchFile", args, Some(key), None, None)
         .await;
     got.map(|a| a.result)
 }

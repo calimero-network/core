@@ -253,6 +253,34 @@ class DeploymentNeedsRecovery(DeepCase):
 
 
 @case
+class DeploymentOwnerForOperator(DeepCase):
+    name = "deployment-owner-for-operator"
+    area = "Deployments"
+    since = "1.0.0-rc.45"
+    seeds = "an account's deployment, and an organization's (with a recovery key)"
+    verifies = ("`GET /ops/deployments/{id}` on every node: each deployment's owner by kind and id, as usage bills "
+                "it; an account refused it, an unknown id `404 NOT_FOUND`")
+
+    def populate(self, w):
+        vera = person(w, "vera")
+        org = new_org(vera, "Owner Lookup Org")
+        vera.raw("post", f"orgs/{org}/recovery", {"publicKey": _recovery_key(b"\x13" * 32)})
+        mine = vera.raw("post", "deployments", {"name": "vera-labs", "owner": {"account": vera.id}})["id"]
+        theirs = vera.raw("post", "deployments", {"name": "vera-org-labs", "owner": {"org": org}})["id"]
+        return {"owners": {mine: {"kind": "account", "id": vera.id}, theirs: {"kind": "org", "id": org}}}
+
+    def check(self, w, s):
+        vera = person(w, "vera")
+        for n in w.members():
+            for d, owner in s["owners"].items():
+                eq(ops(w, "GET", f"ops/deployments/{d}", node=n), {"id": d, "owner": owner},
+                   f"deployment {d}'s owner on node {n}")
+        d = next(iter(s["owners"]))
+        refused("FORBIDDEN", lambda: vera.get(f"ops/deployments/{d}"), "an account reads a deployment's owner id")
+        refused("NOT_FOUND", lambda: ops(w, "GET", "ops/deployments/" + "0" * 32), "an unknown deployment")
+
+
+@case
 class DeploymentTransfer(DeepCase):
     name = "deployment-transfer"
     area = "Deployments"

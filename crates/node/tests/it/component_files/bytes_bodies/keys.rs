@@ -55,7 +55,7 @@ async fn a_spent_key_answers_only_the_body_it_was_spent_on() {
     );
     let none = f.clients[2]
         .apps()
-        .call(&f.app, "putBody", Some(json!({})), Some("k3"), None)
+        .call(&f.app, "putBody", Some(json!({})), Some("k3"), None, None)
         .await
         .unwrap_err();
     assert!(none.to_string().contains("KEY_BODY_MISMATCH"), "{none}");
@@ -65,7 +65,7 @@ async fn a_spent_key_answers_only_the_body_it_was_spent_on() {
 
     let _bare = f.clients[1]
         .apps()
-        .call(&f.app, "putBody", Some(json!({})), Some("k4"), None)
+        .call(&f.app, "putBody", Some(json!({})), Some("k4"), None, None)
         .await
         .unwrap();
     let late = f
@@ -174,7 +174,7 @@ async fn identical_bodies_one_after_the_other_are_charged_once_and_released_once
     let args = Some(json!({ "id": id }));
     let _forgotten = f.clients[0]
         .apps()
-        .call(&f.app, "forgetFile", args, None, None)
+        .call(&f.app, "forgetFile", args, None, None, None)
         .await
         .unwrap();
     let _index = f.pass_the_idle_time().await;

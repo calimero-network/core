@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use super::{self as common, code, sha256_hex, signed_up, typed, wire, Cluster};
 
 pub const PACKAGE: &str = "com.test.egress-files";
+pub const GUEST_PACKAGE: &str = "com.test.egress-guests";
 pub const FILE_LEN: usize = 5000; // one small file, streamed whole
 pub const SHORT_READ_WAIT: Duration = Duration::from_millis(500); // a lagging node's answer, not the 2 s default
 pub const BIG_LEN: usize = 8 << 20; // a file that cannot sit in the socket buffers
@@ -113,6 +114,25 @@ pub async fn open_with(declared: bool, configure: impl Fn(&mut calimero_node::Co
 
 /// [`open`] on cluster `c`, which has at least three nodes.
 pub async fn open_in(c: Cluster, declared: bool) -> World {
+    let mut w = open_inside_in(c, declared).await;
+    w.outside_grants();
+    w
+}
+
+/// [`open`] where a signed-in account the grants reach is inside, as on a live cluster.
+pub async fn open_inside(declared: bool) -> World {
+    open_inside_with(declared, |_| {}).await
+}
+
+/// [`open_inside`] on a cluster whose nodes `configure` changes.
+pub async fn open_inside_with(
+    declared: bool,
+    configure: impl Fn(&mut calimero_node::Config),
+) -> World {
+    open_inside_in(Cluster::start_with(3, configure).await, declared).await
+}
+
+async fn open_inside_in(c: Cluster, declared: bool) -> World {
     let held = |cfg: &calimero_node::Config| {
         calimero_node::testing::advertised_cluster_version(&cfg.public_url).is_some()
     };
@@ -139,10 +159,11 @@ pub async fn open_in(c: Cluster, declared: bool) -> World {
     let _s = bob.sign_in(&mut bob_pk).await;
     let bob_id = s(&bob.auth().me().await.map(wire).unwrap()["accountId"]);
     let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
-    let wasm = common::component("fixture-files");
     let mpk = if declared {
+        let wasm = common::component("fixture-files");
         common::mpk_with_bytes_egress(PACKAGE, "1.0.0", &wasm, &key)
     } else {
+        let wasm = common::component_without_public_views("fixture-files");
         common::mpk_parts(PACKAGE, "1.0.0", Some(&wasm), None, "0.1.0", &key)
     };
     let _ok = alice.packages().upload(mpk, Some(&org)).await.unwrap();
@@ -171,6 +192,16 @@ pub async fn open_in(c: Cluster, declared: bool) -> World {
         bob_id,
         carol,
         carol_pk,
+    }
+}
+
+impl World {
+    /// Judges every signed-in account the grants reach as outside, like a link visitor, so the
+    /// tests of the outside path (declaration, switch, log) can use carol.
+    fn outside_grants(&mut self) {
+        for cfg in &self.c.configs {
+            calimero_node::testing::grants_inside(&cfg.data_dir, false);
+        }
     }
 }
 
@@ -210,6 +241,7 @@ pub async fn log(w: &World) -> Vec<calimero_client::types::BytesEgressLogRowsIte
 pub fn not_found(got: Result<Vec<u8>, calimero_client::Error>, who: &str) {
     let e = got.expect_err(who);
     assert_eq!(code(&e), (404, "NOT_FOUND".to_owned()), "{who}: {e}");
+    assert!(e.to_string().contains("no such stream"), "{who}: {e}");
 }
 
 /// Keeps every node from mirroring a tenant to root, or lets them again.
@@ -282,6 +314,7 @@ pub async fn read_call(w: &World, client: &Client) -> Result<Value, calimero_cli
             Some(json!({ "id": w.file })),
             None,
             None,
+            None,
         )
         .await;
     got.map(|v| v.result)
@@ -324,6 +357,44 @@ pub async fn member_on_page(w: &mut World) -> (Client, Client) {
     join(&w.alice, &mut w.alice_pk, &w.org, "member", &dave).await;
     let _s = dave.sign_in(&mut dave_pk).await;
     (on_own_page(&w.c, 0, &dave_pk).await, dave)
+}
+
+/// A guest of the world's organization, signed in on node 0, with its passkey and account id.
+pub async fn guest(w: &mut World, name: &str) -> (Client, SoftAuthenticator, String) {
+    let (who, mut pk) = signed_up(&w.c, 0, name).await;
+    join(&w.alice, &mut w.alice_pk, &w.org, "guest", &who).await;
+    let _s = who.sign_in(&mut pk).await;
+    let id = s(&who.auth().me().await.map(wire).unwrap()["accountId"]);
+    (who, pk, id)
+}
+
+/// Points the world at a new app of its package open to `grants`, holding the same file.
+pub async fn with_grants(w: &mut World, grants: Value) {
+    with_app_of(w, PACKAGE, grants).await;
+}
+
+/// [`with_grants`] of a release that also says `guests: allowed`, which the world's org must
+/// allow too (`orgs().settings`) for a guest outside it to reach the app.
+pub async fn with_guest_release(w: &mut World, grants: Value) {
+    let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
+    let wasm = common::component("fixture-files");
+    let mpk = common::mpk_with_bytes_egress_for_guests(GUEST_PACKAGE, "1.0.0", &wasm, &key);
+    let _ok = w.alice.packages().upload(mpk, Some(&w.org)).await.unwrap();
+    with_app_of(w, GUEST_PACKAGE, grants).await;
+}
+
+async fn with_app_of(w: &mut World, package: &str, grants: Value) {
+    let body = json!({
+        "name": "granted", "org": w.org, "package": package, "version": "1.0.0", "grants": grants
+    });
+    let app = s(&w.alice.apps().create(typed(body)).await.map(wire).unwrap()["appId"]);
+    let put = w
+        .alice
+        .call_with_body(&app, "putBody", &json!({}), None, file_bytes())
+        .await
+        .unwrap();
+    applied_everywhere(&w.c, &app, put.index).await;
+    (w.app, w.file) = (app, s(&put.result));
 }
 
 pub async fn big_file(w: &World) -> String {
@@ -371,7 +442,7 @@ pub async fn parked_call(
     let call = tokio::spawn(async move {
         let got = client
             .apps()
-            .call(&app, method, Some(json!({ "id": file })), key, None)
+            .call(&app, method, Some(json!({ "id": file })), key, None, None)
             .await;
         got.map(|a| a.result)
     });

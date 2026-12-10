@@ -427,6 +427,7 @@ async fn a_registered_origin_signs_people_in_to_its_package_only() {
             "clear",
             Some(json!({})),
             None,
+            None,
             Some(&mut carol_pk),
         )
         .await

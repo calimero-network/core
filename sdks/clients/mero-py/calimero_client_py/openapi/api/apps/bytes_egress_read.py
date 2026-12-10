@@ -81,12 +81,13 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[Union[BytesEgress, Error]]:
-    """An app's bytes egress switch
+    r"""Whether an app allows public file links
 
-     Whether the app's release declares `bytes.egress`, whether callers outside the organization may
-    receive the app's bytes (declared and switched on; members and the owner stream regardless), and the
-    switch as last set (none while it never was: off); the app's owner or any member of its
-    organization, a member getting no `switch`.
+     Whether the app's release declares `bytes.egress` and whether \"Allow public file links\" is on:
+    whether callers outside the instance's grants may receive the app's bytes (`on`: declared and
+    switched on; the owner, members and callers its grants admit stream regardless), and the switch as
+    last set (none while it never was: off); the app's owner or any member of its organization, a member
+    getting no `switch`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -117,12 +118,13 @@ def sync(
     *,
     client: AuthenticatedClient,
 ) -> Optional[Union[BytesEgress, Error]]:
-    """An app's bytes egress switch
+    r"""Whether an app allows public file links
 
-     Whether the app's release declares `bytes.egress`, whether callers outside the organization may
-    receive the app's bytes (declared and switched on; members and the owner stream regardless), and the
-    switch as last set (none while it never was: off); the app's owner or any member of its
-    organization, a member getting no `switch`.
+     Whether the app's release declares `bytes.egress` and whether \"Allow public file links\" is on:
+    whether callers outside the instance's grants may receive the app's bytes (`on`: declared and
+    switched on; the owner, members and callers its grants admit stream regardless), and the switch as
+    last set (none while it never was: off); the app's owner or any member of its organization, a member
+    getting no `switch`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -148,12 +150,13 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
 ) -> Response[Union[BytesEgress, Error]]:
-    """An app's bytes egress switch
+    r"""Whether an app allows public file links
 
-     Whether the app's release declares `bytes.egress`, whether callers outside the organization may
-    receive the app's bytes (declared and switched on; members and the owner stream regardless), and the
-    switch as last set (none while it never was: off); the app's owner or any member of its
-    organization, a member getting no `switch`.
+     Whether the app's release declares `bytes.egress` and whether \"Allow public file links\" is on:
+    whether callers outside the instance's grants may receive the app's bytes (`on`: declared and
+    switched on; the owner, members and callers its grants admit stream regardless), and the switch as
+    last set (none while it never was: off); the app's owner or any member of its organization, a member
+    getting no `switch`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -182,12 +185,13 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
 ) -> Optional[Union[BytesEgress, Error]]:
-    """An app's bytes egress switch
+    r"""Whether an app allows public file links
 
-     Whether the app's release declares `bytes.egress`, whether callers outside the organization may
-    receive the app's bytes (declared and switched on; members and the owner stream regardless), and the
-    switch as last set (none while it never was: off); the app's owner or any member of its
-    organization, a member getting no `switch`.
+     Whether the app's release declares `bytes.egress` and whether \"Allow public file links\" is on:
+    whether callers outside the instance's grants may receive the app's bytes (`on`: declared and
+    switched on; the owner, members and callers its grants admit stream regardless), and the switch as
+    last set (none while it never was: off); the app's owner or any member of its organization, a member
+    getting no `switch`.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 

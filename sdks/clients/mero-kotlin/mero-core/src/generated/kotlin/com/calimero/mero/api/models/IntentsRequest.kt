@@ -24,6 +24,7 @@
 package com.calimero.mero.api.models
 
 import com.calimero.mero.api.models.Confirm
+import com.calimero.mero.api.models.IntentsRequestMaxUsage
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -36,6 +37,7 @@ import kotlinx.serialization.Contextual
  * @param args Free-form JSON: its shape is not this API's (see the description around it for whose it is).
  * @param idempotencyKey 
  * @param confirm 
+ * @param maxUsage 
  */
 @Serializable
 
@@ -52,7 +54,10 @@ data class IntentsRequest (
     val idempotencyKey: kotlin.String? = null,
 
     @SerialName(value = "confirm")
-    val confirm: Confirm? = null
+    val confirm: Confirm? = null,
+
+    @SerialName(value = "maxUsage")
+    val maxUsage: IntentsRequestMaxUsage? = null
 
 ) {
 

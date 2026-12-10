@@ -35,6 +35,7 @@ async fn views_search_a_components_tables_as_they_change() {
                 Some(json!({ "id": id, "title": title, "body": body })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap()
@@ -75,12 +76,20 @@ async fn views_search_a_components_tables_as_they_change() {
             Some(json!({ "id": "3", "title": "Work", "body": "eggs too" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
     let _r = alice
         .apps()
-        .call(&app, "dropNote", Some(json!({ "id": "1" })), None, None)
+        .call(
+            &app,
+            "dropNote",
+            Some(json!({ "id": "1" })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -94,6 +103,7 @@ async fn views_search_a_components_tables_as_they_change() {
             &app,
             "findNotes",
             Some(json!({ "text": "eggs" })),
+            None,
             None,
             None,
         )

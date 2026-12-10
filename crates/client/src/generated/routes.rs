@@ -122,7 +122,7 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// An app's bytes egress switch.
+    /// Whether an app allows public file links.
     ///
     /// `GET /apps/{app}/egress/bytes` (`bytes_egress_read`). Who: an account holder (a passkey session not bound to an app's frontend).
     pub async fn bytes_egress_read(self, app: &str) -> Result<BytesEgress> {
@@ -133,7 +133,7 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, None, None, false).await
     }
 
-    /// Turn an app's bytes egress on or off.
+    /// Allow or stop public file links for an app.
     ///
     /// `POST /apps/{app}/egress/bytes` (`bytes_egress_set`). Who: an account holder (a passkey session not bound to an app's frontend).
     ///
@@ -168,6 +168,7 @@ impl Apps<'_> {
         method: &str,
         args: Option<Value>,
         idempotency_key: Option<&str>,
+        max_usage: Option<IntentsRequestMaxUsage>,
         passkey: Option<&mut dyn Passkey>,
     ) -> Result<IntentResult> {
         let idempotency_key = Some(idempotency_key.map_or_else(route::new_key, str::to_owned));
@@ -175,6 +176,7 @@ impl Apps<'_> {
         route::put(&mut fields, "method", &method)?;
         route::put_some(&mut fields, "args", args)?;
         route::put_some(&mut fields, "idempotencyKey", idempotency_key)?;
+        route::put_some(&mut fields, "maxUsage", max_usage)?;
         let body = Value::Object(fields);
         let req = Request::new(
             Method::POST,
@@ -2193,6 +2195,17 @@ impl Ops<'_> {
         )
         .json(body);
         route::json(self.client.transport(), req, None, operator, false).await
+    }
+
+    /// Whose deployment it is.
+    ///
+    /// `GET /ops/deployments/{id}` (`ops_deployment`). Who: the ops token.
+    pub async fn deployment(self, id: &str) -> Result<OpsDeployment> {
+        let req = Request::new(
+            Method::GET,
+            format!("ops/deployments/{}", route::segment(id)),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
     }
 
     /// Require deployer grants.

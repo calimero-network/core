@@ -110,7 +110,7 @@ pub fn reason_words(r: &Reason) -> String {
             Some(before) => format!("{}Now {after}; it {before}.", of(member)),
         },
         Reason::BytesEgress { member, package } => format!(
-            "{}Lets {package} stream your bytes to your organization on its own page, and to people outside your organization once you turn that on.",
+            "{}Lets {package} stream your bytes to people outside the app's access once you turn that on.",
             of(member)
         ),
         Reason::PinsLineage { member, package } => format!(

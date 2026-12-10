@@ -17,6 +17,9 @@
 //! - [`error`] - `CloudError`
 //! - [`convert`] - Python <-> JSON
 
+// The client errors wrapped here are core's, sized by core.
+#![allow(clippy::result_large_err)]
+
 pub mod client;
 pub mod convert;
 pub mod error;

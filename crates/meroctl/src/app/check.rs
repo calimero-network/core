@@ -503,7 +503,7 @@ fn say(r: &Reason) -> String {
             ),
         },
         Reason::BytesEgress { member, package } => format!(
-            "{} declares bytes.egress: its views may stream bytes of {package} to callers outside the organization once the owner turns it on",
+            "{} declares bytes.egress: its views may stream bytes of {package} to callers outside the organization once the owner turns on Allow public file links",
             who(member.as_ref())
         ),
         Reason::PinsLineage { member, package } => format!(

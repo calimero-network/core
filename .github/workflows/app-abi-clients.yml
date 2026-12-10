@@ -65,6 +65,11 @@ jobs:
           # A push to master would save a cache every pull request then restores.
           package-manager-cache: false
 
+      - name: Install the pinned Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+        with:
+          targets: wasm32-unknown-unknown
+
       # package.json installs mero-js by `file:` path, so it must be built first.
       - name: Build this tree's mero-js
         working-directory: sdks

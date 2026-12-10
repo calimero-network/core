@@ -66,7 +66,7 @@ pub fn file_len(&self, id: BlobRef) -> app::Result<Option<u64>> {
 
 ## Give a client the bytes
 
-An app answers a view with byte ranges of its files (`app::stream`), served to the owner and organization members always and to anyone else under [bytes egress](/protocol/blobs/#bytes-egress); the owner and members also take files out with an export.
+An app answers a view with byte ranges of its files (`app::stream`), served to the owner, the organization members and callers the instance's grants admit always, and to anyone else under [bytes egress](/protocol/blobs/#bytes-egress); the owner and members also take files out with an export.
 
 <Aside type="tip">
   Keep the bytes in files and only the `BlobRef` and metadata in state: a log

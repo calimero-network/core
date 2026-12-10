@@ -94,7 +94,7 @@ export default defineConfig({
         {
           // Overview, quickstart and writing apps.
           label: 'Get started',
-          items: ['cloud/overview', 'cloud/quickstart', 'cloud/apps', 'cloud/deploy-from-ci', 'cloud/offer-your-app'],
+          items: ['cloud/overview', 'cloud/quickstart', 'cloud/apps', 'cloud/staging', 'cloud/deploy-from-ci', 'cloud/offer-your-app'],
         },
         {
           label: 'Build',
@@ -272,6 +272,7 @@ export default defineConfig({
               label: 'Apps',
               items: [
                 'protocol/applications',
+                'protocol/mpk-format',
                 'protocol/context-lifecycle',
                 'protocol/upgrades',
                 'protocol/xcall',

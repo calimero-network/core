@@ -154,6 +154,22 @@ class OpsFacade internal constructor(
         api(null, operator, emptySet()).ops.opsDeployerRevokePost(key = key)
 
     /**
+     * Whose deployment it is
+     *
+     * The owner usage from the deployment's instances is billed to: an organization's id, or an account's id (`kind: account`).
+     *
+     * **Who:** the ops token.
+     *
+     * `GET /ops/deployments/{id}` (`ops_deployment`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun deployment(
+        id: kotlin.String,
+    ): OpsDeployment =
+        api(null, null, emptySet()).ops.opsDeployment(id = id)
+
+    /**
      * Require deployer grants
      *
      * From now on only granted deployers install; once.

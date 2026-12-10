@@ -63,9 +63,11 @@ jobs:
         working-directory: sdks
         run: pnpm install --frozen-lockfile
 
-      # Generates the vendored app clients (scripts/app-codegen.sh).
+      # Generates the vendored app clients (scripts/app-codegen.sh) and builds the ./mpk wasm.
       - name: Install the pinned Rust toolchain
         uses: ./.github/actions/rust-toolchain
+        with:
+          targets: wasm32-unknown-unknown
 
       # src/generated, src/products/kv and the receipt vectors are those of this
       # tree's docs/public/openapi.json, sdks/abi and crates/client/tests/fixtures.
@@ -135,6 +137,12 @@ jobs:
       - name: Install the JS workspace
         working-directory: sdks
         run: pnpm install --frozen-lockfile
+
+      # The build compiles the ./mpk wasm from crates/bundle-wasm.
+      - name: Install the pinned Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+        with:
+          targets: wasm32-unknown-unknown
 
       - name: Build
         working-directory: sdks/clients/mero-js

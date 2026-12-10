@@ -414,6 +414,21 @@ pub struct VerifiedContents {
     pub recipes: Vec<(String, Arc<[u8]>)>,
 }
 
+/// The node's whole check of an uploaded package: signature, digests, `minRuntimeVersion`
+/// against `runtime_version`, and that it ships WASM. Every caller that must refuse what a node
+/// refuses (the install path, a registry's upload) goes through here.
+pub fn verify_package(
+    data: Arc<[u8]>,
+    runtime_version: &Version,
+) -> eyre::Result<(VerifiedBundle, VerifiedContents)> {
+    let bundle = VerifiedBundle::open(data, runtime_version)?;
+    let contents = bundle.contents()?;
+    if contents.wasm.is_empty() {
+        eyre::bail!("the package ships no WASM");
+    }
+    Ok((bundle, contents))
+}
+
 /// A bundle whose manifest signature has been verified. The only way to obtain
 /// artifact bytes: every accessor checks the artifact digest against the signed
 /// manifest first, so unverified bytes have no representation.

@@ -39,6 +39,7 @@ async fn the_nodes_own_commands_cannot_be_called_as_methods() {
                 Some(json!({ "bundle": other })),
                 None,
                 None,
+                None,
             )
             .await;
         assert!(r.is_err(), "{who} upgraded through /intents: {r:?}");
@@ -126,6 +127,7 @@ async fn a_write_too_large_for_the_log_is_refused_at_once_on_every_node() {
                     &app,
                     "set",
                     Some(json!({ "key": "big", "value": big })),
+                    None,
                     None,
                     None,
                 )
@@ -395,6 +397,7 @@ async fn the_deployment_decides_who_upgrades_and_users_can_prove_it(
             &app,
             "set",
             Some(json!({ "key": "k", "value": "v" })),
+            None,
             None,
             None,
         )

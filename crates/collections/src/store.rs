@@ -2,6 +2,7 @@
 //! (`calimero_sdk::HostStore`), the system group's in the node, [`MemStore`] in tests.
 
 use crate::error::StorageError;
+#[allow(deprecated)]
 use crate::search::{RawPage, SearchMode};
 
 mod mem;
@@ -56,6 +57,7 @@ pub trait Store {
     ///
     /// # Errors
     /// The host's refusal, as its message.
+    #[allow(deprecated)]
     fn search(
         &self,
         table: &str,

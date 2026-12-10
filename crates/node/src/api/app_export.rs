@@ -12,6 +12,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use calimero_collections::encoding::key::{self, KeyPart};
 use calimero_log::{Group, PortableRow};
 use calimero_sealed::file::{
     ExportManifest, ExportRef, Segment, SegmentWriter, StreamPiece, StreamRecord,
@@ -29,10 +30,12 @@ use super::{
 };
 use crate::app::{rows, AppMachine};
 use crate::component::blobs::{BlobRecord, EgressState, FileSeal};
+use crate::component::tables::{JobDeliveries, JobPins, JobRuns, JobSteps, Jobs};
 use crate::error::ApiError;
 use crate::node::{off_workers, require_caught_up, Node, SHARED_HTTP_TIMEOUT};
 use crate::recovery_disk::write_row;
 use crate::stored;
+use crate::system::rows::Collection;
 use crate::types::{now_ms, AppRecord};
 
 const EXPORT_TMP_DIR: &str = "exports"; // under the data directory: the state segments of exports under way
@@ -506,7 +509,7 @@ struct Collected {
 }
 
 /// What an export does with a row of the app's state.
-enum Row {
+pub(crate) enum Row {
     Skip,
     State,
     File(ExportRef),
@@ -518,14 +521,17 @@ pub(super) fn exportable(f: &FileSeal) -> bool {
     !f.log && f.leaves() && f.scope.is_none()
 }
 
-/// Secrets and run scopes never leave; a file that may not leave, with its record, is not
-/// exported.
-fn classify(row: &PortableRow) -> eyre::Result<Row> {
+/// Secrets, run scopes and what a job's runner wrote never leave; a file that may not leave,
+/// with its record, is not exported.
+pub(crate) fn classify(row: &PortableRow) -> eyre::Result<Row> {
     let PortableRow::Hidden { tag, key, value } = row else {
         return Ok(Row::State);
     };
     if *tag == rows::CSECRET || *tag == rows::CRUNSCOPE {
         return Ok(Row::Skip);
+    }
+    if *tag == rows::TABLES {
+        return Ok(if jobs_row(key) { Row::Skip } else { Row::State });
     }
     if *tag != rows::CBLOB || key.len() != 32 {
         return Ok(Row::State);
@@ -542,6 +548,20 @@ fn classify(row: &PortableRow) -> eyre::Result<Row> {
             segments: f.segments,
         }),
     })
+}
+
+/// Whether a table row is a job's record, pin, delivery or run: the runner writes their steps,
+/// names, reasons and results.
+fn jobs_row(key: &[u8]) -> bool {
+    let parts = key::decode(key).unwrap_or_default();
+    let tables = [
+        Jobs::NAME,
+        JobPins::NAME,
+        JobSteps::NAME,
+        JobDeliveries::NAME,
+        JobRuns::NAME,
+    ];
+    matches!(parts.first(), Some(KeyPart::Str(table)) if tables.contains(&table.as_str()))
 }
 
 /// Reads the snapshot once: its state rows go to segment files in `dir`, its files are listed,

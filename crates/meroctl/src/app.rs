@@ -17,7 +17,7 @@ use clap::Subcommand;
 use serde_json::{json, Value};
 
 use crate::env::{load_dev_passkey, read_file, save_passkey, to_json, DevPasskey, Env, Home};
-use crate::registry::{Registry, DEFAULT_REGISTRY};
+use crate::registry::Registry;
 
 pub mod bytes_egress;
 pub mod check;
@@ -85,8 +85,8 @@ pub enum AppCmd {
         #[arg(long)]
         allow_incomplete: bool,
     },
-    /// The app's bytes egress switch: whether a caller outside its owner and organization may
-    /// be served its files. Without a state, read it (and whether the release declares
+    /// Allow public file links: whether a caller outside the app's instance (neither its owner,
+    /// its organization nor its grants) may be served its files. Without a state, read it (and whether the release declares
     /// `bytes.egress`). `on` or `off` sets it: its owner or an organization admin, with a
     /// passkey (`--dev-passkey` on a development cluster). Not the network egress of `org egress`.
     Egress {
@@ -131,9 +131,10 @@ pub enum PackageCmd {
         /// release, and every upload, is used only by its members.
         #[arg(long)]
         org: Option<String>,
-        /// The registry a version-less `PACKAGE` is looked up in.
-        #[arg(long, env = "CALIMERO_REGISTRY_URL", default_value = DEFAULT_REGISTRY)]
-        registry: String,
+        /// The registry a version-less `PACKAGE` is looked up in (default: the
+        /// `--profile`'s).
+        #[arg(long, env = "CALIMERO_REGISTRY_URL")]
+        registry: Option<String>,
         /// Its API key, for a private package (default: the one `meroctl
         /// registry login` saved).
         #[arg(long, env = "CALIMERO_REGISTRY_API_KEY", hide_env_values = true)]
@@ -384,7 +385,8 @@ pub async fn run_package(cmd: PackageCmd, env: &Env) -> eyre::Result<Value> {
             (None, Some(coords)) => {
                 let (package, version) = match (coords.contains('@'), version) {
                     (false, None) => {
-                        let registry = Registry::new(&registry, registry_api_key, &env.home)?;
+                        let url = env.home.registry_url(registry.as_deref());
+                        let registry = Registry::new(&url, registry_api_key, &env.home)?;
                         let version = latest(&registry, &coords).await?;
                         eprintln!(
                             "installing {coords}@{version}, the latest {} lists",
@@ -452,7 +454,8 @@ pub async fn release(a: &crate::make::ReleaseArgs, env: &Env) -> eyre::Result<Va
             .is_none()
             .then(|| a.registry_api_key.clone())
             .flatten();
-        let registry = Registry::new(&a.registry, key, &env.home)?;
+        let url = env.home.registry_url(a.registry.as_deref());
+        let registry = Registry::new(&url, key, &env.home)?;
         let published = registry.versions(&package).await?;
         if published
             .iter()

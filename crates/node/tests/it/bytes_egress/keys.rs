@@ -19,7 +19,7 @@ async fn a_key_in_the_page_namespace_is_refused_on_every_surface() {
         let args = Some(json!({ "id": w.file }));
         let got = client
             .apps()
-            .call(&w.app, "touchFile", args, Some("page:x"), None)
+            .call(&w.app, "touchFile", args, Some("page:x"), None, None)
             .await;
         reserved(got.expect_err("a call"), "call");
         let got = client

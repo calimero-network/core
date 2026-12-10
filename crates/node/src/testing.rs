@@ -180,6 +180,29 @@ pub(crate) fn prepare_delay(public_url: &str) -> Option<Duration> {
         .map(|(_, d)| *d)
 }
 
+/// Nodes whose relay waits a test's time for a holder's answer instead of
+/// [`crate::api::relay::RELAY_TIMEOUT`], by public URL.
+static RELAY_TIMEOUTS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Make the node at `public_url` give up on a holder it relays to after `timeout`, so a test
+/// sees a slow holder without slowing every other request in its cluster.
+pub fn relay_timeout(public_url: &str, timeout: Duration) {
+    if let Ok(mut t) = RELAY_TIMEOUTS.lock() {
+        t.retain(|(u, _)| u != public_url);
+        t.push((public_url.to_owned(), timeout));
+    }
+}
+
+/// The timeout [`relay_timeout`] set for the node at `public_url`.
+pub(crate) fn relay_timeout_override(public_url: &str) -> Option<Duration> {
+    RELAY_TIMEOUTS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(u, _)| u == public_url)
+        .map(|(_, t)| *t)
+}
+
 /// Nodes whose shared HTTP client (peers, job nodes, attestation) has a test's timeout
 /// instead of [`crate::node::SHARED_HTTP_TIMEOUT`], by data directory: a test's own
 /// temporary directory, where a public URL's port can be handed to a later test's node.
@@ -298,6 +321,16 @@ pub(crate) static EGRESS_STARTS: PerNode<u32> = PerNode::new();
 /// bytes egress on an app. Set it in `Cluster::start_with`'s `configure`.
 pub fn egress_starts_per_minute(data_dir: &std::path::Path, per_minute: u32) {
     EGRESS_STARTS.set(data_dir, per_minute);
+}
+
+/// Whether callers the app's grants reach count as inside for bytes egress.
+pub(crate) static GRANTS_INSIDE: PerNode<bool> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` judge a caller the grants reach as inside
+/// (the default) or, with `false`, as outside like a link visitor, so the outside path can be
+/// driven by a signed-in account.
+pub fn grants_inside(data_dir: &std::path::Path, inside: bool) {
+    GRANTS_INSIDE.set(data_dir, inside);
 }
 
 /// The egress log writes that fail next on a node, so a row that cannot be written is testable.

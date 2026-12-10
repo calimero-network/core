@@ -74,6 +74,7 @@ async fn apps_see_the_callers_organization_role_and_teams() {
             Some(json!({ "text": "hello" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -84,6 +85,7 @@ async fn apps_see_the_callers_organization_role_and_teams() {
             &app,
             "setPinned",
             Some(json!({ "text": "mine" })),
+            None,
             None,
             None,
         )
@@ -110,6 +112,7 @@ async fn apps_see_the_callers_organization_role_and_teams() {
             Some(json!({ "team": team, "text": "ship it" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -119,6 +122,7 @@ async fn apps_see_the_callers_organization_role_and_teams() {
             &app,
             "setTeamNote",
             Some(json!({ "team": team, "text": "x" })),
+            None,
             None,
             None,
         )
@@ -310,7 +314,7 @@ async fn teams_work_like_v1_subgroups() {
     // A call that writes nothing still runs for him.
     let read = bob
         .apps()
-        .call(&child_app, "len", Some(json!({})), None, None)
+        .call(&child_app, "len", Some(json!({})), None, None, None)
         .await
         .unwrap();
     assert_eq!(read.result, json!(1));

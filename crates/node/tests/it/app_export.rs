@@ -35,7 +35,7 @@ async fn put(client: &Client, app: &str, len: usize, seed: u64) -> String {
     let args = json!({ "len": len.to_string(), "seed": seed.to_string() });
     let made = client
         .apps()
-        .call(app, "putBig", Some(args), None, None)
+        .call(app, "putBig", Some(args), None, None, None)
         .await
         .map(|c| c.result)
         .unwrap();

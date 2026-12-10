@@ -7,7 +7,7 @@ use pyo3::types::{PyBytes, PyIterator};
 
 use super::prelude::*;
 use super::sealed::{as_response, collect, header_pairs, recoverable, RawRequest, RawResponse};
-use super::{credential, SealedNode};
+use super::{credential, RawAnswer, SealedNode};
 
 /// What a request that may answer a stream came back with.
 enum Opened {
@@ -147,7 +147,7 @@ impl PyCloudClient {
         path: String,
         headers: Vec<(String, String)>,
         body: Vec<u8>,
-    ) -> PyResult<(u16, Vec<(String, String)>, Py<PyAny>)> {
+    ) -> PyResult<RawAnswer> {
         let req = RawRequest {
             method,
             path,

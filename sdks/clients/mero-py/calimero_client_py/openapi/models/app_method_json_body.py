@@ -13,6 +13,7 @@ from typing import Union
 
 if TYPE_CHECKING:
     from ..models.confirm import Confirm
+    from ..models.app_method_json_body_max_usage import AppMethodJsonBodyMaxUsage
 
 
 T = TypeVar("T", bound="AppMethodJsonBody")
@@ -29,6 +30,7 @@ class AppMethodJsonBody:
             request sent again with it approves exactly that request.
         consistency (Union[Unset, AppMethodJsonBodyConsistency]):
         min_index (Union[Unset, int]):
+        max_usage (Union[Unset, AppMethodJsonBodyMaxUsage]):
     """
 
     args: Union[Unset, Any] = UNSET
@@ -36,9 +38,11 @@ class AppMethodJsonBody:
     confirm: Union[Unset, "Confirm"] = UNSET
     consistency: Union[Unset, AppMethodJsonBodyConsistency] = UNSET
     min_index: Union[Unset, int] = UNSET
+    max_usage: Union[Unset, "AppMethodJsonBodyMaxUsage"] = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.confirm import Confirm
+        from ..models.app_method_json_body_max_usage import AppMethodJsonBodyMaxUsage
 
         args = self.args
 
@@ -54,6 +58,10 @@ class AppMethodJsonBody:
 
         min_index = self.min_index
 
+        max_usage: Union[Unset, dict[str, Any]] = UNSET
+        if not isinstance(self.max_usage, Unset):
+            max_usage = self.max_usage.to_dict()
+
         field_dict: dict[str, Any] = {}
 
         field_dict.update({})
@@ -67,12 +75,15 @@ class AppMethodJsonBody:
             field_dict["consistency"] = consistency
         if min_index is not UNSET:
             field_dict["minIndex"] = min_index
+        if max_usage is not UNSET:
+            field_dict["maxUsage"] = max_usage
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         from ..models.confirm import Confirm
+        from ..models.app_method_json_body_max_usage import AppMethodJsonBodyMaxUsage
 
         d = dict(src_dict)
         args = d.pop("args", UNSET)
@@ -95,12 +106,20 @@ class AppMethodJsonBody:
 
         min_index = d.pop("minIndex", UNSET)
 
+        _max_usage = d.pop("maxUsage", UNSET)
+        max_usage: Union[Unset, AppMethodJsonBodyMaxUsage]
+        if isinstance(_max_usage, Unset):
+            max_usage = UNSET
+        else:
+            max_usage = AppMethodJsonBodyMaxUsage.from_dict(_max_usage)
+
         app_method_json_body = cls(
             args=args,
             idempotency_key=idempotency_key,
             confirm=confirm,
             consistency=consistency,
             min_index=min_index,
+            max_usage=max_usage,
         )
 
         return app_method_json_body

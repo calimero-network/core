@@ -8,6 +8,11 @@ sidebar:
 **Task:** find records by the words in them — notes that mention "invoice",
 titles that start with "roa" — without reading every record in the app.
 
+:::caution[Deprecated]
+Core's full-text search is deprecated and keeps working unchanged.
+Full-text search moves to Confidential Docs (`$text` / `$search`); core keeps only the primitives it is built on.
+:::
+
 Each node that holds a replica of the app keeps a full-text index
 ([tantivy](https://github.com/quickwit-oss/tantivy)) of the tables that declare
 search fields, built from the state it holds. The index is derived data: it is
@@ -51,7 +56,7 @@ pub fn find_notes(&self, text: String) -> app::Result<Vec<Note>> {
   holding any of the words is a hit, ranked by BM25, so one holding more of
   them, or rarer ones, comes first. `min_match` asks for at least that many of
   the words (0 or 1: any one; more than the text has: every word). It goes to
-  the host as `search.query-any` (`calimero:app@1.0.1`).
+  the host as `search.query-any` (`calimero:app@1.0.2`).
 
 ```rust
 let opts = SearchOpts::default().mode(SearchMode::Any { min_match: 2 });

@@ -106,7 +106,7 @@ pub struct Booking {
 | `iter()` / `scan_iter(opts)` / `find_iter(index, &prefix, opts)` | The same reads over every page, as an iterator (see [Iterating](#iterating)). |
 | `count(name, &prefix)` | A maintained count: one read when `prefix` names every field of the count. |
 | `len()` / `is_empty()` | How many records the table holds / whether none: one read of a maintained length (see [The length](#the-length)). |
-| `search(text, SearchOpts)` | Full-text search over `#[table(search = [..])]` fields, best match first (views only). |
+| `search(text, SearchOpts)` | Deprecated: full-text search over `#[table(search = [..])]` fields, best match first (views only). |
 
 Index and count names are camelCase (`by_start` → `"byStart"`); a name the
 table does not declare is `UnknownName`. Prefixes and bounds are `KeyPart`s:

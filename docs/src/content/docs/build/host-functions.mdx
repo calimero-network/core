@@ -101,6 +101,11 @@ starts an `#[app::action]` method and returns its key. See
 
 ## Files, blobs and search
 
+:::caution[Deprecated]
+Core's full-text search is deprecated and keeps working unchanged.
+Full-text search moves to Confidential Docs (`$text` / `$search`); core keeps only the primitives it is built on.
+:::
+
 `calimero_sdk::files` writes and reads files (`files::create()`,
 `files::open(&BlobRef)`, `files::info(&BlobRef)`). `Table::search` wraps
 `env::search_query`. See [Blobs](/build/guides/blobs/) and
@@ -135,7 +140,7 @@ To diagnose a production app, reproduce the call on a development node.
 
 ## The world underneath
 
-An app is a component of the world `calimero:app@1.0.1`
+An app is a component of the world `calimero:app@1.0.2`
 (`crates/app-wit/wit/calimero-app.wit`). It exports one function,
 `handle(kind, method, args) -> result<list<u8>, app-error>`, which
 `#[app::logic]` generates, and imports the interfaces below. The node refuses at

@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::calls::{component_failure, not_reserved};
-use super::{view_stream, ExportLimits};
+use super::{view_stream, ExportLimits, Reach};
 use crate::error::ApiError;
 use crate::node::{Node, ViewRequest};
 use crate::types::{AppRecord, Caller};
@@ -179,8 +179,14 @@ async fn serve(
             ..ViewRequest::new(app.app_id.clone(), method.to_owned(), args, Caller::Public)
         })
         .await?;
-    node.egress_reads(&app.app_id, &Caller::Public, false, &a.opened, true)
-        .await?;
+    node.egress_reads(
+        &app.app_id,
+        &Caller::Public,
+        &Reach::default(),
+        &a.opened,
+        true,
+    )
+    .await?;
     if let Some(e) = component_failure(a.index, &a.status, &a.error, a.timeout) {
         return Err(e);
     }

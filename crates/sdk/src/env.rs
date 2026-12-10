@@ -404,6 +404,10 @@ pub(crate) fn backend_fetch(
 
 /// Query the host's full-text index of `table` (views only). Prefer
 /// [`crate::Table::search`], which reads the records back.
+#[deprecated(
+    note = "full-text search moves to Confidential Docs: use its `$text` / `$search` query"
+)]
+#[allow(deprecated)]
 pub fn search_query(
     table: &str,
     text: &str,
