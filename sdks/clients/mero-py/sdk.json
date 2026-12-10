@@ -13,6 +13,7 @@
   "inputs": [
     "docs/public/openapi.json",
     "crates/client/tests/fixtures/stream-vectors.json",
+    "crates/client/tests/fixtures/receipt-vectors.json",
     "crates/client",
     "crates/identity",
     "crates/sealed",

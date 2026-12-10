@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 fn abi_reads_method_attributes() {
     let abi = Abi::from_json(&json!({
         "abiVersion": 1,
-        "world": "calimero:app@1.0.2",
+        "world": "calimero:app@1.0.8",
         "methods": {
             "init": { "kind": "init", "params": [], "returns": null },
             "book": { "kind": "call", "params": [["roomId", "string"]], "returns": "string" },
@@ -280,7 +280,7 @@ fn bad_compute_caps_are_refused() {
 fn a_compute_world_abi_lists_compute_methods_without_their_result_methods() {
     let only_digest = json!({
         "abiVersion": 1,
-        "world": "calimero:app/compute@1.0.2",
+        "world": "calimero:app/compute@1.0.8",
         "methods": { "digest": { "kind": "compute", "compute": { "fuel": 5, "result": "onDone" } } },
     });
     let abi = Abi::from_json(&only_digest).unwrap();
@@ -299,7 +299,7 @@ fn a_compute_world_abi_lists_compute_methods_without_their_result_methods() {
         Err(PrepareError::BadAbi(_))
     ));
     let mut app_world = only_digest;
-    app_world["world"] = json!("calimero:app@1.0.2");
+    app_world["world"] = json!("calimero:app@1.0.8");
     assert!(matches!(
         Abi::from_json(&app_world),
         Err(PrepareError::BadAbi(_))
@@ -409,7 +409,7 @@ fn only_a_view_is_public() {
 /// public or not.
 #[test]
 fn an_abi_declaring_a_node_reserved_name_is_refused() {
-    for name in ["__secrets", "__run", "__pipeline_run", "__anything"] {
+    for name in ["__secrets", "__run", "__anything"] {
         for method in [
             json!({ "kind": "view" }),
             json!({ "kind": "view", "publicView": true }),
@@ -449,4 +449,54 @@ fn a_public_methods_rate_is_read_and_checked() {
         );
     }
     assert!(abi(json!({ "kind": "call", "rate": "5/s" })).is_err());
+}
+
+/// `jobDelivery` marks the one call a job's delivered file reaches; only the node runs it, so it
+/// takes no caller-facing flag and no other kind carries it.
+#[test]
+fn job_delivery_is_one_plain_call_only_the_node_reaches() {
+    let read = abi(json!({
+        "onDelivered": { "kind": "call", "jobDelivery": true },
+        "plain": { "kind": "call" },
+    }))
+    .unwrap();
+    assert!(read.methods["onDelivered"].job_delivery);
+    assert!(!read.methods["plain"].job_delivery);
+    assert_eq!(read.job_delivery_method(), Some("onDelivered"));
+    for kind in ["view", "init", "action"] {
+        let methods = json!({ "x": { "kind": kind, "jobDelivery": true } });
+        assert!(
+            matches!(abi(methods), Err(PrepareError::BadAbi(_))),
+            "{kind}"
+        );
+    }
+    let timer = json!({ "x": { "kind": "timer", "every": "1m", "jobDelivery": true } });
+    assert!(matches!(abi(timer), Err(PrepareError::BadAbi(_))));
+    for (flag, value) in [
+        ("acceptsBody", json!(true)),
+        ("computeResult", json!(true)),
+        ("public", json!(true)),
+        ("allowSystem", json!(true)),
+        ("allowAction", json!(true)),
+        ("confirm", json!(true)),
+        ("allowApps", json!(["*"])),
+    ] {
+        let mut method = json!({ "kind": "call", "jobDelivery": true });
+        method[flag] = value;
+        assert!(
+            matches!(abi(json!({ "x": method })), Err(PrepareError::BadAbi(_))),
+            "{flag}"
+        );
+    }
+    let two = json!({
+        "a": { "kind": "call", "jobDelivery": true },
+        "b": { "kind": "call", "jobDelivery": true },
+    });
+    assert!(matches!(abi(two), Err(PrepareError::BadAbi(_))));
+    assert_eq!(
+        abi(json!({ "plain": { "kind": "call" } }))
+            .unwrap()
+            .job_delivery_method(),
+        None
+    );
 }

@@ -665,6 +665,7 @@ mod tests {
                 sample_assignment(),
                 Vec::new(),
                 [0; 32],
+                [0; 32],
                 Arc::clone(&prepared),
                 seed(),
                 PathBuf::new(),

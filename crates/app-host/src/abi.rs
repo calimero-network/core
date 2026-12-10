@@ -69,6 +69,8 @@ pub struct MethodAbi {
     pub compute_result: bool,
     /// A call that takes the byte body of the request that calls it (`acceptsBody`).
     pub accepts_body: bool,
+    /// Receives a job's delivered files (`jobDelivery`); only the node's delivery runs it.
+    pub job_delivery: bool,
     /// A view served to anyone, with no credentials, at `GET /apps/{app}/public/{method}`
     /// (`publicView`).
     pub public_view: bool,
@@ -130,6 +132,13 @@ pub struct Abi {
 }
 
 impl Abi {
+    /// The name of the app's `jobDelivery` method, if it declares one.
+    #[must_use]
+    pub fn job_delivery_method(&self) -> Option<&str> {
+        let mut found = self.methods.iter().filter(|(_, m)| m.job_delivery);
+        found.next().map(|(name, _)| name.as_str())
+    }
+
     /// Reads the `calimero:abi` JSON. `abiVersion` is required and must be supported.
     /// Unknown keys, top level or per method, are ignored so newer builds stay readable;
     /// a known key with a value of the wrong shape is refused.
@@ -161,6 +170,9 @@ impl Abi {
             check_compute_world(&methods)?;
         } else {
             check_compute(&methods)?;
+        }
+        if methods.values().filter(|m| m.job_delivery).count() > 1 {
+            return Err(bad("an app declares at most one jobDelivery method"));
         }
         Ok(Self { methods })
     }
@@ -254,6 +266,12 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
             "{name}: `computeResult` is only for call methods"
         )));
     }
+    let job_delivery = flag(fields, "jobDelivery", name)?;
+    if job_delivery && !node_only_call(fields, &kind, name)? {
+        return Err(bad(format!(
+            "{name}: `jobDelivery` is a plain call no caller but the node reaches"
+        )));
+    }
     if (kind == MethodKind::Timer) != every.is_some() {
         return Err(bad(format!(
             "{name}: `every` is required on timers and refused elsewhere"
@@ -281,6 +299,7 @@ fn method_abi(name: &str, json: &Value) -> Result<MethodAbi, PrepareError> {
         },
         compute_result,
         accepts_body,
+        job_delivery,
         public_view,
         subscribable,
         watch_interval,
@@ -340,6 +359,30 @@ fn action_wall_secs(fields: &Map<String, Value>, name: &str) -> Result<u32, Prep
                 "{name}: action.wallSecs is not an integer in 1..={MAX_ACTION_WALL_SECS}"
             ))
         })
+}
+
+/// Whether a method of `kind` with `fields` is a call no client, app, action or system caller
+/// reaches, and takes no body.
+fn node_only_call(
+    fields: &Map<String, Value>,
+    kind: &MethodKind,
+    name: &str,
+) -> Result<bool, PrepareError> {
+    let reached = [
+        "acceptsBody",
+        "computeResult",
+        "public",
+        "allowSystem",
+        "allowAction",
+        "confirm",
+    ]
+    .into_iter()
+    .map(|key| flag(fields, key, name))
+    .collect::<Result<Vec<_>, _>>()?;
+    let apps = fields
+        .get("allowApps")
+        .is_some_and(|a| a.as_array().is_none_or(|a| !a.is_empty()));
+    Ok(*kind == MethodKind::Call && !apps && !reached.contains(&true))
 }
 
 /// A compute method's `result` names a `computeResult` method of the same ABI.

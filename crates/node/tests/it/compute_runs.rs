@@ -346,6 +346,7 @@ impl Rig {
             id_seq: 0,
             origins: Default::default(),
             pins: Vec::new(),
+            charged: 0,
         }))
     }
 
@@ -585,6 +586,7 @@ async fn a_final_not_signed_by_the_assigned_job_node_changes_nothing() {
         id_seq: 0,
         origins: Default::default(),
         pins: Vec::new(),
+        charged: 0,
     }));
     let (_index, answer) = g
         .write(calimero_node::component::encode_entry(&forged))
@@ -1621,6 +1623,7 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
         let upgrade = ComponentCmd::Upgrade {
             bundle,
             compute_bundle: compute,
+            job_delivery: None,
             base_index: base,
         };
         let _answer = g
@@ -1663,6 +1666,7 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             id_seq: 0,
             outcome,
             xcall: None,
+            delivery: None,
         }));
         let _answer = g
             .write(calimero_node::component::encode_entry(&entry))

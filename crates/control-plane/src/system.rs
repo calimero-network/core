@@ -9,7 +9,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use calimero_bundle::UpgradeAuthority;
 use calimero_collections::KeyPart;
 use calimero_identity::Credential;
-use calimero_pipeline::PriceTable;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::error;
@@ -68,7 +67,7 @@ pub use deployments::{
     unit_matches, utc_month, MAX_SECRET_LIMIT_PATTERN_BYTES, MAX_SECRET_LIMIT_UNITS,
     MAX_SECRET_USE_NOTES,
 };
-pub use fleet::Fleet;
+pub use fleet::{Fleet, PriceTable};
 pub use orgs::tenant_marks_lag;
 pub use orgs::Orgs;
 pub use orgs::{
@@ -285,8 +284,8 @@ fn named_pool_for(
 }
 
 /// What the compute queue would grant one payer at once, past every run already in it: the free
-/// places of each pool and the runs and fuel left under the payer's quotas. The pipeline leader
-/// sizes a fan-out wave by it ([Fan-out](https://calimero-network.github.io/core/protocol/compute-actions/#fan-out)).
+/// places of each pool and the runs and fuel left under the payer's quotas. A job's tick
+/// sizes the starts it makes by it.
 #[derive(Clone, Debug)]
 pub struct QueueRoom {
     pools: BTreeMap<String, PoolConfig>,
@@ -505,11 +504,6 @@ pub const QUOTA_PREFIX: &str = "quota exceeded";
 const COMPUTE_NOT_AN_APP: &str = "a compute component is run by job nodes, never as an app";
 
 /// The refusal when an app names a compute component its bundle's release does not ship.
-/// The refusal of an uninstall of a release another release's pipelines pin as a module.
-pub const MODULE_IN_USE: Rejection = Rejection::new(
-    RejectionKind::ModuleInUse,
-    "an installed release's pipelines use that release as a module; uninstall them first",
-);
 const COMPUTE_NOT_SHIPPED: &str = "that compute component is not shipped with the app's bundle";
 
 /// The refusal when an app names a release that does not ship its bundle.
@@ -597,30 +591,6 @@ pub struct PackageRecord {
     pub versions: BTreeMap<String, PackageVersion>,
 }
 
-/// A pipeline a release registers: the SHA-256 of its canonical JSON, a content-addressed
-/// part of the release, and the most fuel one run of it can burn.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PipelineRef {
-    pub hash: String,
-    /// Decimal `u128`: JSON numbers do not hold one.
-    pub worst_case_fuel: String,
-    /// The other packages' modules the pipeline names, by the reference as written (`self`
-    /// excluded), each pinned to the release it was installed against.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub modules: BTreeMap<String, ModulePin>,
-}
-
-/// The release of another package a pipeline's module reference resolved to at install.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModulePin {
-    pub package: String,
-    pub version: String,
-    /// The release's compute component, as a bundle hash.
-    pub compute: String,
-}
-
 /// What a compute method declares it may use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -682,10 +652,6 @@ pub struct PackageVersion {
     /// Absent in releases from before: every part then counts the whole `.mpk`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub part_sizes: BTreeMap<String, u64>,
-    /// Pipeline name -> its registered form. Left out when empty, so a record of a release
-    /// without pipelines reads and writes as it did; an older node ignores the field.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub pipelines: BTreeMap<String, PipelineRef>,
     /// The manifest's display metadata (name, description, icon, ...).
     #[serde(default)]
     pub metadata: Value,
@@ -768,31 +734,10 @@ impl PackageVersion {
         }
     }
 
-    /// Whether the release ships pipelines and no WASM at all. It is recorded as a compute-only
-    /// release whose one part is its own `.mpk` (never a hash of a component), so an app of it
-    /// has a bundle to name and nothing to load.
-    #[must_use]
-    pub fn pipelines_only(&self) -> bool {
-        self.components == Components::ComputeOnly
-            && self.compute.get("").is_some_and(|h| *h == self.mpk)
-    }
-
-    /// The compute component a pipeline's `self` module is: the single-service release's, none
-    /// for a release that ships only pipelines.
+    /// The release's compute component when it ships one without services.
     #[must_use]
     pub fn own_compute(&self) -> Option<&String> {
-        self.compute.get("").filter(|_| !self.pipelines_only())
-    }
-
-    /// The compute components an app of the release runs its own compute in, by service: none
-    /// for a release that ships only pipelines, whose recorded part is no component.
-    #[must_use]
-    pub fn app_compute(&self) -> BTreeMap<String, String> {
-        if self.pipelines_only() {
-            BTreeMap::new()
-        } else {
-            self.compute.clone()
-        }
+        self.compute.get("")
     }
 
     /// Every WASM the release records under `package`, with the part of the release it is:
@@ -3268,7 +3213,7 @@ impl SystemState {
     }
 
     /// Whether a release of a package signed by `signer`, installed by `actor` and private to
-    /// `private_for` (`None`: not private), may pin `m` of `module` as a pipeline module: one
+    /// `private_for` (`None`: not private), may pin `m` of `module`: one
     /// `actor` may use that is not recorded private, the operator's, its own signer's, or a
     /// private one installed for every organization the installing release is private to, which
     /// must name at least one: the actor's own memberships never widen a release private to none.
@@ -3294,6 +3239,20 @@ impl SystemState {
             }
     }
 
+    /// Whether the release `m` is private to organizations and `who` belongs to one of them, an
+    /// organization read from `extra` when it holds it ([`Self::member_of_with`]).
+    #[must_use]
+    pub fn installed_for_member(
+        &self,
+        m: &PackageVersion,
+        who: &str,
+        extra: &BTreeMap<OrgId, Org>,
+    ) -> bool {
+        who != OPERATOR
+            && m.visibility == Some(Visibility::Private)
+            && m.orgs.iter().any(|o| self.member_of_with(o, who, extra))
+    }
+
     /// Whether `hash` is a release's compute component, which no app runs.
     #[must_use]
     pub fn is_compute_bundle(&self, hash: &str) -> bool {
@@ -3315,19 +3274,6 @@ impl SystemState {
                 .get(&r.version)
         })
         .map_or(Components::App, |v| v.components)
-    }
-
-    /// Whether `r` names an installed release that ships only pipelines.
-    #[must_use]
-    pub fn pipelines_only_release(&self, r: Option<&PackageRef>) -> bool {
-        r.and_then(|r| {
-            self.packages
-                .records
-                .get(&r.package)?
-                .versions
-                .get(&r.version)
-        })
-        .is_some_and(PackageVersion::pipelines_only)
     }
 
     /// Whether `r` names an installed release whose service `r.service` is
@@ -4954,7 +4900,6 @@ impl SystemState {
     ) -> Result<(), &'static str> {
         if record.apps.is_some()
             || record.methods.is_some()
-            || record.pipelines.is_some()
             || record.read_only
             || record.allow_confirm
         {
@@ -6321,9 +6266,6 @@ pub fn api_key_args(
     if let (Some(scope), Some(obj)) = (&record.upgrades, args.as_object_mut()) {
         let _prev = obj.insert("upgrades".to_owned(), json!(scope));
     }
-    if let (Some(pipelines), Some(obj)) = (&record.pipelines, args.as_object_mut()) {
-        let _prev = obj.insert("pipelines".to_owned(), json!(pipelines));
-    }
     // Likewise `then`, stated only by a key made with follow-up calls.
     if let Some(obj) = args.as_object_mut().filter(|_| !then.is_empty()) {
         let _prev = obj.insert("then".to_owned(), json!(then));
@@ -6939,7 +6881,7 @@ pub enum SystemCmd {
         /// The run's memory cap, which picks its pool; absent (0) from a leader that sends none.
         #[serde(default)]
         memory_mib: u32,
-        /// A pipeline step's named pool: the run goes there (it must fit `memory_mib`) instead
+        /// A step's named pool: the run goes there (it must fit `memory_mib`) instead
         /// of by memory.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pool: Option<String>,

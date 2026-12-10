@@ -98,7 +98,7 @@ fn pack_ships_what_it_is_given_and_declares_it() {
     let files = pack(d, &[], true).unwrap();
     assert_eq!(names(&files), ["app.wasm", "manifest.json"]);
     let m = manifest(&files);
-    assert!(m.get("compute").is_none() && m.get("pipelines").is_none());
+    assert!(m.get("compute").is_none());
     assert_eq!(m["signature"]["algorithm"], "ed25519");
     assert_eq!(m["signerId"], calimero_dev_signer());
 
@@ -115,43 +115,9 @@ fn pack_ships_what_it_is_given_and_declares_it() {
     assert_eq!(names(&files), ["compute.wasm", "manifest.json"]);
     assert!(manifest(&files).get("wasm").is_none());
 
-    // Pipelines, each under pipelines/.
     std::fs::write(d.join("first.yaml"), "name: first\n").unwrap();
-    std::fs::write(d.join("second.yaml"), "name: second\n").unwrap();
-    let files = pack(
-        d,
-        &[
-            "--compute",
-            "compute.component.wasm",
-            "--pipeline",
-            "first.yaml",
-            "--pipeline",
-            "second.yaml",
-        ],
-        false,
-    )
-    .unwrap();
-    assert_eq!(
-        names(&files),
-        [
-            "compute.wasm",
-            "manifest.json",
-            "pipelines/first.yaml",
-            "pipelines/second.yaml"
-        ]
-    );
-    let declared = &manifest(&files)["pipelines"];
-    assert_eq!(declared[0]["path"], "pipelines/first.yaml");
-    assert_eq!(declared[1]["path"], "pipelines/second.yaml");
 
-    // Pipelines alone, for a package whose steps all name registry modules.
-    let files = pack(d, &["--pipeline", "first.yaml"], false).unwrap();
-    assert_eq!(names(&files), ["manifest.json", "pipelines/first.yaml"]);
-    let m = manifest(&files);
-    assert!(m.get("wasm").is_none() && m.get("compute").is_none());
-    assert_eq!(m["pipelines"][0]["path"], "pipelines/first.yaml");
-
-    // Recipes, each under recipes/ and declared apart from the pipelines.
+    // Recipes, each under recipes/.
     let files = pack(
         d,
         &[
@@ -169,7 +135,6 @@ fn pack_ships_what_it_is_given_and_declares_it() {
     );
     let m = manifest(&files);
     assert_eq!(m["recipes"][0]["path"], "recipes/first.yaml");
-    assert!(m.get("pipelines").is_none());
     std::fs::write(d.join("notes.txt"), "x").unwrap();
     assert!(pack(d, &["--recipe", "notes.txt"], true)
         .unwrap_err()
@@ -229,18 +194,16 @@ fn pack_refuses_what_the_node_would_refuse() {
     assert!(pack(d, &["--compute", "bad.wasm"], true)
         .unwrap_err()
         .contains("not a WASM component"));
-    // Two pipelines with one name.
+    // Two recipes with one name.
     for sub in ["a", "b"] {
         std::fs::create_dir_all(d.join(sub)).unwrap();
         std::fs::write(d.join(sub).join("p.yaml"), "name: p\n").unwrap();
     }
-    assert!(pack(
-        d,
-        &["--pipeline", "a/p.yaml", "--pipeline", "b/p.yaml"],
-        true
-    )
-    .unwrap_err()
-    .contains("same name"));
+    assert!(
+        pack(d, &["--recipe", "a/p.yaml", "--recipe", "b/p.yaml"], true)
+            .unwrap_err()
+            .contains("same name")
+    );
     // Frontend files the node refuses, and a build without its entry.
     for (name, code) in [
         ("bad name.html", "FRONTEND_UNSAFE_PATH"),
@@ -872,7 +835,7 @@ fn sha256_hex(data: &[u8]) -> String {
 }
 
 /// `--service NAME=PATH` packs a multi-service package: each service's
-/// component (and compute component, and pipelines) under `services/`, declared
+/// component (and compute component) under `services/`, declared
 /// in the manifest's `services` as the node reads it, signed over all of it.
 #[test]
 fn pack_writes_a_package_of_several_services() {
@@ -885,7 +848,6 @@ fn pack_writes_a_package_of_several_services() {
         [COMPONENT, b"compute"].concat(),
     )
     .unwrap();
-    std::fs::write(d.join("nightly.yaml"), "name: nightly\n").unwrap();
     let _ = ok(&meroctl(d, &["app", "signer", "new", "k.json"]));
     let answer = ok(&meroctl(
         d,
@@ -902,8 +864,6 @@ fn pack_writes_a_package_of_several_services() {
             "room=room.wasm",
             "--service-compute",
             "room=room-compute.wasm",
-            "--service-pipeline",
-            "room=nightly.yaml",
             "--key",
             "k.json",
             "--out",
@@ -919,7 +879,6 @@ fn pack_writes_a_package_of_several_services() {
             "services/directory.wasm",
             "services/room.compute.wasm",
             "services/room.wasm",
-            "services/room/pipelines/nightly.yaml",
         ]
     );
     let m = manifest(&files);
@@ -933,10 +892,6 @@ fn pack_writes_a_package_of_several_services() {
         (&services[0]["wasm"], "services/directory.wasm"),
         (&services[1]["wasm"], "services/room.wasm"),
         (&services[1]["compute"], "services/room.compute.wasm"),
-        (
-            &services[1]["pipelines"][0],
-            "services/room/pipelines/nightly.yaml",
-        ),
     ] {
         assert_eq!(artifact["path"], path);
         assert_eq!(artifact["hash"], sha256_hex(&files[path]));
@@ -1050,11 +1005,7 @@ fn pack_refuses_services_it_cannot_pack() {
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
     // The single-service flags beside --service.
-    for flag in [
-        &["--wasm", "a.wasm"][..],
-        &["--compute", "a.wasm"],
-        &["--pipeline", "p.yaml"],
-    ] {
+    for flag in [&["--wasm", "a.wasm"][..], &["--compute", "a.wasm"]] {
         let mut extra = vec!["--service", "a=a.wasm"];
         extra.extend(flag);
         let err = refused(&extra);
@@ -1065,13 +1016,9 @@ fn pack_refuses_services_it_cannot_pack() {
     assert!(refused(&["--service", "a/b=a.wasm"]).contains("service name"));
     assert!(refused(&["--service", "a.b=a.wasm"]).contains("service name"));
     assert!(refused(&["--service", "a=a.wasm", "--service", "a=a.wasm"]).contains("twice"));
-    // A compute component or pipeline for a service the package does not have.
+    // A compute component for a service the package does not have.
     assert!(
         refused(&["--service", "a=a.wasm", "--service-compute", "b=a.wasm"])
-            .contains("no service b")
-    );
-    assert!(
-        refused(&["--service", "a=a.wasm", "--service-pipeline", "b=p.yaml"])
             .contains("no service b")
     );
     // ... or with no --service at all.

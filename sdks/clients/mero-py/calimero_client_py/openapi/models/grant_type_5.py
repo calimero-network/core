@@ -7,7 +7,6 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from ..models.grant_type_5_kind import GrantType5Kind
-from ..types import UNSET, Unset
 from typing import Union
 
 T = TypeVar("T", bound="GrantType5")

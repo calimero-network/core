@@ -19,6 +19,7 @@ const GUESTS: &[&str] = &[
     "apps/compute-redact",
     "apps/fixture-captcha",
     "apps/fixture-compute",
+    "apps/fixture-compute-v2",
     "apps/fixture-files",
     "apps/fixture-kv",
     "apps/fixture-notes-v1",

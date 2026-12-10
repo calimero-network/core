@@ -13,6 +13,7 @@ fn egressing_call(args: Value) -> ComponentCmd {
         id_seq: 0,
         outcome: Outcome::default(),
         xcall: None,
+        delivery: None,
         base_digest: None,
         body: None,
         received: Vec::new(),
@@ -181,8 +182,10 @@ fn a_call_that_submits_a_job_is_a_write() {
             job: "j1".into(),
             submission: crate::component::jobs::Submission::default(),
             methods: std::collections::BTreeMap::new(),
+            release: String::new(),
             owner: String::new(),
             modules: Vec::new(),
+            charged: 0,
         }],
         ..Outcome::default()
     };
@@ -225,7 +228,6 @@ fn a_final_is_charged_for_its_result_methods_files_only() {
         size,
         sha256: calimero_log::Bytes(vec![1; 32]),
         segments: vec!["cd".repeat(32)],
-        scope: None,
     };
     let entry = FinalEntry {
         run: "r".into(),
@@ -246,6 +248,7 @@ fn a_final_is_charged_for_its_result_methods_files_only() {
         id_seq: 0,
         origins: Default::default(),
         pins: Vec::new(),
+        charged: 0,
     };
     assert_eq!(
         new_file_bytes(&ComponentCmd::ComputeFinal(Box::new(entry))),
@@ -254,6 +257,55 @@ fn a_final_is_charged_for_its_result_methods_files_only() {
     );
     let attempt = ComponentCmd::Barrier;
     assert_eq!(new_file_bytes(&attempt), Some(0));
+}
+
+#[test]
+fn a_joined_file_is_charged_as_the_parts_it_consumes_were() {
+    use crate::component::{FileMark, FinalEntry, FinalOutcome, JoinMark};
+    use crate::job_wire::ReportUsage;
+    let file = |id: &str, size| FileMark {
+        content_type: None,
+        id: id.repeat(32),
+        size,
+        sha256: calimero_log::Bytes(vec![1; 32]),
+        segments: vec!["cd".repeat(32)],
+    };
+    let result = |joins| Outcome {
+        files: vec![file("ab", 30), file("ef", 4)],
+        joins,
+        ..Outcome::default()
+    };
+    let charged = |joins| {
+        let entry = FinalEntry {
+            run: "r".into(),
+            attempt: 1,
+            outcome: FinalOutcome::Done,
+            report: None,
+            signature: None,
+            outputs: Vec::new(),
+            log: None,
+            usage: ReportUsage::default(),
+            result: result(joins),
+            base_index: 0,
+            ts_ms: 0,
+            id_term: 0,
+            id_seq: 0,
+            origins: Default::default(),
+            pins: Vec::new(),
+            charged: 0,
+        };
+        new_file_bytes(&ComponentCmd::ComputeFinal(Box::new(entry)))
+    };
+    assert_eq!(charged(Vec::new()), Some(34));
+    let join = JoinMark {
+        id: "ab".repeat(32),
+        parts: vec!["01".repeat(32), "02".repeat(32)],
+    };
+    assert_eq!(
+        charged(vec![join]),
+        Some(4),
+        "the 30 are the parts' already"
+    );
 }
 
 fn big_final(result_bytes: usize, outputs: usize) -> ComponentCmd {
@@ -265,7 +317,6 @@ fn big_final(result_bytes: usize, outputs: usize) -> ComponentCmd {
         size: 10,
         sha256: calimero_log::Bytes(vec![1; 32]),
         segments: vec!["cd".repeat(32)],
-        scope: None,
     };
     ComponentCmd::ComputeFinal(Box::new(FinalEntry {
         run: "r".into(),
@@ -290,6 +341,7 @@ fn big_final(result_bytes: usize, outputs: usize) -> ComponentCmd {
         id_seq: 0,
         origins: Default::default(),
         pins: Vec::new(),
+        charged: 0,
     }))
 }
 
@@ -372,8 +424,17 @@ fn compute_and_compute_result_methods_are_refused_to_every_caller() {
     for caller in [account, Caller::System, Caller::Public] {
         for (view, from_action) in [(false, false), (true, false), (false, true)] {
             for method in ["digest", "onDone"] {
-                let refused = abi_check(&prepared, method, &caller, view, true, from_action, false)
-                    .unwrap_err();
+                let refused = abi_check(
+                    &prepared,
+                    method,
+                    &caller,
+                    view,
+                    true,
+                    from_action,
+                    false,
+                    false,
+                )
+                .unwrap_err();
                 assert_eq!(refused.details["code"], "WrongKind", "{method} {caller:?}");
             }
         }
@@ -385,9 +446,71 @@ fn compute_and_compute_result_methods_are_refused_to_every_caller() {
         false,
         true,
         false,
+        false,
         false
     )
     .is_ok());
+}
+
+#[test]
+fn a_job_delivery_method_is_reached_only_by_a_delivery() {
+    let abi = calimero_app_host::Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "onDelivered": { "kind": "call", "jobDelivery": true },
+            "plain": { "kind": "call", "allowSystem": true, "allowApps": ["*"] },
+        }
+    }))
+    .unwrap();
+    let prepared = Prepared {
+        hash: String::new(),
+        abi,
+        inner: std::sync::Arc::new(()),
+    };
+    let check = |method: &str, caller: &Caller, view: bool, action: bool, delivery: bool| {
+        abi_check(
+            &prepared, method, caller, view, true, action, false, delivery,
+        )
+        .map_err(|e| e.details["code"].clone())
+    };
+    let account = Caller::Account {
+        account: "alice".to_owned(),
+    };
+    let app = Caller::App {
+        app: "com.other".to_owned(),
+    };
+    let refused = Err(json!("WrongKind"));
+    // A client's call, with or without a body, a view, an xcall, a timer's or a handler's
+    // system call, and an action: none is a delivery.
+    assert_eq!(check("onDelivered", &account, false, false, false), refused);
+    assert_eq!(check("onDelivered", &account, true, false, false), refused);
+    assert_eq!(check("onDelivered", &app, false, false, false), refused);
+    assert_eq!(
+        check("onDelivered", &Caller::System, false, false, false),
+        refused
+    );
+    assert_eq!(check("onDelivered", &account, false, true, false), refused);
+    assert_eq!(
+        check("onDelivered", &Caller::Public, false, false, false),
+        refused
+    );
+    // A delivery runs that method alone, as the system, never as a view or from an action.
+    assert_eq!(
+        check("onDelivered", &Caller::System, false, false, true),
+        Ok(())
+    );
+    assert_eq!(check("plain", &Caller::System, false, false, true), refused);
+    assert_eq!(check("onDelivered", &account, false, false, true), refused);
+    assert_eq!(check("onDelivered", &app, false, false, true), refused);
+    assert_eq!(
+        check("onDelivered", &Caller::System, true, false, true),
+        refused
+    );
+    assert_eq!(
+        check("onDelivered", &Caller::System, false, true, true),
+        refused
+    );
+    assert_eq!(check("plain", &Caller::System, false, false, false), Ok(()));
 }
 
 #[test]
@@ -406,7 +529,7 @@ fn the_anonymous_caller_reaches_a_public_view_only_through_the_public_route() {
         inner: std::sync::Arc::new(()),
     };
     let check = |method: &str, caller: &Caller, view: bool, route: bool| {
-        abi_check(&prepared, method, caller, view, true, false, route)
+        abi_check(&prepared, method, caller, view, true, false, route, false)
     };
     let account = Caller::Account {
         account: "alice".to_owned(),
@@ -444,6 +567,42 @@ fn the_anonymous_caller_reaches_a_public_view_only_through_the_public_route() {
     assert!(
         check("shown", &account, true, false).is_ok(),
         "a signed-in caller as before"
+    );
+}
+
+#[test]
+fn a_delivery_whose_method_an_upgrade_moved_is_retried_not_dead_lettered() {
+    // The release after the upgrade marks `onFiles`; the leader's request still names
+    // `onDelivered`, read from the release before it. The conflicted entry runs again
+    // inside `call_component` with the same request, judged against the new release.
+    let abi = calimero_app_host::Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "onDelivered": { "kind": "call", "allowSystem": true },
+            "onFiles": { "kind": "call", "jobDelivery": true },
+        }
+    }))
+    .unwrap();
+    let after = Prepared {
+        hash: String::new(),
+        abi,
+        inner: std::sync::Arc::new(()),
+    };
+    let ran = abi_check(
+        &after,
+        "onDelivered",
+        &Caller::System,
+        false,
+        false,
+        false,
+        false,
+        true,
+    )
+    .map(|()| false);
+    assert_eq!(
+        settle(&ran, 0, 1),
+        Settled::Retry,
+        "a moved method is retried with the running release, not ended: {ran:?}"
     );
 }
 
@@ -526,4 +685,46 @@ fn an_egress_row_needs_the_logged_version() {
     assert!(require_row_logged(true, false).is_err_and(|e| e.code == "FEATURE_NOT_ACTIVE"));
     assert!(require_row_logged(true, true).is_ok());
     assert!(require_row_logged(false, false).is_ok());
+}
+
+#[test]
+fn a_resume_charges_nothing_as_its_files_move_with_their_charge() {
+    let resume = JobChange::Resume {
+        job: "j1-1-0".into(),
+        of: "j0-1-0".into(),
+        max_usage: None,
+        by_owner: false,
+        release: String::new(),
+        owner: String::new(),
+    };
+    let cmd = ComponentCmd::Call(Box::new(crate::component::CallEntry {
+        base_digest: None,
+        body: None,
+        received: Vec::new(),
+        body_hash: None,
+        via: None,
+        max_usage: None,
+        method: "m".into(),
+        args: serde_json::Value::Null,
+        caller: Caller::Account {
+            account: "a".into(),
+        },
+        idempotency_key: None,
+        consent: None,
+        ts_ms: 1,
+        base_index: 0,
+        id_term: 1,
+        id_seq: 1,
+        outcome: Outcome {
+            job_changes: vec![resume],
+            ..Outcome::default()
+        },
+        xcall: None,
+        delivery: None,
+        egressed: None,
+        opened: None,
+        page_key: false,
+        judged: false,
+    }));
+    assert_eq!(new_file_bytes(&cmd), Some(0));
 }

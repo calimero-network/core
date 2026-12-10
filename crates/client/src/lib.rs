@@ -9,16 +9,15 @@
 //! Crate guide: [`crates/client/AGENTS.md`](https://github.com/calimero-network/core/blob/master/crates/client/AGENTS.md).
 
 use calimero_identity::{Assertion, Registration};
-use futures_util::{Stream, StreamExt};
+use futures_util::Stream;
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 mod app_export;
 pub mod attest;
 mod files;
 mod generated;
-pub mod pipeline_events;
 pub mod receipt;
 pub mod recovery;
 mod route;
@@ -551,209 +550,6 @@ impl Client {
         );
         self.transport.events(req).await
     }
-}
-
-/// The pipeline flows over the generated routes: their bodies as JSON in and
-/// out (`meroctl pipeline`), the event stream typed, and a run's receipt
-/// verified against the app's attested receipt keys.
-impl Client {
-    /// The pipelines a release registers: name to hash, worst-case fuel and canonical JSON.
-    pub async fn package_pipelines(&self, package: &str, version: &str) -> Result<Value> {
-        route::value(&self.packages().pipelines(package, version).await?)
-    }
-
-    /// Every problem of a pipeline source, checked against a release when `body` names one
-    /// (`{ source, package?, version? }`); answers `{ ok, errors, pipeline?, worstCaseFuel?, worstCaseCost? }`.
-    pub async fn validate_pipeline(&self, body: Value) -> Result<Value> {
-        let source: String = body_field(&body, "source")?.unwrap_or_default();
-        let package: Option<String> = body_field(&body, "package")?;
-        let version: Option<String> = body_field(&body, "version")?;
-        let answer = self
-            .apps()
-            .pipelines_validate(&source, package.as_deref(), version.as_deref())
-            .await?;
-        route::value(&answer)
-    }
-
-    /// Runs, fuel and cost a run of pipeline `name` would take for `body`
-    /// (`{ inputs?: { name: [id] } | counts?: { name: n }, params? }`); starts nothing.
-    pub async fn estimate_pipeline(&self, app: &str, name: &str, body: Value) -> Result<Value> {
-        let answer = self
-            .apps()
-            .pipelines_estimate_run(
-                app,
-                name,
-                body_field(&body, "inputs")?,
-                body_field(&body, "counts")?,
-                body_field(&body, "params")?,
-            )
-            .await?;
-        route::value(&answer)
-    }
-
-    /// Starts a run of the pipeline `name` of the release `app` runs: `inputs` binds each declared
-    /// input to file ids, `params` gives its params. Answers `{ run }`.
-    pub async fn start_pipeline_run(
-        &self,
-        app: &str,
-        name: &str,
-        inputs: Value,
-        params: Value,
-    ) -> Result<Value> {
-        self.start_pipeline_run_with(app, name, json!({ "inputs": inputs, "params": params }))
-            .await
-    }
-
-    /// [`Client::start_pipeline_run`] with the whole request body, `maxUsage` and `idempotencyKey`
-    /// included; without a key one is made, so a retry of this call is the same run.
-    pub async fn start_pipeline_run_with(
-        &self,
-        app: &str,
-        name: &str,
-        body: Value,
-    ) -> Result<Value> {
-        let key: Option<String> = body_field(&body, "idempotencyKey")?;
-        let answer = self
-            .apps()
-            .pipelines_start(
-                app,
-                name,
-                body_field(&body, "inputs")?,
-                body_field(&body, "params")?,
-                body_field(&body, "maxUsage")?,
-                key.as_deref(),
-            )
-            .await?;
-        route::value(&answer)
-    }
-
-    /// One pipeline run: its state and each step's status, runs, outputs and reason.
-    pub async fn pipeline_run(&self, app: &str, run: &str) -> Result<Value> {
-        route::value(&self.apps().pipelines_get(app, run).await?)
-    }
-
-    /// A pipeline run's progress as typed events (metadata only): `Snapshot`, then `Run` and
-    /// `Step` per change, then `End`, after which the stream closes.
-    pub async fn pipeline_run_events(
-        &self,
-        app: &str,
-        run: &str,
-    ) -> Result<impl Stream<Item = pipeline_events::PipelineEvent>> {
-        let req = Request::new(
-            Method::GET,
-            format!(
-                "apps/{}/pipeline-runs/{}/events",
-                route::segment(app),
-                route::segment(run)
-            ),
-        );
-        let frames = self.transport.events(req).await?;
-        Ok(frames.filter_map(|(_, name, data)| async move {
-            pipeline_events::PipelineEvent::parse(&name, &data)
-        }))
-    }
-
-    /// The signed receipt of an ended pipeline run with its job evidence (version 2); check it
-    /// with [`Client::verify_receipt`].
-    pub async fn pipeline_receipt(&self, app: &str, run: &str) -> Result<receipt::ReceiptAnswer> {
-        // The signature covers the JSON as sent, so it is not read through a typed answer.
-        let req = Request::new(
-            Method::GET,
-            format!(
-                "apps/{}/pipeline-runs/{}/receipt",
-                route::segment(app),
-                route::segment(run)
-            ),
-        )
-        .query("version", receipt::RECEIPT_VERSION_JOBS.to_string());
-        let v = self.transport.json(req).await?;
-        serde_json::from_value(v)
-            .map_err(|e| eyre::eyre!("the receipt is not well formed: {e}").into())
-    }
-
-    /// Checks that the node that answered holds a receipt key attested under this client's
-    /// policy ([`Client::verify_app_cluster`]) and signed `answer` with it, that the receipt is
-    /// for `app` and `run`, that every job report it names is signed by its job key
-    /// ([`receipt::verify_job_reports`]), and that each such key is a job node's of the same
-    /// cluster attested under this client's policy. Answers the receipt.
-    pub async fn verify_receipt(
-        &self,
-        app: &str,
-        run: &str,
-        answer: &receipt::ReceiptAnswer,
-    ) -> Result<receipt::PipelineReceipt> {
-        let cluster = self.verify_app_cluster(app).await?;
-        let key = cluster.keys.get(&answer.node).ok_or_else(|| {
-            eyre::eyre!("node {} is not an attested replica of {app}", answer.node)
-        })?;
-        let verified = receipt::verify_pipeline_receipt(answer, key)?;
-        if verified.app != app {
-            return Err(eyre::eyre!("the receipt is for app {}, not {app}", verified.app).into());
-        }
-        if verified.run != run {
-            return Err(eyre::eyre!("the receipt is for run {}, not {run}", verified.run).into());
-        }
-        for (key, node) in receipt::verify_job_reports(&verified)? {
-            self.verify_job_attestation(&verified, &cluster.cluster, &key, node)
-                .await
-                .map_err(|e| eyre::eyre!("job key {key}: {e:#}"))?;
-        }
-        Ok(verified)
-    }
-
-    /// Checks that `receipt` carries the attestation of job key `key`: a job node's quote, under
-    /// this client's policy, binding that key to node `node` of `cluster` taking work from the
-    /// cluster identity the receipt names.
-    async fn verify_job_attestation(
-        &self,
-        receipt: &receipt::PipelineReceipt,
-        cluster: &str,
-        key: &str,
-        node: u64,
-    ) -> eyre::Result<()> {
-        let doc = receipt::job_attestation(receipt, cluster, key, node)?;
-        let nonce = receipt::hash_bytes(&doc.nonce)
-            .map_err(|_| eyre::eyre!("its attestation's nonce is not 32 bytes of hex"))?;
-        let _keys = attest::verify_job_key(doc, &nonce, &self.policy).await?;
-        Ok(())
-    }
-
-    /// The app's recent pipeline runs, newest first.
-    pub async fn pipeline_runs(&self, app: &str) -> Result<Value> {
-        let runs = self.apps().pipelines_list(app, None).await?;
-        serde_json::to_value(runs).map_err(|e| Error::Transport(e.into()))
-    }
-
-    /// Starts a new run of an ended pipeline run's pipeline, release, inputs and params; `body` is
-    /// `{ limits?, maxUsage?, idempotencyKey? }`.
-    pub async fn retry_pipeline_run(&self, app: &str, run: &str, body: Value) -> Result<Value> {
-        let key: Option<String> = body_field(&body, "idempotencyKey")?;
-        let answer = self
-            .apps()
-            .pipelines_retry(
-                app,
-                run,
-                body_field(&body, "limits")?,
-                body_field(&body, "maxUsage")?,
-                key.as_deref(),
-            )
-            .await?;
-        route::value(&answer)
-    }
-
-    /// Cancels a pipeline run.
-    pub async fn cancel_pipeline_run(&self, app: &str, run: &str) -> Result<Value> {
-        route::value(&self.apps().pipelines_cancel(app, run).await?)
-    }
-}
-
-/// The request body's field `name`, `None` when absent.
-fn body_field<T: serde::de::DeserializeOwned>(body: &Value, name: &str) -> Result<Option<T>> {
-    body.get(name)
-        .filter(|v| !v.is_null())
-        .map(|v| serde_json::from_value(v.clone()))
-        .transpose()
-        .map_err(|e| eyre::eyre!("bad {name}: {e}").into())
 }
 
 /// One URL path segment: everything but unreserved characters escaped, so an

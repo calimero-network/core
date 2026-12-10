@@ -16,9 +16,9 @@ calls apps. See [README.md](README.md) and its guides on core's docs site (`docs
 - `src/runtime/`: attestation, directory, passkey and transport.
 - `src/sealed/`: the sealed channel (Noise) and release checks.
 - `src/mpk/`: the `./mpk` entry, the node's package check as wasm (`crates/bundle-wasm`, built into `src/mpk/verify.wasm` by `scripts/build-mpk-wasm.mjs`, which `pnpm build` runs and which needs the `wasm32-unknown-unknown` target); only that entry carries the wasm, and `src/mpk/entries.test.ts` fails if a main bundle does.
-- `src/package/`: building and signing a compute-only `.mpk` (golden vectors in `fixtures/` come from core's `calimero-bundle`).
+- `src/package/`: building and signing a compute `.mpk` with its recipes (golden vectors in `fixtures/` come from core's `calimero-bundle`, and `crates/bundle/tests/js_built.rs` opens `fixtures/js-built-recipes.mpk`; `UPDATE_PACK_FIXTURES=1 pnpm test:unit` rewrites it).
 - `src/routes/`: the route client the generated methods call through.
-- `src/client/`: `CalimeroClient` and its helpers. `receipts.ts` mirrors core's `calimero-client` receipt checks; its vectors, `fixtures/receipt-vectors.json`, are a copy of core's `crates/client/tests/fixtures/receipt-vectors.json` made by `pnpm generate`, never hand-edited. `view-stream.ts` and `sealed/stream.ts` mirror the Rust client's `view_stream_to` and `StreamReader` the same way, against `fixtures/stream-vectors.json` (built by `crates/client/tests/stream_vectors.rs`).
+- `src/client/`: `CalimeroClient` and its helpers. `receipts.ts` mirrors core's `calimero-client` receipt checks; its tests read core's `crates/client/tests/fixtures/receipt-vectors.json` in place (a refused case is its edits to the accepted answer). `view-stream.ts` and `sealed/stream.ts` mirror the Rust client's `view_stream_to` and `StreamReader` the same way, against `fixtures/stream-vectors.json` (built by `crates/client/tests/stream_vectors.rs`).
 - `src/generated/`: **generated, do not edit** (see below).
 - `src/products/kv/`: the Confidential KV's client, **generated, do not edit**, from `sdks/abi/kv.abi.json` (see below); `src/products/calimero.ts` is `Calimero.fromEnv()`, which binds it.
 - `tests/cluster/`: the cluster suite (`vitest.cluster.config.ts`); `tests/consumer/` is what `typecheck:consumer` compiles; unit tests sit beside the code as `src/**/*.test.ts`, and `typecheck:tests` (`tsconfig.test.json`) compiles them with `tests/cluster` and `tests/support`.
@@ -93,13 +93,9 @@ Against a released merod instead, build the fixtures with its meroctl, as
 
 ```bash
 meroctl app build apps/fixture-kv --out target/app-components/kv.wasm
-meroctl app build apps/fixture-compute --out target/app-components/compute-app.wasm \
-  --compute-out target/app-components/compute.wasm
 meroctl app build apps/rooms --out target/app-components/rooms.wasm
 cd sdks/clients/mero-js
 MEROD_BINARY=<merod> MEROCTL=<meroctl> \
-COMPUTE_WASM=$PWD/../../../target/app-components/compute.wasm \
-COMPUTE_FIXTURE_DIR=$PWD/../../../apps/fixture-compute MERO_JS_REQUIRE_COMPUTE=1 \
 ROOMS_WASM=$PWD/../../../target/app-components/rooms.wasm \
   pnpm test:cluster
 ```
@@ -107,10 +103,7 @@ ROOMS_WASM=$PWD/../../../target/app-components/rooms.wasm \
 The nodes take ports the OS picks; `MERO_JS_CLUSTER_PORT_BASE=2900` takes the
 first free ones from 2900 up instead (to keep clear of other local clusters).
 
-Optional: `MEROCTL=<meroctl>` starts a job node, and with
-`COMPUTE_WASM=target/app-components/compute.wasm`
-`COMPUTE_FIXTURE_DIR=apps/fixture-compute` the pipeline test runs
-(`MERO_JS_REQUIRE_COMPUTE=1` makes it fail instead of skip); `ROOMS_WASM` runs
+Optional: `MEROCTL=<meroctl>` starts a job node; `ROOMS_WASM` runs
 the rooms test; `MEROD_V2_LOGS=1` shows the nodes' logs. Core's `e2e.yml`
 (`clients`) sets these against its release build.
 `scripts/download-released-merod.sh` fetches a released merod and kv fixture

@@ -18,7 +18,7 @@ help: the trait `AbiType` is not implemented for `Totals`
              ComputeOutput
              ComputeStatus
              ComputeUsage
+             JobDelivery
+             JobEnd
              Mark
-             RunId
-             Span
-             calimero_sdk::Bytes
+           and $N others

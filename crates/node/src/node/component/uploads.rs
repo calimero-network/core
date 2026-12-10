@@ -821,14 +821,12 @@ fn mark_of(st: &State) -> Result<FileMark, ApiError> {
         size: done.size,
         sha256: calimero_log::Bytes(done.sha256.to_vec()),
         segments: st.segments.iter().map(hex::encode).collect(),
-        scope: None,
         content_type: st.content_type.clone(),
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::files::owner_of;
     use super::*;
 
     #[test]
@@ -842,13 +840,6 @@ mod tests {
             .collect();
         assert_eq!(admit(&many[..MAX_UPLOADS_PER_NODE - 1], "e", 1), Ok(()));
         assert_eq!(admit(&many, "e", 1), Err(Refused::Node));
-    }
-
-    #[test]
-    fn the_keys_of_one_account_have_one_owner() {
-        assert_eq!(owner_of("acct#k1"), owner_of("acct#k2"));
-        assert_eq!(owner_of("acct"), "acct");
-        assert_ne!(owner_of("acct#k1"), owner_of("other#k1"));
     }
 
     #[test]

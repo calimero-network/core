@@ -12,6 +12,7 @@ fn blob_row(seal: serde_json::Value) -> PortableRow {
         refs: 1,
         idle_since_ms: 0,
         file,
+        uncharged: false,
     };
     PortableRow::Hidden {
         tag: rows::CBLOB,
@@ -29,14 +30,13 @@ fn kind(row: &PortableRow) -> &'static str {
 }
 
 #[test]
-fn secrets_and_run_scopes_never_leave_and_other_rows_are_state() {
+fn secrets_never_leave_and_other_rows_are_state() {
     let hidden = |tag| PortableRow::Hidden {
         tag,
         key: b"k".to_vec(),
         value: b"v".to_vec(),
     };
     assert_eq!(kind(&hidden(rows::CSECRET)), "skip");
-    assert_eq!(kind(&hidden(rows::CRUNSCOPE)), "skip");
     assert_eq!(kind(&hidden(rows::CKV)), "state");
     let plain = PortableRow::Plain {
         key: b"k".to_vec(),
@@ -46,7 +46,7 @@ fn secrets_and_run_scopes_never_leave_and_other_rows_are_state() {
 }
 
 #[test]
-fn a_file_that_may_leave_is_exported_and_a_log_a_held_or_a_scoped_one_is_not() {
+fn a_file_that_may_leave_is_exported_and_a_log_or_a_held_one_is_not() {
     let seal = |extra: serde_json::Value| {
         let mut seal = json!({ "sha256": "", "segments": ["aa"] });
         seal.as_object_mut()
@@ -58,7 +58,6 @@ fn a_file_that_may_leave_is_exported_and_a_log_a_held_or_a_scoped_one_is_not() {
     assert_eq!(kind(&seal(json!({ "log": true }))), "skip");
     assert_eq!(kind(&seal(json!({ "held": true }))), "skip");
     assert_eq!(kind(&seal(json!({ "held": true, "finalRefs": 1 }))), "file");
-    assert_eq!(kind(&seal(json!({ "scope": "run" }))), "skip");
 }
 
 #[test]
@@ -103,7 +102,6 @@ fn the_leaders_record_decides_whether_a_file_still_leaves() {
     let held = |extra| judge(Some(Some((5, seal(extra)))));
     assert_eq!(held(json!({})), Leader::Yes);
     assert_eq!(held(json!({ "held": true, "finalRefs": 1 })), Leader::Yes);
-    assert_eq!(held(json!({ "scope": "run" })), Leader::No);
     assert_eq!(held(json!({ "log": true })), Leader::No);
     assert_eq!(held(json!({ "held": true })), Leader::No);
     assert_eq!(

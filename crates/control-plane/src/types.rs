@@ -985,13 +985,9 @@ pub struct ApiKeyRecord {
     /// `None` = every app the account can reach.
     #[serde(default)]
     pub apps: Option<Vec<AppId>>,
-    /// `None` = every method, or no method on a key with `pipelines`.
+    /// `None` = every method.
     #[serde(default)]
     pub methods: Option<Vec<String>>,
-    /// Pipelines of `apps` the key runs: besides `methods`, it reaches their pipeline routes
-    /// and nothing else.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pipelines: Option<Vec<String>>,
     #[serde(default)]
     pub read_only: bool,
     #[serde(default)]
@@ -1007,17 +1003,9 @@ impl ApiKeyRecord {
     /// Whether the key may call `method`; `*` in its methods is any.
     #[must_use]
     pub fn calls(&self, method: &str) -> bool {
-        self.methods.as_ref().map_or(self.pipelines.is_none(), |m| {
-            m.iter().any(|x| x == method || x == "*")
-        })
-    }
-
-    /// Whether the key may run, read and cancel runs of `pipeline`.
-    #[must_use]
-    pub fn runs(&self, pipeline: &str) -> bool {
-        self.pipelines
+        self.methods
             .as_ref()
-            .is_none_or(|p| p.iter().any(|x| x == pipeline))
+            .is_none_or(|m| m.iter().any(|x| x == method || x == "*"))
     }
 }
 

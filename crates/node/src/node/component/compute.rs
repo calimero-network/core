@@ -9,8 +9,6 @@
 mod finish;
 mod job_io;
 mod ledger;
-mod pipelines;
-pub(crate) use pipelines::{secret_params_key, shown_params};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
@@ -27,12 +25,13 @@ use super::files::{holds_file, Blob, Stored};
 use super::{entry_bytes, LoggedRun, Node, Ran, RunExtras};
 use crate::app::{AppMachine, Status};
 use crate::component::blobs::{files_overflow, taint_of, Blobs};
+use crate::component::job_receipts::{Unready, JOB_NOT_ENDED, NO_RECEIPT, RECEIPT_TOO_LARGE};
 use crate::component::job_ticks::{is_tick, named_packages};
-use crate::component::jobs::{pin_for, JobPin};
+use crate::component::jobs::{leader_pins, JobPin};
 use crate::component::xcall::TOO_MANY_ORIGINS;
 use crate::component::{
     Applied, Attempt, AttemptEntry, ComponentCmd, FailedReason, FileMark, FinalEntry, FinalOutcome,
-    Outcome, RunCaps, RunOrigins, RunRecord, RunState, Units, DEADLINE_GRACE, MAX_ATTEMPTS,
+    Outcome, RunCaps, RunOrigins, RunRecord, RunState, DEADLINE_GRACE, MAX_ATTEMPTS,
 };
 use crate::error::ApiError;
 use crate::job_wire::{assignment_digest, FailReason, Report, ReportStatus, ReportUsage};
@@ -56,8 +55,29 @@ const NO_CAPACITY_WARN_AFTER: Duration = Duration::from_secs(60);
 const WALL_FALLBACK_FACTOR: u32 = 10;
 /// The reserved view that answers a run's record: the node's own, never an app's method.
 pub const RUN_VIEW: &str = "__run";
-/// The reserved view that answers a pipeline run's record, or a page of them.
-pub const PIPELINE_VIEW: &str = "__pipeline_run";
+/// The refusal that answers a job with no receipt to give.
+pub(crate) fn unready_error(why: Unready) -> ApiError {
+    match why {
+        Unready::NoSuchJob => ApiError::new(404, host::NO_SUCH_JOB, "no such job"),
+        Unready::NotEnded => ApiError::new(
+            409,
+            JOB_NOT_ENDED,
+            "the job or one of its runs is still going; only an ended job has a receipt",
+        ),
+        Unready::NoRecord => {
+            ApiError::new(409, NO_RECEIPT, "the job began before its receipt was kept")
+        }
+        Unready::TooLarge => ApiError::new(
+            413,
+            RECEIPT_TOO_LARGE,
+            "the job has more runs, or its receipt more bytes, than one receipt can carry",
+        ),
+        Unready::Unreadable(e) => ApiError::internal(&e),
+    }
+}
+
+/// The reserved view that answers an ended job's receipt source.
+pub const JOB_RECEIPT_VIEW: &str = "__job_receipt";
 /// How many runs a list answers when the caller names no limit.
 const DEFAULT_RUNS_PAGE: usize = 20;
 /// The most runs a list page holds.
@@ -120,6 +140,7 @@ pub(super) struct Watch {
     progress: Option<(u8, String)>,
     /// The outputs of the attempt's report, stored on the replicas and charged, not yet committed.
     staged: Option<Vec<FileMark>>,
+    charged: u64, // what the staged outputs were charged, the final carries it
     /// How many segments of an output being fetched are stored already, by output index.
     fetched: HashMap<usize, usize>,
     /// The run ended: nothing is kept of it.
@@ -155,6 +176,7 @@ impl Watch {
             sent: false,
             progress: None,
             staged: None,
+            charged: 0,
             fetched: HashMap::new(),
             finished: false,
             refused: None,
@@ -288,8 +310,6 @@ pub(in crate::node) struct ComputeState {
     assigning: tokio::sync::Mutex<()>,
     /// Runs being delivered to each job node and not yet counted in its load.
     reserved: Mutex<HashMap<NodeId, usize>>,
-    /// What the pipeline loop is driving and has looked up.
-    pipelines: pipelines::PipelineCaches,
     /// What the meter may owe for each run this node drove, by app and run id; outlives a
     /// watch, a term and a leadership.
     ledgers: Mutex<HashMap<(String, String), ledger::Ledger>>,
@@ -308,7 +328,7 @@ impl ComputeState {
         run: &str,
         term: u64,
         attempt: u32,
-    ) -> (Watch, Option<Vec<FileMark>>) {
+    ) -> (Watch, Option<(Vec<FileMark>, u64)>) {
         let key = (app.to_owned(), run.to_owned());
         let mut watches = locked(&self.watches);
         let Some(old) = watches.get(&key).cloned() else {
@@ -321,10 +341,11 @@ impl ComputeState {
         let mut fresh = Watch::new(term, attempt);
         if old.attempt == attempt {
             fresh.staged = old.staged;
+            fresh.charged = old.charged;
             fresh.fetched = old.fetched;
             (fresh, None)
         } else {
-            (fresh, old.staged)
+            (fresh, old.staged.map(|marks| (marks, old.charged)))
         }
     }
 
@@ -478,6 +499,7 @@ struct FinalPlan {
     signature: Option<String>,
     outputs: Vec<FileMark>,
     usage: ReportUsage,
+    charged: u64,
 }
 
 impl FinalPlan {
@@ -490,6 +512,7 @@ impl FinalPlan {
             signature: None,
             outputs: Vec::new(),
             usage: ReportUsage::default(),
+            charged: 0,
         }
     }
 
@@ -513,8 +536,8 @@ impl FinalPlan {
         }
     }
 
-    /// A job's outcome, as its signed report says.
-    fn reported(report: Report, signature: String, outputs: Vec<FileMark>) -> Self {
+    /// A job's outcome, as its signed report says, its outputs charged `charged`.
+    fn reported(report: Report, signature: String, outputs: Vec<FileMark>, charged: u64) -> Self {
         let outcome = match report.reason {
             None => FinalOutcome::Done,
             Some(reason) => FinalOutcome::Failed {
@@ -528,6 +551,7 @@ impl FinalPlan {
             report: Some(report),
             signature: Some(signature),
             outputs,
+            charged,
         }
     }
 }
@@ -704,10 +728,16 @@ impl Node {
 
     /// Undoes the staged outputs `marks` unless the app holds one as a blob: then a final that did
     /// commit owns them.
-    fn discard_unowned(&self, g: &Group<AppMachine>, app_id: &str, marks: &[FileMark]) {
+    fn discard_unowned(
+        &self,
+        g: &Group<AppMachine>,
+        app_id: &str,
+        marks: &[FileMark],
+        charged: u64,
+    ) {
         let owned = g.read_local(|m, _| marks.iter().any(|f| holds_file(m, &f.id)));
         if !owned {
-            self.discard(app_id, stored_of(marks));
+            self.discard(app_id, stored_of(marks, charged));
         }
     }
 
@@ -729,7 +759,7 @@ impl Node {
             }
             self.compute.forget(&key);
             if let Some(marks) = &watch.staged {
-                self.discard_unowned(&g, app_id, marks);
+                self.discard_unowned(&g, app_id, marks, watch.charged);
             }
         }
     }
@@ -831,8 +861,8 @@ impl Node {
         };
         let attempts = attempts_made(&rec);
         let (mut watch, orphaned) = self.compute.take(&app.app_id, run, term, attempts);
-        if let Some(marks) = orphaned {
-            self.discard_unowned(g, &app.app_id, &marks);
+        if let Some((marks, charged)) = orphaned {
+            self.discard_unowned(g, &app.app_id, &marks, charged);
         }
         watch.tick(Instant::now(), self.sys_fresh().await);
         let drive = Drive {
@@ -878,6 +908,31 @@ impl Node {
                 let queue = self.queue_json(&req.app_id, &r, files);
                 json!(run_json(&r, progress, queue, files))
             }),
+            error: Value::Null,
+            timeout: false,
+            stream: Vec::new(),
+            opened: Vec::new(),
+        })
+    }
+
+    /// The reserved view of an ended job's receipt source; `evidence` adds what each job signed
+    /// and the attestations. Only the node's own routes and host call name it.
+    pub(super) fn job_receipt_view(
+        &self,
+        g: &Group<AppMachine>,
+        req: &ViewRequest,
+    ) -> Result<ViewAnswer, ApiError> {
+        let job = (req.args["job"].as_str())
+            .ok_or_else(|| ApiError::bad_request("BAD_JOB", "name the job"))?;
+        let evidence = req.args["evidence"].as_bool() == Some(true);
+        let (source, applied) =
+            g.read_local(|m, applied| (m.job_receipt_source(job, evidence), applied));
+        let source = source.map_err(unready_error)?;
+        Ok(ViewAnswer {
+            index: applied,
+            status: Status::Ok,
+            result: serde_json::to_value(&source)
+                .map_err(|e| ApiError::internal(&e.to_string()))?,
             error: Value::Null,
             timeout: false,
             stream: Vec::new(),
@@ -972,7 +1027,7 @@ impl Node {
 }
 
 /// The packages a job tick's commands name that its job has not pinned, resolved from this node's
-/// system state; apply takes them as they are, so followers never read their own.
+/// system state, and the refusal of its runner when only the submitter's organization allowed it; apply takes them as they are, so followers never read their own.
 fn tick_pins(
     node: &Node,
     app_id: &str,
@@ -980,23 +1035,27 @@ fn tick_pins(
     rec: &RunRecord,
     plan: &FinalPlan,
 ) -> Vec<JobPin> {
-    let job = (rec.job.as_ref()).and_then(|id| m.job(id));
-    let tick = job.filter(|j| is_tick(&j.id, &rec.run));
-    let (Some(job), Some(report)) = (tick, plan.report.as_ref()) else {
+    let Some(job) = (rec.job.as_ref()).and_then(|id| m.job(id)) else {
         return Vec::new();
     };
+    // A step's final names only the runner, which its next tick would start.
+    let result = if is_tick(&job.id, &rec.run) {
+        match plan.report.as_ref() {
+            Some(report) => report.result.clone(),
+            None => return Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
     let held = m.job_pins(&job.id);
-    let room = host::MAX_JOB_MODULES.saturating_sub(held.len());
-    let named = named_packages(&report.result);
-    let missing = (named.iter()).filter(|(p, v)| !held.iter().any(|x| x.names(p, v)));
+    let submitter = job.principal.account();
+    let named = named_packages(&result, &job.runner);
+    let orgs: std::collections::BTreeMap<_, _> = (named.iter())
+        .flat_map(|(package, _)| node.release_org_view(package))
+        .collect();
     node.sys(|s| {
         let app = s.apps.records.get(app_id)?;
-        Some(
-            missing
-                .filter_map(|(p, v)| pin_for(s, app, p, v))
-                .take(room)
-                .collect(),
-        )
+        Some(leader_pins(s, app, submitter, &orgs, &held, &named))
     })
     .unwrap_or_default()
 }
@@ -1014,8 +1073,7 @@ impl Drive<'_> {
     async fn place(&self, watch: &mut Watch) {
         let refused = FinalPlan::failed(self.rec, FailedReason::Refused);
         // Only a run recorded before compute components existed lacks one.
-        let lost = self.g.read_local(|m, _| m.inputs_lost(self.rec));
-        if lost || self.rec.compute_bundle.is_none() || self.component_is_gone().await {
+        if self.rec.compute_bundle.is_none() || self.component_is_gone().await {
             self.end(&refused, watch).await;
             return;
         }
@@ -1202,7 +1260,10 @@ impl Drive<'_> {
             debug!(app = %self.app.app_id, run = %self.rec.run, node = peer.id, error = %e, "attempt not taken");
             return None;
         }
-        if self.commit_attempt(attempt, peer, &digest).await {
+        if self
+            .commit_attempt(attempt, peer, &digest, &assignment.owner)
+            .await
+        {
             return Some(true);
         }
         self.delete_on(peer, attempt).await;
@@ -1216,12 +1277,13 @@ impl Drive<'_> {
         attempt: u32,
         peer: &crate::node::JobPeer,
         digest: &str,
+        owner: &str,
     ) -> bool {
         let node = self.node;
         let run = &self.rec.run;
-        // Only a pipeline receipt reads it, and a replica on an older release would drop it.
-        let receipt_run = match &self.rec.pipeline {
-            Some(link) if self.node.replicas_take_logs().await => Some(link.run.clone()),
+        // Only a receipt reads it, and a replica on an older release would drop it.
+        let receipt_run = match &self.rec.job {
+            Some(job) if self.node.replicas_take_logs().await => Some(job.clone()),
             _ => None,
         };
         let job_key = hex::encode(peer.job_key);
@@ -1246,11 +1308,12 @@ impl Drive<'_> {
                     job_key: job_key.clone(),
                     assignment_digest: digest.to_owned(),
                     ts_ms: node.stamp(m),
-                    // Once per pipeline run and job key: an earlier final already kept it.
+                    // Once per job and job key: an earlier final already kept it.
                     job_attestation: receipt_run
                         .as_deref()
-                        .filter(|r| m.job_attestation(r, &job_key).is_none())
+                        .filter(|r| !m.attestation_kept(r, &job_key))
                         .map(|_| peer.doc.clone()),
+                    owner: owner.to_owned(),
                 }));
                 Proposal::Append(entry_bytes(&mut cmd).0)
             })
@@ -1388,20 +1451,10 @@ impl Drive<'_> {
         }
     }
 
-    /// Whether the run's pipeline or job budget has what another attempt would hold; a run of
-    /// neither always does. A retry it could not hold ends the run `timeout`.
+    /// Whether the run's job budget has what another attempt would hold; a run of no job always
+    /// does. A retry it could not hold ends the run `timeout`.
     fn retry_affordable(&self) -> bool {
-        if !self.g.read_local(|m, _| m.job_affords_attempt(self.rec)) {
-            return false;
-        }
-        let Some(link) = &self.rec.pipeline else {
-            return true;
-        };
-        let left = self
-            .g
-            .read_local(|m, _| m.pipeline_run(&link.run))
-            .and_then(|p| p.usage_left());
-        left.is_none_or(|left| left.covers(Units::of(self.rec.caps)))
+        self.g.read_local(|m, _| m.job_affords_attempt(self.rec))
     }
 
     /// Whether the app clock, less this leader's outages, is past the attempt's wall cap and
@@ -1566,7 +1619,7 @@ impl Drive<'_> {
         let Some(marks) = watch.staged.take() else {
             return;
         };
-        self.node.discard_unowned(self.g, &self.app.app_id, &marks);
+        (self.node).discard_unowned(self.g, &self.app.app_id, &marks, watch.charged);
     }
 
     async fn after_final(&self, plan: &FinalPlan, watch: &mut Watch) {
@@ -1644,7 +1697,7 @@ impl Drive<'_> {
         let Some(bundle) = self.g.read_local(|m, _| m.component_bundle()) else {
             return Landed::Retry;
         };
-        // A pipeline step's run has no result method, so nothing needs the app component.
+        // A run with no result method needs no app component.
         let prepared = if rec.result_method.is_empty() {
             None
         } else if let Ok(prepared) = node.prepared_for(&bundle).await {
@@ -1765,6 +1818,7 @@ impl Drive<'_> {
                             id_seq,
                             origins: origins.clone(),
                             pins: pins.clone(),
+                            charged: plan.charged,
                         };
                         let built = node.logged_entry(
                             app_id,
@@ -1879,9 +1933,6 @@ impl Drive<'_> {
             node.discard(app_id, persisted);
             return Landed::Refused;
         }
-        if rec.pipeline.is_some() {
-            node.kick_runs();
-        }
         Landed::Committed
     }
 }
@@ -1892,12 +1943,86 @@ fn attempts_made(rec: &RunRecord) -> u32 {
 }
 
 /// What a final's staged outputs hold on the replicas and in the quota.
-fn stored_of(marks: &[FileMark]) -> Stored {
+fn stored_of(marks: &[FileMark], charged: u64) -> Stored {
     Stored {
         segments: marks.iter().flat_map(|m| m.segments.clone()).collect(),
-        charged: marks.iter().map(|m| m.size).sum(),
+        charged,
         outputs: true,
         ..Stored::default()
+    }
+}
+
+impl Node {
+    /// Logs the owner's cancel of `job` on the app's leader.
+    pub(crate) async fn cancel_job(
+        &self,
+        app: &AppRecord,
+        job: &str,
+        caller: crate::types::Caller,
+        sys_index: Option<u64>,
+    ) -> Result<crate::app::Applied, ApiError> {
+        let req = crate::node::CallRequest {
+            sys_index,
+            ..crate::node::CallRequest::host(
+                app.app_id.clone(),
+                "__job_cancel",
+                json!({ "job": job }),
+                caller,
+            )
+        };
+        let a = self.call(&req).await?;
+        self.kick_runs();
+        Ok(a)
+    }
+
+    /// Logs a hand-over of the app on its leader: each running job of an owner other than the one
+    /// the leader reads then ends, so a late command ends nothing the current owner submitted.
+    pub(crate) async fn end_transferred_jobs(&self, app: &str) {
+        #[cfg(feature = "testing")]
+        if self
+            .probes
+            .hand_over_lost
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let req = crate::node::CallRequest::host(
+            app.to_owned(),
+            "__jobs_transferred",
+            json!({}),
+            crate::types::Caller::System,
+        );
+        if self.call(&req).await.is_ok() {
+            self.kick_runs();
+        }
+    }
+
+    /// The leader's side of `__job_cancel` and `__jobs_transferred`: the entry, stamped.
+    pub(in crate::node) async fn component_job_cancel_cmd(
+        &self,
+        g: &Group<AppMachine>,
+        req: &crate::node::CallRequest,
+    ) -> Result<crate::app::Applied, crate::node::WriteError> {
+        let p = g
+            .propose_led(|m, _, _| {
+                let ts_ms = self.stamp(m);
+                let cmd = if req.method == "__jobs_transferred" {
+                    self.sys(|s| s.apps.records.get(&req.app_id).map(|a| a.owner.clone()))
+                        .map(|owner| ComponentCmd::JobsTransferred { owner, ts_ms })
+                } else {
+                    serde_json::from_value(req.args["job"].clone())
+                        .map(|job| ComponentCmd::JobCancel { job, ts_ms })
+                        .ok()
+                };
+                match cmd {
+                    Some(mut cmd) => Proposal::Append(entry_bytes(&mut cmd).0),
+                    None => Proposal::Reply(Vec::new()),
+                }
+            })
+            .await?;
+        let a: crate::component::Applied = serde_json::from_slice(&p.output)
+            .map_err(|e| crate::node::WriteError::Unavailable(e.to_string()))?;
+        Ok(super::to_host_applied(a))
     }
 }
 
@@ -1913,6 +2038,7 @@ mod tests {
             signature: None,
             outputs: Vec::new(),
             usage: ReportUsage::default(),
+            charged: 0,
         }
     }
 
@@ -1988,7 +2114,6 @@ mod tests {
             size: 3,
             sha256: calimero_log::Bytes(vec![1; 32]),
             segments: vec!["cd".repeat(32)],
-            scope: None,
         }];
         let mut old = Watch::new(1, 1);
         old.staged = Some(marks.clone());
@@ -1999,14 +2124,26 @@ mod tests {
 
         let mut old = Watch::new(2, 1);
         old.staged = Some(marks.clone());
+        old.charged = 1;
         state.put("app", "run", old);
         let (fresh, orphaned) = state.take("app", "run", 2, 2);
         assert!(fresh.staged.is_none());
         assert_eq!(
             orphaned,
-            Some(marks),
-            "another attempt's outputs are undone"
+            Some((marks, 1)),
+            "another attempt's outputs are undone, with what they were charged"
         );
+    }
+
+    #[test]
+    fn undoing_staged_outputs_gives_back_what_they_were_charged_not_their_size() {
+        let mark = FileMark::fixture(1, 30);
+        assert_eq!(
+            stored_of(std::slice::from_ref(&mark), 0).charged,
+            0,
+            "held already"
+        );
+        assert_eq!(stored_of(&[mark], 12).charged, 12);
     }
 
     fn ended(id: (u64, u64)) -> RunRecord {

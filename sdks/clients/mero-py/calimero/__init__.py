@@ -26,6 +26,7 @@ from calimero_client_py import (
     Visitor,
     WrongNode,
     new_visitor_seed,
+    verify_job_receipt,
 )
 
 __all__ = [
@@ -40,4 +41,5 @@ __all__ = [
     "Visitor",
     "WrongNode",
     "new_visitor_seed",
+    "verify_job_receipt",
 ]

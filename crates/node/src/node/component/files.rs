@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use calimero_app_host::{
     parse_blob_id, FileError, FileInfo, FileRead, FileWrite, Files, InvocationKind, NewFile,
-    NewSegment, ReadError, FILE_FAILED, NO_SUCH_FILE, XCALL_REF_SCOPED,
+    NewSegment, ReadError, FILE_CORRUPT, FILE_FAILED, JOIN_BAD_PART, JOIN_NO_PARTS, NO_SUCH_FILE,
 };
 use calimero_log::NodeId;
+use ring::digest::{Context, SHA256};
 use serde_json::json;
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -18,10 +19,10 @@ use tokio::time::Instant;
 use tracing::warn;
 
 use crate::app::AppMachine;
-use crate::component::blobs::{BlobRecord, Blobs, FileSeal, LOST_IN_RESTORE};
+use crate::component::blobs::{BlobRecord, Blobs, FileSeal};
 use crate::component::{parse_hex32, CallBody, ComponentCmd, FileMark};
 use crate::error::ApiError;
-use crate::files::{Segment, SegmentReader, SegmentWriter, SEGMENT_BYTES};
+use crate::files::{file_id, Segment, SegmentReader, SegmentWriter, SEGMENT_BYTES};
 use crate::node::{off_workers, Node, FORWARD_TIMEOUT};
 use crate::system::SystemCmd;
 
@@ -48,8 +49,6 @@ const MAX_OPENED_FILES: usize = 1_024;
 const TOO_MANY_OPENED: &str = "too many files opened in one run";
 /// Bytes of the account id a peer names as a file's uploader.
 const MAX_UPLOADER_BYTES: usize = 128;
-/// Joins an account and a pipeline key's id in the name that key's uploads are recorded under.
-const KEY_UPLOADER_SEP: char = '#';
 /// The bytes being pushed to replicas at once, across all calls of the node.
 pub(in crate::node) const MAX_PUSH_BYTES: usize = 512 << 20;
 /// What an open reader holds at most: one segment, as fetched.
@@ -173,6 +172,8 @@ pub(crate) struct Probes {
     pub limits: std::sync::Mutex<crate::node::ComputeLimits>,
     /// While set, a replica counts as running an older release than this node.
     pub replica_behind: std::sync::atomic::AtomicBool,
+    /// While set, this node does not send the hand-over command after an app transfer.
+    pub hand_over_lost: std::sync::atomic::AtomicBool,
     /// While set, this node's system reads fail.
     pub system_outage: std::sync::atomic::AtomicBool,
     /// While set, this node answers `internal/read-index` `404`, as a release before the route.
@@ -182,6 +183,10 @@ pub(crate) struct Probes {
     pub leader_indexes_held: std::sync::atomic::AtomicBool,
     /// Wakes the senders [`Probes::leader_indexes_held`] holds once it is lifted.
     pub leader_indexes_go: tokio::sync::Notify,
+    /// While set, the leader's delivery round waits before each job delivery.
+    pub deliveries_held: std::sync::atomic::AtomicBool,
+    /// Wakes the round [`Probes::deliveries_held`] holds once it is lifted.
+    pub deliveries_go: tokio::sync::Notify,
     /// While set, this node refuses the system group's Raft messages, so it stops applying
     /// system entries while its app groups go on.
     pub system_log_held: std::sync::atomic::AtomicBool,
@@ -259,10 +264,13 @@ impl Default for Probes {
             commit_fault: std::sync::atomic::AtomicU8::new(0),
             limits: std::sync::Mutex::new(crate::node::ComputeLimits::default()),
             replica_behind: std::sync::atomic::AtomicBool::new(false),
+            hand_over_lost: std::sync::atomic::AtomicBool::new(false),
             system_outage: std::sync::atomic::AtomicBool::new(false),
             read_index_route_gone: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_held: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_go: tokio::sync::Notify::new(),
+            deliveries_held: std::sync::atomic::AtomicBool::new(false),
+            deliveries_go: tokio::sync::Notify::new(),
             system_log_held: std::sync::atomic::AtomicBool::new(false),
             pending_low: Arc::new(std::sync::atomic::AtomicUsize::new(MAX_PENDING_FILE_BYTES)),
             push_low: std::sync::atomic::AtomicUsize::new(MAX_PUSH_BYTES),
@@ -359,6 +367,8 @@ pub(super) struct NodeFiles {
     bytes_readable: Option<bool>,
     /// The files this run opened with `bytes.open`, each once, with its size.
     opened: Arc<std::sync::Mutex<Vec<(String, u64)>>>,
+    /// The parts this run already joined.
+    joined: std::sync::Mutex<BTreeSet<String>>,
 }
 
 fn pending_of(node: &Node) -> PendingBytes {
@@ -390,6 +400,7 @@ impl NodeFiles {
             received: Vec::new(),
             bytes_readable: Some(false),
             opened: Arc::default(),
+            joined: Default::default(),
         }
     }
 
@@ -478,7 +489,7 @@ impl NodeFiles {
     }
 
     /// The record of `id` and its seal, if it is one of the app's sealed files; a run's log and a
-    /// file held inside a pipeline run are not ones the app's code sees. A compute run reads its
+    /// file held inside a run are not ones the app's code sees. A compute run reads its
     /// files through the job node's provider, never this one.
     fn sealed(&self, id: &str) -> Option<(&BlobRecord, &FileSeal)> {
         let raw = parse_blob_id(id)?;
@@ -549,16 +560,35 @@ impl SegmentSource {
 }
 
 impl Files for NodeFiles {
+    fn join(&self, parts: &[String]) -> Result<NewFile, FileError> {
+        if parts.is_empty() {
+            return Err(FileError::Failed(JOIN_NO_PARTS.to_owned()));
+        }
+        let records: Vec<&BlobRecord> = parts
+            .iter()
+            .map(|id| self.joinable(id))
+            .collect::<Option<_>>()
+            .ok_or_else(|| FileError::Failed(NO_SUCH_FILE.to_owned()))?;
+        // Segments are listed as they are, so all but the file's last must be whole.
+        let last = records.len() - 1;
+        let whole = |(at, r): (usize, &&BlobRecord)| r.whole_part(at == last);
+        if !records.iter().enumerate().all(whole) {
+            return Err(FileError::Failed(JOIN_BAD_PART.to_owned()));
+        }
+        // A part goes into one join of a call: apply refuses a second.
+        let mut joined = self.joined.lock().unwrap_or_else(|e| e.into_inner());
+        if parts.iter().any(|p| joined.contains(p)) {
+            return Err(FileError::Failed(NO_SUCH_FILE.to_owned()));
+        }
+        joined.extend(parts.iter().cloned());
+        drop(joined);
+        self.joined_file(&records)
+    }
+
     fn open(&self, id: &str) -> Result<Box<dyn FileRead>, FileError> {
         let (raw, seal) = self
             .sealed(id)
             .ok_or_else(|| FileError::Failed(NO_SUCH_FILE.to_owned()))?;
-        if seal.scope.is_some() {
-            let node = self.node.upgrade().ok_or(FileError::Unavailable)?;
-            if node.scope_lost(&self.app_id, seal) {
-                return Err(FileError::Failed(LOST_IN_RESTORE.to_owned()));
-            }
-        }
         let held =
             u32::try_from(raw.size.min(OPEN_READER_BYTES)).map_err(|_| FileError::Unavailable)?;
         let permits = self.reserve(held).ok_or(FileError::Unavailable)?;
@@ -588,18 +618,6 @@ impl Files for NodeFiles {
     fn bytes_readable(&self, id: &str) -> Result<bool, FileError> {
         let open = self.bytes_readable.ok_or(FileError::Unavailable)?;
         Ok(open && self.sources_open(id)?)
-    }
-
-    fn may_send_ref(&self, id: &str) -> Result<(), String> {
-        if self.scoped(id) {
-            return Err(XCALL_REF_SCOPED.to_owned());
-        }
-        Ok(())
-    }
-
-    fn scoped(&self, id: &str) -> bool {
-        self.sealed(id)
-            .is_some_and(|(_, seal)| seal.scope.is_some())
     }
 
     fn body(&self) -> Option<String> {
@@ -634,7 +652,56 @@ impl Files for NodeFiles {
     }
 }
 
-impl NodeFiles {}
+impl NodeFiles {
+    /// The committed file `id` a join may take: one the app holds that no run or job holds;
+    /// apply judges the values that refer to it, after the call's own diff.
+    fn joinable(&self, id: &str) -> Option<&BlobRecord> {
+        let record = self.blobs.get(&parse_blob_id(id)?)?;
+        (!record.pinned()).then_some(record)
+    }
+
+    /// Lists the segments of `parts`' records in one file, hashing the whole content once with
+    /// each segment checked against its hash and each part against its own mark.
+    fn joined_file(&self, records: &[&BlobRecord]) -> Result<NewFile, FileError> {
+        let corrupt = || FileError::Failed(FILE_CORRUPT.to_owned());
+        let held = u32::try_from(SEGMENT_BYTES).map_err(|_| FileError::Unavailable)?;
+        let _permits = self.reserve(held).ok_or(FileError::Unavailable)?;
+        let source = self.source();
+        let mut whole = Context::new(&SHA256);
+        let (mut size, mut segments) = (0u64, Vec::new());
+        for record in records {
+            let listed: Vec<[u8; 32]> = (record.file.segments.iter())
+                .map(|s| parse_hex32(s))
+                .collect::<Option<_>>()
+                .ok_or_else(corrupt)?;
+            let mut check = SegmentReader::new(listed.clone());
+            for hash in &record.file.segments {
+                let bytes = source.get(hash).ok_or(FileError::Unavailable)?;
+                check.check(&bytes).map_err(|_| corrupt())?;
+                whole.update(&bytes);
+            }
+            let sha =
+                <[u8; 32]>::try_from(record.file.sha256.0.as_slice()).map_err(|_| corrupt())?;
+            check
+                .finish_expecting(record.size, &sha)
+                .map_err(|_| corrupt())?;
+            size += record.size;
+            segments.extend(listed);
+        }
+        Ok(NewFile {
+            id: hex::encode(file_id(&segments)),
+            size,
+            sha256: whole.finish().as_ref().to_vec(),
+            segments: (segments.into_iter())
+                .map(|hash| NewSegment {
+                    hash,
+                    bytes: Vec::new(),
+                })
+                .collect(),
+            content_type: None,
+        })
+    }
+}
 
 /// Cuts what the guest writes into segments and stores each here as it completes, so a writer
 /// holds at most its partial segment in memory, counted against the node's pending budget.
@@ -859,13 +926,6 @@ impl Node {
         self.disk().delete_segments(unheld, |hash, e| {
             warn!(segment = %hash, error = %e, "file bytes not deleted");
         });
-    }
-
-    /// Whether `seal` goes with a run scope that `app_id`'s group on this node no longer has; true
-    /// where the app is not hosted, as nothing can show the scope.
-    pub(crate) fn scope_lost(&self, app_id: &str, seal: &FileSeal) -> bool {
-        self.hosted(app_id)
-            .is_none_or(|g| g.read_local(|m, _| m.scope_lost(seal)))
     }
 
     /// Whether a body session or a pending entry holds `hash` out of the sweep.
@@ -1257,17 +1317,6 @@ pub(super) fn stored_of_blobs(blobs: &[Blob]) -> Stored {
         segments: blobs.iter().map(|b| b.id.clone()).collect(),
         ..Stored::default()
     }
-}
-
-/// The name a pipeline key's uploads are recorded under: its account and its id, so the key's
-/// files are its own and a start can tell them from the account's.
-pub(crate) fn key_uploader(account: &str, key_id: &str) -> String {
-    format!("{account}{KEY_UPLOADER_SEP}{key_id}")
-}
-
-/// The account behind an uploader name: a pipeline key's name without its key.
-pub(crate) fn owner_of(who: &str) -> &str {
-    who.split(KEY_UPLOADER_SEP).next().unwrap_or(who)
 }
 
 /// Whether a peer's uploader is an account id: printable ASCII, at most [`MAX_UPLOADER_BYTES`].

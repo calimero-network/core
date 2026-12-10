@@ -1,6 +1,6 @@
 {
   "abiVersion": 1,
-  "world": "calimero:app@1.0.2",
+  "world": "calimero:app@1.0.8",
   "state": {
     "fields": { "items": "table", "tags": "unorderedMap", "hits": "counter", "owner": "cell" },
     "version": 2
@@ -38,6 +38,7 @@
     "storePrice": { "kind": "call", "params": [["price", "u64"]], "returns": null, "confirm": false, "public": false, "allowSystem": false, "allowAction": true },
     "digest": { "kind": "compute", "params": [["x", "u32"]], "returns": null, "compute": { "fuel": 100, "result": "onDigest" }, "confirm": false, "public": false, "allowSystem": false },
     "onDigest": { "kind": "call", "params": [], "returns": null, "computeResult": true, "confirm": false, "public": false, "allowSystem": true },
+    "onDelivered": { "kind": "call", "params": [["delivery", "string"]], "returns": null, "jobDelivery": true, "confirm": false, "public": false, "allowSystem": false },
     "shapes": {
       "kind": "view",
       "params": [

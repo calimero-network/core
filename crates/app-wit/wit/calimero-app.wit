@@ -1,4 +1,4 @@
-package calimero:app@1.0.2;
+package calimero:app@1.0.8;
 
 interface types {
   type account-id = string;
@@ -161,6 +161,11 @@ interface files {
   // create with a content type (printable ASCII, at most 127 bytes), which the file keeps:
   // a file is named by its bytes, so the first record of them keeps its type.
   create-typed: func(content-type: string) -> result<writer, string>;
+  // 1.0.8: one new file of files the app holds (1 to 1,024, each once, in the order given), made
+  // without reading a byte: it lists their segments, so every part but the last must be whole
+  // segments (a multiple of 16 MiB). The parts are consumed by the entry that commits it, and the
+  // new file's bytes are charged once. Logged writes only; a file a run holds or a job copied is no part.
+  join: func(parts: list<blob-id>) -> result<blob-id, string>;
 }
 
 // Starting and cancelling compute runs: logged writes only (call, timer, init, xcall delivery).
@@ -188,6 +193,15 @@ interface jobs {
   record job-status { state: job-state, used: units, delivered: u32 }
   submit: func(s: submission) -> result<string, string>;  // the job id
   status: func(id: string) -> result<job-status, string>;
+  cancel: func(id: string) -> result<_, string>;          // the submitter's running job only
+  // 1.0.4: the signed receipt of an ended job, as JSON; view only. `evidence` adds what each job node signed.
+  receipt: func(id: string, evidence: bool) -> result<string, string>;
+  // 1.0.5: the submitter frees its ended job's held files and state; receipt, status and reason stay 90 days. Repeats answer ok.
+  release: func(id: string) -> result<_, string>;
+  // 1.0.6: why a job failed or was cancelled, a node code or the runner's own; none otherwise. A view only.
+  reason: func(id: string) -> result<option<string>, string>;
+  // 1.0.7: a new job from a failed or cancelled job the caller submitted or whose app it owns: same runner, pins and files, its done steps inherited; the caller's stated budget, lowered by `max-usage`. Returns the new job id.
+  resume: func(id: string, max-usage: option<units>) -> result<string, string>;
 }
 
 // What a compute component sees of its run; the app world does not import it.

@@ -7,7 +7,6 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from ..models.app_method_json_body_consistency import AppMethodJsonBodyConsistency
-from ..types import UNSET, Unset
 from typing import cast
 from typing import Union
 

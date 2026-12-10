@@ -15,7 +15,7 @@ This page is the format as `calimero-bundle` and the node read it.
 - A second entry at the manifest's path, or at any listed file's path, refuses the archive.
 - A listed file is a regular file.
 - The manifest is at most 1 MiB and the archive at most 512 MiB unpacked.
-- A package of more than 16 pipelines (64 KiB each) or 32 recipes (64 KiB each) is refused.
+- A package of more than 32 recipes (64 KiB each) is refused.
 
 ## The manifest
 
@@ -31,10 +31,9 @@ A path is relative, uses `/` and has no `..`.
 | --- | --- | --- |
 | App component | `wasm` | `app.wasm` |
 | Compute component | `compute` | `compute.wasm` |
-| Pipelines | `pipelines[]` | `pipelines/<name>.yaml`, installed and runnable |
 | Recipes | `recipes[]` | `recipes/<name>.yaml`, a template a module ships; never compiled or resolved at install |
 | Frontend | `frontend` | `frontend/**`, served per version |
-| Services | `services[]` | a named `wasm`, and its own `compute` and `pipelines`; when non-empty it replaces the top-level `wasm`, `abi`, `compute` and `pipelines` |
+| Services | `services[]` | a named `wasm`, and its own `compute`; when non-empty it replaces the top-level `wasm`, `abi` and `compute` |
 | Legacy ABI | `abi` | a separate ABI file, signed and path-checked, never read |
 
 A recipe's path is `recipes/<name>.yaml`, the name made of letters, digits, `-`, `_` and `.`, and not starting with `.`.
@@ -42,19 +41,17 @@ The manifest carries more (`metadata`, `outbound`, `secrets`, `uses`, `upgrades`
 
 ## Valid shapes
 
-A package is accepted when it ships an app component, a compute component or a pipeline.
+A package is accepted when it ships an app component or a compute component.
 The node refuses anything else with `400 BAD_PACKAGE` ("the package ships no WASM"), so a package with only a frontend, only recipes or nothing is refused.
 
 | Shape | Slots |
 | --- | --- |
 | App | `wasm` |
-| App and compute | `wasm`, `compute`, optionally `pipelines` |
-| Own module | `compute`, `pipelines` |
+| App and compute | `wasm`, `compute` |
+| Own module | `compute` |
 | Module | `compute`, `recipes` |
-| Pipelines only | `pipelines`, whose steps call modules the registry holds |
 
 `frontend`, `recipes` and the metadata fields go with any of them.
-A package with `pipelines` has one service, because a pipeline runs on a package with one service.
 Install adds rules on top of the shape that read the components: a compute component must list the app component's compute methods, and a compute-only package needs at least one.
 The vectors below stop short of those: they hold the package layer, not wasm.
 
@@ -88,9 +85,8 @@ A reader in any language is correct when, for every vector, it gives the verdict
   "package": "com.example.app-compute",
   "version": "1.0.0",
   "signerId": "did:key:z6Mk...",
-  "slots": ["wasm", "compute", "pipelines"],
+  "slots": ["wasm", "compute"],
   "services": [],
-  "pipelines": ["digest"],
   "recipes": [],
   "computeMethods": ["summarize"]
 }
@@ -101,7 +97,7 @@ A reader in any language is correct when, for every vector, it gives the verdict
 ```
 
 - `slots` lists the slots present, in the table's order.
-- `pipelines` and `recipes` are the file names without directory and extension.
+- `recipes` are the file names without directory and extension.
 - `computeMethods` are the sorted method names of kind `compute` in the components' ABI sections.
 - `code` is the node's refusal code and `reason` a fragment of its message: match the verdict and the code, and treat the wording as a hint.
 

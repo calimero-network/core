@@ -644,6 +644,15 @@ async fn a_frontend_session_manages_no_organization_and_no_app() {
             .map(wire),
     );
     forbidden("delete an app", site.apps().delete(&app).await.map(wire));
+    for named in [None, Some(org.as_str())] {
+        let proof = site.auth().account_proof_prove(
+            "4f2b9c0d1e3a5b7c9d0e1f2a3b4c5d6e",
+            "mdma",
+            named,
+            Some(&mut site_key),
+        );
+        forbidden("prove the account to another party", proof.await.map(wire));
+    }
     let still = alice.apps().get(&app).await.map(wire).unwrap();
     assert_ne!(still["grants"], json!([{ "kind": "anyone" }]), "{still}");
 

@@ -14,7 +14,7 @@ error[E0277]: `u64` travels as an app's JSON but has no ABI shape: it does not i
             ComputeOutput
             ComputeStatus
             ComputeUsage
+            JobDelivery
+            JobEnd
             Mark
-            RunId
-            Span
           and $N others

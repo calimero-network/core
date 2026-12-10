@@ -72,21 +72,54 @@ pub use component::{
     app_refusal, args_bytes, args_too_large, due_slot, timeout_error, Clock, BAD_BUNDLE, JOB_POLL,
     MAX_ARGS_BYTES, NOT_REACHED, TIMER_POLL, USAGE_REFRESH,
 };
-pub(crate) use component::{key_uploader, may_replay, valid_uploader, Opened, UploadOp};
-pub(crate) use component::{secret_params_key, shown_params, PIPELINE_VIEW, RUN_VIEW};
+pub(crate) use component::{may_replay, valid_uploader, Opened, UploadOp};
 /// The run view's types, which the API's OpenAPI registry names (`api::openapi`).
 #[cfg(test)]
 pub(crate) use component::{RunFileView, RunList, RunView};
+pub(crate) use component::{JOB_RECEIPT_VIEW, RUN_VIEW};
 
-/// `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt
-/// (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's
-/// receipt key over it.
+/// `GET /apps/{app}/jobs/{job}/receipt`: a job's receipt (`calimero_client::receipt::JobReceipt`)
+/// with the signature of the answering node's receipt key over it.
 #[derive(Debug, Serialize, Deserialize)]
-pub struct SignedPipelineReceipt {
+pub struct SignedJobReceipt {
     receipt: serde_json::Value,
     node: u64,
     signature: String,
 }
+
+/// What signs an app's job receipts as this node.
+pub struct JobReceiptSigner {
+    cluster: String,
+    node: u64,
+    key: ed25519_dalek::SigningKey,
+    app: String,
+}
+
+impl JobReceiptSigner {
+    /// Builds the receipt of `source` at `version` and signs it.
+    ///
+    /// # Errors
+    /// The receipt does not serialize.
+    pub fn sign(
+        &self,
+        version: u32,
+        source: &crate::component::job_receipts::JobReceiptSource,
+    ) -> Result<SignedJobReceipt, ApiError> {
+        use ed25519_dalek::Signer;
+        let receipt =
+            crate::api::job_receipt::build_job_receipt(version, &self.cluster, &self.app, source);
+        let receipt =
+            serde_json::to_value(&receipt).map_err(|e| ApiError::internal(&e.to_string()))?;
+        let message = calimero_client::receipt::job_receipt_message(&receipt);
+        let signature = hex::encode(self.key.sign(&message).to_bytes());
+        Ok(SignedJobReceipt {
+            receipt,
+            node: self.node,
+            signature,
+        })
+    }
+}
+
 // The refusals the OpenAPI registry's tests build, to hold `details` to its schema.
 #[cfg(test)]
 pub(crate) use component::{bytes_unavailable, files_unavailable, upload_refusal};
@@ -456,6 +489,10 @@ pub struct CallRequest {
     /// along on `internal/call`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_usage: Option<crate::component::budget::Units>,
+    /// A job's delivered file: which job and delivery. Set only by the app's own leader
+    /// (`Node::deliver_job_files`), its one ref in `refs`; peers pass it along on `internal/call`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<crate::component::job_deliveries::DeliveryFrom>,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
@@ -467,20 +504,15 @@ pub const HOST_METHODS: &[&str] = &[
     "__bytes_egress",
     "__egressed",
     "__exported",
-    "__pipeline_start",
-    "__pipeline_cancel",
-    "__pipeline_input",
+    "__job_cancel",
+    "__jobs_transferred",
     "__secret_set",
     "__secret_clear",
-    "__pipeline_settings",
 ];
 
 /// The reserved view of an instance's own secrets, answered by its leader: what each holds
 /// (fingerprint, who set it and when), never a value.
 pub const SECRETS_VIEW: &str = "__secrets";
-
-/// The reserved view of an instance's pipeline settings (`{ resultDays }`), answered by its leader.
-pub const PIPELINE_SETTINGS_VIEW: &str = "__pipeline_settings";
 
 /// Whether a method name is reserved: the node's commands and the runtime's
 /// own exports (`__calimero_*`) are not methods a client, an xcall or a
@@ -496,7 +528,7 @@ fn answered_by_node(req: &ViewRequest) -> bool {
     !req.public_view
         && matches!(
             req.method.as_str(),
-            component::RUN_VIEW | component::PIPELINE_VIEW | SECRETS_VIEW | PIPELINE_SETTINGS_VIEW
+            component::RUN_VIEW | component::JOB_RECEIPT_VIEW | SECRETS_VIEW
         )
 }
 
@@ -522,6 +554,7 @@ impl CallRequest {
             site: None,
             body: None,
             refs: Vec::new(),
+            delivery: None,
         }
     }
 
@@ -744,6 +777,8 @@ pub struct Node {
     /// Outbox messages this node failed to deliver as a source's leader: per
     /// (source app, seq), the attempts and the app time of the next one.
     xcall_retry: Mutex<HashMap<(String, u64), (u32, u64)>>,
+    /// Per app this node delivers job files for, the backoff of the delivery heading its queue.
+    delivery_retry: Mutex<HashMap<String, crate::component::job_deliveries::Backoff>>,
     /// Actions this node is running as their app's leader, and each owner's long-action time.
     actions_running: Mutex<crate::component::action::Runner>,
     /// When an action that timed out may run again, app time.
@@ -796,8 +831,6 @@ pub struct Node {
     pub watches: crate::watch::Watches,
     /// The live text of the actions this node runs, for their starters to watch.
     pub action_streams: Arc<crate::action_streams::ActionStreams>,
-    /// Pipeline run event streams open on this node, by app.
-    pub pipeline_subscribers: Mutex<HashMap<String, usize>>,
     /// Every app's ephemeral presence, in memory only.
     pub presence: crate::presence::Presence,
     /// Release frontends opened for `app_host`.
@@ -1395,6 +1428,7 @@ impl Node {
             swept: Mutex::new(HashMap::new()),
             peer_usage: Mutex::default(),
             xcall_retry: Mutex::new(HashMap::new()),
+            delivery_retry: Mutex::new(HashMap::new()),
             actions_running: Mutex::new(crate::component::action::Runner::default()),
             action_retry: Mutex::new(HashMap::new()),
             action_slots: Arc::new(tokio::sync::Semaphore::new(
@@ -1414,7 +1448,6 @@ impl Node {
             export_streams: Arc::new(crate::api::view_stream::export_streams()),
             watches: crate::watch::Watches::default(),
             action_streams: Arc::default(),
-            pipeline_subscribers: Mutex::new(HashMap::new()),
             presence: crate::presence::Presence::default(),
             frontends: crate::app_host::FrontendCache::default(),
             consent: crate::consent_page::ConsentRequests::default(),
@@ -3445,13 +3478,15 @@ impl Node {
 
     /// A proof that the passkey session of `account` asked this node to bind
     /// `nonce` for `audience`, valid for `ttl` seconds, signed with this
-    /// node's receipt key (`POST /auth/account-proof`).
+    /// node's receipt key (`POST /auth/account-proof`); `org` only once the
+    /// caller checked that `account` administers it.
     #[must_use]
     pub fn account_proof(
         &self,
         account: &str,
         nonce: &str,
         audience: &str,
+        org: Option<String>,
         ttl: u64,
     ) -> calimero_client::attest::AccountProof {
         use calimero_client::attest::{AccountProof, AccountStatement};
@@ -3465,6 +3500,7 @@ impl Node {
             audience: audience.to_owned(),
             issued_at,
             expires_at: issued_at + ttl,
+            org,
         };
         let signature = self.receipt_key.sign(&statement.message());
         AccountProof {
@@ -3474,17 +3510,28 @@ impl Node {
         }
     }
 
-    /// A pipeline run's receipt with this node's receipt key's signature over it
-    /// (`calimero_client::receipt::receipt_message`), as the receipt route answers it.
+    /// A job's receipt of `app` built from `source` as `version`, with this node's receipt key's
+    /// signature over it (`calimero_client::receipt::job_receipt_message`).
+    ///
+    /// # Errors
+    /// The receipt does not serialize.
+    pub fn signed_job_receipt(
+        &self,
+        app: &str,
+        version: u32,
+        source: &crate::component::job_receipts::JobReceiptSource,
+    ) -> Result<SignedJobReceipt, ApiError> {
+        self.job_receipt_signer(app).sign(version, source)
+    }
+
+    /// A signer for `app`'s job receipts that outlives this borrow, for a view's host call.
     #[must_use]
-    pub fn sign_pipeline_receipt(&self, receipt: serde_json::Value) -> SignedPipelineReceipt {
-        use ed25519_dalek::Signer;
-        let message = calimero_client::receipt::receipt_message(&receipt);
-        let signature = hex::encode(self.receipt_key.sign(&message).to_bytes());
-        SignedPipelineReceipt {
-            receipt,
+    pub fn job_receipt_signer(&self, app: &str) -> JobReceiptSigner {
+        JobReceiptSigner {
+            cluster: hex::encode(self.cluster_identity()),
             node: self.config.node_id,
-            signature,
+            key: self.receipt_key.clone(),
+            app: app.to_owned(),
         }
     }
 
@@ -5617,8 +5664,7 @@ impl Node {
         let bundle = g
             .read_local(|m, _| m.state.bundle.clone())
             .unwrap_or_else(|| app.bundle.clone());
-        let no_wasm = self.sys(|s| s.pipelines_only_release(app.release.as_ref()));
-        if !no_wasm && now.insert(bundle.clone()) {
+        if now.insert(bundle.clone()) {
             let wasm = self.bundle_wasm(&bundle).await?;
             self.hand_to(&bundle, wasm, to).await?;
         }
@@ -6205,17 +6251,11 @@ impl Node {
         {
             return self.component_secret_cmd(g, req).await;
         }
-        if executor == Some(Kind::Component) && req.host && req.method == "__pipeline_settings" {
-            return self.component_pipeline_settings_cmd(g, req).await;
-        }
         if executor == Some(Kind::Component)
             && req.host
-            && matches!(
-                req.method.as_str(),
-                "__pipeline_start" | "__pipeline_cancel" | "__pipeline_input"
-            )
+            && matches!(req.method.as_str(), "__job_cancel" | "__jobs_transferred")
         {
-            return self.component_pipeline_cmd(g, req).await;
+            return self.component_job_cancel_cmd(g, req).await;
         }
         let why = match executor {
             Some(Kind::Component) => COMPONENT_REFUSES,
@@ -6583,7 +6623,7 @@ impl Node {
         }
         if !matches!(
             req.method.as_str(),
-            component::RUN_VIEW | component::PIPELINE_VIEW | PIPELINE_SETTINGS_VIEW
+            component::RUN_VIEW | component::JOB_RECEIPT_VIEW
         ) {
             crate::types::require_app_component(&app)?;
         }
@@ -7276,12 +7316,7 @@ mod reserved_view_tests {
 
     #[test]
     fn a_public_view_is_gated_by_the_abi_even_when_it_names_a_reserved_view() {
-        for name in [
-            RUN_VIEW,
-            PIPELINE_VIEW,
-            SECRETS_VIEW,
-            PIPELINE_SETTINGS_VIEW,
-        ] {
+        for name in [RUN_VIEW, JOB_RECEIPT_VIEW, SECRETS_VIEW] {
             assert!(answered_by_node(&view(name, false)), "{name}");
             assert!(!answered_by_node(&view(name, true)), "{name}");
         }

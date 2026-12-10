@@ -27,8 +27,7 @@ support_window_days: 90
 # upgrade path from each; .github/upgrade-from names one of them (or declares a cutover,
 # and then this list is empty). For 1.0.0 the release owners write here, at freeze,
 # every rc production clusters run, read from mdma.
-upgrade_from:
-  - "1.0.0-rc.42"
+upgrade_from: []
 
 # N-1 for the downgrade test (phase 3). null until that test exists.
 downgrade_to: null
@@ -77,3 +76,7 @@ breaks:
     kind: hard-cutover
     ref: "core#5896 core#5918"
     why: "Store, snapshot and entry formats and the app WIT restart at 1 for the stable line."
+  - since: "1.0.0-rc.46"
+    kind: hard-cutover
+    ref: "core#6008 core#6009"
+    why: "Receipt v2 changes the digest a job node signs its report over; the in-node pipeline engine is removed, so its log entries, tables, routes and manifests are not read."

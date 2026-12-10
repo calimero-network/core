@@ -23,7 +23,7 @@ Gradle (Kotlin DSL), `rootProject.name = "mero-kotlin"` (`settings.gradle.kts`):
 | `examples/sample-app/` | `:sample-app` | not published (the Mero Chat sample) |
 
 - `mero-core/`: `CalimeroClient`, attestation, sealed transport, passkeys,
-  pipeline receipts (`Receipts.kt`, `crypto/Jcs.kt`), the app layer.
+  job receipts (`Receipts.kt`, `crypto/Jcs.kt`), the app layer.
   `mero-core/src/generated/kotlin/` is **generated, do not edit** (see below).
 - `mero-compose/`: Compose session, platform passkeys, consent launcher, theme.
 - `mero-testkit/`: in-memory app backend for tests with no cluster.
@@ -82,10 +82,10 @@ and checked in so the Android build needs neither the generator nor the network.
 - Regenerate: `python3 scripts/sdks.py generate mero-kotlin` from core's root, which runs
   `./gradlew -p codegen generateMeroClient` here, then `scripts/refresh-vectors.sh`
   (`sdk.json` `generate`; it owns exactly `mero-core/src/generated/kotlin` and
-  `mero-core/src/test/resources/fixtures/{receipt,stream}-vectors.json`, `sdk.json` `generated`).
-- `fixtures/receipt-vectors.json` and `fixtures/stream-vectors.json` are copies of core's
-  `crates/client/tests/fixtures/` files of the same names (`inputs` files), which `ReceiptsTest` and
-  `StreamTest` check receipt and streamed-view verification against: never edit them by hand.
+  `mero-core/src/test/resources/fixtures/stream-vectors.json`, `sdk.json` `generated`).
+- `ReceiptsTest` reads core's `crates/client/tests/fixtures/receipt-vectors.json` in place (a test
+  resource root of `mero-core`); `fixtures/stream-vectors.json` is a copy of core's file of the
+  same name (an `inputs` file) for `StreamTest`: never edit it by hand.
 - A wrong route or type is fixed in core's document or in `codegen/`
   (`prepare-spec.py`, `facade.py`, `templates/`), never in the output.
 - Core's `SDK codegen drift` job reports a stale client; `sdk-regenerate.yml` opens the

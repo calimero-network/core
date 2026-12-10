@@ -75,7 +75,7 @@ EXEMPT_NAME = re.compile(r"migrat", re.IGNORECASE)  # migration guides
 VALUE_OPTIONS = {"--home", "--api", "--node", "--tee-profiles", "--min-release", "--api-key",
                  "--ops-token", "--operator-key-file"}
 RETIRED_COMMANDS = {"context": "instance", "namespace": "org", "ns": "org", "group": "team"}
-PACKAGE_COMMANDS = {"install", "list", "get", "versions", "get-latest-version", "pipelines",
+PACKAGE_COMMANDS = {"install", "list", "get", "versions", "get-latest-version",
                     "uninstall", "watch", "origins"}
 RETIRED_FLAGS = {"--context": "--instance", "--namespace": "--org", "--group": "--team"}
 CONTEXT_ID = re.compile(r"\bcontext_?ids?\b", re.IGNORECASE)

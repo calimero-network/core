@@ -8,7 +8,6 @@ from ..types import UNSET, Unset
 
 from ..models.run_queue_reason import RunQueueReason
 from ..models.run_queue_state import RunQueueState
-from ..types import UNSET, Unset
 from typing import Union
 
 T = TypeVar("T", bound="RunQueue")

@@ -32,13 +32,12 @@ pub mod action;
 pub mod blobs;
 pub mod budget;
 mod holds;
+pub mod job_deliveries;
+pub mod job_receipts;
 pub(crate) mod job_ticks;
 pub mod jobs;
-mod pipelines;
 mod proofs;
-pub mod run_scope;
 mod runs;
-mod step_cache;
 pub mod tables;
 pub mod xcall;
 
@@ -53,7 +52,7 @@ use tracing::error;
 
 use crate::app::{rows, AppMachine, Status, Write};
 use crate::component::action::{ActionOut, ActionRecord, ActionsHead};
-use crate::component::blobs::{ref_deltas, BlobTable, MAX_COLLECT_QUEUE};
+use crate::component::blobs::{diff_deltas, ref_deltas, BlobTable, MAX_COLLECT_QUEUE};
 use crate::component::xcall::{XcallFrom, XcallHead, XcallOut};
 use crate::idempotency;
 use crate::node::Node;
@@ -63,22 +62,10 @@ pub use calimero_control_plane::secrets::{
     run_secret_values, InstanceSecret, InstanceSecrets, SecretValue, MAX_SECRET_VALUE_BYTES,
     SECRET_VALUE_SIZE,
 };
-pub use pipelines::{
-    run_id, CostCap, FanOut, PipelineCancelEntry, PipelineRun, PipelineStartEntry, PipelineState,
-    Retention, StepDecisionEntry, StepRun, StepState, StepStatus, StepVerdict, Units, UsageCap,
-    BUDGET_EXHAUSTED, COST_CAP, DEFAULT_RESULT_DAYS, FINISHED_PIPELINE_RUNS_KEPT, INPUT_NOT_HELD,
-    INPUT_RETRY_WINDOW_MS, KEY_TAKEN, MAX_ACTIVE_PIPELINE_RUNS, MAX_STEP_RESULTS_BYTES,
-    MAX_STEP_RESULT_BYTES, MAX_STEP_RUNS, NO_ROOM, RESULT_DAYS_RANGE, SWEEP_EVERY_MS,
-    TOO_MANY_PIPELINE_RUNS,
-};
 pub use runs::{
     Attempt, AttemptEntry, ComputeStart, FailedReason, Final, FinalEntry, FinalOutcome,
-    PipelineLink, RunCaps, RunInputRef, RunOrigins, RunRecord, RunState, DEADLINE_GRACE,
+    ReceiptSigner, RunCaps, RunInputRef, RunOrigins, RunRecord, RunState, DEADLINE_GRACE,
     FINISHED_RUNS_KEPT, MAX_ATTEMPTS,
-};
-pub use step_cache::{
-    cache_key, CacheEntry, CachedRun, CACHE_EXPIRY_STEP, CACHE_TTL_MS, MAX_CACHED_PER_DECISION,
-    MAX_CACHE_ENTRIES,
 };
 
 /// An event a run emitted, with its audience, judged when the event goes out
@@ -120,6 +107,10 @@ pub struct Outcome {
     /// The files the run finished: their marks only, the ciphertext never enters the log.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileMark>,
+    /// The files among `files` made by `files.join`: each lists its parts' segments, and applying
+    /// it forgets the parts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joins: Vec<JoinMark>,
     /// What the run cost, as the leader measured it; an entry that carries none cost
     /// nothing.
     #[serde(default)]
@@ -147,6 +138,16 @@ pub struct Outcome {
     /// started). Never in the entry: only the node that ran it bills it.
     #[serde(skip)]
     pub peak_memory: Option<u64>,
+}
+
+/// A file `files.join` made and the files it consumed, in order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinMark {
+    /// Hex id of the joined file.
+    pub id: String,
+    /// Hex ids of its parts.
+    pub parts: Vec<String>,
 }
 
 /// One outbound request of a logged run and its response, as the entry records it:
@@ -211,9 +212,6 @@ pub struct FileMark {
     pub sha256: Bytes,
     /// Hex SHA-256 of each segment, in order; at least one.
     pub segments: Vec<String>,
-    /// The pipeline run the file goes with; only a path that judged it may take it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
     /// The content type it was made or uploaded with; absent for none. A file the app holds
     /// already keeps its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -265,7 +263,6 @@ impl FileMark {
             size,
             sha256: Bytes(vec![n + 1; 32]),
             segments: vec![hex::encode([n; 32])],
-            scope: None,
         }
     }
 }
@@ -330,6 +327,13 @@ impl DayUsage {
 /// Milliseconds in a UTC day.
 pub const DAY_MS: u64 = 86_400_000;
 
+/// Days an ended job's slimmed row is kept.
+const DEFAULT_RESULT_DAYS: u32 = 7;
+/// The least time between two sweeps of an app.
+pub const SWEEP_EVERY_MS: u64 = 15 * 60 * 1000;
+/// The least time between two sweeps while ended jobs are left to release.
+pub const RELEASE_EVERY_MS: u64 = 60 * 1000;
+
 /// How many UTC days an app's usage book keeps: the newest entry's day and the 30
 /// before it.
 pub const USAGE_DAYS: u64 = 31;
@@ -390,6 +394,7 @@ impl Outcome {
         let measured = out.usage;
         let http = out.http.into_iter().map(HttpRecord::from).collect();
         let files = out.new_files;
+        let joined = out.joined;
         let stream = out.stream;
         let (starts, cancels) = (out.compute_starts, out.compute_cancels);
         let job_changes = out.job_changes;
@@ -408,6 +413,12 @@ impl Outcome {
         outcome.http = http;
         if outcome.status == Status::Ok {
             outcome.files = files.into_iter().map(FileMark::from).collect();
+            outcome.joins = (joined.into_iter())
+                .map(|j| JoinMark {
+                    id: j.id,
+                    parts: j.parts,
+                })
+                .collect();
             outcome.compute_starts = starts.into_iter().map(ComputeStart::from).collect();
             outcome.compute_cancels = cancels;
             outcome.job_changes = job_changes.into_iter().map(Into::into).collect();
@@ -524,6 +535,7 @@ impl Outcome {
             actions: started,
             http: Vec::new(),
             files: Vec::new(),
+            joins: Vec::new(),
             stream: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
@@ -558,7 +570,6 @@ impl From<host::NewFile> for FileMark {
             size: file.size,
             sha256: Bytes(file.sha256),
             segments: file.segments.iter().map(|s| hex::encode(s.hash)).collect(),
-            scope: None,
             content_type: file.content_type,
         }
     }
@@ -592,6 +603,9 @@ pub struct CallEntry {
     /// ([Deduplication](https://calimero-network.github.io/core/protocol/xcall/#deduplication)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xcall: Option<XcallFrom>,
+    /// A job's delivered file: which job and delivery it is. Only it reaches the job delivery method.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<job_deliveries::DeliveryFrom>,
     /// The digest of the app's state the leader ran it on (`calimero_log::StateTx::digest`,
     /// hex), as it is built ahead of the entries before it: `apply` refuses it (`conflict`) on a state of any other digest, so a call is never
     /// applied on a state it did not run on, whatever happened to the entries before it.
@@ -676,13 +690,14 @@ pub struct TickEntry {
 
 /// The entry format this release writes, and the only one it reads ([`entry_format`]): a
 /// one-byte marker, then the command as CBOR (`crate::stored::entry`), adjacently tagged
-/// (`{ "op", "args" }`, its name first) so it decodes in one pass. 1.0.0 started the numbering
-/// again: the release candidates wrote JSON (`{` first) and markers 2 and 3, never a 1, and
-/// every one of those stops the group, as any format this release does not read does. A
+/// (`{ "op", "args" }`, its name first) so it decodes in one pass. Format 1 is the last that
+/// carried the pipeline engine's commands, and it is not read: the release candidates' entries
+/// (JSON, `{` first, and marker 3) and format 1 each stop the group, as any format this
+/// release does not read does. A
 /// change to what an entry holds that a replica on the release before cannot apply as the
 /// leader meant it raises it, as a gated rollout or a declared cutover
 /// ([Format versions](https://calimero-network.github.io/core/protocol/storage/#format-versions)).
-pub const ENTRY_FORMAT: u32 = 1;
+pub const ENTRY_FORMAT: u32 = 2;
 // The marker is one byte: a CBOR unsigned integer below 24.
 const _: () = assert!(ENTRY_FORMAT < 24);
 
@@ -748,6 +763,9 @@ pub enum ComponentCmd {
         /// The compute component shipped with `bundle`, if any.
         #[serde(default)]
         compute_bundle: Option<String>,
+        /// The bundle's `#[app::job_delivery]` method, if any: only a delivery reaches it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job_delivery: Option<String>,
         base_index: u64,
         ts_ms: u64,
         /// The ids `init` ran with, as for a call.
@@ -772,6 +790,9 @@ pub enum ComponentCmd {
         /// The compute component shipped with `bundle`, if any.
         #[serde(default)]
         compute_bundle: Option<String>,
+        /// The bundle's `#[app::job_delivery]` method, if any: only a delivery reaches it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job_delivery: Option<String>,
         base_index: u64,
     },
     /// An uploaded file (its ciphertext is on the replicas already): the app holds it, idle
@@ -877,6 +898,21 @@ pub enum ComponentCmd {
         dead: Option<String>,
         ts_ms: u64,
     },
+    /// A job's delivery ended without a call of the app's method logged: dead-lettered with `code`.
+    #[serde(rename = "componentJobDeliveryDone")]
+    JobDeliveryDone {
+        job: String,
+        index: u32,
+        code: String,
+        ts_ms: u64,
+    },
+    /// The app's owner cancels its running `job` (the node's own command, from the cancel route).
+    #[serde(rename = "componentJobCancel")]
+    JobCancel { job: String, ts_ms: u64 },
+    /// The app was handed to `owner`: each running job submitted under another owner ends
+    /// cancelled `APP_TRANSFERRED` (the node's own command, after the transfer).
+    #[serde(rename = "componentJobsTransferred")]
+    JobsTransferred { owner: String, ts_ms: u64 },
     /// The app's state was just restored from a backup into this group (the
     /// seed's first entry after it, `crate::node::restore`): ids continue past
     /// every term the restored state carries ([`ComponentHead::id_term_base`]).
@@ -890,14 +926,10 @@ pub enum ComponentCmd {
     #[serde(rename = "componentBlobsCollected")]
     BlobsCollected { ids: Vec<String> },
     /// The leader's timer: releases what the
-    /// [file retention rules](https://calimero-network.github.io/core/protocol/compute-actions/#file-retention)
+    /// [file retention rules](https://calimero-network.github.io/core/protocol/blobs/#files-of-component-apps)
     /// say is due at `ts_ms`, so an app nothing else writes to still expires its files.
     #[serde(rename = "componentSweep")]
     Sweep { ts_ms: u64 },
-    /// An app manager set how many days a pipeline run's final outputs are held after it ends
-    /// (`PUT /apps/{app}/pipeline-settings`); the next sweep releases by it.
-    #[serde(rename = "componentResultDays")]
-    ResultDays { days: u32 },
     /// The leader assigned a run to a job node. Applies to an active run whatever else was
     /// logged since (see [`AttemptEntry`]).
     #[serde(rename = "computeAttempt")]
@@ -905,15 +937,6 @@ pub enum ComponentCmd {
     /// A run's end, with the outcome of its result method. The first valid one wins.
     #[serde(rename = "computeFinal")]
     ComputeFinal(Box<FinalEntry>),
-    /// A pipeline run begins, its inputs pinned. The node's own command.
-    #[serde(rename = "pipelineStart")]
-    PipelineStart(Box<PipelineStartEntry>),
-    /// The leader's decision for one pending step of a pipeline run; the first one wins.
-    #[serde(rename = "pipelineStep")]
-    PipelineStep(Box<StepDecisionEntry>),
-    /// A pipeline run was cancelled.
-    #[serde(rename = "pipelineCancel")]
-    PipelineCancel(Box<PipelineCancelEntry>),
 }
 
 impl ComponentCmd {
@@ -1118,6 +1141,7 @@ const fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+#[allow(dead_code)] // skips a zero count in a serialized record
 const fn is_zero_u32(n: &u32) -> bool {
     *n == 0
 }
@@ -1158,6 +1182,9 @@ pub struct ComponentHead {
     /// the same entry, so the pair never mixes releases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute_bundle: Option<String>,
+    /// The running bundle's `#[app::job_delivery]` method, set with `bundle` by the same entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_delivery: Option<String>,
     /// Each timer's last applied slot: a tick for it or an earlier one changes nothing.
     #[serde(default)]
     pub timers: BTreeMap<String, u64>,
@@ -1189,21 +1216,9 @@ pub struct ComponentHead {
     /// The ids of the jobs that are open (at most `MAX_OPEN_JOBS`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub open_jobs: BTreeSet<String>,
-    /// The ids of the pipeline runs that are running (at most `MAX_ACTIVE_PIPELINE_RUNS`).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub active_pipelines: BTreeSet<String>,
-    /// The last finished pipeline runs, oldest first; their records are kept until they leave it.
-    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
-    pub finished_pipelines: VecDeque<String>,
-    /// The age the next step cache entry written or used takes (`step_cache::CacheEntry::seq`).
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub cache_seq: u64,
     /// The timestamp of the last applied `componentSweep`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub last_sweep_ms: u64,
-    /// Days a pipeline run's final outputs are held after it ends; 0 is [`DEFAULT_RESULT_DAYS`].
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub result_days: u32,
     /// The app's usage book: the summed [`RunUsage`] of its applied `init`,
     /// calls, ticks, action attempts and calls and ticks that timed out, per UTC day of their
     /// entry timestamps ([`utc_day`]).
@@ -1299,13 +1314,16 @@ impl ComponentState {
         }
     }
 
-    /// Queue the forgotten blob `id` for the leader to collect, with the quota bytes it held;
-    /// a file's segments are left to every node's sweep.
-    fn queue_collect(&mut self, id: String, charged: Option<u64>) {
+    /// Queue the forgotten blob `id` for the leader to collect, with the quota bytes it held,
+    /// added to any `id` still queued; a file's segments are left to every node's sweep.
+    pub(super) fn queue_collect(&mut self, id: String, charged: Option<u64>) {
         if let Some(size) = charged {
-            let _prev = self.head.collect_files.insert(id.clone(), size);
+            let held = self.head.collect_files.entry(id.clone()).or_default();
+            *held = held.saturating_add(size);
         }
-        self.head.collect.push(id);
+        if !self.head.collect.contains(&id) {
+            self.head.collect.push(id);
+        }
         let over = self.head.collect.len().saturating_sub(MAX_COLLECT_QUEUE);
         for dropped in self.head.collect.drain(..over) {
             let _gone = self.head.collect_files.remove(&dropped);
@@ -1399,19 +1417,16 @@ impl AppMachine {
         Arc::clone(&self.state.component.blobs.records)
     }
 
+    /// Days an ended job's slimmed row is kept.
+    #[must_use]
+    pub fn result_days(&self) -> u32 {
+        DEFAULT_RESULT_DAYS
+    }
+
     /// Pending action `id`, if it has not ended.
     #[must_use]
     pub fn action_record(&self, id: &str) -> Option<ActionRecord> {
         self.state.component.tables.actions().get(id)
-    }
-
-    /// Days a pipeline run's final outputs are held after it ends.
-    #[must_use]
-    pub fn result_days(&self) -> u32 {
-        match self.state.component.head.result_days {
-            0 => DEFAULT_RESULT_DAYS,
-            days => days,
-        }
     }
 
     /// The pending actions, by id.
@@ -1514,15 +1529,58 @@ impl AppMachine {
         if base_index != self.state.last_index {
             return Applied::conflict(index, "conflict: retry");
         }
-        if outcome.status == Status::Ok && self.refers_to_scoped(&outcome.diff) {
-            return host_answer(index, false, run_scope::REFERS_TO_SCOPED);
+        if outcome.status == Status::Ok {
+            let c = &self.state.component;
+            let deltas = (!outcome.joins.is_empty()).then(|| diff_deltas(&c.kv, &outcome.diff));
+            let starts = outcome.compute_starts.iter().flat_map(|s| &s.inputs);
+            let mut used: Vec<&str> = starts.map(|i| i.id.as_str()).collect();
+            used.extend(
+                outcome
+                    .xcalls
+                    .iter()
+                    .flat_map(|x| &x.refs)
+                    .map(String::as_str),
+            );
+            for change in &outcome.job_changes {
+                if let jobs::JobChange::Submit { submission: s, .. } = change {
+                    used.extend(s.inputs.iter().chain([&s.yaml]).map(String::as_str));
+                }
+            }
+            let mut claimed = BTreeSet::new();
+            let refused = outcome.joins.iter().find_map(|j| {
+                let mark = outcome.files.iter().find(|f| f.id == j.id);
+                let Some(m) = mark else {
+                    return Some("conflict: a join without its file");
+                };
+                if !j.parts.iter().all(|p| claimed.insert(p.as_str())) {
+                    return Some("conflict: a part is in two joins");
+                }
+                if (j.parts.iter()).any(|p| *p != j.id && used.contains(&p.as_str())) {
+                    return Some("conflict: a join part is an input of this call");
+                }
+                let deltas = deltas.as_ref()?;
+                c.blobs.join_refusal(m, &j.parts, deltas)
+            });
+            if let Some(why) = refused {
+                return Applied::conflict(index, why);
+            }
         }
         let c = &mut self.state.component;
         c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
         if outcome.status == Status::Ok {
             // Files first, so the references this entry's diff stores to them are counted.
+            let mut known = BTreeSet::new();
             for mark in &outcome.files {
-                c.blobs.add_file(tx, mark, ts_ms, taint);
+                match outcome.joins.iter().find(|j| j.id == mark.id) {
+                    Some(j) => {
+                        let sources = c.blobs.join_sources(&j.parts, taint);
+                        if parse_hex32(&j.id).is_some_and(|id| c.blobs.records.contains_key(&id)) {
+                            let _new = known.insert(&j.id);
+                        }
+                        c.blobs.add_file(tx, mark, ts_ms, &sources);
+                    }
+                    None => c.blobs.add_file(tx, mark, ts_ms, taint),
+                }
             }
             if let Some(held) = body {
                 let by = Some(held.uploader.clone());
@@ -1558,6 +1616,14 @@ impl AppMachine {
                     // Sent with the entry's other changes once it applied (`AppMachine::apply`).
                     self.changed_keys
                         .extend(outcome.diff.iter().map(|w| w.key.0.clone()));
+                }
+            }
+            let c = &mut self.state.component;
+            for j in &outcome.joins {
+                for (id, charged) in c.blobs.consume_parts(tx, &j.id, &j.parts) {
+                    if known.contains(&j.id) {
+                        c.queue_collect(hex::encode(id), charged);
+                    }
                 }
             }
             self.apply_run_changes(tx, ts_ms, starter, outcome);
@@ -1668,6 +1734,25 @@ impl AppMachine {
             now,
             stamps,
         );
+    }
+
+    /// A call the head's job delivery method does not pair with its delivery: refused, and a
+    /// delivery to a release marking no method ends; one marking another is retried with it.
+    fn unpaired_call(&mut self, index: u64, call: &CallEntry) -> Applied {
+        match &call.delivery {
+            Some(_) if self.state.component.head.job_delivery.is_some() => {
+                Applied::conflict(index, "conflict: the job delivery method moved")
+            }
+            Some(from) if !self.is_delivery(from, call) => {
+                Applied::conflict(index, "conflict: not the delivery")
+            }
+            Some(from) => {
+                let code = Some(job_deliveries::NO_DELIVERY_METHOD);
+                let _ended = self.end_delivery(from, code, call.ts_ms);
+                host_answer(index, false, "WrongKind")
+            }
+            None => host_answer(index, false, "WrongKind"),
+        }
     }
 
     fn note_id(&mut self, term: u64, seq: u64) {
@@ -1806,7 +1891,7 @@ impl AppMachine {
                          entry format {ENTRY_FORMAT}"
                     ),
                     Some(f) => format!(
-                        "entry format {f}, from a release before 1.0.0's hard cutover; this \
+                        "entry format {f}, from an earlier release's hard cutover; this \
                          release reads entry format {ENTRY_FORMAT}"
                     ),
                 };
@@ -1832,9 +1917,6 @@ impl AppMachine {
             Ok(ComponentCmd::Call(call)) => Some(call.ts_ms),
             Ok(ComponentCmd::Tick(tick)) => Some(tick.ts_ms),
             Ok(ComponentCmd::ComputeFinal(done)) => Some(done.ts_ms),
-            Ok(ComponentCmd::PipelineStart(start)) => Some(start.ts_ms),
-            Ok(ComponentCmd::PipelineStep(step)) => Some(step.ts_ms),
-            Ok(ComponentCmd::PipelineCancel(cancel)) => Some(cancel.ts_ms),
             Ok(
                 ComponentCmd::File { ts_ms, .. }
                 | ComponentCmd::BytesEgress { ts_ms, .. }
@@ -1842,6 +1924,9 @@ impl AppMachine {
                 | ComponentCmd::Exported { ts_ms, .. }
                 | ComponentCmd::Sweep { ts_ms }
                 | ComponentCmd::XcallDone { ts_ms, .. }
+                | ComponentCmd::JobDeliveryDone { ts_ms, .. }
+                | ComponentCmd::JobCancel { ts_ms, .. }
+                | ComponentCmd::JobsTransferred { ts_ms, .. }
                 | ComponentCmd::ActionEnd { ts_ms, .. }
                 | ComponentCmd::UnloggedRun { ts_ms, .. },
             ) => Some(*ts_ms),
@@ -1849,7 +1934,6 @@ impl AppMachine {
                 ComponentCmd::Upgrade { .. }
                 | ComponentCmd::SecretSet { .. }
                 | ComponentCmd::SecretClear { .. }
-                | ComponentCmd::ResultDays { .. }
                 | ComponentCmd::BlobsCollected { .. }
                 | ComponentCmd::ComputeAttempt(_)
                 | ComponentCmd::Barrier
@@ -1875,6 +1959,7 @@ impl AppMachine {
             Ok(ComponentCmd::Init {
                 bundle,
                 compute_bundle,
+                job_delivery,
                 base_index,
                 ts_ms,
                 outcome,
@@ -1907,6 +1992,7 @@ impl AppMachine {
                         self.state.component.head.usage.note(ts_ms, &outcome.usage);
                         self.state.executor = Some(crate::types::Executor::Component);
                         self.state.bundle = Some(bundle);
+                        self.state.component.head.job_delivery = job_delivery;
                         self.state.component.head.install_ts_ms = ts_ms;
                         self.state.initialized = outcome.status == Status::Ok;
                         if !self.state.initialized {
@@ -1922,6 +2008,7 @@ impl AppMachine {
             Ok(ComponentCmd::Upgrade {
                 bundle,
                 compute_bundle,
+                job_delivery,
                 base_index,
             }) => {
                 let a = self.apply_component_outcome(
@@ -1937,6 +2024,7 @@ impl AppMachine {
                     self.state.executor = Some(crate::types::Executor::Component);
                     self.state.bundle = Some(bundle);
                     self.state.component.head.compute_bundle = compute_bundle;
+                    self.state.component.head.job_delivery = job_delivery;
                 }
                 a
             }
@@ -1945,8 +2033,16 @@ impl AppMachine {
                     .base_digest
                     .as_ref()
                     .is_some_and(|d| *d != hex::encode(digest_before));
+                // Followers hold no ABI, so the head's method is what keeps a delivery and its method paired.
+                let delivery_mismatch = call.delivery.is_some()
+                    != (self.state.component.head.job_delivery.as_ref() == Some(&call.method));
+                let delivery = call.delivery.as_ref().filter(|_| !delivery_mismatch);
                 let a = if built_elsewhere {
                     Applied::conflict(index, "conflict: retry")
+                } else if delivery_mismatch {
+                    self.unpaired_call(index, &call)
+                } else if delivery.is_some_and(|from| !self.is_delivery(from, &call)) {
+                    Applied::conflict(index, "conflict: not the delivery")
                 } else {
                     self.apply_component_outcome(
                         tx,
@@ -1964,6 +2060,7 @@ impl AppMachine {
                                     .max_usage
                                     .filter(|_| call.xcall.is_none() && call.via.is_none()),
                                 result_method: false,
+                                drawn: Some((call.id_term, call.id_seq)),
                             },
                             call.body.as_ref(),
                             &call.received,
@@ -2006,6 +2103,10 @@ impl AppMachine {
                 // is a final answer, never retried.
                 if let (Some(from), false) = (&call.xcall, a.conflict) {
                     self.state.component.head.xcall.delivered(from);
+                }
+                if let (Some(from), false) = (delivery, a.conflict) {
+                    let refused = (a.status != Status::Ok).then_some(job_deliveries::APP_REFUSED);
+                    let _pending = self.end_delivery(from, refused, call.ts_ms);
                 }
                 a
             }
@@ -2080,11 +2181,6 @@ impl AppMachine {
                 self.apply_compute_attempt(index, &attempt)
             }
             Ok(ComponentCmd::ComputeFinal(done)) => self.apply_compute_final(tx, index, &done),
-            Ok(ComponentCmd::PipelineStart(start)) => self.apply_pipeline_start(tx, index, &start),
-            Ok(ComponentCmd::PipelineStep(step)) => self.apply_pipeline_step(tx, index, &step),
-            Ok(ComponentCmd::PipelineCancel(cancel)) => {
-                self.apply_pipeline_cancel(tx, index, &cancel)
-            }
             Ok(ComponentCmd::SecretSet { name, secret }) => {
                 let mut all = instance_secrets_in(tx);
                 if all.len() >= calimero_bundle::MAX_SECRETS && !all.contains_key(&name) {
@@ -2147,6 +2243,35 @@ impl AppMachine {
                 head.usage.note(ts_ms, &usage);
                 host_answer(index, true, "")
             }
+            Ok(ComponentCmd::JobCancel { job, ts_ms }) => {
+                let head = &mut self.state.component.head;
+                head.last_ts_ms = head.last_ts_ms.max(ts_ms);
+                let refused = self.cancel_running(&job, ts_ms).err();
+                host_answer(index, refused.is_none(), refused.unwrap_or_default())
+            }
+            Ok(ComponentCmd::JobsTransferred { owner, ts_ms }) => {
+                let head = &mut self.state.component.head;
+                head.last_ts_ms = head.last_ts_ms.max(ts_ms);
+                self.end_jobs_of_other_owners(&owner, ts_ms);
+                host_answer(index, true, "")
+            }
+            Ok(ComponentCmd::JobDeliveryDone {
+                job,
+                index: delivery,
+                code,
+                ts_ms,
+            }) => {
+                let from = job_deliveries::DeliveryFrom {
+                    job,
+                    index: delivery,
+                };
+                let done = self.apply_delivery_done(&from, &code, ts_ms);
+                host_answer(
+                    index,
+                    done,
+                    "not a pending delivery, or not a delivery's code",
+                )
+            }
             Ok(ComponentCmd::XcallDone { seq, dead, ts_ms }) => {
                 let c = &mut self.state.component;
                 let head = c.tables.outbox().get(&seq);
@@ -2161,15 +2286,9 @@ impl AppMachine {
                 let head = &mut self.state.component.head;
                 head.last_ts_ms = head.last_ts_ms.max(ts_ms);
                 head.last_sweep_ms = head.last_sweep_ms.max(ts_ms);
-                self.sweep_pipelines(tx, ts_ms);
+                self.expire_jobs(ts_ms);
+                self.release_jobs(tx, ts_ms);
                 host_answer(index, true, "")
-            }
-            Ok(ComponentCmd::ResultDays { days }) => {
-                let ok = RESULT_DAYS_RANGE.contains(&days);
-                if ok {
-                    self.state.component.head.result_days = days;
-                }
-                host_answer(index, ok, "days outside the range")
             }
             Ok(ComponentCmd::BlobsCollected { ids }) => {
                 let head = &mut self.state.component.head;
@@ -2214,7 +2333,6 @@ impl AppMachine {
         if let Some(now) =
             idempotency::expiry_now(self.state.component.head.last_ts_ms, entry_ts_ms)
         {
-            self.expire_step_cache(tx, now);
             self.state.component.expire_blobs(tx, now);
         }
         crate::app::applied_bytes(index, &applied)
@@ -2258,24 +2376,6 @@ fn replay_in(tx: &StateTx<'_>, caller: &Caller, key: &str) -> Option<Applied> {
 pub(crate) fn parse_hex32(id: &str) -> Option<[u8; 32]> {
     let raw = <[u8; 32]>::try_from(hex::decode(id).ok()?).ok()?;
     (hex::encode(raw) == id).then_some(raw)
-}
-
-/// A hidden row of `family` read (`crate::stored::read`); none when absent. One that cannot be read
-/// or decoded fails the batch (see `decode_in`).
-pub(crate) fn get_row<T: serde::de::DeserializeOwned>(
-    tx: &StateTx<'_>,
-    family: u8,
-    key: &str,
-) -> Option<T> {
-    decode_in(tx, family, &tx.get_hidden(family, key.as_bytes())?)
-}
-
-/// Writes `value` as the hidden row `key` of `family` (`crate::stored::row`).
-pub(crate) fn put_row<T: Serialize>(tx: &mut StateTx<'_>, family: u8, key: &str, value: &T) {
-    match crate::stored::row(value) {
-        Ok(row) => tx.put_hidden(family, key.as_bytes(), &row),
-        Err(e) => tx.fail(e),
-    }
 }
 
 /// The values of the secrets a run's release binds, ahead of the operator's: for each name
@@ -2438,8 +2538,16 @@ impl host::Directory for SysDirectory {
         })
     }
 
-    fn job_module(&self, package: &str, version: &str) -> Result<host::JobModule, &'static str> {
-        let pin = self.with(|s, a| jobs::pin_for(s, a, package, version));
+    fn job_module(
+        &self,
+        submitter: Option<&str>,
+        package: &str,
+        version: &str,
+    ) -> Result<host::JobModule, &'static str> {
+        let orgs = (self.node.upgrade())
+            .map(|node| node.release_org_view(package))
+            .unwrap_or_default();
+        let pin = self.with(|s, a| jobs::pin_for(s, a, submitter, &orgs, package, version));
         match pin {
             None => Err(host::MODULE_UNAVAILABLE),
             Some(p) if p.refused => Err(host::MODULE_NOT_ALLOWED),
@@ -2447,6 +2555,7 @@ impl host::Directory for SysDirectory {
                 package: p.package,
                 version: p.version,
                 compute: p.compute,
+                by_org: p.by_org,
                 methods: (p.methods.into_iter())
                     .map(|(name, c)| {
                         let caps = host::ComputeCaps {
@@ -2520,6 +2629,7 @@ pub struct XcallsReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::SEGMENT_BYTES;
     use calimero_collections::encoding::key::KeyPart;
 
     /// Each credential spends its own keys: a person's session, each API key of the account,
@@ -2599,9 +2709,10 @@ mod tests {
         crate::stored::read(&entry[1..]).unwrap()
     }
 
+    mod job_deliveries;
+    mod job_receipts;
     mod job_ticks;
     mod jobs;
-    mod pipelines;
     mod runs;
     mod xcall_refs;
     use crate::component::blobs::BLOB_IDLE_MS;
@@ -2683,6 +2794,7 @@ mod tests {
             logs: Vec::new(),
             http: vec![exchange(true), exchange(false)],
             new_files: Vec::new(),
+            joined: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             job_changes: Vec::new(),
@@ -2780,6 +2892,7 @@ mod tests {
                     id_seq: ids.id_seq,
                     outcome: Outcome::from_host(out.clone()),
                     xcall: None,
+                    delivery: None,
                 }));
                 let of = EntryOf::Call {
                     method: "addNote",
@@ -2797,6 +2910,7 @@ mod tests {
             let cmd = ComponentCmd::Init {
                 bundle: bundle.clone(),
                 compute_bundle: None,
+                job_delivery: None,
                 base_index: ids.base_index,
                 ts_ms: ids.ts_ms,
                 id_term: ids.id_term,
@@ -2924,6 +3038,7 @@ mod tests {
             logs: Vec::new(),
             http: vec![host::HttpExchange::record(&request, &response)],
             new_files: Vec::new(),
+            joined: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             job_changes: Vec::new(),
@@ -2967,6 +3082,7 @@ mod tests {
                     bytes: vec![3; 21],
                 }],
             }],
+            joined: Vec::new(),
             usage: host::Usage::default(),
             read_set: None,
         };
@@ -2998,6 +3114,7 @@ mod tests {
             logs: vec![LINE.to_owned()],
             http: Vec::new(),
             new_files: Vec::new(),
+            joined: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             job_changes: Vec::new(),
@@ -3041,6 +3158,7 @@ mod tests {
                 id_seq: 1,
                 outcome: outcome.clone(),
                 xcall: None,
+                delivery: None,
             })))
             .unwrap();
             let timer = enc(&ComponentCmd::Tick(Box::new(TickEntry {
@@ -3105,7 +3223,7 @@ mod tests {
     }
 
     /// A row an apply read but could not decode read as absent, and
-    /// the batch went on (a pipeline step applied as if its run were unknown, a replayed
+    /// the batch went on (a replayed
     /// call ran again, an idempotency record was dropped). It now fails the batch.
     #[test]
     fn a_row_an_apply_cannot_decode_fails_the_batch() {
@@ -3254,6 +3372,7 @@ mod tests {
         enc(&ComponentCmd::Init {
             bundle: "b".into(),
             compute_bundle: None,
+            job_delivery: None,
             base_index: base,
             ts_ms: 1,
             id_term: 1,
@@ -3291,6 +3410,7 @@ mod tests {
                 ..Outcome::default()
             },
             xcall: None,
+            delivery: None,
         })))
         .unwrap()
     }
@@ -3579,11 +3699,11 @@ mod tests {
         );
     }
 
-    /// This release writes and applies format 1 only. A release candidate's entries (JSON; CBOR
-    /// with fields beside `op` behind marker 2; marker 3), such a body behind this release's
-    /// marker, one a later release marks newer, and one whose first byte is no marker each stop
-    /// the group, so a replica never applies part of one; the next entry of this release's format
-    /// then applies.
+    /// This release writes and applies the current format only. A release candidate's entries
+    /// (JSON; CBOR with fields beside `op`; marker 3), the previous format's (an entry of the
+    /// removed pipeline engine among them), such a body behind this release's marker, one a later
+    /// release marks newer, and one whose first byte is no marker each stop the group, so a replica
+    /// never applies part of one; the next entry of this release's format then applies.
     #[test]
     fn an_entry_of_another_format_stops_the_group() {
         assert_eq!(entry_format(&init(0)), Some(ENTRY_FORMAT));
@@ -3591,7 +3711,7 @@ mod tests {
         let _i = r.apply(1, &init(0));
         let current = file_call(1, 1, Status::Ok, vec![mark(1)], vec![]);
         let json = br#"{"op":"componentBarrier"}"#;
-        // A release candidate's marker 2 (1.0.0-rc.40): CBOR, the command's fields beside `op`.
+        // A release candidate's CBOR: the command's fields beside `op`.
         let calimero_cbor::Value::Map(tagged) =
             calimero_cbor::from_slice::<calimero_cbor::Value>(&current[1..]).unwrap()
         else {
@@ -3605,15 +3725,16 @@ mod tests {
             }
         }
         let flat = calimero_cbor::to_vec_in_order(&calimero_cbor::Value::Map(fields)).unwrap();
-        let format_2 = [&[2_u8][..], &flat].concat();
-        // The same body behind this release's marker: it does not decode, so it stops too.
+        // What 1.0.0 logged, the pipeline engine's entries among them: a well-formed body behind marker 1.
+        let previous = [&[1_u8][..], &current[1..]].concat();
+        // The same flat body behind this release's marker: it does not decode, so it stops too.
         let mismarked = [&[ENTRY_FORMAT as u8][..], &flat].concat();
         let rc_3 = [&[3_u8][..], &current[1..]].concat();
         let newer = [&[ENTRY_FORMAT as u8 + 1][..], &current[1..]].concat();
         let garbled = [&[0xff][..], &current[1..]].concat();
         for (entry, format) in [
             (&json[..], None),
-            (&format_2, Some(2)),
+            (&previous, Some(1)),
             (&rc_3, Some(3)),
             (&mismarked, Some(ENTRY_FORMAT)),
             (&newer, Some(ENTRY_FORMAT + 1)),
@@ -3703,6 +3824,165 @@ mod tests {
         let stale = file_call(1, 1, Status::Ok, vec![mark(4)], vec![]);
         assert!(r.apply(4, &stale).conflict);
         assert_eq!(held(&r), sorted(vec![fid(1), fid(2)]));
+    }
+
+    /// A call that joins the files `parts` into one, stored as a ref under key `k`.
+    fn join_call(base: u64, ts_ms: u64, parts: &[u8]) -> Vec<u8> {
+        join_call_with(base, ts_ms, parts, Vec::new())
+    }
+
+    /// [`join_call`] whose diff also does `extra`.
+    pub(super) fn join_call_with(
+        base: u64,
+        ts_ms: u64,
+        parts: &[u8],
+        extra: Vec<Write>,
+    ) -> Vec<u8> {
+        let (joined, mark) = joined_mark(parts);
+        let diff = [vec![store_blob("k", joined)], extra].concat();
+        let mut cmd: ComponentCmd = decode_entry(&call(base, None, diff)).unwrap();
+        if let ComponentCmd::Call(c) = &mut cmd {
+            c.ts_ms = ts_ms;
+            c.outcome.files = vec![mark.clone()];
+            c.outcome.joins = vec![JoinMark {
+                id: mark.id,
+                parts: parts.iter().map(|n| fid(*n)).collect(),
+            }];
+        }
+        encode_entry(&cmd)
+    }
+
+    /// The marks of the files `parts`: whole segments but the last, which a join needs.
+    pub(super) fn part_marks(parts: &[u8]) -> Vec<FileMark> {
+        let last = parts.len().saturating_sub(1);
+        (parts.iter().enumerate())
+            .map(|(at, n)| FileMark {
+                size: if at == last { 5 } else { SEGMENT_BYTES as u64 },
+                ..mark(*n)
+            })
+            .collect()
+    }
+
+    /// The id and mark of the file that lists the single segments of files `parts`.
+    fn joined_mark(parts: &[u8]) -> ([u8; 32], FileMark) {
+        let segments: Vec<[u8; 32]> = parts.iter().map(|n| [*n; 32]).collect();
+        let id = crate::files::file_id(&segments);
+        let mark = FileMark {
+            id: hex::encode(id),
+            size: part_marks(parts).iter().map(|m| m.size).sum(),
+            sha256: Bytes(vec![9; 32]),
+            segments: segments.iter().map(hex::encode).collect(),
+            content_type: None,
+        };
+        (id, mark)
+    }
+
+    #[test]
+    fn a_join_refuses_a_part_a_stored_value_refers_to() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let made = file_call(
+            1,
+            1,
+            Status::Ok,
+            part_marks(&[1, 2]),
+            vec![store_ref("a", 1)],
+        );
+        let _a = r.apply(2, &made);
+        let before = held(&r);
+        assert!(r.apply(3, &join_call(2, 2, &[1, 2])).conflict);
+        assert_eq!(held(&r), before);
+    }
+
+    #[test]
+    fn a_join_replaces_its_parts_with_a_file_that_lists_their_segments() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let made = file_call(1, 1, Status::Ok, part_marks(&[2, 1]), vec![]);
+        let _a = r.apply(2, &made);
+        let (joined, mark) = joined_mark(&[2, 1]);
+        let _j = r.apply(3, &join_call(2, 2, &[2, 1]));
+        assert_eq!(
+            held(&r),
+            std::slice::from_ref(&mark.id),
+            "the parts are gone"
+        );
+        let blobs = &r.machine.state.component.blobs;
+        assert_eq!(blobs.records[&joined].size, SEGMENT_BYTES as u64 + 5);
+        assert!(blobs.holds_segment(&seg(1)) && blobs.holds_segment(&seg(2)));
+        assert_eq!(
+            blobs.records[&joined].file.segments,
+            vec![seg(2), seg(1)],
+            "in order"
+        );
+        assert!(
+            queued(&r).is_empty(),
+            "their quota is the joined file's, not refunded"
+        );
+        assert_eq!(
+            r.machine.storage_stats().blob_bytes,
+            SEGMENT_BYTES as u64 + 5,
+            "the bytes are counted once"
+        );
+    }
+
+    #[test]
+    fn a_join_applied_again_changes_nothing() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &file_call(1, 1, Status::Ok, part_marks(&[1, 2]), vec![]));
+        let join = join_call(2, 2, &[1, 2]);
+        assert!(!r.apply(3, &join).conflict);
+        let after = held(&r);
+        assert!(
+            r.apply(4, &join).conflict,
+            "built on a state that has moved"
+        );
+        assert_eq!(held(&r), after);
+        assert!(queued(&r).is_empty());
+    }
+
+    #[test]
+    fn a_failed_run_joins_nothing() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &file_call(1, 1, Status::Ok, part_marks(&[1, 2]), vec![]));
+        let ComponentCmd::Call(mut c) = decode_entry(&join_call(2, 2, &[1, 2])).unwrap() else {
+            panic!("not a call");
+        };
+        c.outcome.status = Status::AppError;
+        let _j = r.apply(3, &enc(&ComponentCmd::Call(c)).unwrap());
+        assert_eq!(held(&r), sorted(vec![fid(1), fid(2)]));
+    }
+
+    #[test]
+    fn a_join_of_files_received_from_apps_names_those_apps_as_origins() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &file_call(1, 1, Status::Ok, part_marks(&[1, 2]), vec![]));
+        let b = &mut r.machine.state.component.blobs;
+        let mut seal = |n: u8, from: &str| {
+            let mut record = b.records[&FileMark::fixture_id(n)].clone();
+            record.file.sources = vec![from.to_owned()];
+            let _ = Arc::make_mut(&mut b.records).insert(FileMark::fixture_id(n), record);
+        };
+        seal(1, "app-b");
+        seal(2, "app-a");
+        let (joined, _) = joined_mark(&[1, 2]);
+        let _j = r.apply(3, &join_call(2, 2, &[1, 2]));
+        let sources = &r.machine.state.component.blobs.records[&joined]
+            .file
+            .sources;
+        assert_eq!(sources, &["app-a", "app-b"]);
+    }
+
+    #[test]
+    fn a_join_that_is_one_of_its_parts_keeps_it() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &file_call(1, 1, Status::Ok, vec![mark(1)], vec![]));
+        let _j = r.apply(3, &join_call(2, 2, &[1]));
+        assert_eq!(held(&r), [fid(1)]);
     }
 
     #[test]
@@ -4668,6 +4948,7 @@ mod tests {
             enc(&ComponentCmd::Upgrade {
                 bundle: bundle.into(),
                 compute_bundle: compute.map(str::to_owned),
+                job_delivery: None,
                 base_index: base,
             })
             .unwrap()
@@ -4676,6 +4957,7 @@ mod tests {
         let init = enc(&ComponentCmd::Init {
             bundle: "b1".into(),
             compute_bundle: Some("c1".into()),
+            job_delivery: None,
             base_index: 0,
             ts_ms: 1,
             id_term: 1,
@@ -5136,6 +5418,7 @@ mod tests {
         let upgrade = encode_entry(&ComponentCmd::Upgrade {
             bundle: "b2".into(),
             compute_bundle: None,
+            job_delivery: None,
             base_index: 3,
         });
         let _ = r.apply(4, &upgrade);

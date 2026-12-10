@@ -1,8 +1,7 @@
 //! `meroctl cloud`: Calimero Cloud (the console's manager API, mdma) and the
 //! compute a cluster runs. `login` keeps a console session, `orgs` and
 //! `clusters` list and create, `use` saves a cluster's node as the default
-//! node; `compute` is a cluster's pipelines and compute runs (any cluster,
-//! `local` included, through `--node`).
+//! node.
 //!
 //! Two credentials sign in. A console session (Google sign-in): `login --token`
 //! takes the session token the console shows, and the manager's
@@ -67,10 +66,6 @@ pub enum CloudCmd {
         #[arg(long = "as")]
         name: Option<String>,
     },
-    /// A cluster's compute: pipelines and the logs of compute runs. Talks to
-    /// the node `--node` names (the default after `cloud use`; `local` works too).
-    #[command(subcommand)]
-    Compute(ComputeCmd),
 }
 
 #[derive(Debug, Subcommand)]
@@ -147,20 +142,6 @@ pub enum KeysCmd {
         #[arg(long)]
         org: Option<String>,
     },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum ComputeCmd {
-    /// An instance's pipelines: validate, estimate, run, follow, receipts, outputs.
-    #[command(subcommand)]
-    Pipeline(crate::pipeline::PipelineCmd),
-}
-
-impl CloudCmd {
-    /// Talks to a node, not to the Cloud: `main` connects first.
-    pub fn needs_node(&self) -> bool {
-        matches!(self, Self::Compute(_))
-    }
 }
 
 /// Which credential a bearer is: a console session renews, a key does not.
@@ -486,6 +467,5 @@ pub async fn run(cmd: CloudCmd, home: &Home) -> eyre::Result<Value> {
             home.save_nodes(&nodes)?;
             Ok(json!({ "node": name, "url": url, "default": true }))
         }
-        CloudCmd::Compute(_) => unreachable!("connects first (main)"),
     }
 }

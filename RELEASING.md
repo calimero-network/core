@@ -294,11 +294,33 @@ above. No other image tags are pushed: there is no `edge` or per-commit image.
 
 - Every cut is a candidate, `X.Y.Z-rc.N`: a GitHub pre-release, the
   `prerelease` image tag, and pre-release crate and SDK versions.
-  Only a promotion makes a final `X.Y.Z`; it is not automated yet.
+  Only a promotion makes a final `X.Y.Z`.
+
+### Promoting a candidate
+
+A promotion makes the candidate `X.Y.Z-rc.N` the final `X.Y.Z` without rebuilding
+it: `release.yml` dispatched from the candidate's tag with `promote`
+(`gh workflow run release.yml --ref X.Y.Z-rc.N -f promote=true`).
+
+- **Checks** (`Promote - check the candidate`, `scripts/release-cut.py promotion`):
+  the run's ref is a candidate tag that its commit carries; the commit is on master
+  (the head or behind it); the candidate's GitHub
+  pre-release exists with its `SHA256SUMS`; and `X.Y.Z` is not tagged on another
+  commit. Any failure stops it before anything is written.
+- **What it writes**, in the `release-promotion` environment (its required reviewers
+  approve each run): the tag `X.Y.Z` on the candidate's commit; the GitHub release
+  `X.Y.Z` with the candidate's assets, checked against their `SHA256SUMS` (the binaries
+  still print `X.Y.Z+rc.N`); and the image tag `X.Y.Z` on the candidate image's digest.
+  Only a final higher than every other final is marked Latest and moves the `latest`
+  image tag, so a hotfix of an older line never does. A re-run skips what exists.
+- **Not here yet:** the SDKs' clean `X.Y.Z` rebuild and npm `latest`, the Homebrew
+  formula and the apps' `promotion` bump (below) are later steps of the release
+  process, and the pin in mdma is its promotion job's.
 
 ### Manual steps that need a human
 
 - Opening and merging the release pull request, and the upgrade path follow-up.
+- Dispatching a promotion, and approving it in the `release-promotion` environment.
 - A failed release build is fixed by re-running that same run (the tag points
   at its commit, and the re-run reuses its name), not by a new tag. A cut whose run
   was cancelled while it waited for the lock (a third cut arriving while one ran and
