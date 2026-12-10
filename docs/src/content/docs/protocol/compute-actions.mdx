@@ -307,6 +307,9 @@ Its `used` updates as each of the job's runs ends, so it tells app code how many
 `jobs.release(id)`, in a logged write, frees the files and state a resume of an ended job would need, for the job its caller's account submitted (`NOT_THE_SUBMITTER`, `JOB_RUNNING`): apply judges it again and marks the job released.
 No call drops its receipt, status or reason early.
 A repeat, and a job already gone, answer ok and change nothing.
+
+`jobs.reason(id)`, only in a view of the app (else `REASON_VIEW_ONLY`, as a runner's reason is its own text), answers why a job failed or was cancelled (a node code such as `EXPIRED` or `BUDGET_EXHAUSTED`, or the runner's own reason), none while it runs or once it finished, or `NO_SUCH_JOB`; the read is charged.
+A runner that read a file whose origin's egress was closed fails with `RUNNER_FAILED`, never its own reason.
 `jobs.cancel(id)`, in a logged write, cancels a running job its caller's account submitted (`NOT_THE_SUBMITTER`, `JOB_ENDED`, `NO_SUCH_JOB`); apply judges it again, the job ends `cancelled`, and its pending deliveries still go out.
 The app's owner, in a passkey session, cancels any running job of the app through `POST /apps/{app}/jobs/{job}/cancel` ([Admin API](/operate/admin-api/)); a member, an API key and a visitor are refused.
 However a job ends, each of its runs still active is told to stop, as a cancelled run is.
@@ -314,14 +317,14 @@ A job lives at most 24 hours (`MAX_JOB_LIFE_MS`) from its submit: the first swee
 An app handed to another owner ends its running jobs `cancelled` with reason `APP_TRANSFERRED`; the leader reads the app's current owner when it logs the command, so a late command ends nothing the current owner submitted.
 Once a job has ended and each of its deliveries has gone out or been dead-lettered, sweeps release it, `JOB_RELEASE_STEP` (1,000) rows at most each, a sweep falling due a minute after the last (`RELEASE_EVERY_MS`) while any job is left to release: its ended runs, then the files it copied or made, each let go by the job; its record, slimmed to its state, reason, `used` and deliveries, answers `jobs.status` for `JOB_KEEP_MS`, then goes, and `jobs.status` answers `NO_SUCH_JOB`.
 The record is kept `JOB_KEEP_MS` (90 days) from the sweep that slimmed it, which follows the job's end by its last delivery, released or not; the app's result days do not apply to jobs.
-A job's files count against the app's file quota as files of their own: its submit is charged its yaml and inputs once each, even those the app holds, and each run's outputs the job does not hold yet; a submit apply drops gives its charge back, and only a charged file gives its bytes back once forgotten.
+A job's files count against the app's file quota as files of their own: its submit is charged its yaml and inputs once each, even those the app holds, and each run's outputs the job does not hold yet; a submit apply drops gives its charge back, never more than its copies' bytes whatever the leader stated, and only a charged file gives its bytes back once forgotten.
 A final carries what its leader charged for its outputs, and gives back what apply keeps no new file for (two finals that made the same bytes), as does an app run's; outputs staged but never committed give back what they were charged, never more.
 
 **Ticks.** The runner drives the job in ticks, each a compute run `<job>:t<n>` of the runner on a job node, started by the node: tick 0 when the submit applies, each next one when the last ended with nothing to wait on or when the last of its steps ended.
 A tick is granted the runner's caps cut to what the job's budget has left, held while it runs and settled when it ends; a retry holds one more grant only while the budget has it, else the tick ends `timeout`.
-A job starts at most `MAX_JOB_RUNS` (20,000) runs, ticks and steps together, so a runner that never ends stops there even with budget left (`TOO_MANY_RUNS`); one the budget cannot grant ends the job `BUDGET_EXHAUSTED`.
-A tick reads the job's yaml, after the first the state file the last tick kept, and then the files the last tick's steps made in start order, at most 64 inputs in all.
-Its arguments are `{ "tick": n, "state": bool, "steps": [{ "status", "reason", "outputs" }] }`, one entry per step of the last tick in start order, with no step name: `status` is `done`, `failed` or `cancelled`; `reason` is `null` or a fixed code (`fuel`, `memory`, `trap`, `appError`, `integrity`, `lost`, `refused`, `timeout`, `quota`, `notGranted`, `tooLarge`, `budget`, `tooManyOutputs`), never text a step wrote; `outputs` are the content ids of a done step's files, each a file of the job, also those past the 64th input.
+A job starts at most `MAX_JOB_RUNS` (2,000) runs, ticks and steps together, every one its receipt proves, so a runner that never ends stops there even with budget left (`TOO_MANY_RUNS`), before the run past it starts; one the budget cannot grant ends the job `BUDGET_EXHAUSTED`.
+A tick reads the job's yaml and, after the first, the state file the last tick kept: nothing else, so the steps' files stay off the runner's node.
+Its arguments are `{ "tick": n, "state": bool, "steps": [{ "status", "reason", "outputs" }] }`, one entry per step of the last tick in start order, with no step name: `status` is `done`, `failed` or `cancelled`; `reason` is `null` or a fixed code (`fuel`, `memory`, `trap`, `appError`, `integrity`, `lost`, `refused`, `timeout`, `quota`, `notGranted`, `tooLarge`, `budget`, `tooManyOutputs`), never text a step wrote; `outputs` are the content ids of a done step's files, each a file of the job, which a later start may name.
 A tick's steps forward at most `MAX_TICK_STEP_OUTPUTS` (512) outputs, counted in start order; a done step that would pass it is `failed` with `tooManyOutputs` and forwards none.
 A step's result reaches no one.
 No result method runs for a job's run, its outputs are the job's own files (keyed like its copies), never the app's, and neither its log nor its failure message is kept; an export leaves out the job's records and runs.
@@ -335,16 +338,30 @@ A tick's result is its command list, which apply judges from the result, the job
 { "v": 1,
   "state": "<content id of one of this tick's outputs>",
   "commands": [
-    { "start":   { "step": "s1", "method": "m", "args": {}, "inputs": ["<content id>"] } },
+    { "start":   { "step": "s1", "method": "m", "args": {}, "inputs": ["<content id>"],
+                   "limits": { "fuel": 1000000, "wallMs": 60000, "memoryMib": 512 } } },
     { "deliver": { "file": "<content id>", "name": "report.csv" } },
     { "finish":  {} } ] }
 ```
 
 `v` is 1 and no field is unknown; `state`, when given, is one of the tick's own outputs, kept for the next tick.
 A tick starts at most 256 steps and delivers at most 256 files, and a job delivers at most `MAX_JOB_DELIVERIES` (4,096).
-A step's name is 1 to 128 bytes with no `.` or `/`, once per tick; its method is a module reference, as `runner` is, to a compute method of the app's own component or of a pinned package; its arguments at most 64 KiB as the node writes them; its inputs at most 64, each named once.
+A step's name is 1 to 128 bytes with no `.` or `/`, once per tick; its method is a module reference, as `runner` is, to a compute method of the app's own component or of a pinned package; its arguments at most 64 KiB as the node writes them; its inputs at most 64 content ids, each written once, and any number of selectors (below).
+A start's `limits`, each optional, cut its step's caps below its method's: the step runs on, and the job's budget grants it, at most the lower of the two for each of fuel, wall time (whole seconds, rounded down) and memory; a limit above the method's cap changes nothing, and a limit of 0, a wall under a second or a field it does not know fails the job `BAD_COMMANDS`.
+Starts that name the same `failFast` group (1 to 128 bytes with no `.` or `/`) stop together: when one of their steps fails (`tooManyOutputs` included) or the budget cannot start one, apply flags each other step of the group in that tick that has not ended for the leader to cancel, so each ends `cancelled` and is charged as any cancelled run, and the next tick reads the failure and the cancellations; a step outside the group runs on, a step that ends `done` before its cancel lands stays `done`, and a group name that does not fit fails the job `BAD_COMMANDS`.
 A delivered file's name is 1 to 255 bytes with no `/` or NUL.
 Every file named is a file of the job by its content id, and a tick looks up at most `MAX_TICK_LOOKUPS` (4,096) in all.
+
+A start names a large collect with a selector among its `inputs`, `{ "outputsOf": { "step": "<step name>" } }` or `{ "outputsOf": { "tick": <n> } }`, which apply expands into the content ids of the outputs of the done steps named so in every earlier tick of the job, or of all the done steps of tick `n`, an earlier tick, each in tick then start order, as the job's files (a step that did not end done made none).
+A step run in waves, or collected more than one tick after it ran, is named the same way.
+The job keeps each tick's step rows, content ids only, until it is released: at most `MAX_JOB_RUNS` rows and `MAX_JOB_KEPT_OUTPUTS` (50,000) ids; a step that would pass the second ends `tooManyOutputs` with none kept.
+The release removes the rows a page at a time, then the job's record is slimmed.
+A selector a start repeats is expanded once, and a file named by a selector and by a written id, or by two selectors, is an input once.
+Every row a selector reads, and every id it finds or a start writes, counts against `MAX_TICK_START_INPUTS`, overlaps included, so the work a tick's starts make is bounded by it and a read stops at the bound (`TOO_MANY_START_INPUTS`).
+The selector reads the job's own rows alone, so it never names another job's step, and a name no earlier step has, a tick with no steps, the current tick or a later one, a field it does not know or an object that is not a selector fails the job `BAD_COMMANDS`.
+It also names the outputs a step's `tooManyOutputs` kept out of the next tick's arguments.
+A start's inputs, written and expanded, are each kept once and at most `MAX_START_INPUTS` (10,000, the limit of a pipeline run's inputs), and a tick's starts name at most `MAX_TICK_START_INPUTS` (40,000) in all; past either the job fails `TOO_MANY_START_INPUTS` and starts nothing.
+Expanded ids count toward neither the 64 written ones nor `MAX_TICK_LOOKUPS`.
 `finish` or `fail { reason }` comes last, at most once, and never in a tick that starts a step; a reason is 1 to 128 bytes of printable ASCII.
 A list that breaks a rule fails the job with `BAD_COMMANDS` and starts nothing; a tick that does not end done fails it with `RUNNER_FAILED`.
 The leader pins the packages a tick's starts name for the first time when it builds the tick's final, from its own system state, and the final carries them; apply reads no installed package, so every replica judges the same.
@@ -364,7 +381,7 @@ Each attempt names the method the running release marks as it is made, so a deli
 
 `GET /apps/{app}/jobs/{job}/receipt` answers, once the job ended and none of its runs is still active, `{ receipt, node, signature }`, signed by the answering node's receipt key over `"calimero.job.receipt.v1\0" ‖ JCS(receipt)`.
 Only the app's owner, signed in with a passkey session, reads it over HTTP (`403 FORBIDDEN` for anyone else who can reach the app, `404 NOT_FOUND` for one who cannot see it); app code reads it with the view-only `jobs.receipt(id, evidence)`, and only for a job its own app submitted.
-`404 NO_SUCH_JOB` names no job, `409 JOB_NOT_ENDED` a job still running, `409 NO_RECEIPT` a job that ended before receipts were sealed, or one whose sealed files are missing (a seal path that finds nothing to keep writes nothing), `413 RECEIPT_TOO_LARGE` a job of over 2000 runs or a receipt of over 4 MiB, which the node stops reading at and the WIT call charges 4 MiB of fuel for (the WIT call answers the same code).
+`404 NO_SUCH_JOB` names no job, `409 JOB_NOT_ENDED` a job still running, `409 NO_RECEIPT` a job that ended before receipts were sealed, or one whose sealed files are missing (a seal path that finds nothing to keep writes nothing), `413 RECEIPT_TOO_LARGE` a receipt of over 4 MiB, which the node stops reading at and the WIT call charges 4 MiB of fuel for (the WIT call answers the same code).
 `?version=1` (the default) leaves out evidence; `?version=2` adds each run's `JobEvidence` and the attestation of every job key that ran a tick or a step, else `400 BAD_VERSION`.
 
 The body names the job, the app and its release, the runner's and each step module's pinned component hash, the content id of the yaml, of each input and of each delivered file (by delivery index and name), one proof per run (ticks and steps, in start order), the total usage, the end state and its reason code.
@@ -623,6 +640,8 @@ A job node exposes no usage series.
 | Arguments of a start | 64 KiB | `MAX_COMPUTE_ARGS_BYTES` |
 | Inputs of a run | 64 files, 2 GiB in all | `MAX_RUN_INPUTS`, `MAX_RUN_INPUT_BYTES` |
 | Inputs of a run a pipeline builds | 10,000 files, 2 GiB in all | `MAX_PIPELINE_RUN_INPUTS`, `MAX_RUN_INPUT_BYTES` |
+| Inputs of a job's step | 10,000 files by selector, 64 written; 40,000 rows and ids in a tick | `MAX_START_INPUTS`, `MAX_TICK_START_INPUTS` |
+| Output ids a job's step rows keep | 50,000 | `MAX_JOB_KEPT_OUTPUTS` |
 | One file (input or output) | 2 GiB | `MAX_FILE_BYTES` |
 | All files written by one compute run | 2 GiB | `MAX_COMPUTE_FILE_BYTES` |
 | All files written by one call | 64 MiB | `MAX_RUN_FILE_BYTES` |

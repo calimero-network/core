@@ -19,19 +19,19 @@ use super::jobs::{
     job_file_id, Delivery, Job, JobPin, JobState, JobStep, StepEnd, StepRow, StepStatus,
 };
 use super::pipelines::BUDGET_EXHAUSTED;
-use super::runs::{ComputeStart, FailedReason, FinalOutcome, RunInputRef, RunRecord, RunState};
+use super::runs::{
+    ComputeStart, FailedReason, FinalOutcome, RunCaps, RunInputRef, RunRecord, RunState,
+};
+use super::tables::AppTables;
 use super::{parse_hex32, FileMark, FinalEntry};
 use crate::app::AppMachine;
 
-pub const MAX_TICK_STARTS: usize = 256; // steps one tick starts
-pub const MAX_TICK_DELIVERS: usize = 256; // files one tick delivers
-pub const MAX_TICK_LOOKUPS: usize = 4_096; // job files one tick's commands name, all told
-pub const MAX_STEP_NAME_BYTES: usize = 128; // a step's name
-pub const MAX_DELIVER_NAME_BYTES: usize = 255; // a delivered file's name
-pub const MAX_FAIL_REASON_BYTES: usize = 128; // the runner's own fail reason
-pub const MAX_JOB_RUNS: u32 = 20_000; // ticks and steps one job starts, bounding empty ticks
-pub const MAX_JOB_DELIVERIES: usize = 4_096; // files one job delivers in all
-pub const MAX_TICK_STEP_OUTPUTS: usize = 512; // step outputs one tick's args name, all told
+pub use calimero_app_wit::jobs::{
+    MAX_DELIVER_NAME_BYTES, MAX_FAIL_REASON_BYTES, MAX_JOB_DELIVERIES, MAX_JOB_KEPT_OUTPUTS,
+    MAX_JOB_RUNS, MAX_START_INPUTS, MAX_STEP_NAME_BYTES, MAX_TICK_DELIVERS, MAX_TICK_LOOKUPS,
+    MAX_TICK_STARTS, MAX_TICK_START_INPUTS, MAX_TICK_STEP_OUTPUTS,
+};
+
 pub const JOB_RUN_MARK: char = ':'; // only a job's run ids hold it, so no other run takes one
 pub const MAX_JOB_LIFE_MS: u64 = super::DAY_MS; // a job still running past it ends EXPIRED
 pub const JOB_KEEP_MS: u64 = 90 * super::DAY_MS; // how long an ended job's row and receipt rows stay unless released
@@ -43,6 +43,7 @@ const _: () = assert!(JOB_RELEASE_STEP <= calimero_collections::table::MAX_LIMIT
 pub const BAD_COMMANDS: &str = "BAD_COMMANDS";
 pub const RUNNER_FAILED: &str = "RUNNER_FAILED";
 pub const TOO_MANY_RUNS: &str = "TOO_MANY_RUNS";
+pub const TOO_MANY_START_INPUTS: &str = "TOO_MANY_START_INPUTS";
 pub const TICK_NOT_STARTED: &str = "TICK_NOT_STARTED";
 pub const STEP_NOT_STARTED: &str = "STEP_NOT_STARTED";
 pub const EXPIRED: &str = "EXPIRED";
@@ -79,7 +80,55 @@ struct StartCommand {
     #[serde(default)]
     args: Value,
     #[serde(default)]
-    inputs: Vec<String>,
+    inputs: Vec<Input>,
+    #[serde(default)]
+    limits: Limits,
+    #[serde(default, rename = "failFast")]
+    fail_fast: Option<String>,
+}
+
+/// What a start allows its step at most, below its method's caps.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Limits {
+    fuel: Option<u64>,
+    wall_ms: Option<u64>,
+    memory_mib: Option<u32>,
+}
+
+impl Limits {
+    /// `caps` cut to these limits, the wall to whole seconds; none when one leaves nothing to run.
+    fn cut(&self, caps: RunCaps) -> Option<RunCaps> {
+        let secs = (self.wall_ms).map(|ms| u32::try_from(ms / 1000).unwrap_or(u32::MAX));
+        let cut = RunCaps {
+            fuel: self.fuel.map_or(caps.fuel, |f| f.min(caps.fuel)),
+            memory_mib: (self.memory_mib).map_or(caps.memory_mib, |m| m.min(caps.memory_mib)),
+            wall_secs: secs.map_or(caps.wall_secs, |s| s.min(caps.wall_secs)),
+        };
+        (cut.fuel > 0 && cut.memory_mib > 0 && cut.wall_secs > 0).then_some(cut)
+    }
+}
+
+/// One of a start's inputs: a file by content id, or a selector the node expands.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Input {
+    File(String),
+    Select(Selector),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Selector {
+    outputs_of: OutputsOf,
+}
+
+/// Whose outputs a selector names: one step of the tick the runner received, or all of its steps.
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum OutputsOf {
+    Step(String),
+    Tick(u32),
 }
 
 #[derive(Deserialize)]
@@ -152,8 +201,167 @@ fn new_pins(held: &[JobPin], pins: &[JobPin], named: &[(String, String)]) -> Vec
     }
 }
 
-/// Judges tick `tick`'s `result` for `job`, which pinned `held`: `outputs` are the tick's own, `pins`
-/// the packages the leader pinned for it, and `file` answers the job's file of a content id. Any broken rule is the
+/// A start's input ids in the order written, selectors expanded against `steps`, the rows of the
+/// ticks before `tick`; each id once, and `true` for one the runner wrote itself. Each written id,
+/// and each row and id a selector reads, overlaps included, is charged against `left`, the tick's bound. `Err` is the
+/// code the job fails with.
+fn start_inputs(
+    inputs: Vec<Input>,
+    steps: &dyn Steps,
+    tick: u32,
+    left: &mut usize,
+) -> Result<Vec<(String, bool)>, &'static str> {
+    let (mut seen, mut written_seen, mut expanded) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
+    let mut ids = Vec::new();
+    for input in inputs {
+        let (cids, written) = match input {
+            Input::File(cid) => {
+                *left = left.checked_sub(1).ok_or(TOO_MANY_START_INPUTS)?;
+                (vec![cid], true)
+            }
+            Input::Select(Selector { outputs_of }) if expanded.contains(&outputs_of) => continue,
+            Input::Select(Selector { outputs_of }) => {
+                let cids = selected(&outputs_of, steps, tick, left)?;
+                expanded.push(outputs_of);
+                (cids, false)
+            }
+        };
+        for cid in cids {
+            if written && !written_seen.insert(cid.clone()) {
+                return Err(BAD_COMMANDS);
+            }
+            if seen.insert(cid.clone()) {
+                ids.push((cid, written));
+            }
+            if ids.len() > MAX_START_INPUTS {
+                return Err(TOO_MANY_START_INPUTS);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+/// The content ids of the outputs `of` names among `steps`, the ticks before `tick`; a step that
+/// did not end done made none. Each row read and id found is charged against `left`.
+fn selected(
+    of: &OutputsOf,
+    steps: &dyn Steps,
+    tick: u32,
+    left: &mut usize,
+) -> Result<Vec<String>, &'static str> {
+    match of {
+        OutputsOf::Step(name) => steps.of_step(name, tick, left),
+        OutputsOf::Tick(n) => steps.of_tick(*n, tick, left),
+    }
+}
+
+/// A job's step rows as selectors read them: the content ids of done steps, by step name or tick,
+/// among the ticks before `before`, in start order. Each row read costs one unit of `left` and each
+/// id another; a read that would pass it stops with `TOO_MANY_START_INPUTS`, and a name or tick
+/// with no rows is `BAD_COMMANDS`.
+pub trait Steps {
+    fn of_step(
+        &self,
+        name: &str,
+        before: u32,
+        left: &mut usize,
+    ) -> Result<Vec<String>, &'static str>;
+    fn of_tick(&self, n: u32, before: u32, left: &mut usize) -> Result<Vec<String>, &'static str>;
+}
+
+/// No rows: every selector fails.
+struct NoSteps;
+
+impl Steps for NoSteps {
+    fn of_step(&self, _: &str, _: u32, _: &mut usize) -> Result<Vec<String>, &'static str> {
+        Err(BAD_COMMANDS)
+    }
+    fn of_tick(&self, _: u32, _: u32, _: &mut usize) -> Result<Vec<String>, &'static str> {
+        Err(BAD_COMMANDS)
+    }
+}
+
+/// What the rows of `job` among `tables` made, by step name through the table's `step` index and by
+/// tick through the key's range, so a selector reads the rows it names alone.
+pub(super) struct StepRows<'a> {
+    pub(super) tables: &'a AppTables,
+    pub(super) job: &'a str,
+}
+
+/// Charges `left` for `row` and its ids, and adds them to `out`.
+fn take(row: &StepRow, left: &mut usize, out: &mut Vec<String>) -> Result<(), &'static str> {
+    let ids = row.end.iter().flat_map(|e| e.outputs.iter());
+    let cost = 1 + row.end.as_ref().map_or(0, |e| e.outputs.len());
+    *left = left.checked_sub(cost).ok_or(TOO_MANY_START_INPUTS)?;
+    out.extend(ids.cloned());
+    Ok(())
+}
+
+impl Steps for StepRows<'_> {
+    fn of_step(
+        &self,
+        name: &str,
+        before: u32,
+        left: &mut usize,
+    ) -> Result<Vec<String>, &'static str> {
+        let at = [
+            KeyPart::Str(self.job.to_owned()),
+            KeyPart::Str(name.to_owned()),
+        ];
+        let n = u32::try_from(*left).unwrap_or(u32::MAX).saturating_add(1);
+        let mut rows = self.tables.job_steps().first_n("step", &at, n);
+        rows.retain(|((_, tick, _), _)| *tick < before);
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut out = Vec::new();
+        for (_, row) in &rows {
+            take(row, left, &mut out)?;
+        }
+        if rows.is_empty() {
+            return Err(BAD_COMMANDS);
+        }
+        Ok(out)
+    }
+
+    fn of_tick(&self, n: u32, before: u32, left: &mut usize) -> Result<Vec<String>, &'static str> {
+        if n >= before {
+            return Err(BAD_COMMANDS);
+        }
+        let at = [
+            KeyPart::Str(self.job.to_owned()),
+            KeyPart::Int(i128::from(n)),
+        ];
+        let (mut out, mut any, mut failed) = (Vec::new(), false, None);
+        self.tables.job_steps().under_while(&at, |_, row| {
+            any = true;
+            failed = take(&row, left, &mut out).err();
+            failed.is_none()
+        });
+        match (failed, any) {
+            (Some(code), _) => Err(code),
+            (None, false) => Err(BAD_COMMANDS),
+            (None, true) => Ok(out),
+        }
+    }
+}
+
+/// What a tick was handed: its own `outputs`, and the `steps` its job's earlier ticks started.
+#[derive(Clone, Copy)]
+pub struct Received<'a> {
+    pub outputs: &'a [FileMark],
+    pub steps: &'a dyn Steps,
+}
+
+impl Default for Received<'_> {
+    fn default() -> Self {
+        Self {
+            outputs: &[],
+            steps: &NoSteps,
+        }
+    }
+}
+
+/// Judges tick `tick`'s `result` for `job`, which pinned `held`: `received` is what the tick was
+/// handed, `pins` the packages the leader pinned for it, and `file` answers the job's file of a content id. Any broken rule is the
 /// code the job fails with; the result is no larger than `MAX_COMPUTE_RESULT_BYTES`, as a final is
 /// refused past it.
 pub fn judge_commands(
@@ -161,7 +369,7 @@ pub fn judge_commands(
     job: &Job,
     held: &[JobPin],
     tick: u32,
-    outputs: &[FileMark],
+    received: Received<'_>,
     pins: &[JobPin],
     file: impl Fn(&str) -> Option<RunInputRef>,
 ) -> Result<Tick, &'static str> {
@@ -178,12 +386,13 @@ pub fn judge_commands(
     };
     let mut tick_out = Tick::default();
     if let Some(cid) = &list.state {
-        if !outputs.iter().any(|o| &o.id == cid) {
+        if !received.outputs.iter().any(|o| &o.id == cid) {
             return Err(BAD_COMMANDS);
         }
         tick_out.state = Some(look(cid).ok_or(BAD_COMMANDS)?);
     }
     let mut names = BTreeSet::new();
+    let mut start_inputs_left = MAX_TICK_START_INPUTS;
     for command in list.commands {
         if tick_out.end.is_some() {
             return Err(BAD_COMMANDS);
@@ -192,9 +401,13 @@ pub fn judge_commands(
             Command::Start(s) => {
                 let fits = tick_out.starts.len() < MAX_TICK_STARTS
                     && step_name_fits(&s.step)
+                    && s.fail_fast.as_deref().is_none_or(step_name_fits)
                     && names.insert(s.step.clone())
-                    && s.inputs.len() <= host::MAX_RUN_INPUTS
-                    && s.inputs.iter().collect::<BTreeSet<_>>().len() == s.inputs.len();
+                    && s.inputs
+                        .iter()
+                        .filter(|i| matches!(i, Input::File(_)))
+                        .count()
+                        <= host::MAX_RUN_INPUTS;
                 let args = match s.args {
                     Value::Null => Vec::new(),
                     args => args.to_string().into_bytes(),
@@ -202,9 +415,11 @@ pub fn judge_commands(
                 if !fits || args.len() > host::MAX_COMPUTE_ARGS_BYTES {
                     return Err(BAD_COMMANDS);
                 }
-                let resolved = job.resolve(&s.method, &known)?;
-                let inputs = (s.inputs.iter())
-                    .map(|cid| look(cid))
+                let mut resolved = job.resolve(&s.method, &known)?;
+                resolved.caps = s.limits.cut(resolved.caps).ok_or(BAD_COMMANDS)?;
+                let ids = start_inputs(s.inputs, received.steps, tick, &mut start_inputs_left)?;
+                let inputs = (ids.iter())
+                    .map(|(cid, written)| if *written { look(cid) } else { file(cid) })
                     .collect::<Option<Vec<_>>>();
                 // The index, not the runner's step name, names the run: run ids reach the head.
                 let index = tick_out.starts.len();
@@ -215,6 +430,7 @@ pub fn judge_commands(
                     resolved,
                     args: Bytes(args),
                     inputs: inputs.ok_or(BAD_COMMANDS)?,
+                    fail_fast: s.fail_fast,
                 });
             }
             Command::Deliver(d) => {
@@ -300,6 +516,21 @@ fn step_end(entry: &FinalEntry) -> StepEnd {
     }
 }
 
+/// `end`, its output ids counted toward `job`'s kept ones; one that would pass `max` keeps none
+/// and ends `tooManyOutputs`.
+pub(super) fn keep_within_bound(job: &mut Job, end: StepEnd, max: usize) -> StepEnd {
+    let kept = job.kept_outputs as usize + end.outputs.len();
+    if kept > max {
+        return StepEnd {
+            status: StepStatus::Failed,
+            reason: Some(STEP_TOO_MANY_OUTPUTS.to_owned()),
+            outputs: Vec::new(),
+        };
+    }
+    job.kept_outputs = u32::try_from(kept).unwrap_or(u32::MAX);
+    end
+}
+
 /// A failed run's reason as a step's end names it, the log's own spelling.
 const fn failed_code(reason: FailedReason) -> &'static str {
     match reason {
@@ -349,11 +580,10 @@ impl AppMachine {
             return self.end_job(job, JobState::Failed, refused);
         };
         let n = job.ticks;
-        let (steps, outputs) = self.last_steps(&job.id, n);
+        let steps = self.last_steps(&job.id, n);
+        // The runner reads the document and its state only; steps' outputs stay off its node.
         let inputs = std::iter::once(&job.yaml)
             .chain(&job.state_file)
-            .chain(&outputs)
-            .take(host::MAX_RUN_INPUTS)
             .cloned()
             .collect();
         let start = ComputeStart {
@@ -418,12 +648,19 @@ impl AppMachine {
         let result = entry.report.as_ref().map_or(&[][..], |r| &r.result[..]);
         let tick = job.ticks.saturating_sub(1);
         let held = self.job_pins(id);
+        let steps = StepRows {
+            tables: &self.state.component.tables,
+            job: id,
+        };
         let judged = judge_commands(
             result,
             &job,
             &held,
             tick,
-            &entry.outputs,
+            Received {
+                outputs: &entry.outputs,
+                steps: &steps,
+            },
             &entry.pins,
             |cid| self.job_file(id, cid),
         );
@@ -446,7 +683,13 @@ impl AppMachine {
         match commands.end {
             Some(Ok(())) => self.end_job(job, JobState::Finished, None),
             Some(Err(reason)) => {
-                job.reason = Some(reason);
+                // A run whose origins were closed leaks no text of its own, only the node's code.
+                let closed = entry.origins.closed;
+                job.reason = Some(if closed {
+                    RUNNER_FAILED.to_owned()
+                } else {
+                    reason
+                });
                 self.end_job(job, JobState::Failed, None);
             }
             None if commands.starts.is_empty() => self.start_tick(tx, entry.ts_ms, job),
@@ -469,7 +712,7 @@ impl AppMachine {
 
     /// Starts tick `tick`'s `steps` of `job` in start order, each granted from what the budget has
     /// left past the runner's caps, kept for the next tick; one with no grant ends `budget`
-    /// unstarted. False, starting none, when a step's run id is already known.
+    /// unstarted and stops its fail-fast group. False, starting none, when a run id is known.
     fn start_steps(
         &mut self,
         tx: &mut StateTx<'_>,
@@ -487,6 +730,7 @@ impl AppMachine {
             job.reserve = Units::of(runner.caps);
         }
         let principal = job.principal.clone();
+        let mut failed = Vec::new();
         for (index, s) in (0u32..).zip(steps) {
             let end = match pool.grant(s.resolved.caps) {
                 Some(grant) => {
@@ -508,20 +752,28 @@ impl AppMachine {
                     job.open_steps += 1;
                     None
                 }
-                None => Some(StepEnd {
-                    status: StepStatus::Failed,
-                    reason: Some(STEP_BUDGET.to_owned()),
-                    outputs: Vec::new(),
-                }),
+                None => {
+                    failed.extend(s.fail_fast.clone());
+                    Some(StepEnd {
+                        status: StepStatus::Failed,
+                        reason: Some(STEP_BUDGET.to_owned()),
+                        outputs: Vec::new(),
+                    })
+                }
             };
             let row = StepRow {
+                job: job.id.clone(),
                 step: s.step,
                 method: s.method,
                 run: s.run,
                 end,
+                fail_fast: s.fail_fast,
             };
             let _new = (self.state.component.tables.job_steps())
                 .insert((job.id.clone(), tick, index), row);
+        }
+        for group in failed {
+            self.stop_group(&job.id, tick, &group);
         }
         true
     }
@@ -538,7 +790,11 @@ impl AppMachine {
         let key = (job.id.clone(), tick, index);
         let row = self.state.component.tables.job_steps().get(&key);
         if let Some(mut row) = row.filter(|r| r.end.is_none()) {
-            row.end = Some(step_end(entry));
+            let end = keep_within_bound(&mut job, step_end(entry), MAX_JOB_KEPT_OUTPUTS);
+            if let (StepStatus::Failed, Some(group)) = (end.status, &row.fail_fast) {
+                self.stop_group(&job.id, tick, group);
+            }
+            row.end = Some(end);
             let _new = self.state.component.tables.job_steps().insert(key, row);
             job.open_steps = job.open_steps.saturating_sub(1);
         }
@@ -548,18 +804,33 @@ impl AppMachine {
         let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
     }
 
+    /// Flags for the leader to cancel each step of `job`'s tick `tick` in fail-fast `group` that has
+    /// not ended: one of them failed.
+    fn stop_group(&self, job: &str, tick: u32, group: &str) {
+        let at = [KeyPart::Str(job.to_owned()), KeyPart::Int(i128::from(tick))];
+        let mut runs = self.state.component.tables.job_runs();
+        for (_, row) in self.state.component.tables.job_steps().under(&at) {
+            if row.end.is_some() || row.fail_fast.as_deref() != Some(group) {
+                continue;
+            }
+            if let Some(mut record) = runs.get(&row.run).filter(|r| r.state.is_active()) {
+                record.cancel_requested = true;
+                let _new = runs.insert(row.run, record);
+            }
+        }
+    }
+
     /// How tick `tick - 1`'s steps of `job` ended, in start order, as tick `tick`'s args name
-    /// them, and the job files they forward; their rows go. A done step that would pass
-    /// `MAX_TICK_STEP_OUTPUTS` forwarded outputs, counted in start order, ends `tooManyOutputs`.
-    fn last_steps(&mut self, job: &str, tick: u32) -> (Vec<Value>, Vec<RunInputRef>) {
+    /// them; their rows stay until the job is released, for later ticks' selectors. A done step
+    /// that would pass `MAX_TICK_STEP_OUTPUTS` named outputs, counted in start order, ends `tooManyOutputs`.
+    fn last_steps(&self, job: &str, tick: u32) -> Vec<Value> {
         let Some(last) = tick.checked_sub(1) else {
-            return (Vec::new(), Vec::new());
+            return Vec::new();
         };
         let prefix = [KeyPart::Str(job.to_owned()), KeyPart::Int(i128::from(last))];
         let rows = self.state.component.tables.job_steps().under(&prefix);
-        let (mut steps, mut files, mut forwarded) = (Vec::new(), Vec::new(), 0);
-        for (key, row) in rows {
-            let _gone = self.state.component.tables.job_steps().remove(&key);
+        let (mut steps, mut forwarded) = (Vec::new(), 0);
+        for (_, row) in rows {
             let mut end = row.end.unwrap_or(StepEnd {
                 status: StepStatus::Failed,
                 reason: Some(STEP_NOT_STARTED.to_owned()),
@@ -573,12 +844,11 @@ impl AppMachine {
                 };
             }
             forwarded += end.outputs.len();
-            files.extend(end.outputs.iter().filter_map(|cid| self.job_file(job, cid)));
             steps.push(
                 json!({ "status": end.status, "reason": end.reason, "outputs": end.outputs }),
             );
         }
-        (steps, files)
+        steps
     }
 
     /// Deletes `job`'s run records of ticks before `tick - 1`: each ended before the last tick

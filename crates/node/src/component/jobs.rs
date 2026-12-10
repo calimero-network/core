@@ -104,6 +104,9 @@ pub struct Job {
     /// Its submitter released it: the held files and state a resume needs are no longer kept.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub released: bool,
+    /// Output ids its step rows keep, at most `MAX_JOB_KEPT_OUTPUTS`.
+    #[serde(default, skip_serializing_if = "super::is_zero_u32")]
+    pub kept_outputs: u32,
 }
 
 /// A package release pinned for a job, as the leader resolved it; a refused one names only the
@@ -216,12 +219,15 @@ pub struct JobStep {
     pub resolved: Resolved,
     pub args: calimero_log::Bytes,
     pub inputs: Vec<RunInputRef>,
+    pub fail_fast: Option<String>,
 }
 
 /// A step of tick `tick`, by `(job, tick, index)` in `jobSteps`, `index` its place in start order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StepRow {
+    /// The job it belongs to, which the table's `step` index reads.
+    pub job: String,
     pub step: String,
     /// The method as the tick wrote it: `<method>` or `<package>@<version>:<method>`.
     #[serde(default)]
@@ -230,6 +236,9 @@ pub struct StepRow {
     pub run: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<StepEnd>,
+    /// The fail-fast group its start named: a failed step stops its group's others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fail_fast: Option<String>,
 }
 
 /// How a step ended, as the next tick reads it: a fixed status and code, never a step's text.
@@ -447,8 +456,14 @@ impl AppMachine {
         for change in changes {
             match change {
                 // A call submits at most one job; any further submit in the outcome is dropped.
-                JobChange::Submit { job, charged, .. } if submitted => {
-                    self.refund_job(job, *charged);
+                JobChange::Submit {
+                    job,
+                    submission,
+                    charged,
+                    ..
+                } if submitted => {
+                    let charged = self.submit_charge(submission, *charged);
+                    self.refund_job(job, charged);
                 }
                 JobChange::Submit {
                     job,
@@ -460,13 +475,14 @@ impl AppMachine {
                     charged,
                 } => {
                     submitted = true;
+                    let charged = self.submit_charge(submission, *charged);
                     self.submit_job(
                         tx,
                         ts_ms,
                         acting,
                         job,
                         (submission, methods, modules, (release, owner)),
-                        *charged,
+                        charged,
                     );
                 }
                 // The host core records each ending once and at most `MAX_JOB_ENDINGS_PER_CALL`;
@@ -547,6 +563,7 @@ impl AppMachine {
             reserve: Units::default(),
             delivery_count: 0,
             dead_deliveries: 0,
+            kept_outputs: 0,
             reason: None,
             released: false,
             slim_until_ms: 0,
@@ -554,6 +571,11 @@ impl AppMachine {
         self.add_job_pins(&mut record, modules.clone());
         let _new = self.state.component.head.open_jobs.insert(job.to_owned());
         self.start_tick(tx, ts_ms, record);
+    }
+
+    /// What a submit may refund: the leader states it, so it is never more than its copies cost.
+    fn submit_charge(&self, submission: &Submission, charged: u64) -> u64 {
+        charged.min(copy_bytes(&self.state.component.blobs.records, submission))
     }
 
     /// Gives back through the collect queue bytes `job`'s entries were charged and no copy holds.
@@ -718,6 +740,21 @@ impl AppMachine {
             let _gone = files.remove(id);
         }
         self.pin_files(tx, read.iter().map(|(id, _)| id), -1, now_ms);
+        if *left == 0 {
+            return false;
+        }
+        let mut keys = Vec::new();
+        let room = *left;
+        let steps = self.state.component.tables.job_steps();
+        steps.under_while(&at, |key, _| {
+            keys.push(key);
+            keys.len() < room
+        });
+        *left -= keys.len();
+        let mut steps = self.state.component.tables.job_steps();
+        for key in &keys {
+            let _gone = steps.remove(key);
+        }
         *left > 0
     }
 

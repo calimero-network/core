@@ -11,7 +11,7 @@
 /// The `calimero:app` package version, as in `package calimero:app@…;` of the WIT.
 macro_rules! app_version {
     () => {
-        "1.0.5"
+        "1.0.6"
     };
 }
 
@@ -74,6 +74,26 @@ pub const MAX_RANDOM_BYTES_PER_CALL: usize = 1024 * 1024;
 pub const MAX_USAGE_UNITS: usize = 32;
 /// Longest unit name `action.usage` takes.
 pub const MAX_USAGE_UNIT_BYTES: usize = 128;
+/// Input files one run may name.
+pub const MAX_RUN_INPUTS: usize = 64;
+/// Bytes of a compute run's arguments; they live in the run's record.
+pub const MAX_COMPUTE_ARGS_BYTES: usize = 64 * 1024;
+
+/// What a job's runner may put in one tick's command list, and what one job holds in all.
+pub mod jobs {
+    pub const MAX_TICK_STARTS: usize = 256; // steps one tick starts
+    pub const MAX_TICK_DELIVERS: usize = 256; // files one tick delivers
+    pub const MAX_TICK_LOOKUPS: usize = 4_096; // job files one tick's commands name, all told
+    pub const MAX_START_INPUTS: usize = 10_000; // files one start's inputs name, selectors expanded
+    pub const MAX_TICK_START_INPUTS: usize = 40_000; // inputs named and selector rows read, one tick's starts all told
+    pub const MAX_TICK_STEP_OUTPUTS: usize = 512; // step outputs one tick's args name, all told
+    pub const MAX_STEP_NAME_BYTES: usize = 128; // a step's name, and a failFast group's
+    pub const MAX_DELIVER_NAME_BYTES: usize = 255; // a delivered file's name
+    pub const MAX_FAIL_REASON_BYTES: usize = 128; // the runner's own fail reason
+    pub const MAX_JOB_RUNS: u32 = 2_000; // ticks and steps one job starts: every one its receipt proves
+    pub const MAX_JOB_DELIVERIES: usize = 4_096; // files one job delivers in all
+    pub const MAX_JOB_KEPT_OUTPUTS: usize = 50_000; // output ids a job's step rows keep, all told
+}
 
 const ALLOWED_IMPORTS: &[&str] = with_guest_wasi![
     app!("types"),

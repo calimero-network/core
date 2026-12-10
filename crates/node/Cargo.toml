@@ -43,6 +43,7 @@ calimero-app-abi.workspace = true
 calimero-app-downloader.workspace = true
 calimero-app-engine-wasmtime.workspace = true
 calimero-app-host.workspace = true
+calimero-app-wit.workspace = true
 calimero-bundle.workspace = true
 calimero-cbor.workspace = true
 calimero-client.workspace = true

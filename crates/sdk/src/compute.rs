@@ -12,6 +12,14 @@ use crate::blob::BlobRef;
 use crate::error::{AppError, Result};
 use crate::AbiType;
 
+// The node's own limits on a start and on a job runner's command list, so a runner checks the same.
+pub use calimero_app_wit::jobs::{
+    MAX_DELIVER_NAME_BYTES, MAX_FAIL_REASON_BYTES, MAX_JOB_DELIVERIES, MAX_JOB_KEPT_OUTPUTS,
+    MAX_JOB_RUNS, MAX_START_INPUTS, MAX_STEP_NAME_BYTES, MAX_TICK_DELIVERS, MAX_TICK_LOOKUPS,
+    MAX_TICK_STARTS, MAX_TICK_START_INPUTS, MAX_TICK_STEP_OUTPUTS,
+};
+pub use calimero_app_wit::{MAX_COMPUTE_ARGS_BYTES, MAX_RUN_INPUTS};
+
 /// The id of a compute run: opaque, safe to store and to send in JSON.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, AbiType)]
 #[serde(transparent)]
@@ -81,6 +89,10 @@ mod backend {
     pub fn release_job(_id: &str) -> Result<(), String> {
         core::arch::wasm32::unreachable()
     }
+
+    pub fn job_reason(_id: &str) -> Result<Option<String>, String> {
+        core::arch::wasm32::unreachable()
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", not(calimero_compute)))]
@@ -141,6 +153,10 @@ mod backend {
     pub fn release_job(id: &str) -> Result<(), String> {
         crate::bindings::calimero::app::jobs::release(id)
     }
+
+    pub fn job_reason(id: &str) -> Result<Option<String>, String> {
+        crate::bindings::calimero::app::jobs::reason(id)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -180,6 +196,10 @@ mod backend {
     }
 
     pub fn release_job(_id: &str) -> Result<(), String> {
+        Err("jobs need a node".to_owned())
+    }
+
+    pub fn job_reason(_id: &str) -> Result<Option<String>, String> {
         Err("jobs need a node".to_owned())
     }
 }
@@ -269,6 +289,12 @@ pub fn job_receipt(id: &str, evidence: bool) -> std::result::Result<String, Stri
 /// receipt, status and reason stay 90 days. Only its submitter, in a logged write.
 pub fn release_job(id: &str) -> std::result::Result<(), String> {
     backend::release_job(id)
+}
+
+/// Why job `id` failed or was cancelled (a node code such as `EXPIRED`, or its runner's own
+/// reason); none while it runs or once it finished. The node's refusal code otherwise.
+pub fn job_reason(id: &str) -> std::result::Result<Option<String>, String> {
+    backend::job_reason(id)
 }
 
 /// Asks for an active run to end: its result method then receives a cancelled outcome.

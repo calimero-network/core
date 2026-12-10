@@ -4,12 +4,14 @@
 use serde_json::json;
 
 use super::job_ticks::{
-    end_done, end_tick, file_mark, job, list_failing, submitted, submitted_with_component, T0,
+    edit_job, end_done, end_tick, file_mark, job, list_failing, submitted,
+    submitted_with_component, T0,
 };
 use super::jobs::RELEASE;
 use super::runs::{leader, World, INPUT};
 use super::*;
 use crate::component::job_receipts::{JobReceiptSource, Unready};
+use crate::component::job_ticks::{MAX_JOB_RUNS, TOO_MANY_RUNS};
 use crate::component::jobs::{JobPin, JobState};
 use calimero_client::receipt::{
     job_receipt_message, verify_job_runs, verify_signed_job_receipt, JobExpect, ReceiptAnswer,
@@ -29,6 +31,19 @@ fn content_id(w: &World, key: &str) -> String {
         .file
         .content_id()
         .unwrap()
+}
+
+#[test]
+fn a_job_at_the_receipts_run_bound_fails_too_many_runs_and_keeps_its_receipt() {
+    let mut w = submitted(None);
+    edit_job(&mut w, |j| j.runs = MAX_JOB_RUNS);
+    end_tick(&mut w, T0, &json!({ "v": 1, "commands": [] }), Vec::new());
+    let j = job(&w);
+    assert_eq!(
+        (j.state, j.reason.as_deref()),
+        (JobState::Failed, Some(TOO_MANY_RUNS))
+    );
+    assert!(source(&w, true).is_ok(), "the runs it paid for still prove");
 }
 
 /// Job `j0-1-0`: tick 0 starts step `a` over file 4 and delivers it, the step ends done with file 5,
@@ -403,4 +418,37 @@ fn end_tick_failing(w: &mut World) {
             .tables
             .jobs()
             .insert(j.id.clone(), j);
+}
+
+#[test]
+fn a_receipt_lists_the_steps_a_fail_fast_failure_cancelled() {
+    let mut w = submitted(None);
+    let list = json!({ "v": 1, "commands": [
+        { "start": { "step": "a", "method": "step", "failFast": "g" } },
+        { "start": { "step": "b", "method": "step", "failFast": "g" } },
+    ] });
+    end_tick(&mut w, T0, &list, vec![]);
+    let failed = list_failing(&mut w, "j0-1-0:s0.0", "");
+    assert!(w.finish(failed).status == Status::Ok);
+    assert!(
+        w.r.machine
+            .run_record("j0-1-0:s0.1")
+            .unwrap()
+            .cancel_requested
+    );
+    let stopped = leader(&w, "j0-1-0:s0.1", FinalOutcome::Cancelled);
+    assert!(w.finish(stopped).status == Status::Ok);
+    end_tick(
+        &mut w,
+        "j0-1-0:t1",
+        &json!({ "v": 1, "commands": [{ "finish": {} }] }),
+        vec![],
+    );
+    let got = source(&w, false).unwrap();
+    let outcome = |step: &str| {
+        let run = got.runs.iter().find(|r| r.step == step).expect("listed");
+        run.outcome.clone()
+    };
+    assert_eq!(outcome("b"), "cancelled");
+    assert!(outcome("a").starts_with("failed"));
 }

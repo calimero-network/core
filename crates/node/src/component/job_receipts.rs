@@ -12,7 +12,7 @@ use calimero_client::receipt::{Delivered, FileRef, StepRunProof};
 use calimero_collections::encoding::key::KeyPart;
 use serde::{Deserialize, Serialize};
 
-use super::job_ticks::run_position;
+use super::job_ticks::{run_position, MAX_JOB_RUNS};
 use super::jobs::{Job, JobPin, JobState};
 use super::runs::RunInputRef;
 use super::tables::AppTables;
@@ -26,7 +26,6 @@ pub const FILE_DELIVERY: u32 = 2; // kind of a file the runner delivered, by its
 
 pub const NO_RECEIPT: &str = "NO_RECEIPT"; // the job began before its receipt was kept
 pub use calimero_app_host::{MAX_RECEIPT_BYTES, RECEIPT_TOO_LARGE};
-pub const MAX_RECEIPT_RUNS: u32 = 2_000; // runs a job may have started and still have a receipt
 pub const JOB_NOT_ENDED: &str = "JOB_NOT_ENDED"; // the job or one of its runs is still going
 
 /// A file a job's receipt names, by content id; `name` is the runner's, for a delivered one.
@@ -125,7 +124,7 @@ pub fn receipt_source(
     id: &str,
     evidence: bool,
 ) -> Result<JobReceiptSource, Unready> {
-    receipt_source_within(tables, id, evidence, MAX_RECEIPT_RUNS, MAX_RECEIPT_BYTES)
+    receipt_source_within(tables, id, evidence, MAX_JOB_RUNS, MAX_RECEIPT_BYTES)
 }
 
 /// [`receipt_source`] refusing a job that started over `max_runs` runs before it reads a row of
