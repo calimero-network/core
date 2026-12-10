@@ -188,24 +188,6 @@ fn abi_version_is_required_and_checked() {
 }
 
 #[test]
-fn the_abi_reads_search_fields_and_skips_empty_tables() {
-    let abi = Abi::from_json(&json!({
-        "abiVersion": 1,
-        "methods": {},
-        "state": { "search": { "notes": ["title"], "rows": [] } },
-    }))
-    .unwrap();
-    assert_eq!(abi.search.len(), 1);
-    assert_eq!(abi.search["notes"], vec!["title".to_owned()]);
-    assert!(Abi::from_json(&json!({
-        "abiVersion": 1,
-        "methods": {},
-        "state": { "search": { "notes": [1] } },
-    }))
-    .is_err());
-}
-
-#[test]
 fn the_abi_reads_which_apps_a_method_allows() {
     let abi = Abi::from_json(&json!({
         "abiVersion": 1,

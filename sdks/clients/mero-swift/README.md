@@ -3,7 +3,7 @@
 **Calimero** is your app's whole backend, like Firebase. Except nobody can read
 your data, not even us. It gives an app auth (passkeys, sessions, scoped API
 keys), a database (replicated app state), functions (Rust app methods, jobs,
-timers), realtime (events, presence), storage, search, hosting and typed
+timers), realtime (events, presence), storage, hosting and typed
 clients, all running inside attested Intel TDX hardware. Clients verify a
 node's attestation against Sigstore-signed releases, then talk to it over a
 sealed Noise channel.

@@ -205,42 +205,6 @@ fn files_are_referenced_from_state() {
 }
 
 #[test]
-fn notes_are_found_by_their_declared_fields() {
-    let mut t = app();
-    for (id, title, body) in [
-        ("1", "Groceries", "milk and eggs"),
-        ("2", "Trip", "pack the eggs carefully"),
-        ("3", "Work", "secret plans"),
-    ] {
-        t.as_("owner")
-            .call("note", json!({ "id": id, "title": title, "body": body }))
-            .unwrap();
-    }
-    let mut found = t
-        .as_("owner")
-        .view("findNotes", json!({ "text": "eggs" }))
-        .unwrap();
-    found.as_array_mut().unwrap().sort_by_key(|v| v.to_string());
-    assert_eq!(found, json!(["1", "2"]));
-    // Search is for views: the same method run as a call traps.
-    assert_eq!(
-        t.as_("owner")
-            .call("findNotes", json!({ "text": "eggs" }))
-            .unwrap_err(),
-        Failure::Trap(calimero_sdk::testing::TrapKind::HostDenied)
-    );
-    t.as_("owner")
-        .call("dropNote", json!({ "id": "1" }))
-        .unwrap();
-    assert_eq!(
-        t.as_("owner")
-            .view("findNotes", json!({ "text": "eggs" }))
-            .unwrap(),
-        json!(["2"])
-    );
-}
-
-#[test]
 fn xcalls_leave_only_with_an_ok_run_and_reach_only_methods_that_allow_the_source() {
     let mut t = app();
     t.as_("owner")
@@ -653,68 +617,4 @@ fn a_run_whose_log_entry_passes_the_cap_is_host_denied() {
             json!({ "key": "big", "value": "x".repeat(400 * 1024) }),
         )
         .unwrap();
-}
-
-/// Search is the node's ranked word index, not a substring scan: a word matches whole
-/// words only, and a note naming it in its title and body ranks first.
-#[test]
-fn search_matches_words_and_ranks_as_a_node_does() {
-    let mut t = app();
-    for (id, title, body) in [
-        ("1", "Eggplant", "parmesan bake"),
-        ("2", "Trip", "pack the eggs"),
-        ("3", "Eggs", "eggs, eggs and more eggs"),
-    ] {
-        t.as_("owner")
-            .call("note", json!({ "id": id, "title": title, "body": body }))
-            .unwrap();
-    }
-    assert_eq!(
-        t.as_("owner")
-            .view("findNotes", json!({ "text": "eggs" }))
-            .unwrap(),
-        json!(["3", "2"])
-    );
-    assert_eq!(
-        t.as_("owner")
-            .view("findNotes", json!({ "text": "egg" }))
-            .unwrap(),
-        json!([])
-    );
-}
-
-/// Free text matched against notes: the notes holding any of its words come back, the one
-/// holding the most of them (and the rarest) first; a note with none of them does not.
-/// With a minimum, a note needs that many of the words.
-#[test]
-fn search_any_ranks_notes_holding_some_of_the_words() {
-    let mut t = app();
-    for (id, title, body) in [
-        ("1", "Reset your password", "We email you a reset link"),
-        ("2", "Change your email", "Update the address we write to"),
-        ("3", "Billing", "Invoices and refunds"),
-    ] {
-        t.as_("owner")
-            .call("note", json!({ "id": id, "title": title, "body": body }))
-            .unwrap();
-    }
-    let text = "My password reset email never came";
-    assert_eq!(
-        t.as_("owner")
-            .view("findNotes", json!({ "text": text }))
-            .unwrap(),
-        json!([])
-    );
-    assert_eq!(
-        t.as_("owner")
-            .view("findAnyNotes", json!({ "text": text, "minMatch": 0 }))
-            .unwrap(),
-        json!(["1", "2"])
-    );
-    assert_eq!(
-        t.as_("owner")
-            .view("findAnyNotes", json!({ "text": text, "minMatch": 3 }))
-            .unwrap(),
-        json!(["1"])
-    );
 }

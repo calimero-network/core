@@ -597,7 +597,7 @@ mod tests {
         }));
         let a = json!({
             "abiVersion": 1,
-            "state": { "fields": {}, "search": {}, "version": 1 },
+            "state": { "fields": {}, "version": 1 },
             "methods": {
                 "init": method("init"),
                 "get": method("view"),
@@ -609,7 +609,7 @@ mod tests {
         });
         let b = json!({
             "abiVersion": 1,
-            "state": { "fields": {}, "search": {}, "version": 2 },
+            "state": { "fields": {}, "version": 2 },
             "methods": {
                 "init": method("init"),
                 "get": method("view"),

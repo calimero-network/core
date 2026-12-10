@@ -13,15 +13,13 @@ mod release;
 mod scenario;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 
 use calimero_app_engine_wasmtime::WasmtimeEngine;
-use calimero_app_host::SearchMode as HostSearchMode;
 use calimero_app_host::{
     blob_refs, stored_key as host_key, Audience as HostAudience, Budget, Caller as HostCaller,
     Engine, HostCore, Invocation, InvocationKind, MemoryFiles, MethodKind, OrgRole, Outcome,
-    Prepared, SearchHit as HostHit, SearchHost, SearchPage, SearchQuery, Status, TimerCtx,
-    UnitMeter, Usage,
+    Prepared, Status, TimerCtx, UnitMeter, Usage,
 };
 use calimero_app_host::{
     entry_bytes, EntryIds, EntryOf, ENTRY_TOO_LARGE, MAX_ARGS_HEADER_BYTES, MAX_ENTRY_BYTES,
@@ -32,8 +30,6 @@ use calimero_app_host::{ActionHost, ActionStart, HttpHost, DEFAULT_ACTION_WALL_S
 /// `limits::MAX_ARGS_BYTES` ([Limits](https://calimero-network.github.io/core/protocol/limits/)).
 pub use calimero_primitives::limits;
 use calimero_primitives::limits::MAX_ARGS_BYTES;
-use calimero_primitives::search::{SearchMode as IndexMode, SearchOrder, SearchRequest};
-use calimero_search::records::{record_prefix, TableSearch, GENERATION_PREFIX};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -49,86 +45,6 @@ pub use release::release_component;
 pub use scenario::{run_migration, run_scenario};
 
 use directory::HarnessDir;
-
-/// The harness's search: the node's own index (`calimero-search`), built
-/// from the run's state the first time a view queries a table, with the node's documents
-/// (`calimero_search::records`) and the node's query, so hits, their order, scores, snippets
-/// and paging are what a node answers for the same state.
-struct HarnessSearch {
-    state: Arc<BTreeMap<Vec<u8>, Vec<u8>>>,
-    fields: BTreeMap<String, Vec<String>>,
-    tables: Mutex<BTreeMap<String, Arc<TableSearch>>>,
-}
-
-impl HarnessSearch {
-    fn new(state: Arc<BTreeMap<Vec<u8>, Vec<u8>>>, fields: BTreeMap<String, Vec<String>>) -> Self {
-        Self {
-            state,
-            fields,
-            tables: Mutex::default(),
-        }
-    }
-
-    /// `table`'s index over the run's state, built once per run.
-    fn table(&self, table: &str, fields: &[String]) -> Result<Arc<TableSearch>, String> {
-        let mut tables = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(t) = tables.get(table) {
-            return Ok(Arc::clone(t));
-        }
-        let prefix = host_key(calimero_app_host::GENERATION, &record_prefix(table));
-        let records = self
-            .state
-            .range(prefix.clone()..)
-            .take_while(|(k, _)| k.starts_with(&prefix))
-            .map(|(k, v)| (k.as_slice(), v.as_slice()));
-        let built =
-            Arc::new(TableSearch::build(table, fields, records).map_err(|e| e.to_string())?);
-        let _prev = tables.insert(table.to_owned(), Arc::clone(&built));
-        Ok(built)
-    }
-}
-
-impl SearchHost for HarnessSearch {
-    fn query(&self, q: &SearchQuery) -> Result<SearchPage, String> {
-        let Some(fields) = self.fields.get(&q.table) else {
-            return Err(format!("table {:?} declares no search fields", q.table));
-        };
-        let table = self.table(&q.table, fields)?;
-        // The node's request (`calimero-node`'s `component::search::RunSearch`).
-        let request = SearchRequest {
-            index: q.table.clone(),
-            query: q.text.clone(),
-            mode: match q.mode {
-                HostSearchMode::Words => IndexMode::Words,
-                HostSearchMode::Prefix => IndexMode::Prefix,
-                HostSearchMode::Substring => IndexMode::Substring,
-                HostSearchMode::Fuzzy => IndexMode::Fuzzy,
-                HostSearchMode::Any { min_match } => IndexMode::Any { min_match },
-            },
-            filters: Vec::new(),
-            order: SearchOrder::Relevance,
-            cursor: q.cursor,
-            limit: q.limit,
-        };
-        let response = table.search(&request).map_err(|e| e.to_string())?;
-        Ok(SearchPage {
-            hits: response
-                .hits
-                .into_iter()
-                .filter_map(|h| {
-                    let key = table.key(&h.id)?;
-                    Some(HostHit {
-                        key: key.get(GENERATION_PREFIX..)?.to_vec(),
-                        score: h.score,
-                        snippet: h.snippet,
-                    })
-                })
-                .collect(),
-            next: response.next_cursor,
-            total: response.total,
-        })
-    }
-}
 
 /// The node's last check of a logged run: its log entry, JSON with keys and values in
 /// base64, over `MAX_ENTRY_BYTES` is logged as a `HostDenied` trap with nothing applied,
@@ -1121,14 +1037,9 @@ impl TestApp {
             timer,
             compute: None,
         };
-        let state = Arc::new(self.state.clone());
-        let search = Arc::new(HarnessSearch::new(
-            Arc::clone(&state),
-            self.prepared.abi.search.clone(),
-        ));
         let host = HostCore::new(
             APP_ID,
-            state,
+            Arc::new(self.state.clone()),
             self.seq,
             inv,
             Arc::new(HarnessDir(self.org.clone())),
@@ -1138,7 +1049,6 @@ impl TestApp {
         // via only for a person's delivery.
         .expect("harness builds valid invocations")
         .with_mac_key(MAC_KEY)
-        .with_search(search)
         .with_xcall_host(Arc::new(HarnessApps::new(self.apps.clone(), forward.clone())))
         .with_http(Arc::new(HarnessHttp(self.http.clone())))
         .with_files(Arc::new(self.files.clone()));

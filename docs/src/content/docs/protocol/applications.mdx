@@ -242,8 +242,7 @@ prefixes, and have no pinned signer.
 
 The node reads the ABI a component embeds (its `calimero:abi` section) for what
 it acts on: which methods are views and confirm methods, whom each method admits
-(accounts, API keys, other apps, the system), its timers, and the tables search
-indexes. A method the ABI does not name is refused (default-deny). These facts
+(accounts, API keys, other apps, the system) and its timers. A method the ABI does not name is refused (default-deny). These facts
 are trusted because they are part of the component's bytes, which a release's
 publisher signs, so an operator cannot mark a method public or a view a
 write ([App interface](/build/app-abi/)).

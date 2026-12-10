@@ -123,7 +123,7 @@ The `calimero:app` world (`crates/app-wit/wit/calimero-app.wit`):
 | `context` | The caller, the app's id and owner, its organization, the caller's role and teams there (`org-role-strict` answers as `org-role`, from the node's replica of the system state), the applied index, unique ids, and starting an [action](#actions-component-apps) |
 | `events` | Emit an event to an audience (`all`, the caller, listed accounts, a team, the org's members or admins); a removed member stops receiving at once |
 | `files` | The app's [files](/protocol/blobs/) |
-| `search` | The app's own full-text indexes, in views |
+| `search` | Kept so a component built against it links; every query answers that full-text search moved to Confidential Docs |
 | `crypto` | `sign` and `verify` an HMAC-SHA256 tag under a key derived from the cluster key and the app (0.5.10): every node of the cluster checks a tag, no other cluster or app does, and the key never reaches the app; data over 64 KiB is refused; allowed in every run but a migration and a compute run |
 | `xcall` | Send a call into another app (outbox), or call or view one synchronously |
 | `runs` | Start or cancel a [compute run](/protocol/compute-actions/) on a job node (logged writes only) |
@@ -163,7 +163,7 @@ the run may do. A host call the kind does not allow traps `HostDenied`.
 | `call` | The caller: an account, an API key, or `public` (not signed in; `context.visitor` names a visitor through a public link) | Yes | All `init` may, plus synchronous xcalls, `start-action` and outbound HTTP |
 | `timer` | `system` | Yes | All a call may |
 | `xcall-deliver` | `app(source)`, or the person the sending app served, with their grant ([Cross-app calls](/protocol/xcall/)) | Yes | All `init` may, plus outbound HTTP; no synchronous xcall, so a chain of them is one hop |
-| `view` | The caller | No | Read state, search, `xcall.view`; any write, event or outbound request traps |
+| `view` | The caller | No | Read state, `xcall.view`; any write, event or outbound request traps |
 | `action` | Whoever started it | Its calls are | No state: `action.view`, `action.call`, synchronous xcalls, outbound HTTP |
 
 `files.info` works in every kind; `files.open` only in a compute run, which is an `action` run on a
@@ -362,22 +362,21 @@ decimal strings on the wire.
 
 ## Determinism is not what converges
 
-Only the leader runs, so the clock, randomness, outbound responses and search
-answers cannot make replicas disagree. Runs are still bounded and
+Only the leader runs, so the clock, randomness and outbound responses
+cannot make replicas disagree. Runs are still bounded and
 transactional: a call or view gets 200 000 000 fuel, 64 MiB of memory and 2 s
 of wall clock, an action 10 s or what it declares (up to 300 s), and one run writes at most 10 000 keys and
 1 MiB ([Limits](/protocol/limits/#execution-limits)); a trap or an app error
 leaves an empty diff. Fuel pays for host work too, always: every host call, and
-each storage access, range batch, search and byte a call is handed or moves,
+each storage access, range batch and byte a call is handed or moves,
 costs fuel where the call happens, refused calls included
 ([What host work costs](/protocol/limits/#what-host-work-costs)), so a run
-cannot make the node read, copy or search without bound for little fuel, nor
+cannot make the node read or copy without bound for little fuel, nor
 spend the fuel its host calls already owe.
 
 ## Views and upgrades
 
-A **view** runs the same way against a replica's applied state, with search
-available; a write traps `HostDenied` ([Reads](/protocol/reads/)). An
+A **view** runs the same way against a replica's applied state; a write traps `HostDenied` ([Reads](/protocol/reads/)). An
 **upgrade** swaps the bundle; a named migration is refused
 `MigrationsNotSupported` ([Upgrades](/protocol/upgrades/)).
 

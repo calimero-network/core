@@ -56,7 +56,7 @@ cargo test --workspace                            # everything
 ```
 
 The node's integration tests are one test binary, `it` (`crates/node/tests/it/main.rs`,
-one module per former `tests/*.rs` file), so they link wasmtime, RocksDB and tantivy once
+one module per former `tests/*.rs` file), so they link wasmtime and RocksDB once
 instead of once per file. A test's name is `<module>::<test>`:
 `cargo test -p calimero-node --test it job_runs::` runs one module, and
 `cargo nextest run -p calimero-node -E 'binary(it) & test(/^job_runs::/)'` does under nextest.
@@ -617,7 +617,7 @@ turn: accounts and passkeys, sessions, activity, the recovery code, API and
 upgrade keys; organizations (roles, capabilities, invites, ownership, deletion,
 the recovery key, guests); teams and app teams; packages, publisher bindings, app
 upgrades with a state migration and organization upgrade runs; app instances
-(history, access kinds, public links, xcall and batched xcalls, search, presence,
+(history, access kinds, public links, xcall and batched xcalls, presence,
 transfer and move, usage); units and the apps an instance uses (created, attached,
 acting as a person, upgraded and deleted whole); declared secrets and a
 deployment's; governance and the operator's
@@ -1081,9 +1081,8 @@ none of them fails a PR (the storage cost gate went with SDK 0.12's storage crat
 labelled `run-benchmarks`: the criterion benches per
 crate (`calimero-log`'s append and commit, `calimero-sealed`'s request round
 trip), compared with `critcmp` against the
-base commit's run on the PR's base branch, or else that branch's newest one, plus two
-reports that are not criterion: `crates/search/bench` (the search engine) and
-the cluster throughput bench, whose JSON the comparison also diffs.
+base commit's run on the PR's base branch, or else that branch's newest one, plus
+the cluster throughput bench, which is not criterion and whose JSON the comparison also diffs.
 
 ### Cluster throughput
 

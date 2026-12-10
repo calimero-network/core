@@ -387,63 +387,22 @@ impl search::Host for StoreData {
         &mut self,
         table: String,
         text: String,
-        mode: search::SearchMode,
-        cursor: u32,
-        limit: u32,
+        _mode: search::SearchMode,
+        _cursor: u32,
+        _limit: u32,
     ) -> Result<std::result::Result<search::SearchPage, String>> {
-        let mode = match mode {
-            search::SearchMode::Words => host::SearchMode::Words,
-            search::SearchMode::Prefix => host::SearchMode::Prefix,
-            search::SearchMode::Substring => host::SearchMode::Substring,
-            search::SearchMode::Fuzzy => host::SearchMode::Fuzzy,
-        };
-        self.search(table, text, mode, cursor, limit)
+        Ok(Err(self.host.search_query(&table, &text)))
     }
 
     fn query_any(
         &mut self,
         table: String,
         text: String,
-        min_match: u32,
-        cursor: u32,
-        limit: u32,
+        _min_match: u32,
+        _cursor: u32,
+        _limit: u32,
     ) -> Result<std::result::Result<search::SearchPage, String>> {
-        let mode = host::SearchMode::Any { min_match };
-        self.search(table, text, mode, cursor, limit)
-    }
-}
-
-impl StoreData {
-    /// `search.query` and `search.query-any`: one query of the host core's index.
-    fn search(
-        &mut self,
-        table: String,
-        text: String,
-        mode: host::SearchMode,
-        cursor: u32,
-        limit: u32,
-    ) -> Result<std::result::Result<search::SearchPage, String>> {
-        let query = host::SearchQuery {
-            table,
-            text,
-            mode,
-            cursor,
-            limit,
-        };
-        let page = self.host.search_query(&query).map_err(denied)?;
-        Ok(page.map(|p| search::SearchPage {
-            hits: p
-                .hits
-                .into_iter()
-                .map(|h| search::SearchHit {
-                    key: h.key,
-                    score: h.score,
-                    snippet: h.snippet,
-                })
-                .collect(),
-            next: p.next,
-            total: p.total,
-        }))
+        Ok(Err(self.host.search_query(&table, &text)))
     }
 }
 

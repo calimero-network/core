@@ -42,16 +42,4 @@ impl Store for HostStore {
     fn range(&self, _start: &[u8], _end: &[u8], _reverse: bool) -> HostCursor {
         denied()
     }
-
-    #[allow(deprecated)]
-    fn search(
-        &self,
-        table: &str,
-        text: &str,
-        mode: crate::SearchMode,
-        cursor: u32,
-        limit: u32,
-    ) -> Result<crate::search::RawPage, String> {
-        crate::env::search_query(table, text, mode, cursor, limit)
-    }
 }

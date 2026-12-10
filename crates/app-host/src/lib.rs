@@ -19,7 +19,6 @@ mod jobs;
 mod overlay;
 mod read_set;
 mod runs;
-mod search;
 mod state;
 mod time;
 mod types;
@@ -50,6 +49,7 @@ pub use core::file_ops::{ReaderId, WriterId};
 pub use core::run_limit::{
     RunLimit, RunLimitKind, ENTRY_TOO_LARGE, MAX_RUN_BYTES, MAX_WRITES, TOO_MANY_WRITES,
 };
+pub use core::search_ops::SEARCH_MOVED;
 pub use core::storage::{
     CursorId, MAX_KEY_BYTES, MAX_OPEN_CURSORS, MAX_RANGE_BATCH, MAX_RANGE_BATCH_BYTES,
 };
@@ -75,11 +75,7 @@ pub use files::{
     MAX_OPEN_FILES, MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, NO_SUCH_FILE, RUN_WROTE_TOO_MUCH,
     XCALL_BYTES_REFUSED, XCALL_REF_SCOPED,
 };
-pub use fuel::{
-    SearchBudget, FUEL_HOST_CALL, FUEL_PER_BYTE, FUEL_PER_RANGE_ENTRY, FUEL_PER_SEARCH_BYTE,
-    FUEL_PER_SEARCH_HIT, FUEL_PER_SEARCH_MATCH, FUEL_SEARCH_QUERY, FUEL_STATE_ACCESS,
-    MAX_SEARCHES_PER_RUN, SEARCH_TOO_MANY,
-};
+pub use fuel::{FUEL_HOST_CALL, FUEL_PER_BYTE, FUEL_PER_RANGE_ENTRY, FUEL_STATE_ACCESS};
 pub use jobs::{
     module_ref, JobChange, JobModule, JobState, JobStatus, ModuleRef, OpenJobs, Submission, Units,
     BAD_MAX_USAGE, BAD_RUNNER, JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE,
@@ -99,10 +95,6 @@ pub use runs::{
     NOT_A_COMPUTE_METHOD, NO_ACTIVE_RUN, NO_COMPUTE_COMPONENT, RUN_ARGS_TOO_LARGE,
     RUN_DUPLICATE_INPUT, RUN_INPUTS_TOO_LARGE, RUN_INPUT_MISSING, RUN_RECORDS_UNREADABLE,
     RUN_TOO_MANY_ACTIVE, RUN_TOO_MANY_INPUTS, RUN_TOO_MANY_STARTS,
-};
-pub use search::{
-    NoSearch, SearchHit, SearchHost, SearchMode, SearchPage, SearchQuery, MAX_SEARCH_LIMIT,
-    MAX_SEARCH_QUERY_BYTES,
 };
 pub use state::{stored_key, KeyValue, StateView, GENERATION};
 pub use types::{

@@ -525,10 +525,6 @@ fn a_table_per_key_keeps_its_indexes_and_counts() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(ada, ["1", "2"]);
-    // The host indexes the state's own tables by name, not a nested one.
-    #[allow(deprecated)]
-    let nested = red.search("ada", calimero_sdk::SearchOpts::default());
-    assert!(matches!(nested, Err(StorageError::Search(_))));
     assert!(by_team.remove(&"red".into()).unwrap() > 0);
     assert!(by_team
         .get(&"red".into())

@@ -1,5 +1,5 @@
 """Deep cases: app instances: state and full history, access kinds, public links and their
-visitors, xcall, search, presence, transfer and move, usage and storage figures."""
+visitors, xcall, presence, transfer and move, usage and storage figures."""
 
 from __future__ import annotations
 
@@ -453,79 +453,6 @@ class XcallBatch(DeepCase):
 
 
 @case
-class Search(DeepCase):
-    name = "full-text-search"
-    since = "1.0.0-rc.42"
-    area = "Apps"
-    seeds = "notes in an app's full-text index (title and body), one dropped"
-    verifies = ("each search answers the same notes through every node (each rebuilds its index); a note "
-                "added on the new release is found")
-
-    QUERIES = ("raft", "upgrade", "zebra", "stripes")
-
-    def populate(self, w):
-        sol = person(w, "sol")
-        app = sol.deploy(kv_wasm(w), "search")
-        for i, (t, b) in {"n1": ("Raft basics", "leaders and followers"), "n2": ("Upgrade plan", "move every app"),
-                          "n3": ("Zebra notes", "stripes and raft"), "n4": ("Gone", "upgrade later")}.items():
-            sol.call(app, "note", {"id": i, "title": t, "body": b})
-        sol.call(app, "dropNote", {"id": "n4"})
-        found = {q: sorted(sol.result(app, "findNotes", {"text": q})) for q in self.QUERIES}
-        eq(found["raft"], ["n1", "n3"], "search raft as seeded")
-        return {"app": app, "found": found}
-
-    def check(self, w, s):
-        sol = person(w, "sol")
-        for n in w.members():
-            for q, want in s["found"].items():
-                eq(sorted(sol.result(s["app"], "findNotes", {"text": q}, node=n)), want, f"search {q!r} on node {n}")
-
-    def exercise(self, w, s):
-        person(w, "sol").call(s["app"], "note", {"id": "n5", "title": "Raft after", "body": "the roll"})
-        s["found"]["raft"] = sorted([*s["found"]["raft"], "n5"])
-        self.check(w, s)
-
-
-@case
-class SearchAny(DeepCase):
-    name = "full-text-search-any-words"
-    area = "Apps"
-    seeds = "notes in an app's full-text index, searched with free text for any of its words (`SearchMode::Any`)"
-    verifies = ("each any-word search answers the same notes in the same order through every node, with and "
-                "without a minimum of words; a note added on the new release is found")
-
-    TEXT = "my password reset email never came"
-
-    def populate(self, w):
-        quinn = person(w, "quinn")
-        app = quinn.deploy(kv_wasm(w, self.since), "search-any")
-        for i, (t, b) in {"a1": ("Reset your password", "we email you a reset link"),
-                          "a2": ("Change your email", "update the address we write to"),
-                          "a3": ("Billing", "invoices and refunds")}.items():
-            quinn.call(app, "note", {"id": i, "title": t, "body": b})
-        # Keys are strings: a case's seed survives a JSON round trip.
-        found = {str(m): quinn.result(app, "findAnyNotes", {"text": self.TEXT, "minMatch": m}) for m in (1, 3)}
-        eq(found, {"1": ["a1", "a2"], "3": ["a1"]}, "any-word search as seeded")
-        return {"app": app, "found": found}
-
-    def check(self, w, s):
-        quinn = person(w, "quinn")
-        for n in w.members():
-            for m, want in s["found"].items():
-                got = quinn.result(s["app"], "findAnyNotes", {"text": self.TEXT, "minMatch": int(m)}, node=n)
-                eq(got, want, f"any-word search (at least {m}) on node {n}")
-
-    def exercise(self, w, s):
-        quinn = person(w, "quinn")
-        quinn.call(s["app"], "note", {"id": "a4", "title": "Email never came?", "body": "check spam"})
-        # "email", "never" and "came": three of the query's words, so both searches find it.
-        s["found"] = {m: quinn.result(s["app"], "findAnyNotes", {"text": self.TEXT, "minMatch": int(m)})
-                      for m in s["found"]}
-        check(all("a4" in got for got in s["found"].values()), f"the new note is found: {s['found']}")
-        self.check(w, s)
-
-
-@case
 class Presence(DeepCase):
     name = "presence"
     since = "1.0.0-rc.42"
@@ -751,11 +678,10 @@ not_covered("Apps", "An instance's outbound audit (`GET /apps/{app}/outbound-log
             "also run with outbound off. `an_instances_owner_reads_its_outbound_requests_without_values` "
             "(`component_cluster/outbound.rs`) and `calimero_outbound`'s audit tests cover it on one build")
 
-not_covered("Apps", "Host work charged to fuel, and at most `MAX_SEARCHES_PER_RUN` searches per request (`calimero_app_host`'s fuel table)",
+not_covered("Apps", "Host work charged to fuel (`calimero_app_host`'s fuel table)",
             "it changes what a run may spend, not a stored shape: followers apply a call's diff and never run it, so "
-            "the log replays alike on either release, and a search cap answers a view, which is never logged. The "
-            "deep cases' calls and searches run far within the default fuel on both releases. `tests/engine.rs` "
-            "(`reading_megabytes_of_state_costs_fuel`, `a_view_makes_at_most_max_searches_per_run`, "
+            "the log replays alike on either release. The deep cases' calls run far within the default fuel "
+            "on both releases. `tests/engine.rs` (`reading_megabytes_of_state_costs_fuel`, "
             "`a_guest_cannot_spend_fuel_its_host_calls_already_owe`, `refused_xcall_arguments_cost_fuel`, "
             "`stdout_costs_fuel_after_the_log_is_full`) covers it on one build")
 

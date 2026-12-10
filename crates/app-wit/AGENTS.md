@@ -62,7 +62,7 @@ flowchart TB
 | `context` | ✓ | | Who is calling and through what, the app, its org and teams, unique ids, `start-action` |
 | `events` | ✓ | | Emit an event to an audience |
 | `files` | ✓ | ✓ | Sealed files: create (optionally typed), open (compute runs only), info |
-| `search` | ✓ | | Full-text queries over the app's own indexes (`query`, `query-any`), views only |
+| `search` | ✓ | | Kept so a component built against it links; every query answers that full-text search moved to Confidential Docs |
 | `xcall` | ✓ | | Other apps: `send` (outbox), synchronous `call`/`view`, `batch` |
 | `action` | ✓ | | Inside an action: its key, views and calls of the app, `usage` |
 | `runs` | ✓ | | Start/cancel compute runs |
@@ -126,7 +126,7 @@ Each patch only adds; nothing existing changes.
 | Version | Added |
 | --- | --- |
 | 1.0.0 | The worlds as core 1.0.0 ships them. The numbering started again at 1.0.0: a component built on any `0.y.z` world (core's release candidates) is refused at install and must be rebuilt with this release's SDK. From here a patch only adds, and an older patch of the same minor keeps linking |
-| 1.0.1 | `search.query-any`: the records holding at least `min-match` of the text's words, ranked by BM25 (`calimero-search`'s `MAX_ANY_WORDS` distinct words count); a view only, as `query` |
+| 1.0.1 | `search.query-any`: the records holding at least `min-match` of the text's words (full-text search has since moved to Confidential Docs, and every query answers so) |
 | 1.0.2 | `jobs.submit` and `jobs.status`: a logged run submits a job a runner method drives, under the budget its caller stated ([Jobs](https://calimero-network.github.io/core/protocol/compute-actions/#jobs)) |
 
 `context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`

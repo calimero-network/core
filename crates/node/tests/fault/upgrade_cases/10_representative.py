@@ -164,8 +164,6 @@ class KvPackage(Case):
             w.check(got, f"node {node} answers other entries")
         teams = alice.http("GET", f"orgs/{w.shared['org']}/app-teams")
         w.check(self.package in json.dumps(teams), f"no app team for {self.package}: {json.dumps(teams)[:400]}")
-        found = bob.view(self.app, "findNotes", {"text": "upgrade"})["result"]
-        w.check(found == ["n1"], f"notes found {found}, want ['n1']")
         got = alice.view(self.app, "len", key=self.read_key)["result"]
         w.check(got == len(self.expected), f"len through the read-only key {got}, want {len(self.expected)}")
         w.expect_refused("FORBIDDEN", lambda: alice.call(self.app, "set", {"key": "x", "value": "y"},

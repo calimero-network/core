@@ -54,7 +54,7 @@ the node meet only at the `calimero:app` WIT world (`calimero-app-wit`). The
 | Consent page | `crates/node/src/consent_page.rs` | The node's own page where a person approves what an app asks (releases, upgrades, outbound, organizations). |
 | Backups and recovery | `crates/node/src/backup.rs`, `recovery_disk.rs`, `node/restore.rs` | Sealed snapshot backups, restore and founding again, and the recovery disk (`--recovery-dir`) sealed to each holder's backup key. |
 | Outbound | `calimero-outbound` | The gated HTTPS client a run may use. |
-| Search, presence, frontends | `crates/node/src/component/search.rs`, `presence.rs`, `app_host.rs`, `calimero-search` | Derived in-memory search indexes, ephemeral presence, app frontends on their own origins. |
+| Presence, frontends | `presence.rs`, `app_host.rs` | Ephemeral presence, app frontends on their own origins. |
 | Storage key | `crates/node/src/kms.rs`, `calimero-kms-client` | K_r from mero-kms. |
 
 ## The path of a call

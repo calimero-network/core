@@ -34,7 +34,7 @@ cargo test --manifest-path apps/kv-store/Cargo.toml   # an app's own tests, on t
 ```
 
 An app is a `calimero:app` component; the node reads its ABI (methods, views,
-confirm methods, timers, search fields) from the component's own `calimero:abi`
+confirm methods, timers) from the component's own `calimero:abi`
 section. A WASM core module (an SDK 0.12 app) is refused.
 
 ## Run local nodes

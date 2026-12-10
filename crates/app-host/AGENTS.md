@@ -18,7 +18,7 @@ flowchart LR
     guest -- "WIT imports:<br/>storage, emit, xcall, files, ..." --> engine
     engine -- "one method per import" --> core["HostCore<br/>(this crate)"]
     core -- "reads" --> state[("StateView<br/>committed state")]
-    core -- "asks" --> providers["providers:<br/>Directory, Files,<br/>Runs, SearchHost, XcallHost,<br/>ActionHost, HttpHost"]
+    core -- "asks" --> providers["providers:<br/>Directory, Files,<br/>Runs, XcallHost,<br/>ActionHost, HttpHost"]
     engine -- "HostCore::finish(status, result, usage)" --> outcome["Outcome<br/>diff, events, xcalls, ..."]
     outcome --> node
 ```
@@ -57,7 +57,7 @@ sequenceDiagram
 | `core/xcall_ops.rs` | `xcall.send` (outbox) and `xcall.call`/`view`/`batch` (synchronous) |
 | `core/action_ops.rs` | `start_action`, `action.*` (`action_usage` included), `http_send` |
 | `core/blob_ops.rs` | the `BlobRef` check on `storage_put` |
-| `core/search_ops.rs` | `search.query` |
+| `core/search_ops.rs` | `search.query` and `query-any`, which answer `SEARCH_MOVED` |
 | `core/crypto_ops.rs` | `crypto.sign`, `crypto.verify`, `MAX_CRYPTO_DATA_BYTES` |
 | `core/file_ops.rs` | `files.*`, `writer.*`, `reader.*` |
 | `core/compute_ops.rs` | the `job` interface inside a compute run, `runs.start`/`cancel`, the result cap |
@@ -66,13 +66,13 @@ sequenceDiagram
 | `engine.rs` | the `Engine` trait, `Prepared`, `PrepareError` |
 | `state.rs` / `overlay.rs` | `StateView`, `stored_key`; the run's versioned writes and lazy cursors |
 | `read_set.rs` | `ReadSet`, `SystemRead`: what a live view read |
-| `fuel.rs` | the host-work fuel table and `SearchBudget` |
+| `fuel.rs` | the host-work fuel table |
 | `time.rs` | the clocks and the random source each kind of run sees |
-| `action.rs`, `xcall.rs`, `blobs.rs`, `search.rs`, `files.rs`, `runs.rs` | provider traits, their `No*` defaults, wire types, keys and limits; `files/memory.rs` is `MemoryFiles` |
+| `action.rs`, `xcall.rs`, `blobs.rs`, `files.rs`, `runs.rs` | provider traits, their `No*` defaults, wire types, keys and limits; `files/memory.rs` is `MemoryFiles` |
 | `units.rs` | `UnitMeter`: an app's reported usage by unit, shared with the node; `is_unit`, the `USAGE_*` soft errors |
 | `entry.rs` | `entry_bytes`: the size of the log entry a node writes for a run |
 
-Tests: unit tests sit beside their module (`src/<module>/tests.rs`); the integration tests are one binary, `tests/it/main.rs`, with a module per area (`storage`, `ranges`, `context`, `events`, `abi`, `live_views`, `blobs`, `search`, `fuel`, `xcalls`, `actions`, `files`, `compute`, `runs`) and shared fixtures in `tests/it/common.rs` (`NoDirectory`, `inv`, `core_for`, `empty_host`, `compute_inv`, `finish_ok`, ...).
+Tests: unit tests sit beside their module (`src/<module>/tests.rs`); the integration tests are one binary, `tests/it/main.rs`, with a module per area (`storage`, `ranges`, `context`, `events`, `abi`, `live_views`, `blobs`, `fuel`, `xcalls`, `actions`, `files`, `compute`, `runs`) and shared fixtures in `tests/it/common.rs` (`NoDirectory`, `inv`, `core_for`, `empty_host`, `compute_inv`, `finish_ok`, ...).
 
 ## Three Kinds of Answer
 
@@ -105,7 +105,6 @@ flowchart TD
 | `xcall_call` | ✓ | ✓ | | | | ✓ | | |
 | `xcall_view`, `xcall_batch` (views only) | ✓ | ✓ | | | ✓ | ✓ | | |
 | `action_key/view/call`, `action_usage` | | | | | | ✓ (with `with_action`) | | |
-| `search_query` | | | | | ✓ | | | |
 | `crypto_sign`, `crypto_verify` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | | |
 | `files_create`, `writer_write/finish` | ✓ | ✓ | ✓ | ✓ | | | ✓ | |
 | `files_open`, `reader_read` | | | | | | | ✓ (inputs only) | |
@@ -123,7 +122,7 @@ A compute run also sees a constant context (see Compute runs below), and `org_ro
 ### Construction and the outcome
 
 - `HostCore` is `Send + 'static` (a wasmtime `Store`'s data): `HostCore::new(app_id, Arc<dyn StateView>, applied_index, Invocation, Arc<dyn Directory>)` owns or shares its inputs and returns `Err(InvalidInvocation)` for a `Timer` without `TimerCtx`, a `TimerCtx` on any other kind, or a `ComputeCtx` on anything but an `Action` (`RunOutsideAction`).
-- Providers default to ones that offer nothing: `NoSearch` (every table "declares no search fields"), `NoHttp` (refused), `NoFiles` (nothing exists, `create` is `"files are not enabled"`), `NoRuns`, no action host, no xcall host (`XCALL_SYNC_UNAVAILABLE`), an empty `Abi`.
+- Providers default to ones that offer nothing: `NoHttp` (refused), `NoFiles` (nothing exists, `create` is `"files are not enabled"`), `NoRuns`, no action host, no xcall host (`XCALL_SYNC_UNAVAILABLE`), an empty `Abi`.
 - `finish(status, result, usage)`: any status but `Ok` empties everything the run would have changed (diff, events, xcalls, started actions, new files, compute starts and cancels); the result, the logs and the HTTP exchanges stay. `usage.writes` is the core's own count; `Usage.peak_memory` is set by the engine.
 - `Outcome::logs` are the app's own lines and may hold user data, so `HostCore` keeps none unless its embedder asks with `with_logs(true)` (default off: `log` drops each line at once), at most `MAX_LOG_BYTES` (64 KiB) then one `[log truncated]` line: a development node (`Config::app_logs`, `--dev`) and `meroctl local compute run` ask, a production node and a job node never do. Regression: `a_host_keeps_no_log_lines_unless_its_embedder_asks`. `Outcome`'s `Debug` prints only their count (`an_outcomes_debug_counts_its_log_lines_and_never_prints_them`), and the node stores none of them.
 - The executor, not this crate, refuses a log entry over 1 MiB. That check covers the diff and the events together, so a run within every event limit can still be refused as "entry too large".
@@ -163,7 +162,6 @@ The guest pays for its own instructions; a host call pays for the work it makes 
 | `FUEL_PER_BYTE` | 1 | each byte handed in (owed first, before any check, so a refused or denied call pays too) and each byte moved back |
 | `FUEL_STATE_ACCESS` | 1,000 | each storage access, range open and range batch |
 | `FUEL_PER_RANGE_ENTRY` | 200 | each entry a batch returns |
-| `FUEL_SEARCH_QUERY` + `FUEL_PER_SEARCH_MATCH`·total + `FUEL_PER_SEARCH_HIT`·hits + `FUEL_PER_SEARCH_BYTE`·hit bytes | 4,000 + 14 + 10,500 + 70 | a search that runs (the `crates/search/bench` fit) |
 
 The core adds to what the run owes; the engine takes it with `take_host_fuel()` as each call returns and ends the run out of fuel when it cannot pay. A write refused with a soft `RunLimit` pays for its bytes too. Regressions: `a_read_owes_what_the_fuel_table_says`, `refused_and_denied_calls_owe_for_the_bytes_they_were_handed`, `writes_refused_with_a_run_limit_owe_for_the_bytes_they_were_handed`.
 
@@ -218,7 +216,7 @@ The core adds to what the run owes; the engine takes it with `take_host_fuel()` 
 
 ### Search
 
-`HostCore::with_search(Arc<dyn SearchHost>)`. A limit outside 1..=`MAX_SEARCH_LIMIT` (100), a query over `MAX_SEARCH_QUERY_BYTES` (256), the host's own refusal and a search past `MAX_SEARCHES_PER_RUN` (32, `SEARCH_TOO_MANY`) are the WIT result's error. The count is per request, a `SearchBudget` shared by clones: `with_search_budget` gives a run its request's (the node passes a sync `xcall_view` target its caller's, and a view forwarded to a peer takes the rest as `searchesLeft`), `search_budget()` hands it on; the default is a fresh one. Regression: `searches_are_capped_per_run_and_owe_fuel`. `Abi::search` is `state.search` (table to fields; empty tables left out; a non-string field is `BadAbi`).
+Full-text search moved to Confidential Docs. `search.query` and `search.query-any` stay so a component built against them links: `search_query` pays for the bytes it was handed and answers `SEARCH_MOVED` in every kind of run. Regression (engine): `a_component_importing_search_links_and_every_query_answers_it_moved`.
 
 ### Files
 
@@ -273,7 +271,7 @@ Files are sealed blobs written by runs ([Files of component apps](https://calime
 
 `HostCore::with_read_set()` records what a view reads into `Outcome::read_set` (`ReadSet`, stored keys), so the node re-runs a watched view only when an applied entry may change its answer:
 
-- every key `storage_get` asks for, each cursor's range cut after the last key it returned (the whole range once a batch comes back empty), and a `search_query` table's whole record range;
+- every key `storage_get` asks for, each cursor's range cut after the last key it returned (the whole range once a batch comes back empty);
 - an xcall view (or batch) makes the set unbounded, as does passing `MAX_READ_SET_KEYS` (4,096), `MAX_READ_SET_RANGES` (64) or `MAX_READ_SET_BYTES` (256 KiB); an unbounded set touches every write; `ReadSet::touches(diff)` tells whether a diff lands in it;
 - a read of the system log is recorded as the fact it read (`SystemRead`: `App` for `app_owner`, `linked`, `unit_of` and `org`; `Role(account)` for `org_role`; `OrgsOf(account)`; `Team { account, team }` for `in_team`; `Grant(account)` for `grant_scope`), at most `MAX_SYSTEM_READS` (64) before the set reads "anything in the system" (`system_reads()` is `None`);
 - `files_info` sets `reads_blobs`; the clock (`wall_ms`, `monotonic_ns`, which a view sees as its entry's timestamp) and `applied_index` set `reads_clock`; `caller`, `via` and `grant_scope` set `reads_caller` (the node shares a view's answer across callers only when it is unset).

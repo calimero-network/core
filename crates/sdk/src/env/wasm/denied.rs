@@ -68,17 +68,6 @@ pub fn crypto_verify(_data: &[u8], _tag: &[u8]) -> std::result::Result<bool, Str
     denied()
 }
 
-#[allow(deprecated)]
-pub fn search_query(
-    _table: &str,
-    _text: &str,
-    _mode: crate::SearchMode,
-    _cursor: u32,
-    _limit: u32,
-) -> std::result::Result<crate::search::RawPage, String> {
-    denied()
-}
-
 pub fn xcall(_app: &str, _method: &str, _args: &[u8]) -> std::result::Result<(), String> {
     denied()
 }

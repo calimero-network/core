@@ -209,7 +209,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
   a tenant's replica of root's records and root's mirror of each tenant
   ([design note](../../docs/design/system-group-sharding.md)).
 - **App groups**: `app.rs` (`AppMachine`), `component.rs` (entries and apply),
-  `component/` (`action`, `blobs`, `runs`, `pipelines`, `proofs`, `step_cache`, `search`, `tables`,
+  `component/` (`action`, `blobs`, `runs`, `pipelines`, `proofs`, `step_cache`, `tables`,
   `xcall`), `idempotency.rs`.
 - **Running components**: `node/component.rs` (calls, views, actions, xcalls), `node/engines.rs`
   (`Engines`: the app and compute wasmtime engines and the components prepared on them),
@@ -257,7 +257,7 @@ All paths are under `src/`. Each file's `//!` says what it owns; this is the ind
 | Subject | Design | Code |
 | --- | --- | --- |
 | Write path, leader races, async workers | [write-path](../../docs/src/content/docs/protocol/write-path.mdx) | `node.rs`, `node/disk.rs` |
-| Fresh reads, strong views, search | [reads](../../docs/src/content/docs/protocol/reads.mdx) | `node.rs`, `component/search.rs` |
+| Fresh reads, strong views | [reads](../../docs/src/content/docs/protocol/reads.mdx) | `node.rs` |
 | Placement, membership, replica moves | [replication](../../docs/src/content/docs/protocol/replication.mdx) | `placement.rs`, `membership.rs` |
 | Peer channels, the gate, Raft addressee | [networking](../../docs/src/content/docs/protocol/networking.mdx) | `api/internal.rs`, `system/routing.rs` |
 | System commands and proofs | [system group](../../docs/src/content/docs/protocol/system-group.mdx) | `crates/control-plane/src/system.rs`, `proof.rs` |

@@ -24,7 +24,7 @@ beside it) has its commands and detail. The same index, for agents, is
 
 | Crate | Package | What it is | Spec |
 | --- | --- | --- | --- |
-| `crates/node` | `calimero-node` | The node: the system group's machine in the log, app groups, executor glue, routing, the HTTP API and Ops API, packages, follow-ups, blobs, files, compute and pipeline runs, the job node, the consent page, presence, search, app frontends, backups and the recovery disk, the storage key. | [Protocol overview](/protocol/overview/), [Architecture](/contribute/architecture/) |
+| `crates/node` | `calimero-node` | The node: the system group's machine in the log, app groups, executor glue, routing, the HTTP API and Ops API, packages, follow-ups, blobs, files, compute and pipeline runs, the job node, the consent page, presence, app frontends, backups and the recovery disk, the storage key. | [Protocol overview](/protocol/overview/), [Architecture](/contribute/architecture/) |
 | `crates/control-plane` | `calimero-control-plane` | The control plane: the system group's state as tables, its commands, `authorize`, `apply`, `prejudge`, effects, cluster versions, shards, records and proofs; no clock, network or log engine. The node runs its machine in the log; its tests, property tests and the `system_apply` fuzz target run on an in-memory group. | [System group](/protocol/system-group/), [The system group's tables](/protocol/storage/#the-system-groups-tables) |
 | `crates/log` | `calimero-log` | Multi-group Raft (openraft) over one sealed RocksDB per node; snapshots; the `log.redb` migration. | [Replication](/protocol/replication/), [Storage](/protocol/storage/) |
 | `crates/sealed` | `calimero-sealed` | The sealed HTTP transport (wire format v2), server middleware and client; byte-compatible with mero-js. | [The sealed channel](/protocol/networking/#the-sealed-channel), [Encryption in transit](/protocol/encryption/#in-transit) |
@@ -32,7 +32,6 @@ beside it) has its commands and detail. The same index, for agents, is
 | `crates/client` | `calimero-client` | The Rust client: attestation check (shared with peers), sealed requests, sign-in, and a route layer generated from the node's OpenAPI document (`client.<group>().<method>()`). | [What the verifier checks](/protocol/tee-attestation/#what-the-verifier-checks), [Networking & sealed channels](/protocol/networking/) |
 | `crates/kms-client` | `calimero-kms-client` | The mero-kms client: release-policy check, key release, `kms disk-key`. | [What a node trusts its KMS on](/protocol/tee-attestation/#what-a-node-trusts-its-kms-on), [The storage key and the cluster key](/protocol/encryption/#at-rest-the-storage-key-k_r-and-the-cluster-key-k_c) |
 | `crates/outbound` | `calimero-outbound` | The gated outbound HTTPS client and secrets a run may use. | [Outbound HTTPS](/protocol/execution/#outbound-https), [Secrets](/protocol/secrets/), [Call an external service](/build/guides/outbound/) |
-| `crates/search` | `calimero-search` | Per-app full-text search (tantivy), built in memory from apps' search exports. | [Search your app's data](/build/guides/search/) |
 
 ## Attestation and releases
 
@@ -67,8 +66,8 @@ changing these.
 
 | Crate | Package | What it is | Spec |
 | --- | --- | --- | --- |
-| `crates/primitives` | `calimero-primitives` | Ids, hashes, a cluster's governance, and the outbound and search wire types. | [Glossary](/protocol/glossary/) |
-| `crates/cbor` | `calimero-cbor` | The one CBOR codec: deterministic encoding of stored values, written by the SDK in every app and read by the host and the search index. | [Collections](/build/collections/#costs-and-limits) |
+| `crates/primitives` | `calimero-primitives` | Ids, hashes, a cluster's governance, and the outbound wire types. | [Glossary](/protocol/glossary/) |
+| `crates/cbor` | `calimero-cbor` | The one CBOR codec: deterministic encoding of stored values, written by the SDK in every app and read by the host. | [Collections](/build/collections/#costs-and-limits) |
 
 ## Build and development
 
@@ -85,4 +84,3 @@ changing these.
 | `crates/meroctl/sign` | `meroctl-sign` | The signing library behind `meroctl app signer\|sign\|pack`; no binary. | [Packaging & signing](/build/packaging-signing/), [The signer key is the update authority](/build/packaging-signing/#the-signer-key-is-the-update-authority) |
 | `crates/meroctl/compute` | `meroctl-compute` | Runs one compute method of a compute component alone, with a job node's engine and caps: the library behind `meroctl local compute run`; no binary. | [Compute actions](/build/guides/compute-actions/), [The job node](/protocol/compute-actions/#the-job-node) |
 | `crates/client/gen` | `calimero-client-gen` | Generate `calimero-client`'s route layer from `docs/public/openapi.json`; its test fails while the checked-in code is stale. | [Node API reference (OpenAPI)](/operate/api-reference/) |
-| `crates/search/bench` | `calimero-search-bench` | `calimero-search`'s engine over the node's in-memory directory: index size, query latency, memory, the search-gas fit (`benchmarks.yml` uploads its report). | [Search your app's data](/build/guides/search/) |

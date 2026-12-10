@@ -580,7 +580,7 @@ async fn run_view(
             .reruns
             .fetch_add(1, Ordering::Relaxed);
         crate::metrics::live_view(crate::metrics::LiveView::Rerun);
-        node.view_component(g, &req, None, true).await
+        node.view_component(g, &req, true).await
     };
     let run = match run {
         Ok(run) => run,
@@ -883,7 +883,7 @@ async fn add_local(node: &Arc<Node>, add: AddWatch) -> Result<Value, ApiError> {
             add.holder.caller.clone(),
         )
     };
-    let run = node.view_component(&g, &req, None, true).await?;
+    let run = node.view_component(&g, &req, true).await?;
     let a = &run.answer;
     let held = &add.holder;
     node.egress_reads(&add.app, &held.caller, &held.reach(), &a.opened, true)

@@ -38,7 +38,6 @@ mod pipelines;
 mod proofs;
 pub mod run_scope;
 mod runs;
-pub mod search;
 mod step_cache;
 pub mod tables;
 pub mod xcall;
@@ -1518,7 +1517,6 @@ impl AppMachine {
         if outcome.status == Status::Ok && self.refers_to_scoped(&outcome.diff) {
             return host_answer(index, false, run_scope::REFERS_TO_SCOPED);
         }
-        let mut touched = Vec::new();
         let c = &mut self.state.component;
         c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
         if outcome.status == Status::Ok {
@@ -1541,10 +1539,6 @@ impl AppMachine {
                 // Copies only the paths a run's view still shares.
                 let kv = &mut c.kv;
                 for w in &outcome.diff {
-                    // Search catches up from the records an entry touched.
-                    if search::record_table(&w.key.0).is_some() {
-                        touched.push(hex::encode(&w.key.0));
-                    }
                     match &w.value {
                         Some(v) => {
                             tx.put_hidden(rows::CKV, &w.key.0, &v.0);
@@ -1568,7 +1562,6 @@ impl AppMachine {
             }
             self.apply_run_changes(tx, ts_ms, starter, outcome);
             self.apply_job_changes(tx, ts_ms, acting, &outcome.job_changes);
-            self.note_touched(index, touched);
             if !outcome.xcalls.is_empty() {
                 let c = &mut self.state.component;
                 c.head.xcall.send(

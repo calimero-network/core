@@ -10,7 +10,7 @@ core release on core's version.
 not even us.** [Calimero](https://calimero-network.github.io/core/) gives an app
 auth (passkeys, sessions, scoped API keys), a database (replicated app state),
 functions (Rust app methods, compute jobs, timers), realtime events and
-presence, sealed storage, search and hosting, all running inside attested
+presence, sealed storage and hosting, all running inside attested
 Intel TDX nodes. Clients verify a node's attestation against signed releases,
 then talk to it over a sealed channel.
 

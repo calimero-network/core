@@ -95,44 +95,6 @@ jobs:
           path: target/criterion
           retention-days: 30
 
-  # Not criterion: one report of index size, query latency, memory and the
-  # search gas fit (crates/search/bench), uploaded as markdown. Runs when the
-  # criterion jobs do; its README holds the reference run.
-  search-bench:
-    name: Search engine bench
-    needs: plan
-    if: needs.plan.outputs.crates != '[]'
-    continue-on-error: true
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup Rust CI
-        uses: ./.github/actions/setup-rust-ci
-        with:
-          shared-key: bench
-          save-if: false
-
-      # The profile of the README's reference run (LTO off), set on this step
-      # only, so the cache step above hashes what the criterion jobs do.
-      - name: Run the search engine bench
-        env:
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-          CARGO_PROFILE_RELEASE_OPT_LEVEL: "3"
-        run: cargo run --release -p calimero-search-bench -- --sizes 10000,100000 --out search-bench.md
-
-      - name: Upload the report
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: search-bench-${{ github.sha }}
-          path: search-bench.md
-          retention-days: 30
-
   # Not criterion: calls per second and p50/p99 through a 3-node cluster in
   # one process (crates/node/benches/cluster_throughput.rs, the real
   # node and the kv component), one row per load shape, written as JSON. The

@@ -1223,24 +1223,10 @@ impl Node {
     }
 
     /// Run one invocation of `app_id` against `state` and its blobs at `applied`.
-    fn run_component(
-        &self,
-        prepared: &Prepared,
-        app_id: &str,
-        state: (Arc<dyn calimero_app_host::StateView>, Blobs),
-        applied: u64,
-        invocation: Invocation,
-        extras: RunExtras,
-    ) -> Ran {
-        self.run_with(prepared, app_id, state, applied, invocation, extras, None)
-    }
-
-    /// [`Self::run_component`], with the app's search index for a view.
     /// `extras` says what else the run reaches: other apps synchronously through
     /// [`NodeXcall`] (with the run's own key), and the app's outbound gate (outbound
     /// HTTP to URLs its manifest declares, its owner approved and the operator allows).
-    #[allow(clippy::too_many_arguments)]
-    fn run_with(
+    fn run_component(
         &self,
         prepared: &Prepared,
         app_id: &str,
@@ -1248,7 +1234,6 @@ impl Node {
         applied: u64,
         invocation: Invocation,
         extras: RunExtras,
-        search: Option<Arc<dyn calimero_app_host::SearchHost>>,
     ) -> Ran {
         // The run's wall clock, which its host calls keep too (`HostCore::with_deadline`).
         let deadline = Instant::now() + self.budget().wall_clock;
@@ -1276,7 +1261,6 @@ impl Node {
         let incoming_budget = extras.xcall_budget;
         let via = extras.via.clone();
         let max_usage = extras.max_usage;
-        let searches = extras.searches.clone().unwrap_or_default();
         let xcalls = extras.key.and_then(|key| {
             let node = self.this.lock().ok()?.upgrade()?;
             let handle = tokio::runtime::Handle::try_current().ok()?;
@@ -1287,7 +1271,6 @@ impl Node {
                 handle,
                 read_only: extras.read_only,
                 person: forward.clone(),
-                searches: searches.clone(),
                 deadline,
                 ahead: extras.ahead.clone(),
             }) as Arc<dyn calimero_app_host::XcallHost>)
@@ -1310,11 +1293,10 @@ impl Node {
         match HostCore::new(app_id, state, applied, invocation, directory)
             .and_then(|host| host.with_via(via))
             .map(|host| {
-                host.with_search_budget(searches)
-                    .with_max_usage(max_usage.map(|u| calimero_app_host::Units {
-                        fuel: u.fuel,
-                        wall_ms: u.wall_ms,
-                    }))
+                host.with_max_usage(max_usage.map(|u| calimero_app_host::Units {
+                    fuel: u.fuel,
+                    wall_ms: u.wall_ms,
+                }))
             }) {
             Ok(host) => {
                 let host = host
@@ -1326,10 +1308,6 @@ impl Node {
                     Some(runs) => host
                         .with_compute(prepared.abi.clone(), runs)
                         .with_compute_component(extras.compute_component),
-                    None => host,
-                };
-                let host = match search {
-                    Some(search) => host.with_search(search),
                     None => host,
                 };
                 let host = match xcalls {
@@ -1936,7 +1914,6 @@ impl Node {
                                 secrets,
                                 egress_epoch,
                                 egress_fenced,
-                                searches: None,
                                 xcall_budget: None,
                                 read_set: false,
                                 body: None,
@@ -2293,7 +2270,6 @@ impl Node {
                                 secrets,
                                 egress_epoch,
                                 egress_fenced,
-                                searches: None,
                                 xcall_budget: req
                                     .xcall
                                     .as_ref()
@@ -3123,7 +3099,6 @@ impl Node {
         &self,
         g: &Group<AppMachine>,
         req: &ViewRequest,
-        searches: Option<&calimero_app_host::SearchBudget>,
     ) -> Result<ViewAnswer, ApiError> {
         if req.method == RUN_VIEW {
             return self.run_view(g, req);
@@ -3164,7 +3139,7 @@ impl Node {
                 opened: Vec::new(),
             });
         }
-        Ok(self.view_component(g, req, searches, false).await?.answer)
+        Ok(self.view_component(g, req, false).await?.answer)
     }
 
     /// A view of a component on this replica, as of what it has applied. With `record`,
@@ -3174,7 +3149,6 @@ impl Node {
         &self,
         g: &Group<AppMachine>,
         req: &ViewRequest,
-        searches: Option<&calimero_app_host::SearchBudget>,
         record: bool,
     ) -> Result<ViewRun, ApiError> {
         let bundle = g
@@ -3210,17 +3184,15 @@ impl Node {
             return Err(args_too_large());
         }
         let setup = Instant::now();
-        // The state, its blobs and the search index as of one applied index; an upgrade
+        // The state and its blobs as of one applied index; an upgrade
         // applied since the bundle was read runs on its own bundle next time.
-        let (bundle_now, state, applied, ts_ms, search, last_entry, egress_epoch, runs) = g
-            .read_local(|m, applied| {
+        let (bundle_now, state, applied, ts_ms, last_entry, egress_epoch, runs) =
+            g.read_local(|m, applied| {
                 (
                     m.component_bundle(),
                     (m.view(), m.blob_view()),
                     applied,
                     m.state.component.head.last_ts_ms,
-                    self.component_search
-                        .for_view(&prepared.abi.search, m, applied),
                     m.state.last_index,
                     m.state.component.blobs.egress_epoch(),
                     // A view starts nothing, but reads a job's status from the records.
@@ -3267,7 +3239,6 @@ impl Node {
         );
         let meter = self.meter(&req.app_id, &bundle);
         let via = req.via.clone();
-        let searches = searches.cloned();
         // A view may run up to its deadline: off the async workers, in place
         // (`off_workers`, as a logged run is) rather than handed to a blocking thread.
         let handed = Instant::now();
@@ -3275,7 +3246,7 @@ impl Node {
         let (out, run) = crate::node::off_workers(move || {
             crate::metrics::run_phase(crate::metrics::RunPhase::Dispatch, handed.elapsed());
             crate::usage::measure(|| {
-                node.run_with(
+                node.run_component(
                     &prepared,
                     &app_id,
                     state,
@@ -3293,13 +3264,11 @@ impl Node {
                         secrets: crate::component::InstanceSecrets::new(),
                         egress_epoch,
                         egress_fenced: true,
-                        searches,
                         xcall_budget: None,
                         read_set: record,
                         body: None,
                         received: Vec::new(),
                     },
-                    search,
                 )
             })
         });
@@ -3581,8 +3550,6 @@ impl Node {
             handle: tokio::runtime::Handle::current(),
             deadline,
         });
-        // The views its xcalls reach share one search budget, as a request's do.
-        let searches = calimero_app_host::SearchBudget::default();
         let xcalls = Arc::new(NodeXcall {
             node: Arc::clone(self),
             source: app_id.to_owned(),
@@ -3591,7 +3558,6 @@ impl Node {
             read_only: false,
             // An action serves no one when it runs: its calls name no person.
             person: None,
-            searches: searches.clone(),
             deadline,
             ahead: None,
         });
@@ -3658,8 +3624,7 @@ impl Node {
                                 .with_action(runner)
                                 .with_http(http)
                                 .with_xcall_host(xcalls)
-                                .with_logs(keep_logs)
-                                .with_search_budget(searches),
+                                .with_logs(keep_logs),
                             budget,
                         );
                         print_app_logs(&app, InvocationKind::Action, &method, &out.logs);
@@ -4354,10 +4319,6 @@ struct RunExtras {
     /// The instance's own secret values (`AppMachine::instance_secrets`), read with the
     /// state the run sees, for the outbound gate.
     secrets: crate::component::InstanceSecrets,
-    /// The searches the request has left when this run serves a synchronous `xcall_view`
-    /// (its caller's), shared with the run and the views its own xcalls reach; `None` is a
-    /// fresh request (`MAX_SEARCHES_PER_RUN`).
-    searches: Option<calimero_app_host::SearchBudget>,
     /// A delivered message's budget (`XcallFrom::budget`), which the run's xcalls share;
     /// `None` starts a chain ([`share_budget`]).
     xcall_budget: Option<u32>,
@@ -4448,8 +4409,6 @@ struct NodeXcall {
     /// The person the run serves: a call or view runs as them where they granted the source
     /// that method of the target (`Node::as_person`).
     person: Option<Caller>,
-    /// The searches the request has left: a view this run reaches shares them.
-    searches: calimero_app_host::SearchBudget,
     /// When the run's wall clock ends: no answer is waited for past it.
     deadline: Instant,
     /// A run built ahead of the log ([`RunExtras::ahead`]): a call sets it and fails.
@@ -4556,9 +4515,9 @@ impl NodeXcall {
             via,
             ..ViewRequest::new(target, method.to_owned(), args, caller)
         };
-        let (node, searches) = (Arc::clone(&self.node), self.searches.clone());
+        let node = Arc::clone(&self.node);
         Ok(Box::pin(async move {
-            match node.view_searching(&req, Some(&searches)).await {
+            match node.view(&req).await {
                 Ok(a) if a.timeout => Err(xcall_failure("the view timed out")),
                 Ok(a) => answer_bytes(&a.status, &a.result, &a.error),
                 Err(e) => Err(refusal_text(&e)),

@@ -495,13 +495,6 @@ impl Diff {
                 );
             }
         }
-        if os.search != ns.search {
-            self.push(
-                Severity::Compatible,
-                "state",
-                "search fields changed: the index is rebuilt",
-            );
-        }
         let (Some(ov), Some(nv)) = (os.version, ns.version) else {
             for u in unreadable {
                 self.push(Severity::Breaking, "state", u);

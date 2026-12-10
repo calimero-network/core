@@ -11,7 +11,7 @@
 //! nothing (`410 UNSUPPORTED_ENGINE`), and an entry of its format applies as a
 //! no-op on every replica alike.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use calimero_log::{Bytes, GroupState, Machine, StateTx};
@@ -260,9 +260,6 @@ impl AppState {
     }
 }
 
-/// Entities touched per entry, kept in memory for search to catch up from.
-pub const TOUCHED_RING: usize = 4096;
-
 /// Changes a slow watcher may fall behind by before it treats every watch as changed.
 pub const CHANGES_BUFFER: usize = 1024;
 
@@ -286,11 +283,6 @@ pub struct AppMachine {
     pub changes_tx: broadcast::Sender<Arc<Changed>>,
     /// The stored keys the entry being applied wrote, for its [`Changed`].
     pub changed_keys: Vec<Vec<u8>>,
-    /// `(index, record keys)` of recent entries that touched any; empty after a
-    /// restart or a snapshot, which makes search rebuild instead.
-    pub touched: VecDeque<(u64, Vec<String>)>,
-    /// The first index `touched` is complete from.
-    pub touched_since: u64,
     /// A component's last applied ticks with their outcome, for tests (feature
     /// `testing`: the Rooms cluster runner checks a tick step's `expect`). Not
     /// part of the state, and not in a production build.
@@ -311,8 +303,6 @@ impl AppMachine {
             events_tx,
             changes_tx,
             changed_keys: Vec::new(),
-            touched: VecDeque::new(),
-            touched_since: u64::MAX,
             #[cfg(feature = "testing")]
             ticks: crate::component::Ticks::new(),
             idem_limits: crate::idempotency::Limits::default(),
@@ -357,42 +347,6 @@ impl AppMachine {
             tracing::error!(app = %self.app_id, error_kind = %named, "reading events failed");
         }
         out
-    }
-
-    /// Keep what entry `index` touched for search to catch up from (`TOUCHED_RING`
-    /// entries): a component's record keys (hex).
-    pub(crate) fn note_touched(&mut self, index: u64, touched: Vec<String>) {
-        if touched.is_empty() {
-            if self.touched_since == u64::MAX {
-                self.touched_since = index;
-            }
-            return;
-        }
-        if self.touched_since == u64::MAX {
-            self.touched_since = index;
-        }
-        self.touched.push_back((index, touched));
-        if self.touched.len() > TOUCHED_RING {
-            if let Some((i, _)) = self.touched.pop_front() {
-                self.touched_since = i + 1;
-            }
-        }
-    }
-
-    /// The record keys touched by entries after `index`, or `None` when this
-    /// replica does not know them all (search then rebuilds).
-    #[must_use]
-    pub fn touched_after(&self, index: u64) -> Option<Vec<String>> {
-        if index + 1 < self.touched_since {
-            return None;
-        }
-        let mut out = Vec::new();
-        for (i, ids) in &self.touched {
-            if *i > index {
-                out.extend(ids.iter().cloned());
-            }
-        }
-        Some(out)
     }
 
     /// Whether `id` is a blob of this app (a sealed file included). An SDK 0.12
@@ -621,9 +575,6 @@ impl Machine for AppMachine {
                 self.state.component.load(&state)?;
             }
         }
-        // What search knows to catch up from is gone with the old state.
-        self.touched.clear();
-        self.touched_since = u64::MAX;
         // Watched views may have read anything that changed.
         if self.changes_tx.receiver_count() > 0 {
             let _receivers = self.changes_tx.send(Arc::new(Changed {
@@ -643,7 +594,7 @@ impl Machine for AppMachine {
     /// for the leader to run the next call on before the ones ahead of it commit
     /// (`calimero_log::Group::propose_pipelined`). Its storage, blobs and records are shared
     /// until written (persistent maps, `Arc::make_mut`); its events and changes reach no
-    /// subscriber, and it keeps no search ring.
+    /// subscriber.
     fn fork(&self, state: GroupState) -> Option<Self> {
         let (events_tx, _) = broadcast::channel(1);
         let (changes_tx, _) = broadcast::channel(1);
@@ -653,8 +604,6 @@ impl Machine for AppMachine {
             events_tx,
             changes_tx,
             changed_keys: Vec::new(),
-            touched: VecDeque::new(),
-            touched_since: u64::MAX,
             #[cfg(feature = "testing")]
             ticks: crate::component::Ticks::new(),
             idem_limits: self.idem_limits,

@@ -156,7 +156,6 @@ flowchart TD
     commons --> store["store.rs<br/>Store, RangeCursor, limits; store/mem.rs: MemStore"]
     commons --> enc["encoding/key.rs · encoding/value.rs"]
     lib --> err["error.rs<br/>StorageError, TableError, RunLimit"]
-    lib --> search["search.rs<br/>SearchOpts, Found, SearchResults"]
 ```
 
 | File | What it holds |
@@ -166,21 +165,20 @@ flowchart TD
 | `src/encoding/value.rs` | Deterministic CBOR: `to_vec`, `from_slice`, the integer forms `add` keeps |
 | `src/store.rs`, `src/store/mem.rs` | `Store`, `RangeCursor`, the host's limits, `check_key`; `MemStore` with cost counters |
 | `src/commons.rs` | `KeyPath`, `collection_key`, `read_value`, `read_count`, `add_count`, `read_page`, `iter_entries`, `scan`/`Entries`, `until_failure`, `clear_prefix`, `delete_some`, `key_after` |
-| `src/table.rs` | `Table`: records, indexes, unique constraints, counts, the stored length, search |
+| `src/table.rs` | `Table`: records, indexes, unique constraints, counts, the stored length |
 | `src/collections.rs` | `StateField` (the ABI's field kind) and `Nestable` (build at a `KeyPath`) |
 | `src/collections/{cell,counter,frozen,map,set,vector}.rs` | One collection each |
 | `src/collections/sorted.rs` | Pages, iterators, `retain` and `clear_some` for `UnorderedMap` and `Set` |
 | `src/collections/slots.rs` | What a map, vector or `PerUser` holds per slot; `__collection_value!` |
 | `src/collections/text.rs`, `text/runs.rs` | `Text`: Fugue over runs in a counted B+ tree; an edit is planned, checked against the run's limits, then written |
 | `src/error.rs` | `StorageError`, `TableError`, `RunLimit` |
-| `src/search.rs` | Full-text search options and results; the host keeps the index |
 
 Each module's tests live beside it in `src/<module>/tests.rs` (`#[cfg(test)] mod tests;`), so the module file holds only the code; `src/test_support.rs` builds a collection on a fresh `MemStore`, and `Refusing` is a `MemStore` that refuses one chosen write as the host refuses one past a run's limits.
 
 ## Rules
 
 - **The layout is a storage format.** A change to a key layout or a value encoding is a storage format change for every app and for the node's system state: it raises the node's `STORE_FORMAT` and keeps a reader for the old shape ([Compatibility](https://calimero-network.github.io/core/operate/compatibility/)). The TypeScript SDK encodes the same bytes.
-- **Nothing here reaches the host**: `Store::search` defaults to "declares no search fields", and the SDK's `HostStore` answers it through `env::search_query`. `DefaultStore` here is `MemStore`; the SDK's is `HostStore` in the guest.
+- **Nothing here reaches the host**: `DefaultStore` here is `MemStore`; the SDK's is `HostStore` in the guest.
 - **The `#[doc(hidden)]` items** (`commons`, `collections::slots`'s helpers, `collections::text`'s internals, `Iter::from_batches`, `Iter::failed`) are for `calimero-sdk`'s collections, not an API; changing one means changing `crates/sdk/src/collections/` too.
 - **Counts move with `add`, never read-modify-write**, so two runs inserting into one map do not conflict over its count. The exceptions are documented where they are: `Counter::increment` reads, and a table writes its length once by counting when it finds none.
 

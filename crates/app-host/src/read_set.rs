@@ -232,27 +232,6 @@ impl ReadSet {
     }
 }
 
-/// `[start, end)` of every record of `table` as stored keys (`generation ‖ (table, "r", ..)`,
-/// the SDK's record layout, as the node's search index reads it).
-pub(crate) fn table_records(generation: u64, table: &str) -> (Vec<u8>, Vec<u8>) {
-    let mut start = generation.to_be_bytes().to_vec();
-    start.push(0x30);
-    for b in table.bytes() {
-        if b == 0 {
-            start.extend_from_slice(&[0x00, 0xFF]);
-        } else {
-            start.push(b);
-        }
-    }
-    start.extend_from_slice(&[0x00, 0x00, 0x30, b'r', 0x00, 0x00]);
-    // The prefix ends in 0x00: bumping it is the first key past every key it starts.
-    let mut end = start.clone();
-    if let Some(last) = end.last_mut() {
-        *last = 0x01;
-    }
-    (start, end)
-}
-
 /// `key < end`, an empty `end` being past every key.
 fn before_end(key: &[u8], end: &[u8]) -> bool {
     end.is_empty() || key < end
