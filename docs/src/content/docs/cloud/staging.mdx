@@ -28,9 +28,10 @@ an endpoint (`--registry`, `--cloud`, `cloud login --url`) or its variable
 The [reference](/operate/meroctl/#endpoint-profiles) has every detail.
 
 :::note
-The staging registry is not a place to keep anything: it was wiped once before
-`--profile staging` shipped, restarting from production's version numbers,
-and a version published there may be yanked.
+The staging registry is not a place to keep anything: it will be wiped once
+when app versions start coming from release PRs, and a version published
+there may be yanked. Its version numbers are its own and do not match
+production's.
 :::
 
 ## Before you start
