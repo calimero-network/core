@@ -131,7 +131,7 @@ Resource drops are not wrapped: what they owe is paid at the next call or when t
 
 A run the epoch stopped (`Trap::Interrupt` from its deadline, or `Cancelled` from the cancel flag) reports its whole `budget.fuel` as `Usage.fuel` (`settle_fuel`, `stopped_by_epoch`): wasmtime keeps the fuel a function burns in a local and does not write it back to the store before the epoch handler traps, so `get_fuel` would show what the store held at the last host call or entry. Test: `limits::a_loop_the_epoch_stops_reports_its_whole_fuel_budget`.
 
-Tests (`tests/engine/host_fuel.rs`, guest `tests/guests/host_work`): `reading_megabytes_of_state_costs_fuel`, `a_view_makes_at_most_max_searches_per_run`, `a_read_costs_what_the_fuel_table_says`, `a_guest_cannot_spend_fuel_its_host_calls_already_owe`, `refused_xcall_arguments_cost_fuel`, `stdout_costs_fuel_after_the_log_is_full`.
+Tests (`tests/engine/host_fuel.rs`, guest `tests/guests/host_work`): `reading_megabytes_of_state_costs_fuel`, `a_component_importing_search_links_and_every_query_answers_it_moved`, `a_read_costs_what_the_fuel_table_says`, `a_guest_cannot_spend_fuel_its_host_calls_already_owe`, `refused_xcall_arguments_cost_fuel`, `stdout_costs_fuel_after_the_log_is_full`.
 
 ### Status mapping
 

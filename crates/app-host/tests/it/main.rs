@@ -21,6 +21,5 @@ mod fuel;
 mod live_views;
 mod ranges;
 mod runs;
-mod search;
 mod storage;
 mod xcalls;

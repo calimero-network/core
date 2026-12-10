@@ -1,11 +1,8 @@
 //! Host fuel: what each host call owes, refused or not.
 
-use std::sync::Arc;
-
 use calimero_app_host::{HostDenied, InvocationKind, MAX_RUN_BYTES, MAX_WRITES};
 
 use crate::common::{base, core_for, inv};
-use crate::search::{query, OneHit};
 
 /// What a state call owes the host core is the table's: a state access and a fuel per byte
 /// of the key and the value (the engine takes `FUEL_HOST_CALL` itself).
@@ -29,28 +26,17 @@ fn a_read_owes_what_the_fuel_table_says() {
 #[test]
 fn refused_and_denied_calls_owe_for_the_bytes_they_were_handed() {
     let state = base(&[]);
-    let mut view = core_for(&state, &inv(InvocationKind::View)).with_search(Arc::new(OneHit));
-    let long = "x".repeat(4_096);
-    assert!(view.search_query(&query(10, &long)).unwrap().is_err());
-    let owed = view.take_host_fuel();
-    assert!(owed >= 4_096, "a refused 4 KiB query owes {owed}");
-    assert!(view.search_query(&query(0, "eggs")).unwrap().is_err());
-    let owed = view.take_host_fuel();
-    assert!(owed >= 4, "a refused limit owes {owed}");
-
     let mut call = core_for(&state, &inv(InvocationKind::Call));
     let big = vec![0u8; 1 << 20];
     assert!(call.xcall_call("other", "m", &big).unwrap().is_err());
     let owed = call.take_host_fuel();
     assert!(owed >= 1 << 20, "refused 1 MiB xcall arguments owe {owed}");
 
-    let mut call = core_for(&state, &inv(InvocationKind::Call)).with_search(Arc::new(OneHit));
-    assert!(matches!(
-        call.search_query(&query(10, &long)),
-        Err(HostDenied(_))
-    ));
-    let owed = call.take_host_fuel();
-    assert!(owed >= 4_096, "a denied 4 KiB query owes {owed}");
+    let mut view = core_for(&state, &inv(InvocationKind::View));
+    let long = vec![0u8; 4_096];
+    assert!(matches!(view.storage_put(b"k", &long), Err(HostDenied(_))));
+    let owed = view.take_host_fuel();
+    assert!(owed >= 4_096, "a denied 4 KiB write owes {owed}");
 }
 
 /// A write refused with a run limit (`put-checked`, `delete-checked`,

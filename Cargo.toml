@@ -33,7 +33,6 @@ members = [
     "./crates/control-plane",
     "./crates/git-hooks",
     "./crates/primitives",
-    "./crates/search",
     "./crates/tee-attestation",
     "./crates/tee-release",
     "./crates/log",
@@ -51,7 +50,6 @@ members = [
     "./crates/client/gen",
     "./crates/meroctl/compute",
     "./crates/meroctl/sign",
-    "./crates/search/bench",
 
     "./sdks/plugins/connectors/nearai",
 ]
@@ -125,7 +123,6 @@ shlex = "2.0.1"
 snow = { version = "0.10.3", default-features = false }
 subtle = "2.6.1"
 syn = { version = "3.0", features = ["full"] }
-tantivy = { version = "0.27.0", default-features = false, features = ["lz4-compression"] }
 tar = "0.4"
 tempfile = "3.10"
 windows-sys = "0.101"
@@ -141,8 +138,6 @@ tower-http = "0.7.0"
 tracing = "0.1.37"
 tracing-subscriber = "0.3.17"
 trybuild = "1.0"
-unicode-normalization = "0.1.24"
-unicode-segmentation = "1.12.0"
 url = "2.5.2"
 # Trial only (review finding E7): a test generates one route group's OpenAPI paths from
 # its handlers and types and compares them with the hand-written registry.
@@ -178,7 +173,6 @@ calimero-identity = { path = "./crates/identity" }
 calimero-node = { path = "./crates/node" }
 calimero-kms-client = { path = "./crates/kms-client" }
 calimero-client = { path = "./crates/client" }
-calimero-search = { path = "./crates/search" }
 calimero-tee-attestation = { path = "./crates/tee-attestation" }
 calimero-tee-release = { path = "./crates/tee-release" }
 calimero-utils-fs = { path = "./crates/utils/fs" }

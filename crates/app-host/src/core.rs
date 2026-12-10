@@ -15,7 +15,7 @@
 //! | `xcall_ops`     | `xcall.send`, `xcall.call`, `xcall.view`, `xcall.batch`  |
 //! | `action_ops`    | `start-action`, `action.*`, `wasi:http`                  |
 //! | `blob_ops`      | the check that a stored value refers only to held files  |
-//! | `search_ops`    | `search.query`                                           |
+//! | `search_ops`    | `search.query`, which answers that search moved          |
 //! | `crypto_ops`    | `crypto.sign`, `crypto.verify`                           |
 //! | `file_ops`      | `files.*`, `writer.*`, `reader.*`                        |
 //! | `compute_ops`   | `job.*`, `runs.start`, `runs.cancel`                     |
@@ -35,11 +35,10 @@ use sha2::{Digest, Sha256};
 use crate::abi::Abi;
 use crate::action::{ActionHost, ActionStart, HttpExchange, HttpHost, NoHttp};
 use crate::files::{Files, NoFiles, FILE_UNAVAILABLE};
-use crate::fuel::{per_byte, SearchBudget};
+use crate::fuel::per_byte;
 use crate::overlay::{Buffered, Cursor, Overlay};
 use crate::read_set::{CursorRead, ReadSet};
 use crate::runs::{ActiveRun, NoRuns, Runs, StartedRun};
-use crate::search::{NoSearch, SearchHost};
 use crate::state::StateView;
 use crate::time;
 use crate::types::{
@@ -84,7 +83,6 @@ pub struct HostCore {
     // --- the node's providers (each defaults to one that offers nothing) ----------
     /// The app's signing key ([`HostCore::with_mac_key`]); never handed to the guest.
     mac_key: Option<hmac::Key>,
-    search: Arc<dyn SearchHost>,
     action: Option<Arc<dyn ActionHost>>,
     /// The app's reported usage ([`HostCore::with_units`]); `None`: `action.usage` is refused.
     units: Option<UnitMeter>,
@@ -140,8 +138,6 @@ pub struct HostCore {
     // --- budgets --------------------------------------------------------------------
     /// Fuel the run's host calls owe and the engine has not taken yet (`crate::fuel`).
     host_fuel: Cell<u64>,
-    /// The searches the request has left, shared with the views its xcalls reach.
-    searches: SearchBudget,
     /// When the run's wall clock ends (`with_deadline`); `None`: host calls wait as long as
     /// their hosts do.
     deadline: Option<Instant>,
@@ -191,7 +187,6 @@ impl HostCore {
             via: None,
             max_usage: None,
             mac_key: None,
-            search: Arc::new(NoSearch),
             action: None,
             units: None,
             http: Arc::new(NoHttp),
@@ -227,7 +222,6 @@ impl HostCore {
             http_requests: 0,
             active: None,
             host_fuel: Cell::new(0),
-            searches: SearchBudget::default(),
             deadline: None,
             timed_out: false,
             read_set: RefCell::new(None),
@@ -249,13 +243,6 @@ impl HostCore {
     #[must_use]
     pub fn with_units(mut self, units: UnitMeter) -> Self {
         self.units = Some(units);
-        self
-    }
-
-    /// The node's search index of the app; without it no table is searchable.
-    #[must_use]
-    pub fn with_search(mut self, search: Arc<dyn SearchHost>) -> Self {
-        self.search = search;
         self
     }
 
@@ -327,14 +314,6 @@ impl HostCore {
         self
     }
 
-    /// The searches the request this run serves has left: a sync xcall target shares its
-    /// caller's ([`SearchBudget`]); the default is a fresh one of `MAX_SEARCHES_PER_RUN`.
-    #[must_use]
-    pub fn with_search_budget(mut self, searches: SearchBudget) -> Self {
-        self.searches = searches;
-        self
-    }
-
     /// When the run's wall clock ends. The engine's own deadline counts only while the
     /// guest's code runs, so a host call that may wait (`http_send`, `xcall_*`,
     /// `action_view`, `action_call`) is refused once it has passed and ends the run if it
@@ -362,12 +341,6 @@ impl HostCore {
     #[must_use]
     pub fn invocation(&self) -> &Invocation {
         &self.inv
-    }
-
-    /// The request's search budget, for the views this run's xcalls reach.
-    #[must_use]
-    pub fn search_budget(&self) -> SearchBudget {
-        self.searches.clone()
     }
 
     /// The fuel the host calls made since the last take owe; the engine takes it out of the

@@ -115,8 +115,6 @@ impl Method {
 pub struct State {
     /// Each state field's collection kind (`table`, `unorderedMap`, `cell`, ...).
     pub fields: BTreeMap<String, String>,
-    /// Each table's full-text search fields.
-    pub search: BTreeMap<String, Vec<String>>,
     /// `#[app::state(version = N)]`.
     pub version: Option<u64>,
 }
@@ -464,27 +462,8 @@ fn state(json: &Value) -> EyreResult<State> {
             .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
             .collect(),
     };
-    let search = match top.get("search") {
-        None | Some(Value::Null) => BTreeMap::new(),
-        Some(s) => object(s, "state.search")?
-            .iter()
-            .map(|(k, v)| {
-                let fields = v
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                (k.clone(), fields)
-            })
-            .collect(),
-    };
     Ok(State {
         fields,
-        search,
         version: top.get("version").and_then(Value::as_u64),
     })
 }

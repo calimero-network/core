@@ -3,8 +3,7 @@
 A leaf crate (no other Calimero crate as a dependency) holding the 32-byte ids
 (`ApplicationId`, `BlobId`, `ContextId`, all over `Hash`), the outbound HTTPS
 wire (`outbound`), a cluster's governance and recovery-backup holder as quotes attest and
-the system state records them (`governance`; `calimero-client` re-exports them), the search
-vocabulary (`search`), the size limits a node holds clients to (`limits`) and
+the system state records them (`governance`; `calimero-client` re-exports them), the size limits a node holds clients to (`limits`) and
 `utils::loggable_url`.
 That is all of it: the context-era modules (identity keys, aliases, CRDT tags,
 WebSocket events, build metadata) were removed once nothing used them.
@@ -23,7 +22,7 @@ cargo test -p calimero-primitives     # dev-deps reimport the crate with `borsh`
 cargo test -p calimero-primitives encoding_tests
 ```
 
-There is no `default` feature; `borsh` is opt-in (`calimero-bundle`, `calimero-search` and `crates/search/bench` enable it).
+There is no `default` feature; `borsh` is opt-in (`calimero-bundle` enables it).
 
 ## Who uses what
 
@@ -34,7 +33,6 @@ target depends on the crate):
 | Module | Items | Used by |
 | --- | --- | --- |
 | `outbound` | `OutboundMethod`, `OutboundRequest`, `OutboundResponse`, the `MAX_*`/`TIMEOUT_MS`/`SECRET_*` limits, `OutboundRefusal::{NotApproved, AwaitingApproval}`, `OutboundSelection` | `calimero-outbound` (the gate), `calimero-node` (`NodeHttp` encodes a component's request; `OutboundSelection` in `api/approvals.rs`, `api.rs`, `system.rs`, `consent_page.rs`) |
-| `search` | `SearchDoc`, `SearchFieldKind`, `SearchFieldSchema`, `SearchIndexSchema`, `SearchValue`, `SearchMode`, `SearchOrder`, `SearchFilter`, `SearchRequest`, `SearchResponse`, `SearchHit` | `calimero-search` (`index.rs`, its tests), `calimero-node` (`component/search.rs`), `crates/search/bench` |
 | `blobs` | `BlobId` | `calimero-node` (`api.rs`, `api/files.rs`: parse and print a blob id) |
 | `application` | `ApplicationId`, `ApplicationSource`, `ApplicationId::for_bundle` | `calimero-bundle` tests (`ApplicationId::for_bundle`) |
 | `context` | `ContextId` | none outside the crate |
@@ -52,7 +50,6 @@ target depends on the crate):
 | `OutboundRequest`/`OutboundResponse`/`OutboundMethod` | `outbound` | What a run asks the node to send, and what it gets back (status and body only) | borsh between the node and `calimero-outbound`; `OutboundMethod`'s borsh tag is its index, append only |
 | `OutboundRefusal` | `outbound` | The words (`NotApproved`, `AwaitingApproval`) a refusal's reason starts with, which apps match on | text |
 | `OutboundSelection` | `outbound` | What an approver approves: `"manifest"` or an array of prefixes | hand-written serde |
-| `Search*` | `search` | Index schema, documents, query, hits | serde and borsh |
 
 ## Invariants and Gotchas
 

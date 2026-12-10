@@ -1,5 +1,5 @@
 //! A generic CBOR item, for code that reads a value without knowing its type (the host
-//! looking for blob references, the search index reading a record's fields).
+//! looking for blob references).
 
 use std::fmt;
 
