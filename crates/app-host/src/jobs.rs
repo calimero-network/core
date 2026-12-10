@@ -10,8 +10,9 @@ pub const MAX_OPEN_JOBS: usize = 256; // open jobs of one app, a bound on its st
 pub const MAX_OPEN_JOBS_PER_ACCOUNT: usize = 4; // open jobs one account submitted in an app
 pub const MAX_JOB_ID_BYTES: usize = 64; // a job id has no `.` or `/`, which its runs' ids use
 pub const MAX_JOB_INPUTS: usize = 1_024; // files a submit names beside its yaml
-pub const MAX_RUNNER_BYTES: usize = 256; // a runner names a compute method (a package later)
-pub const MAX_JOB_METHODS: usize = 256; // compute methods a job records the caps of
+pub const MAX_MODULE_REF_BYTES: usize = 256; // a runner or a step's method, as written
+pub const MAX_JOB_METHODS: usize = 256; // compute methods a job records the caps of, per module
+pub const MAX_JOB_MODULES: usize = 16; // packages one job pins
 
 /// The soft errors of `jobs.submit` and `jobs.status`, fixed so every engine and SDK matches the
 /// same strings.
@@ -27,6 +28,8 @@ pub const JOB_FILE_MISSING: &str = "JOB_FILE_MISSING";
 pub const JOB_FILE_SCOPED: &str = "JOB_FILE_SCOPED";
 pub const JOB_INPUT_TWICE: &str = "JOB_INPUT_TWICE";
 pub const TOO_MANY_COMPUTE_METHODS: &str = "TOO_MANY_COMPUTE_METHODS";
+pub const MODULE_NOT_ALLOWED: &str = "MODULE_NOT_ALLOWED";
+pub const MODULE_UNAVAILABLE: &str = "MODULE_UNAVAILABLE";
 pub const NO_SUCH_JOB: &str = "NO_SUCH_JOB";
 pub const JOB_RECORDS_UNREADABLE: &str = "job records are unreadable";
 
@@ -40,7 +43,8 @@ pub struct Units {
 /// What a submit names, fixed for the job's whole life.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Submission {
-    /// A compute method of the app's compute component; `<package>@<hash>:<method>` is reserved.
+    /// A compute method: `<method>` of the app's own compute component, or
+    /// `<package>@<version>:<method>` of an installed package, by exact version.
     pub runner: String,
     pub yaml: String,
     pub inputs: Vec<String>,
@@ -48,14 +52,37 @@ pub struct Submission {
 }
 
 /// A change a logged run made to the app's jobs; it reaches the outcome only if the run ends `Ok`.
-/// `methods` are the compute methods of the component the job pins, with their caps: apply has no
-/// ABI, and grants the job's runs from these.
+/// `methods` are the compute methods of the app's own component, with their caps: apply has no
+/// ABI, and grants the job's runs from these. `modules` holds the runner's package, when it names one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JobChange {
     Submit {
         job: String,
         submission: Submission,
         methods: BTreeMap<String, ComputeCaps>,
+        modules: Vec<JobModule>,
+    },
+}
+
+/// A package release a job pins for its life: its compute component and that component's methods.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobModule {
+    pub package: String,
+    pub version: String,
+    /// The compute component, as a bundle hash.
+    pub compute: String,
+    pub methods: BTreeMap<String, ComputeCaps>,
+}
+
+/// A compute method as a runner or a step names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModuleRef<'a> {
+    /// A method of the app's own compute component.
+    Own(&'a str),
+    Package {
+        package: &'a str,
+        version: &'a str,
+        method: &'a str,
     },
 }
 
@@ -83,10 +110,22 @@ pub struct OpenJobs {
     pub by_account: usize,
 }
 
-/// The compute method `runner` names, while it names one of the app's own: the package form
-/// `<package>@<hash>:<method>` names none yet.
+/// What `reference` names: `<method>`, or `<package>@<version>:<method>` with an exact semver
+/// version (so a 64-hex-digit hash form stays free to add).
 #[must_use]
-pub fn runner_method(runner: &str) -> Option<&str> {
-    (!runner.is_empty() && runner.len() <= MAX_RUNNER_BYTES && !runner.contains([':', '@']))
-        .then_some(runner)
+pub fn module_ref(reference: &str) -> Option<ModuleRef<'_>> {
+    let bare = |s: &str| !s.is_empty() && !s.contains([':', '@']);
+    if reference.len() > MAX_MODULE_REF_BYTES {
+        return None;
+    }
+    let Some((release, method)) = reference.split_once(':') else {
+        return bare(reference).then_some(ModuleRef::Own(reference));
+    };
+    let (package, version) = release.split_once('@')?;
+    let exact = semver::Version::parse(version).is_ok_and(|v| v.to_string() == version);
+    (bare(package) && bare(method) && exact).then_some(ModuleRef::Package {
+        package,
+        version,
+        method,
+    })
 }

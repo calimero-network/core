@@ -7,11 +7,11 @@ use super::HostCore;
 use crate::abi::{ComputeCaps, MethodKind};
 use crate::fuel::FUEL_STATE_ACCESS;
 use crate::jobs::{
-    runner_method, JobChange, JobStatus, Submission, BAD_MAX_USAGE, BAD_RUNNER, JOB_FILE_MISSING,
-    JOB_FILE_SCOPED, JOB_INPUT_TWICE, JOB_RECORDS_UNREADABLE, JOB_SUBMITTER_UNKNOWN,
-    MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_OPEN_JOBS, MAX_OPEN_JOBS_PER_ACCOUNT, MAX_USAGE_REQUIRED,
-    NOT_IN_RESULT_METHOD, NO_SUCH_JOB, ONE_JOB_PER_CALL, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS,
-    TOO_MANY_JOB_INPUTS,
+    module_ref, JobChange, JobModule, JobStatus, ModuleRef, Submission, BAD_MAX_USAGE, BAD_RUNNER,
+    JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE, JOB_RECORDS_UNREADABLE,
+    JOB_SUBMITTER_UNKNOWN, MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_OPEN_JOBS,
+    MAX_OPEN_JOBS_PER_ACCOUNT, MAX_USAGE_REQUIRED, NOT_IN_RESULT_METHOD, NO_SUCH_JOB,
+    ONE_JOB_PER_CALL, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
 };
 use crate::runs::{NOT_A_COMPUTE_METHOD, NO_COMPUTE_COMPONENT};
 use crate::types::{Caller, HostDenied, InvocationKind};
@@ -33,14 +33,41 @@ impl HostCore {
         if methods.len() > MAX_JOB_METHODS {
             return Ok(Err(TOO_MANY_COMPUTE_METHODS.to_owned()));
         }
+        let modules = match self.runner_module(&s.runner) {
+            Ok(modules) => modules,
+            Err(refused) => return Ok(Err(refused.to_owned())),
+        };
         // A job's runs are `<job>.t<n>` and `<job>.s<n>.<step>`, so a job id has no dot.
         let job = format!("j{}", self.unique_id()?.replace('.', "-"));
         self.job_changes.push(JobChange::Submit {
             job: job.clone(),
             submission: s,
             methods,
+            modules,
         });
         Ok(Ok(job))
+    }
+
+    /// The pin of the package `runner` names, resolved now so the job keeps it for its life; none
+    /// for a method of the app's own component. The lookup is charged.
+    fn runner_module(&self, runner: &str) -> Result<Vec<JobModule>, &'static str> {
+        let Some(ModuleRef::Package {
+            package,
+            version,
+            method,
+        }) = module_ref(runner)
+        else {
+            return Ok(Vec::new());
+        };
+        self.burn(FUEL_STATE_ACCESS);
+        let module = self.dir.job_module(package, version)?;
+        if module.methods.len() > MAX_JOB_METHODS {
+            return Err(TOO_MANY_COMPUTE_METHODS);
+        }
+        if !module.methods.contains_key(method) {
+            return Err(NOT_A_COMPUTE_METHOD);
+        }
+        Ok(vec![module])
     }
 
     /// Job `id`'s state, the units its runs used and the files it delivered. Any run of the app;
@@ -79,15 +106,17 @@ impl HostCore {
         if s.max_usage.is_some_and(|u| u.fuel == 0 || u.wall_ms == 0) {
             return Ok(Some(BAD_MAX_USAGE));
         }
-        if !self.compute_component {
-            return Ok(Some(NO_COMPUTE_COMPONENT));
-        }
-        let Some(method) = runner_method(&s.runner) else {
+        let runner = module_ref(&s.runner);
+        if let Some(ModuleRef::Own(method)) = runner {
+            if !self.compute_component {
+                return Ok(Some(NO_COMPUTE_COMPONENT));
+            }
+            let kind = self.abi.methods.get(method).map(|m| &m.kind);
+            if !matches!(kind, Some(MethodKind::Compute(_))) {
+                return Ok(Some(NOT_A_COMPUTE_METHOD));
+            }
+        } else if runner.is_none() {
             return Ok(Some(BAD_RUNNER));
-        };
-        let kind = self.abi.methods.get(method).map(|m| &m.kind);
-        if !matches!(kind, Some(MethodKind::Compute(_))) {
-            return Ok(Some(NOT_A_COMPUTE_METHOD));
         }
         if s.inputs.len() > MAX_JOB_INPUTS {
             return Ok(Some(TOO_MANY_JOB_INPUTS));

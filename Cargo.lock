@@ -769,6 +769,7 @@ dependencies = [
  "rand 0.10.4",
  "rand_chacha 0.10.0",
  "ring",
+ "semver",
  "serde_json",
  "sha2 0.11.3",
  "thiserror 2.0.21",

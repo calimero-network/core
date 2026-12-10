@@ -33,6 +33,7 @@ pub(super) fn submit_of(job: &str, submission: Submission) -> JobChange {
         submission,
         methods: methods(),
         owner: "alice".into(),
+        modules: Vec::new(),
     }
 }
 
@@ -547,7 +548,7 @@ fn a_file_that_goes_with_a_pipeline_runs_scope_is_neither_a_jobs_yaml_nor_an_inp
 #[test]
 fn a_runner_that_names_no_method_of_the_app_is_dropped_at_apply() {
     let mut w = world();
-    let long = "r".repeat(calimero_app_host::MAX_RUNNER_BYTES + 1);
+    let long = "r".repeat(calimero_app_host::MAX_MODULE_REF_BYTES + 1);
     for (j, runner) in [("j1", ""), ("j2", "pkg@abc:runner"), ("j3", long.as_str())] {
         let s = Submission {
             runner: runner.into(),
@@ -660,6 +661,7 @@ fn a_submit_whose_pinned_methods_lack_its_runner_or_pass_their_limit_is_dropped_
             submission: submission.clone(),
             methods,
             owner: owner.clone(),
+            modules: Vec::new(),
         };
         call_with(&mut w, person(), None, vec![change]);
         assert!(w.r.machine.job(j).is_none(), "{j}");

@@ -1,6 +1,7 @@
 //! A job's ticks: started from its budget, their command lists judged at apply alone, and every
 //! broken rule failing the job with a fixed code and starting nothing.
 
+use calimero_app_host::{MODULE_NOT_ALLOWED, MODULE_UNAVAILABLE};
 use serde_json::json;
 
 use super::jobs::{call_with, person, seal_of, submission, submit_of, world, RUNNER_CAPS};
@@ -10,8 +11,9 @@ use crate::api::app_export::{classify, Row};
 use crate::app::rows;
 use crate::component::budget::Units;
 use crate::component::job_ticks::*;
-use crate::component::jobs::{job_file_id, Job, JobState, Submission};
+use crate::component::jobs::{job_file_id, pin_for, Job, JobChange, JobPin, JobState, Submission};
 use crate::job_wire::{sign_report, FailReason, ReportStatus};
+use crate::types::AppRecord;
 
 const T0: &str = "j1.t0";
 
@@ -431,7 +433,17 @@ fn a_ticks_retry_holds_another_grant_only_when_the_budget_has_it() {
 
 /// Judges `list` as tick 0's of a job whose files are `f<n>` content ids, its outputs `outputs`.
 fn judge(job: &Job, list: &Value, outputs: &[FileMark]) -> Result<Tick, &'static str> {
-    judge_commands(list.to_string().as_bytes(), job, 0, outputs, |cid| {
+    judge_pinned(job, list, outputs, &[])
+}
+
+/// [`judge`], with `pins` as the leader's for the tick.
+fn judge_pinned(
+    job: &Job,
+    list: &Value,
+    outputs: &[FileMark],
+    pins: &[JobPin],
+) -> Result<Tick, &'static str> {
+    judge_commands(list.to_string().as_bytes(), job, 0, outputs, pins, |cid| {
         cid.starts_with('f').then(|| RunInputRef {
             id: job_file_id(&job.id, cid),
             size: 1,
@@ -582,9 +594,9 @@ fn a_steps_args_past_their_limit_once_written_are_refused() {
     };
     let n = 15_000;
     assert!(list(n).len() <= calimero_app_host::MAX_COMPUTE_RESULT_BYTES);
-    let judged = judge_commands(list(n).as_bytes(), &j, 0, &[], |_| None);
+    let judged = judge_commands(list(n).as_bytes(), &j, 0, &[], &[], |_| None);
     assert_eq!(judged, Err(BAD_COMMANDS));
-    let fits = judge_commands(list(10_000).as_bytes(), &j, 0, &[], |_| None).unwrap();
+    let fits = judge_commands(list(10_000).as_bytes(), &j, 0, &[], &[], |_| None).unwrap();
     assert!(fits.starts[0].args.0.len() <= calimero_app_host::MAX_COMPUTE_ARGS_BYTES);
 }
 
@@ -596,7 +608,7 @@ fn a_command_list_at_each_limit_is_followed() {
         { "start": { "step": "x".repeat(MAX_STEP_NAME_BYTES), "method": "step", "args": { "k": 1 }, "inputs": ["f1"] } },
         { "deliver": { "file": "f2", "name": "n".repeat(MAX_DELIVER_NAME_BYTES) } },
     ] });
-    let judged = judge_commands(list.to_string().as_bytes(), &j, 0, &outputs, |cid| {
+    let judged = judge_commands(list.to_string().as_bytes(), &j, 0, &outputs, &[], |cid| {
         (cid.starts_with('f') || cid == outputs[0].id).then(|| RunInputRef {
             id: job_file_id(&j.id, cid),
             size: 1,
@@ -741,5 +753,295 @@ fn list_failing(w: &mut World, run: &str, message: &str) -> FinalEntry {
                 reason: FailedReason::AppError,
             },
         )
+    }
+}
+
+const PKG: &str = "pkg@1.0.0:drive";
+
+/// `pkg@1.0.0` pinned at the compute component `<n>` repeated.
+fn pin(n: u8) -> JobPin {
+    JobPin {
+        package: "pkg".into(),
+        version: "1.0.0".into(),
+        refused: false,
+        compute: format!("{n:02x}").repeat(32),
+        methods: [("drive".to_owned(), RUNNER_CAPS)].into_iter().collect(),
+    }
+}
+
+fn other(n: u8) -> JobPin {
+    JobPin {
+        package: "other".into(),
+        version: "2.0.0".into(),
+        ..pin(n)
+    }
+}
+
+fn refused(p: JobPin) -> JobPin {
+    JobPin {
+        refused: true,
+        compute: String::new(),
+        methods: BTreeMap::new(),
+        ..p
+    }
+}
+
+/// A submit of job `j1` with the runner `runner` and the leader's `modules`.
+fn submit_pinned(w: &mut World, runner: &str, modules: Vec<JobPin>) {
+    let s = Submission {
+        runner: runner.into(),
+        ..submission()
+    };
+    let JobChange::Submit {
+        job,
+        submission,
+        methods,
+        owner,
+        ..
+    } = submit_of("j1", s);
+    let change = JobChange::Submit {
+        job,
+        submission,
+        methods,
+        owner,
+        modules,
+    };
+    call_with(w, person(), None, vec![change]);
+}
+
+fn starting(method: &str) -> Value {
+    json!({ "v": 1, "commands": [{ "start": { "step": "a", "method": method } }] })
+}
+
+/// Ends `run` done with `list` as its result and `pins` as the leader resolved them.
+fn end_pinned(w: &mut World, run: &str, list: &Value, pins: Vec<JobPin>) {
+    let entry = FinalEntry {
+        pins,
+        ..tick_final(w, run, list.to_string().as_bytes(), Vec::new(), None)
+    };
+    let a = w.finish(entry);
+    assert!(a.status == Status::Ok, "{a:?}");
+}
+
+#[test]
+fn a_package_runner_runs_the_release_pinned_at_submit() {
+    let mut w = world();
+    submit_pinned(&mut w, PKG, vec![pin(0xaa)]);
+    let tick = w.record(T0);
+    assert_eq!(tick.method, "drive");
+    assert_eq!(tick.compute_bundle, Some("aa".repeat(32)));
+    assert_eq!(tick.caps, RUNNER_CAPS);
+    assert_eq!(job(&w).pins, [pin(0xaa)]);
+}
+
+#[test]
+fn a_submit_without_its_runners_pin_alone_is_dropped() {
+    let unfit = |edit: fn(&mut JobPin)| {
+        let mut p = pin(0xaa);
+        edit(&mut p);
+        p
+    };
+    let cases = [
+        (PKG, vec![]),
+        (PKG, vec![refused(pin(0))]),
+        (PKG, vec![pin(0xaa), other(0xbb)]),
+        (PKG, vec![other(0xbb)]),
+        (PKG, vec![unfit(|p| p.compute = "ab".into())]),
+        (PKG, vec![unfit(|p| p.methods.clear())]),
+        (PKG, vec![unfit(|p| p.version = "1.0".into())]),
+        ("pkg@1.0.0:other", vec![pin(0xaa)]),
+        ("runner", vec![pin(0xaa)]),
+    ];
+    for (runner, modules) in cases {
+        let mut w = world();
+        submit_pinned(&mut w, runner, modules.clone());
+        assert!(w.r.machine.job("j1").is_none(), "{runner} {modules:?}");
+    }
+}
+
+#[test]
+fn a_pin_holds_for_the_jobs_life_and_a_new_one_for_its_release_is_refused() {
+    let mut w = world();
+    submit_pinned(&mut w, PKG, vec![pin(0xaa)]);
+    // A leader whose store now resolves `pkg@1.0.0` to other bytes pins it again.
+    end_pinned(
+        &mut w,
+        T0,
+        &json!({ "v": 1, "commands": [] }),
+        vec![pin(0xbb)],
+    );
+    assert_eq!(job(&w).pins, [pin(0xaa)]);
+    assert_eq!(w.record("j1.t1").compute_bundle, Some("aa".repeat(32)));
+
+    end_pinned(&mut w, "j1.t1", &starting(PKG), vec![pin(0xbb)]);
+    let j = job(&w);
+    assert_eq!((j.state, j.steps.len()), (JobState::Running, 1));
+    assert_eq!(j.pins, [pin(0xaa)]);
+    let step = j.resolve(&j.steps[0].method, &[]).unwrap();
+    assert_eq!(step.bundle, Some("aa".repeat(32)));
+}
+
+#[test]
+fn a_ticks_new_pin_is_taken_only_from_a_list_that_obeys_every_rule() {
+    let j = submitted_job();
+    let named = starting("other@2.0.0:drive");
+    let taken = judge_pinned(&j, &named, &[], &[other(0xcc)]).unwrap();
+    assert_eq!(taken.pins, [other(0xcc)]);
+
+    let mut unfit = other(0xcc);
+    unfit.compute = "00".into();
+    for pins in [
+        vec![other(0xcc), pin(0xaa)],
+        vec![other(0xcc), other(0xdd)],
+        vec![unfit],
+    ] {
+        assert_eq!(
+            judge_pinned(&j, &named, &[], &pins),
+            Err(MODULE_UNAVAILABLE),
+            "{pins:?}"
+        );
+    }
+    let mut full = j.clone();
+    full.pins = (0..calimero_app_host::MAX_JOB_MODULES)
+        .map(|n| JobPin {
+            package: format!("p{n}"),
+            ..pin(1)
+        })
+        .collect();
+    assert_eq!(
+        judge_pinned(&full, &named, &[], &[other(0xcc)]),
+        Err(MODULE_UNAVAILABLE)
+    );
+    assert_eq!(
+        judge_pinned(&j, &starting("other@2.0.0:nope"), &[], &[other(0xcc)]),
+        Err(BAD_COMMANDS)
+    );
+}
+
+/// A system state where the app `a`, owned by alice, runs `app@1.0.0` private to `o1`, and
+/// `other@2.0.0` ships a compute component at `visibility`; `installed` false leaves it out.
+fn packages(visibility: &str, installed: bool) -> (crate::system::SystemState, AppRecord) {
+    let mut s = crate::system::SystemState::default();
+    let release = |version: &str, visibility: &str, orgs: &[&str]| {
+        json!({
+            "version": version, "mpk": "m", "mpkSize": 1, "source": "upload", "services": {},
+            "installedBy": "bob", "installedAt": 1, "visibility": visibility, "orgs": orgs,
+            "compute": { "": "cc".repeat(32) },
+            "computeMethods": { "drive": { "fuel": 100, "memoryMib": 64, "wallSecs": 10 } },
+        })
+    };
+    let record = |name: &str, signer: &str, v: Value| {
+        serde_json::from_value::<crate::system::PackageRecord>(json!({
+            "name": name, "signerId": signer, "owner": "bob",
+            "versions": { v["version"].as_str().unwrap(): v },
+        }))
+        .unwrap()
+    };
+    let app_release = record("app", "did:key:a", release("1.0.0", "private", &["o1"]));
+    let _prev = s.packages.records.insert("app".into(), app_release);
+    if installed {
+        let r = record("other", "did:key:o", release("2.0.0", visibility, &["o2"]));
+        let _prev = s.packages.records.insert("other".into(), r);
+    }
+    let app = serde_json::from_value(json!({
+        "appId": "a", "name": "a", "group": 5, "bundle": "b", "owner": "alice", "org": "o1",
+        "replicas": [1], "createdAt": 1, "release": { "package": "app", "version": "1.0.0" },
+    }))
+    .unwrap();
+    (s, app)
+}
+
+#[test]
+fn a_leader_pins_what_the_app_may_use_and_refuses_the_rest() {
+    let (s, app) = packages("public", true);
+    let public = pin_for(&s, &app, "other", "2.0.0").unwrap();
+    assert!(
+        !public.refused && public.compute == "cc".repeat(32),
+        "{public:?}"
+    );
+    assert_eq!(public.methods["drive"], RUNNER_CAPS);
+    assert!(pin_for(&s, &app, "other", "2.0.1").is_none());
+    let own = pin_for(&s, &app, "app", "1.0.0").unwrap();
+    assert!(!own.refused, "the app's own release");
+
+    let (s, app) = packages("private", true);
+    let private = pin_for(&s, &app, "other", "2.0.0").unwrap();
+    assert_eq!(
+        private,
+        refused(other(0)),
+        "a private release of another org"
+    );
+    assert!(pin_for(&packages("public", false).0, &app, "other", "2.0.0").is_none());
+
+    // Alice belongs to `o2` too; the app's release is still private to `o1` alone.
+    let (mut s, app) = packages("private", true);
+    let _prev = s.orgs.records.insert("o2".into(), member_of_o2());
+    let private = pin_for(&s, &app, "other", "2.0.0").unwrap();
+    assert_eq!(private, refused(other(0)), "the owner's membership in o2");
+}
+
+fn member_of_o2() -> crate::types::Org {
+    serde_json::from_value(json!({
+        "orgId": "o2", "name": "o2", "members": { "alice": "member" }, "teams": {},
+    }))
+    .unwrap()
+}
+
+#[test]
+fn module_refusals_are_decided_by_the_log_not_by_a_replicas_packages() {
+    // The leader's store refuses `other@2.0.0`, or lacks it; a follower's allows it.
+    for (leader, code) in [
+        (packages("private", true), MODULE_NOT_ALLOWED),
+        (packages("public", false), MODULE_UNAVAILABLE),
+    ] {
+        let follower = packages("public", true);
+        let theirs = pin_for(&follower.0, &follower.1, "other", "2.0.0");
+        assert!(
+            theirs.is_some_and(|p| !p.refused),
+            "the follower would allow it"
+        );
+        let pins: Vec<JobPin> = pin_for(&leader.0, &leader.1, "other", "2.0.0")
+            .into_iter()
+            .collect();
+        let outcomes: Vec<Job> = (0..2)
+            .map(|_| {
+                let mut w = submitted(None);
+                end_pinned(&mut w, T0, &starting("other@2.0.0:drive"), pins.clone());
+                job(&w)
+            })
+            .collect();
+        assert_eq!(outcomes[0], outcomes[1]);
+        let j = &outcomes[0];
+        assert_eq!(
+            (j.state, j.reason.as_deref()),
+            (JobState::Failed, Some(code))
+        );
+        assert!(j.steps.is_empty() && j.pins.is_empty(), "{j:?}");
+    }
+}
+
+#[test]
+fn the_owners_org_membership_never_widens_what_an_app_may_pin() {
+    let o2 = member_of_o2();
+    for app_vis in ["public", "private-no-org"] {
+        let (mut s, app) = packages("private", true);
+        let _prev = s.orgs.records.insert("o2".into(), o2.clone());
+        let v = s
+            .packages
+            .records
+            .get_mut("app")
+            .unwrap()
+            .versions
+            .get_mut("1.0.0")
+            .unwrap();
+        if app_vis == "public" {
+            v.visibility = Some(crate::system::Visibility::Public);
+        }
+        v.orgs.clear();
+        let pin = pin_for(&s, &app, "other", "2.0.0").unwrap();
+        assert!(
+            pin.refused,
+            "{app_vis} app pinned org o2's private release: {pin:?}"
+        );
     }
 }
