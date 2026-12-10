@@ -114,6 +114,7 @@ pub fn crypto_verify(data: &[u8], tag: &[u8]) -> std::result::Result<bool, Strin
     crypto::verify(data, tag)
 }
 
+#[allow(deprecated)]
 pub fn search_query(
     table: &str,
     text: &str,

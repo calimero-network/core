@@ -2,6 +2,8 @@
 //! fields (empty but for a searchable table), keys sorted, as bytes the TypeScript SDK can
 //! reproduce.
 
+#![allow(deprecated, reason = "the fixture declares a searchable table")]
+
 use calimero_sdk::prelude::*;
 
 #[derive(Record)]

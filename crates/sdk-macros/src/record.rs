@@ -7,7 +7,7 @@
 //! `types`.
 
 use proc_macro2::{Span, TokenStream};
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
 use syn::meta::ParseNestedMeta;
 use syn::punctuated::Punctuated;
 use syn::{DeriveInput, Fields, Ident, LitStr, Token};
@@ -167,6 +167,12 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             .collect::<Vec<_>>()
             .join(",")
     );
+    // Spelled at the attribute's span: a lint ignores code a derive expands under its own span.
+    let search_warning = table.search.first().map(|field| {
+        let span = field.span();
+        let krate = Ident::new(&crate::sdk::name(), span);
+        quote_spanned! { span => const _: () = ::#krate::search::TABLE_SEARCH; }
+    });
     let unique = sets(&table.unique)?;
     let index = sets(&table.index)?;
     let count = sets(&table.count)?;
@@ -259,6 +265,8 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
 
         #abi_type_impl
+
+        #search_warning
 
         const _: () = {
             use #sdk::__private::serde;

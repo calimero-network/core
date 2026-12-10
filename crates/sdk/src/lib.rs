@@ -93,6 +93,7 @@ pub use encoding::key::{FromKey, FromKeyPart, KeyPart, ToKey, ToKeyPart};
 pub use env::{Audience, Caller, OrgRole};
 pub use error::{AppError, Result, RunLimit, StorageError, TableError};
 pub use json::Bytes;
+#[allow(deprecated)]
 pub use search::{Found, SearchMode, SearchOpts, SearchResults};
 pub use store::{MemStore, RangeCursor, Store};
 pub use table::{FindOpts, Iter, Page, Progress, Record, Table};
@@ -105,6 +106,7 @@ pub use calimero_sdk_macros::{AbiType, Record};
 /// Everything an app module needs: `use calimero_sdk::prelude::*;`.
 pub mod prelude {
     pub use crate::app::{self, AppEvent, AppState};
+    #[allow(deprecated)]
     pub use crate::{
         env, guards, AbiType, ActionCtx, AppError, Audience, BlobRef, Caller, Cell, ContentHash,
         Counter, FindOpts, Found, FromKey, FromKeyPart, Frozen, KeyPart, List, Page, PerUser,

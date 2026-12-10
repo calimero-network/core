@@ -86,6 +86,11 @@ leaders of their own.
 
 ## Search
 
+:::caution[Deprecated]
+Core's full-text search is deprecated and keeps working unchanged.
+Full-text search moves to Confidential Docs (`$text` / `$search`); core keeps only the primitives it is built on.
+:::
+
 An app names the text fields to index on a table (`#[table(search = [..])]`),
 and a view asks with `Table::search(text, SearchOpts)`, which goes to the host
 through the WIT `search` interface (`words`, `prefix`, `substring` or `fuzzy`,

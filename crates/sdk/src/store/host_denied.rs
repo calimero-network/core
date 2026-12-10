@@ -43,6 +43,7 @@ impl Store for HostStore {
         denied()
     }
 
+    #[allow(deprecated)]
     fn search(
         &self,
         table: &str,

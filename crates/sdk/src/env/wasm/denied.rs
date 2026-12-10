@@ -68,6 +68,7 @@ pub fn crypto_verify(_data: &[u8], _tag: &[u8]) -> std::result::Result<bool, Str
     denied()
 }
 
+#[allow(deprecated)]
 pub fn search_query(
     _table: &str,
     _text: &str,
