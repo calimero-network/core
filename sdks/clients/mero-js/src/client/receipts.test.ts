@@ -466,6 +466,7 @@ describe('a job-signed receipt', () => {
 
   it('verifies with a done report with no log, and a failure that carries its message', async () => {
     const r = goodReceipt();
+    r.runs = r.runs.slice(0, 3); // the later tick reads the load run's output, which this test drops
     loadRun(r).job.log = null;
     await rereport(r, loadRun(r), null);
     await verifyJobRuns(r as JobReceipt);
@@ -478,6 +479,7 @@ describe('a job-signed receipt', () => {
   it('verifies a cancel the job reported as failed:cancelled and as cancelled', async () => {
     for (const outcome of ['failed:cancelled', 'cancelled']) {
       const r = goodReceipt();
+      r.runs = r.runs.slice(0, 3); // the later tick reads the load run's output, which this test drops
       Object.assign(loadRun(r), { outcome, outputs: [] });
       Object.assign(loadRun(r).job, { segments: [], log: null });
       await rereport(r, loadRun(r), 'cancelled');

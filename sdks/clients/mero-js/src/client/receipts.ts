@@ -128,6 +128,10 @@ export interface JobReceipt {
   usage: JobUsage;
   /** Each job key a proof names, its job node's attestation (version 2 only). */
   jobAttestations?: Record<string, JobAttestationDoc>;
+  /** The job this one resumed. */
+  resumedFrom?: string;
+  /** Proofs of the step runs inherited from the jobs it resumed, by (job id, start position). */
+  inherited?: StepRunProof[];
 }
 
 /** Every replica of an app, attested: its receipt key by node id, the governance they all attest, and the cluster name every quote bound. */
@@ -249,7 +253,7 @@ const jobReceipt = struct(
     usage: struct({ fuel: str, wallMs: str }),
   },
   { reason: str },
-  { jobAttestations: map(attestationDoc) },
+  { jobAttestations: map(attestationDoc), resumedFrom: str, inherited: list(stepRun) },
 );
 
 /** Hex as core's `hex::decode` reads it (either case), of exactly `bytes` bytes: no trimming, nothing else. */
@@ -595,6 +599,30 @@ function noteKey(keys: Map<string, number>, proved: { key: string; node: number 
   keys.set(proved.key, proved.node);
 }
 
+const fileKey = (f: FileRef) => `${f.id}:${f.size}:${f.sha256}`;
+
+/**
+ * What a run's job-signed report binds, held to the job (core's `check_assignment`): its assignment
+ * evidence hashes to the digest the report names, runs a module the receipt pins and reads only files the
+ * receipt names as an input, the yaml or an output of an earlier run. `known` holds those files' keys.
+ */
+async function checkAssignment(receipt: JobReceipt, known: Set<string>, p: StepRunProof) {
+  const a = p.job?.assignment;
+  if (!a) throw new Error(`${p.run} has no assignment evidence`);
+  let message: Uint8Array;
+  try {
+    message = jobAssignmentMessage(receipt.app, p.run, p.attempt, a);
+  } catch (error) {
+    throw new Error(`${p.run}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (hex(await sha256(message)) !== p.assignmentDigest) {
+    throw new Error(`${p.run}: the assignment evidence does not hash to the digest the job signed`);
+  }
+  if (!Object.values(receipt.modules).includes(a.bundle)) throw new Error(`${p.run} ran a module the receipt does not pin`);
+  const unknown = a.inputs.find((i) => !known.has(fileKey(i)));
+  if (unknown) throw new Error(`${p.run} read file ${unknown.id}, which is no input of the job nor output of an earlier run`);
+}
+
 const TICK = /^t(0|[1-9][0-9]*)$/;
 const STEP = /^s(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 
@@ -619,25 +647,79 @@ export async function verifyJobRuns(receipt: JobReceipt): Promise<Map<string, nu
   if (receipt.version !== RECEIPT_VERSION_JOBS) {
     throw new Error(`the receipt is version ${receipt.version}; only version ${RECEIPT_VERSION_JOBS} carries what each job signed`);
   }
-  const keys = new Map<string, number>();
-  let last: [number, number] | undefined;
-  const known = new Set([receipt.yaml, ...receipt.inputs].map(fileKey));
-  for (const p of receipt.runs) {
-    const at = jobRunPosition(receipt.job, p.run);
-    if (!at) throw new Error(`${p.run} is no run of job ${receipt.job}`);
-    if (last && (last[0] > at[0] || (last[0] === at[0] && last[1] >= at[1]))) throw new Error(`${p.run} is listed out of start order or twice`);
-    last = at;
-    // A tick has no step and its tick number for index; a step's index is its own.
-    const tick = at[1] === 0;
-    if (p.index !== (tick ? at[0] : at[1] - 1) || (tick && p.step !== '')) {
-      throw new Error(`the proof of ${p.run} names the wrong step or index`);
-    }
-    const proved = await checkReport(receipt.app, p);
-    if (proved) await checkAssignment(receipt, known, p);
-    noteKey(keys, proved);
-    for (const o of p.outputs) known.add(fileKey(o));
+  const inherited = receipt.inherited ?? [];
+  if (receipt.resumedFrom === undefined && inherited.length > 0) {
+    throw new Error(`job ${receipt.job} resumed no job, yet lists inherited runs`);
   }
+  const keys = new Map<string, number>();
+  const known = new Set([receipt.yaml, ...receipt.inputs].map(fileKey));
+  // Inherited runs ran first: their outputs are files the job's own runs may read.
+  let last: Last | undefined;
+  for (const p of inherited) {
+    const colon = p.run.indexOf(':');
+    const job = colon < 0 ? undefined : p.run.slice(0, colon);
+    if (job === undefined || job === receipt.job) throw new Error(`${p.run} is no run of a job ${receipt.job} resumed`);
+    if (jobRunPosition(job, p.run)?.[1] === 0) throw new Error(`${p.run} is a tick; only steps are inherited`);
+    const order = drawn(job);
+    if (!order) throw new Error(`${job} is no job id`);
+    last = await checkRun(receipt, [job, order], p, last, known, keys);
+  }
+  last = undefined;
+  const own: [string, Drawn] = [receipt.job, drawn(receipt.job) ?? [0n, 0n, 0n]];
+  for (const p of receipt.runs) last = await checkRun(receipt, own, p, last, known, keys);
   return keys;
+}
+
+type Drawn = [bigint, bigint, bigint];
+type Last = [order: Drawn, at: [number, number]];
+
+const U64_DIGITS = /^\+?[0-9]+$/;
+
+/** The (term, seq, n) job id `j<term>-<seq>-<n>` was drawn at, which orders a resume chain's jobs; null if it is not one. */
+function drawn(job: string): Drawn | null {
+  if (!job.startsWith('j')) return null;
+  const parts = job.slice(1).split('-');
+  if (parts.length < 3) return null;
+  const nums: bigint[] = [];
+  for (const [i, part] of parts.slice(0, 3).entries()) {
+    if (!U64_DIGITS.test(part)) return null;
+    const n = BigInt(part);
+    if (n > (i === 2 ? 0xffffffffn : U64_MAX)) return null;
+    nums.push(n);
+  }
+  return [nums[0], nums[1], nums[2]];
+}
+
+const compareDrawn = (a: Drawn, b: Drawn) => {
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+  return 0;
+};
+
+/** Checks `p` is a run of `job` listed after `last`, its report signed for the receipt's app and its assignment held to the job; adds its outputs to `known` and its job key to `keys`. */
+async function checkRun(
+  receipt: JobReceipt,
+  [job, order]: [string, Drawn],
+  p: StepRunProof,
+  last: Last | undefined,
+  known: Set<string>,
+  keys: Map<string, number>,
+): Promise<Last> {
+  const at = jobRunPosition(job, p.run);
+  if (!at) throw new Error(`${p.run} is no run of job ${job}`);
+  // A tick has no step and its tick number for index; a step's index is its own.
+  const tick = at[1] === 0;
+  if (p.index !== (tick ? at[0] : at[1] - 1) || (tick && p.step !== '')) {
+    throw new Error(`the proof of ${p.run} names the wrong step or index`);
+  }
+  const before = last && (compareDrawn(last[0], order) || last[1][0] - at[0] || last[1][1] - at[1]);
+  if (before !== undefined && before >= 0) {
+    throw new Error(`${p.run} is listed out of start order or twice`);
+  }
+  const proved = await checkReport(receipt.app, p);
+  if (proved) await checkAssignment(receipt, known, p);
+  noteKey(keys, proved);
+  for (const o of p.outputs) known.add(fileKey(o));
+  return [order, at];
 }
 
 /** The attestation `docs` hold for job key `key`, if it names that key, node and cluster and the cluster identity `identity`. */

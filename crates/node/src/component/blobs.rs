@@ -547,6 +547,14 @@ impl BlobTable {
         true
     }
 
+    /// Marks file `id` as one forgetting gives nothing back for: its charge moved to another.
+    pub fn waive_charge(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32]) {
+        if let Some(mut r) = self.records.get(id).cloned().filter(|r| !r.uncharged) {
+            r.uncharged = true;
+            self.put(tx, *id, r);
+        }
+    }
+
     /// Holds the unreferenced file `id` from `ts_ms` on, as a new mark of it would: an xcall
     /// queued with it keeps it at least as long as the message may be delivered.
     pub fn retain_idle(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32], ts_ms: u64) {

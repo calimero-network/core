@@ -29,6 +29,12 @@ final class ReceiptTests: XCTestCase {
     private var nonce: Data { hexBytes(v["nonce"]?.stringValue ?? "") }
     private var jobAnswer: JSONValue { v["jobRunReceipt"]?["answer"] ?? .null }
     private var goodReceipt: JSONValue { jobAnswer["receipt"] ?? .null }
+    /// Without the closing tick, which reads the load run's output the tests below drop.
+    private var receiptWithoutLaterTick: JSONValue {
+        var r = goodReceipt
+        r[["runs"]] = .array(Array((r["runs"]?.arrayValue ?? []).prefix(3)))
+        return r
+    }
     private var jobKey: String { v["jobKeyBindings"]?.arrayValue?.first?["jobKey"]?.stringValue ?? "" }
     private func keyOf(_ node: Int) -> Data { hexBytes(v["nodes"]?["\(node)"]?.stringValue ?? "") }
 
@@ -473,7 +479,7 @@ final class ReceiptTests: XCTestCase {
     }
 
     func testVerifiesReportsWithoutALogFailuresWithAMessageAndCancels() async throws {
-        var r = goodReceipt
+        var r = receiptWithoutLaterTick
         r[Self.load + ["job", "log"]] = .null
         try rereport(&r, Self.load, reason: nil)
         try await accepts(r)
@@ -484,7 +490,7 @@ final class ReceiptTests: XCTestCase {
         try rereport(&r, Self.load, reason: "app-error")
         try await accepts(r)
         for outcome: JSONValue in ["failed:cancelled", "cancelled"] {
-            var c = goodReceipt
+            var c = receiptWithoutLaterTick
             c[Self.load + ["outcome"]] = outcome
             c[Self.load + ["outputs"]] = []
             c[Self.load + ["job", "segments"]] = []

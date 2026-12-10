@@ -1194,6 +1194,9 @@ pub struct ComponentHead {
     /// Ended jobs whose runs and files sweeps are releasing, `JOB_RELEASE_STEP` rows at a time.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub releasing: BTreeSet<String>,
+    /// Failed and cancelled jobs whose files are kept for a resume, by when their keep runs out.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub kept_files: BTreeSet<(u64, String)>,
     /// Released jobs' slimmed rows, by when a sweep drops them (`result_days` after release).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub slim_jobs: BTreeSet<(u64, String)>,

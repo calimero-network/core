@@ -587,6 +587,18 @@ impl jobs::Host for StoreData {
         self.host.job_receipt(&id, evidence).map_err(denied)
     }
 
+    fn resume(
+        &mut self,
+        id: String,
+        max_usage: Option<jobs::Units>,
+    ) -> Result<std::result::Result<String, String>> {
+        let units = |u: jobs::Units| host::Units {
+            fuel: u.fuel,
+            wall_ms: u.wall_ms,
+        };
+        (self.host.job_resume(&id, max_usage.map(units))).map_err(denied)
+    }
+
     fn reason(&mut self, id: String) -> Result<std::result::Result<Option<String>, String>> {
         self.host.job_reason(&id).map_err(denied)
     }

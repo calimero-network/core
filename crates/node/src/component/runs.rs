@@ -512,6 +512,11 @@ impl host::Runs for NodeRuns {
             },
             delivered: job.delivered,
             submitter: job.principal.account().map(str::to_owned),
+            released: job.released || !super::jobs::copies_listed(&self.tables, &job),
+            resumed: job.resumed_by.is_some(),
+            inherits: job.runs.saturating_add(job.kept_outputs),
+            release: job.release,
+            runner: job.runner,
             reason: job.reason,
         }))
     }
@@ -537,7 +542,9 @@ impl Outcome {
             owner.clone_into(&mut start.owner);
         }
         for change in &mut self.job_changes {
-            if let super::jobs::JobChange::Submit { release: named, .. } = change {
+            if let super::jobs::JobChange::Submit { release: named, .. }
+            | super::jobs::JobChange::Resume { release: named, .. } = change
+            {
                 release.clone_into(named);
             }
         }

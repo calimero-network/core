@@ -27,9 +27,10 @@ use super::{parse_hex32, FileMark, FinalEntry};
 use crate::app::AppMachine;
 
 pub use calimero_app_wit::jobs::{
-    MAX_DELIVER_NAME_BYTES, MAX_FAIL_REASON_BYTES, MAX_JOB_DELIVERIES, MAX_JOB_KEPT_OUTPUTS,
-    MAX_JOB_RUNS, MAX_START_INPUTS, MAX_STEP_NAME_BYTES, MAX_TICK_DELIVERS, MAX_TICK_LOOKUPS,
-    MAX_TICK_STARTS, MAX_TICK_START_INPUTS, MAX_TICK_STEP_OUTPUTS,
+    MAX_DELIVER_NAME_BYTES, MAX_FAIL_REASON_BYTES, MAX_INHERITED_OUTPUTS, MAX_INHERITED_STEPS,
+    MAX_JOB_DELIVERIES, MAX_JOB_KEPT_OUTPUTS, MAX_JOB_RUNS, MAX_START_INPUTS, MAX_STEP_NAME_BYTES,
+    MAX_TICK_DELIVERS, MAX_TICK_LOOKUPS, MAX_TICK_STARTS, MAX_TICK_START_INPUTS,
+    MAX_TICK_STEP_OUTPUTS,
 };
 
 pub const JOB_RUN_MARK: char = ':'; // only a job's run ids hold it, so no other run takes one
@@ -579,6 +580,10 @@ impl AppMachine {
         };
         let n = job.ticks;
         let steps = self.last_steps(&job.id, n);
+        let mut args = json!({ "tick": n, "state": job.state_file.is_some(), "steps": steps });
+        if job.resumed_from.is_some() && n == job.resume_tick {
+            args["inherited"] = json!(self.inherited_steps(&job.id));
+        }
         // The runner reads the document and its state only; steps' outputs stay off its node.
         let inputs = std::iter::once(&job.yaml)
             .chain(&job.state_file)
@@ -587,11 +592,7 @@ impl AppMachine {
         let start = ComputeStart {
             run: format!("{}{JOB_RUN_MARK}t{n}", job.id),
             method: runner.method,
-            args: Bytes(
-                json!({ "tick": n, "state": job.state_file.is_some(), "steps": steps })
-                    .to_string()
-                    .into_bytes(),
-            ),
+            args: Bytes(args.to_string().into_bytes()),
             inputs,
             caps: grant,
             result_method: String::new(),
@@ -817,6 +818,19 @@ impl AppMachine {
         }
     }
 
+    /// The names of the steps resumed `job` inherited, each once, in start order.
+    fn inherited_steps(&self, job: &str) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for (_, row) in
+            (self.state.component.tables.job_steps()).under(&[KeyPart::Str(job.to_owned())])
+        {
+            if !names.contains(&row.step) {
+                names.push(row.step);
+            }
+        }
+        names
+    }
+
     /// How tick `tick - 1`'s steps of `job` ended, in start order, as tick `tick`'s args name
     /// them; their rows stay until the job is released, for later ticks' selectors. A done step
     /// that would pass `MAX_TICK_STEP_OUTPUTS` named outputs, counted in start order, ends `tooManyOutputs`.
@@ -864,6 +878,7 @@ impl AppMachine {
     /// and each of its active runs is told to stop.
     pub(super) fn end_job(&mut self, mut job: Job, state: JobState, code: Option<&str>) {
         job.state = state;
+        job.ended_ms = self.state.component.head.last_ts_ms;
         if let Some(code) = code {
             job.reason = Some(code.to_owned());
         }
@@ -911,7 +926,7 @@ impl AppMachine {
     }
 
     /// The job's own file of content `cid`: held, and no log.
-    fn job_file(&self, job: &str, cid: &str) -> Option<RunInputRef> {
+    pub(super) fn job_file(&self, job: &str, cid: &str) -> Option<RunInputRef> {
         let id = job_file_id(job, cid);
         let record = self.state.component.blobs.records.get(&parse_hex32(&id)?)?;
         (record.file.held && !record.file.log).then(|| RunInputRef {

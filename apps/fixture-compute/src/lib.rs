@@ -477,6 +477,11 @@ impl Compute {
         Ok(compute::release_job(&job).map_or_else(|code| code, |()| "ok".to_owned()))
     }
 
+    /// Resumes job `job` as its submitter or the app's owner: the new job's id, or the refusal's code.
+    pub fn resume_job(&mut self, job: String) -> app::Result<String> {
+        Ok(compute::resume_job(&job, None).unwrap_or_else(|code| code))
+    }
+
     /// Job `job`'s signed receipt JSON, or `refused:<code>`.
     #[app::view]
     pub fn job_receipt(&self, job: String, evidence: bool) -> app::Result<String> {

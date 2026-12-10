@@ -504,6 +504,7 @@ class ReceiptsTest {
     @Test
     fun `verifies a done report with no log, and a failure that carries its message`() {
         val r = goodReceipt()
+        r.l("runs").removeAt(3) // the later tick reads the load run's output, which this test drops
         loadRun(r).o("job")["log"] = JsonNull
         rereport(r, loadRun(r), null)
         verifyJobRuns(jobReceiptOf(js(r)))
@@ -520,6 +521,7 @@ class ReceiptsTest {
         reason: String?,
     ): MutableMap<String, Any?> {
         val r = goodReceipt()
+        r.l("runs").removeAt(3) // the later tick reads the load run's output, which this test drops
         loadRun(r).set("outcome", outcome)
         loadRun(r)["outputs"] = mutableListOf<Any?>()
         loadRun(r).o("job")["segments"] = mutableListOf<Any?>()

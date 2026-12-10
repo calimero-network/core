@@ -136,6 +136,10 @@ public struct JobReceipt: Codable, Sendable, Equatable {
     public var usage: JobReceiptUsage
     /// Each job key a proof names, its job node's attestation (version 2 only).
     public var jobAttestations: [String: JSONValue]?
+    /// The job this one resumed.
+    public var resumedFrom: String?
+    /// Proofs of the step runs inherited from the jobs it resumed, by (job id, start position).
+    public var inherited: [StepRunProof]?
 }
 
 /// Every replica of an app, attested: its receipt key by node id, the
@@ -303,6 +307,26 @@ public func reportMessage(_ f: ReportFields) throws -> Data {
     for output in f.outputs { out += try outputBytes(output) }
     for n in f.usage { out += BigEndian.u64(try decimal(n)) }
     if let log = f.log { out += jobReportLogDomain + (try outputBytes(log)) }
+    return out
+}
+
+/// The bytes whose SHA-256 is a job run's assignment digest (core's
+/// `job_assignment_message`): the domain, the length-prefixed app and run, the
+/// attempt, the length-prefixed method, the hashes as their 32 bytes, the
+/// length-prefixed caller bytes and owner, the clock and budget big-endian, then
+/// the inputs (id, size, SHA-256) behind their count. (== mero-js `jobAssignmentMessage`.)
+public func jobAssignmentMessage(app: String, run: String, attempt: UInt32, _ a: JobAssignment) throws -> Data {
+    guard a.caller.utf8.count % 2 == 0, a.caller.utf8.allSatisfy(Hex.isLowerHexDigit),
+        let caller = try? Hex.decodeUnsized(a.caller, label: "caller")
+    else { throw ReceiptError("the caller is not lowercase hex") }
+    var out = jobAssignmentDomain + prefixed(app) + prefixed(run) + BigEndian.u32(attempt)
+    out += prefixed(a.method) + (try hashBytes(a.argsSha256)) + (try hashBytes(a.bundle))
+    out += BigEndian.u32(UInt32(caller.count)) + caller + prefixed(a.owner)
+    out += BigEndian.u64(try decimal(a.startTsMs)) + BigEndian.u64(try decimal(a.fuel))
+    out += BigEndian.u32(a.memoryMib) + BigEndian.u32(a.wallSecs) + BigEndian.u32(UInt32(a.inputs.count))
+    for input in a.inputs {
+        out += try hashBytes(input.id) + BigEndian.u64(input.size) + hashBytes(input.sha256)
+    }
     return out
 }
 
@@ -535,29 +559,93 @@ public func verifyJobRuns(_ receipt: JobReceipt) throws -> [String: UInt64] {
             "the receipt is version \(receipt.version); only version \(receiptVersionJobs) carries what each job signed"
         )
     }
-    var keys: [String: UInt64] = [:]
-    var last: (UInt32, UInt32)?
-    var known = Set([receipt.yaml] + receipt.inputs)
-    for p in receipt.runs {
-        guard let at = jobRunPosition(receipt.job, p.run) else {
-            throw ReceiptError("\(p.run) is no run of job \(receipt.job)")
-        }
-        if let last, last >= at { throw ReceiptError("\(p.run) is listed out of start order or twice") }
-        last = at
-        // A tick has no step and its tick number for index; a step's index is its own.
-        let isTick = at.1 == 0
-        guard p.index == (isTick ? at.0 : at.1 - 1), !isTick || p.step.isEmpty else {
-            throw ReceiptError("the proof of \(p.run) names the wrong step or index")
-        }
-        defer { known.formUnion(p.outputs) }
-        guard let proved = try checkReport(receipt.app, p) else { continue }
-        try checkAssignment(receipt, known, p)
-        if let other = keys[proved.key], other != proved.node {
-            throw ReceiptError("job key \(proved.key) is named on two nodes")
-        }
-        keys[proved.key] = proved.node
+    let inherited = receipt.inherited ?? []
+    if receipt.resumedFrom == nil, !inherited.isEmpty {
+        throw ReceiptError("job \(receipt.job) resumed no job, yet lists inherited runs")
     }
+    var keys: [String: UInt64] = [:]
+    var known = Set([receipt.yaml] + receipt.inputs)
+    // Inherited runs ran first: their outputs are files the job's own runs may read.
+    var last: RunPosition?
+    for p in inherited {
+        guard let colon = p.run.firstIndex(of: ":"), p.run[..<colon] != receipt.job else {
+            throw ReceiptError("\(p.run) is no run of a job \(receipt.job) resumed")
+        }
+        let job = String(p.run[..<colon])
+        if jobRunPosition(job, p.run)?.1 == 0 { throw ReceiptError("\(p.run) is a tick; only steps are inherited") }
+        guard let order = drawn(job) else { throw ReceiptError("\(job) is no job id") }
+        try checkRun(receipt, (job, order), p, &last, &known, &keys)
+    }
+    last = nil
+    let own = (receipt.job, drawn(receipt.job) ?? (0, 0, 0))
+    for p in receipt.runs { try checkRun(receipt, own, p, &last, &known, &keys) }
     return keys
+}
+
+private typealias JobDrawn = (term: UInt64, seq: UInt64, n: UInt32)
+private typealias RunPosition = (term: UInt64, seq: UInt64, n: UInt32, tick: UInt32, slot: UInt32)
+
+/// Checks `p` is a run of `job` listed after `last`, its report signed for the
+/// receipt's app and its assignment held to the job; adds its outputs to `known`
+/// and the job key it names to `keys`.
+private func checkRun(
+    _ receipt: JobReceipt, _ jobOrder: (String, JobDrawn), _ p: StepRunProof, _ last: inout RunPosition?,
+    _ known: inout Set<ReceiptFileRef>, _ keys: inout [String: UInt64]
+) throws {
+    let (job, order) = jobOrder
+    guard let at = jobRunPosition(job, p.run) else {
+        throw ReceiptError("\(p.run) is no run of job \(job)")
+    }
+    // A tick has no step and its tick number for index; a step's index is its own.
+    let isTick = at.1 == 0
+    guard p.index == (isTick ? at.0 : at.1 - 1), !isTick || p.step.isEmpty else {
+        throw ReceiptError("the proof of \(p.run) names the wrong step or index")
+    }
+    let here: RunPosition = (order.term, order.seq, order.n, at.0, at.1)
+    if let last, last >= here {
+        throw ReceiptError("\(p.run) is listed out of start order or twice")
+    }
+    last = here
+    defer { known.formUnion(p.outputs) }
+    guard let proved = try checkReport(receipt.app, p) else { return }
+    try checkAssignment(receipt, known, p)
+    if let other = keys[proved.key], other != proved.node {
+        throw ReceiptError("job key \(proved.key) is named on two nodes")
+    }
+    keys[proved.key] = proved.node
+}
+
+/// What a run's job-signed report binds, held to the job (core's
+/// `check_assignment`): its assignment evidence hashes to the digest the report
+/// names, runs a module the receipt pins and reads only files the receipt names
+/// as an input, the yaml or an output of an earlier run (`known`).
+private func checkAssignment(_ receipt: JobReceipt, _ known: Set<ReceiptFileRef>, _ p: StepRunProof) throws {
+    guard let a = p.job?.assignment else { throw ReceiptError("\(p.run) has no assignment evidence") }
+    let hashed: Data
+    do {
+        hashed = try jobAssignmentMessage(app: receipt.app, run: p.run, attempt: p.attempt, a)
+    } catch {
+        throw ReceiptError("\(p.run): \(message(error))")
+    }
+    guard Hex.encode(sha256(hashed)) == p.assignmentDigest else {
+        throw ReceiptError("\(p.run): the assignment evidence does not hash to the digest the job signed")
+    }
+    guard receipt.modules.values.contains(a.bundle) else {
+        throw ReceiptError("\(p.run) ran a module the receipt does not pin")
+    }
+    if let input = a.inputs.first(where: { !known.contains($0) }) {
+        throw ReceiptError("\(p.run) read file \(input.id), which is no input of the job nor output of an earlier run")
+    }
+}
+
+/// The (term, seq, n) job id `j<term>-<seq>-<n>` was drawn at, which orders a resume chain's jobs; nil if it is not one.
+private func drawn(_ job: String) -> JobDrawn? {
+    guard job.hasPrefix("j") else { return nil }
+    let parts = job.dropFirst().split(separator: "-", omittingEmptySubsequences: false)
+    guard parts.count >= 3, let term = UInt64(parts[0]), let seq = UInt64(parts[1]), let n = UInt32(parts[2]) else {
+        return nil
+    }
+    return (term, seq, n)
 }
 
 /// Where `run` falls in job `job`'s start order: `(tick, 0)` for `<job>:t<tick>`
@@ -855,6 +943,6 @@ enum ReceiptSchema {
             "deliveries": list(structure(["index": u32, "name": str, "file": fileRef])),
             "runs": list(stepRun), "usage": structure(["fuel": str, "wallMs": str]),
         ],
-        optional: ["reason": str],
+        optional: ["reason": str, "resumedFrom": str, "inherited": list(stepRun)],
         defaulted: ["jobAttestations": map(attestationDoc)])
 }

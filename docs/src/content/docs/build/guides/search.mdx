@@ -51,7 +51,7 @@ pub fn find_notes(&self, text: String) -> app::Result<Vec<Note>> {
   holding any of the words is a hit, ranked by BM25, so one holding more of
   them, or rarer ones, comes first. `min_match` asks for at least that many of
   the words (0 or 1: any one; more than the text has: every word). It goes to
-  the host as `search.query-any` (`calimero:app@1.0.6`).
+  the host as `search.query-any` (`calimero:app@1.0.7`).
 
 ```rust
 let opts = SearchOpts::default().mode(SearchMode::Any { min_match: 2 });

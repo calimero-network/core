@@ -98,6 +98,8 @@ pub struct HostCore {
     abi: Abi,
     /// Whether the app's running release ships a compute component; `runs.start` needs one.
     compute_component: bool,
+    /// The app's running release, `<package>@<version>`; a resume needs its job's.
+    release: String,
     /// Whether `log` keeps lines at all (`with_logs`); off unless the embedder asks.
     keep_logs: bool,
 
@@ -201,6 +203,7 @@ impl HostCore {
             progress: None,
             abi: Abi::default(),
             compute_component: true,
+            release: String::new(),
             keep_logs: false,
             overlay: Overlay::default(),
             writes: 0,
@@ -302,6 +305,14 @@ impl HostCore {
     #[must_use]
     pub fn with_compute_component(mut self, present: bool) -> Self {
         self.compute_component = present;
+        self
+    }
+
+    /// The app's running release, `<package>@<version>`: `jobs.resume` refuses a job submitted
+    /// under another.
+    #[must_use]
+    pub fn with_release(mut self, release: String) -> Self {
+        self.release = release;
         self
     }
 

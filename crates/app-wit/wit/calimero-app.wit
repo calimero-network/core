@@ -1,4 +1,4 @@
-package calimero:app@1.0.6;
+package calimero:app@1.0.7;
 
 interface types {
   type account-id = string;
@@ -195,6 +195,8 @@ interface jobs {
   release: func(id: string) -> result<_, string>;
   // 1.0.6: why a job failed or was cancelled, a node code or the runner's own; none otherwise. A view only.
   reason: func(id: string) -> result<option<string>, string>;
+  // 1.0.7: a new job from a failed or cancelled job the caller submitted or whose app it owns: same runner, pins and files, its done steps inherited; the caller's stated budget, lowered by `max-usage`. Returns the new job id.
+  resume: func(id: string, max-usage: option<units>) -> result<string, string>;
 }
 
 // What a compute component sees of its run; the app world does not import it.

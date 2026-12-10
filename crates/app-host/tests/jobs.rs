@@ -11,13 +11,14 @@ use std::sync::Arc;
 use calimero_app_host::{
     Abi, ActiveRun, Caller, ComputeCaps, Directory, HostCore, Invocation, InvocationKind,
     JobChange, JobModule, JobState, JobStatus, MemoryFiles, OpenJobs, OrgRole, Runs, Status,
-    Submission, TimerCtx, Units, Usage, BAD_MAX_USAGE, BAD_RUNNER, FUEL_STATE_ACCESS, JOB_ENDED,
-    JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE, JOB_RUNNING, JOB_SUBMITTER_UNKNOWN,
-    MAX_JOB_ID_BYTES, MAX_JOB_INPUTS, MAX_JOB_METHODS, MAX_MODULE_REF_BYTES, MAX_OPEN_JOBS,
-    MAX_OPEN_JOBS_PER_ACCOUNT, MAX_RECEIPT_BYTES, MAX_USAGE_REQUIRED, MODULE_NOT_ALLOWED,
-    MODULE_UNAVAILABLE, NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER,
-    NO_COMPUTE_COMPONENT, NO_SUCH_JOB, ONE_JOB_PER_CALL, REASON_VIEW_ONLY, RECEIPT_TOO_LARGE,
-    RECEIPT_VIEW_ONLY, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
+    Submission, TimerCtx, Units, Usage, BAD_MAX_USAGE, BAD_RUNNER, FUEL_STATE_ACCESS,
+    INPUTS_RELEASED, JOB_ENDED, JOB_FILE_MISSING, JOB_FILE_SCOPED, JOB_INPUT_TWICE,
+    JOB_NOT_RESUMABLE, JOB_RUNNING, JOB_SUBMITTER_UNKNOWN, MAX_JOB_ID_BYTES, MAX_JOB_INPUTS,
+    MAX_JOB_METHODS, MAX_MODULE_REF_BYTES, MAX_OPEN_JOBS, MAX_OPEN_JOBS_PER_ACCOUNT,
+    MAX_RECEIPT_BYTES, MAX_USAGE_REQUIRED, MODULE_NOT_ALLOWED, MODULE_UNAVAILABLE,
+    NOT_A_COMPUTE_METHOD, NOT_IN_RESULT_METHOD, NOT_THE_SUBMITTER, NO_COMPUTE_COMPONENT,
+    NO_SUCH_JOB, ONE_JOB_PER_CALL, REASON_VIEW_ONLY, RECEIPT_TOO_LARGE, RECEIPT_VIEW_ONLY,
+    RELEASE_CHANGED, TOO_MANY_COMPUTE_METHODS, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
 };
 use serde_json::json;
 
@@ -58,6 +59,20 @@ fn j1() -> JobStatus {
         delivered: 2,
         submitter: Some("ada".to_owned()),
         reason: None,
+        released: false,
+        resumed: false,
+        inherits: 0,
+        release: APP_RELEASE.to_owned(),
+        runner: String::new(),
+    }
+}
+
+/// `ada`'s job that ended in `state`, released or not.
+fn ended(state: JobState, released: bool) -> JobStatus {
+    JobStatus {
+        state,
+        released,
+        ..j1()
     }
 }
 
@@ -85,6 +100,21 @@ impl Runs for Jobs {
             "j1" => Some(j1()),
             "j9" => Some(ended),
             "expired" => Some(expired),
+            "failed" => Some(self::ended(JobState::Failed, false)),
+            "cancelled" => Some(self::ended(JobState::Cancelled, false)),
+            "gone" => Some(self::ended(JobState::Failed, true)),
+            "loaded" => Some(JobStatus {
+                inherits: 500,
+                ..self::ended(JobState::Failed, false)
+            }),
+            "packaged" => Some(JobStatus {
+                runner: "com.test.load@1.0.0:run".to_owned(),
+                ..self::ended(JobState::Failed, false)
+            }),
+            "resumed" => Some(JobStatus {
+                resumed: true,
+                ..self::ended(JobState::Failed, false)
+            }),
             _ => None,
         })
     }
@@ -103,6 +133,7 @@ impl Runs for Jobs {
     }
 }
 
+const APP_RELEASE: &str = "com.test.app@1.0.0"; // the release the app runs and its jobs were submitted under
 const BUDGET: Units = Units {
     fuel: 1_000,
     wall_ms: 60_000,
@@ -166,6 +197,7 @@ fn host_in(
         .with_files(Arc::new(files()))
         .with_compute(abi(), Arc::new(Jobs(open)))
         .with_max_usage(Some(BUDGET))
+        .with_release(APP_RELEASE.to_owned())
 }
 
 fn person() -> Caller {
@@ -846,4 +878,155 @@ fn a_cancel_leaves_room_for_the_calls_one_submit() {
     assert_eq!(h.job_cancel("j1").unwrap(), Ok(()));
     submit(&mut h, Some(BUDGET)).unwrap();
     assert_eq!(submit(&mut h, Some(BUDGET)).unwrap_err(), ONE_JOB_PER_CALL);
+}
+
+const LOWER: Units = Units {
+    fuel: 10,
+    wall_ms: 20,
+};
+
+#[test]
+fn the_submitter_or_the_owner_resumes_an_ended_job_from_a_logged_write() {
+    let owner = Caller::Account("owner".to_owned());
+    for (caller, by_owner) in [(person(), false), (owner, true)] {
+        for id in ["failed", "cancelled"] {
+            let mut h = host(InvocationKind::Call, caller.clone(), Ok(0));
+            let job = h.job_resume(id, Some(LOWER)).unwrap().unwrap();
+            assert_eq!(
+                h.job_resume(id, None).unwrap().unwrap_err(),
+                ONE_JOB_PER_CALL,
+                "{id}: one job per call"
+            );
+            let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+            let want = JobChange::Resume {
+                job,
+                of: id.to_owned(),
+                max_usage: Some(LOWER),
+                by_owner,
+            };
+            assert_eq!(out.job_changes, [want], "{id}");
+        }
+    }
+}
+
+#[test]
+fn the_owner_resumes_only_in_a_call_no_other_app_made() {
+    let through = |caller: Caller| {
+        let h = host(InvocationKind::XcallDeliver, caller, Ok(0));
+        h.with_via(Some("other-app".to_owned())).unwrap()
+    };
+    let mut h = through(Caller::Account("owner".to_owned()));
+    assert_eq!(
+        h.job_resume("failed", None).unwrap().unwrap_err(),
+        NOT_THE_SUBMITTER
+    );
+    let mut h = through(person());
+    let answer = h.job_resume("failed", None).unwrap();
+    assert_ne!(answer, Err(NOT_THE_SUBMITTER.to_owned()), "its submitter");
+}
+
+#[test]
+fn a_resume_is_refused_once_the_app_runs_another_release() {
+    let resume = |release: &str| {
+        let h = host(InvocationKind::Call, person(), Ok(0));
+        h.with_release(release.to_owned())
+            .job_resume("failed", None)
+            .unwrap()
+    };
+    assert_eq!(
+        resume("com.test.app@2.0.0"),
+        Err(RELEASE_CHANGED.to_owned())
+    );
+    assert!(
+        resume(APP_RELEASE).is_ok(),
+        "the release it was submitted under"
+    );
+}
+
+#[test]
+fn a_resume_judges_its_runner_module_for_the_resuming_caller_as_a_submit_does() {
+    let mut h = host(InvocationKind::Call, person(), Ok(0));
+    let refused = h.job_resume("packaged", None).unwrap().unwrap_err();
+    assert_eq!(refused, MODULE_UNAVAILABLE);
+}
+
+#[test]
+fn a_resume_is_charged_a_state_read_per_run_and_output_it_inherits() {
+    let fuel = |id: &str| {
+        let mut h = host(InvocationKind::Call, person(), Ok(0));
+        let _job = h.job_resume(id, None).unwrap().unwrap();
+        h.take_host_fuel()
+    };
+    assert_eq!(fuel("loaded"), fuel("failed") + 500 * FUEL_STATE_ACCESS);
+}
+
+#[test]
+fn a_resume_is_refused_for_all_but_the_submitters_or_owners_ended_job_with_its_files() {
+    let mut h = host(InvocationKind::Call, person(), Ok(0));
+    let cases = [
+        ("j1", JOB_NOT_RESUMABLE),
+        ("j9", JOB_NOT_RESUMABLE),
+        ("resumed", JOB_NOT_RESUMABLE),
+        ("gone", INPUTS_RELEASED),
+        ("jx", NO_SUCH_JOB),
+    ];
+    for (id, code) in cases {
+        assert_eq!(h.job_resume(id, None).unwrap().unwrap_err(), code, "{id}");
+    }
+    let zero = Units {
+        fuel: 0,
+        wall_ms: 1,
+    };
+    assert_eq!(
+        h.job_resume("failed", Some(zero)).unwrap().unwrap_err(),
+        BAD_MAX_USAGE
+    );
+    let other = Caller::Account("bob".to_owned());
+    let mut bob = host(InvocationKind::Call, other, Ok(0));
+    assert_eq!(
+        bob.job_resume("failed", None).unwrap().unwrap_err(),
+        NOT_THE_SUBMITTER,
+        "neither the submitter nor the owner"
+    );
+    for mut h in callers_without_an_account() {
+        let refused = h.job_resume("failed", None).unwrap().unwrap_err();
+        assert_eq!(refused, JOB_SUBMITTER_UNKNOWN);
+    }
+    let mut full = host(InvocationKind::Call, person(), Ok(MAX_OPEN_JOBS));
+    assert_eq!(
+        full.job_resume("failed", None).unwrap().unwrap_err(),
+        TOO_MANY_JOBS
+    );
+    let out = h.finish(Status::Ok, Vec::new(), Usage::default());
+    assert!(out.job_changes.is_empty());
+    for kind in [
+        InvocationKind::View,
+        InvocationKind::Action,
+        InvocationKind::Migrate,
+    ] {
+        let mut h = host(kind, person(), Ok(0));
+        h.job_resume("failed", None).unwrap_err();
+    }
+    let mut broken = host(InvocationKind::Call, person(), Err("bad row".to_owned()));
+    broken.job_resume("failed", None).unwrap_err();
+}
+
+#[test]
+fn a_resume_needs_the_budget_the_caller_stated_and_takes_the_calls_one_job() {
+    let mut h = host(InvocationKind::Call, person(), Ok(0));
+    h.job_resume("failed", None).unwrap().unwrap();
+    assert_eq!(submit(&mut h, Some(BUDGET)).unwrap_err(), ONE_JOB_PER_CALL);
+    let mut h = host(InvocationKind::Call, person(), Ok(0));
+    submit(&mut h, Some(BUDGET)).unwrap();
+    assert_eq!(
+        h.job_resume("failed", None).unwrap().unwrap_err(),
+        ONE_JOB_PER_CALL
+    );
+    for h in callers() {
+        let mut h = h.with_max_usage(None);
+        assert_eq!(
+            h.job_resume("failed", Some(LOWER)).unwrap().unwrap_err(),
+            MAX_USAGE_REQUIRED
+        );
+    }
 }

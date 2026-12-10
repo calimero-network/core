@@ -5,7 +5,7 @@ use calimero_app_host::{MODULE_NOT_ALLOWED, MODULE_UNAVAILABLE};
 use serde_json::json;
 
 use super::jobs::{
-    call_with, charging, person, seal_of, submission, submit_of, world, RUNNER_CAPS,
+    call_stating, call_with, charging, person, seal_of, submission, submit_of, world, RUNNER_CAPS,
 };
 use super::runs::{job_key, leader, report, reported_as, signed_timeout, World, INPUT};
 use super::*;
@@ -2456,7 +2456,7 @@ fn an_ended_jobs_runs_and_files_go_at_a_sweep_and_its_slimmed_row_after_the_keep
     assert_eq!(slim.state, JobState::Finished);
     assert!(slim.methods.is_empty() && slim.inputs.is_empty());
 
-    let gone = at + JOB_KEEP_MS;
+    let gone = job(&w).ended_ms + JOB_KEEP_MS;
     assert!(status(&w).is_some(), "the slimmed row still answers");
     sweep_at(&mut w, gone - 1);
     assert!(w.r.machine.job("j0-1-0").is_some());
@@ -2544,7 +2544,7 @@ fn an_ended_jobs_receipt_rows_and_pins_go_with_its_slimmed_row_after_the_keep_wi
         "a pin keeps its hash only"
     );
 
-    let gone = at + JOB_KEEP_MS;
+    let gone = job(&w).ended_ms + JOB_KEEP_MS;
     sweep_at(&mut w, gone - 1);
     assert_eq!(receipt_rows(&w), sealed);
     sweep_at(&mut w, gone);
@@ -2588,15 +2588,16 @@ fn a_jobs_receipt_state_and_reason_stay_ninety_days_released_or_not() {
         }
         assert_eq!(job(&w).released, release_at.is_some(), "{release_at:?}");
         let window = u64::from(w.r.machine.result_days()) * DAY_MS;
+        let ended = job(&w).ended_ms;
         for later in [window + 1, JOB_KEEP_MS - 1] {
-            sweep_at(&mut w, at + later);
+            sweep_at(&mut w, ended + later);
             let kept = status(&w).expect("jobs.status keeps answering");
             assert_eq!(kept.state, calimero_app_host::JobState::Failed);
             assert_eq!(job(&w).reason.as_deref(), Some("RUNNER_FAILED"));
             assert!(w.r.machine.job_receipt_source("j0-1-0", true).is_ok());
             assert_eq!(receipt_rows(&w), sealed, "{release_at:?} {later}");
         }
-        sweep_at(&mut w, at + JOB_KEEP_MS);
+        sweep_at(&mut w, ended + JOB_KEEP_MS);
         assert!(status(&w).is_none(), "{release_at:?}");
         assert_eq!(receipt_rows(&w), 0, "{release_at:?}");
     }
@@ -2904,4 +2905,510 @@ fn the_host_reads_why_a_job_ended_from_its_record() {
     let expires = job(&w).expires_ms;
     sweep_at(&mut w, expires);
     assert_eq!(status(&w).unwrap().reason.as_deref(), Some(EXPIRED));
+}
+
+const RESUMED: &str = "j0-9-0";
+
+type Build = Box<dyn Fn() -> World>; // a world a resume case starts from
+
+fn resume_of(of: &str, max_usage: Option<Units>) -> JobChange {
+    resume_as(RESUMED, of, max_usage, false)
+}
+
+fn resume_as(job: &str, of: &str, max_usage: Option<Units>, by_owner: bool) -> JobChange {
+    JobChange::Resume {
+        job: job.into(),
+        of: of.into(),
+        max_usage,
+        by_owner,
+        release: super::jobs::RELEASE.into(),
+    }
+}
+
+fn failed_job() -> World {
+    let mut w = submitted(None);
+    let list = json!({ "v": 1, "commands": [{ "fail": { "reason": "boom" } }] });
+    end_tick(&mut w, T0, &list, vec![file_mark(4)]);
+    assert_eq!(job(&w).state, JobState::Failed);
+    w
+}
+
+fn resumed(w: &World) -> Option<Job> {
+    w.r.machine.job(RESUMED)
+}
+
+/// Job `j0-1-0`: tick 0 starts `a` and `b`; `a` ends done with file 5, `b` fails, tick 1 fails.
+fn half_done() -> World {
+    let mut w = submitted(None);
+    let start = |s: &str| json!({ "start": { "step": s, "method": "step" } });
+    end_tick(
+        &mut w,
+        T0,
+        &json!({ "v": 1, "commands": [start("a"), start("b")] }),
+        vec![],
+    );
+    let _done = end_done(&mut w, "j0-1-0:s0.0", b"\"ok\"", vec![file_mark(5)]);
+    fail_step(&mut w, "j0-1-0:s0.1");
+    let list = json!({ "v": 1, "commands": [{ "fail": { "reason": "b" } }] });
+    end_tick(&mut w, "j0-1-0:t1", &list, vec![]);
+    assert_eq!(job(&w).state, JobState::Failed);
+    w
+}
+
+fn record_of(w: &World, id: &str) -> Option<crate::component::blobs::BlobRecord> {
+    let raw = crate::component::parse_hex32(id)?;
+    w.r.machine.state.component.blobs.records.get(&raw).cloned()
+}
+
+#[test]
+fn a_resume_starts_a_new_job_from_an_ended_one_with_its_runner_pins_and_files() {
+    let lower = Units {
+        fuel: 400,
+        wall_ms: 30_000,
+    };
+    for ended in [failed_job as fn() -> World, || {
+        let mut w = submitted(None);
+        cancel(&mut w, person());
+        w
+    }] {
+        let mut w = ended();
+        edit_job(&mut w, |j| j.expires_ms = 5);
+        let old = job(&w);
+        call_with(
+            &mut w,
+            person(),
+            None,
+            vec![resume_of("j0-1-0", Some(lower))],
+        );
+        let new = resumed(&w).expect("no resumed job");
+        assert_eq!(new.state, JobState::Running);
+        assert_eq!(
+            (new.runner.as_str(), &new.methods),
+            (old.runner.as_str(), &old.methods)
+        );
+        assert_eq!(new.release, old.release);
+        assert_eq!(new.principal, person(), "the resuming caller's");
+        assert_eq!(new.budget.max, lower, "the caller's stated budget, lowered");
+        assert_eq!(new.resumed_from.as_deref(), Some("j0-1-0"));
+        assert_eq!(
+            new.expires_ms,
+            new.created_ts_ms + MAX_JOB_LIFE_MS,
+            "a life of its own, never the old job's"
+        );
+        assert_ne!(new.expires_ms, old.expires_ms);
+        assert_eq!(new.yaml.sha256, old.yaml.sha256);
+        assert_ne!(
+            new.yaml.id, old.yaml.id,
+            "a file of its own, keyed by the new job"
+        );
+        assert_eq!(new.inputs.len(), old.inputs.len());
+        let first = format!("{RESUMED}:t{}", old.ticks + 1);
+        assert_eq!(w.record(&first).inputs, std::slice::from_ref(&new.yaml));
+        assert_eq!(
+            args_of(&w, &first),
+            json!({ "tick": old.ticks + 1, "state": false, "steps": [], "inherited": [] }),
+        );
+        let old_now = job(&w);
+        assert_eq!(old_now.resumed_by.as_deref(), Some(RESUMED));
+        assert_eq!(old_now.state, old.state);
+        let head = &w.r.machine.state.component.head;
+        assert!(head.open_jobs.contains(RESUMED));
+        assert!(
+            head.releasing.contains("j0-1-0"),
+            "the old job's release starts"
+        );
+    }
+}
+
+#[test]
+fn a_resume_inherits_the_done_steps_and_their_outputs_and_reruns_the_rest() {
+    let mut w = half_done();
+    let out = file_mark(5);
+    let old_file = job_file_id("j0-1-0", &out.id);
+    let before = record_of(&w, &old_file).expect("a's output");
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    let new = resumed(&w).expect("no resumed job");
+    assert_eq!((new.ticks, new.runs, new.kept_outputs), (4, 2, 1));
+    let rows = w.r.machine.job_steps(RESUMED, 0);
+    assert_eq!(rows.len(), 1, "only the done step");
+    assert_eq!(rows[0].step, "a");
+    assert_eq!(rows[0].run, "j0-1-0:s0.0", "the run that made it");
+    assert_eq!(
+        args_of(&w, "j0-9-0:t3"),
+        json!({ "tick": 3, "state": false, "steps": [], "inherited": ["a"] })
+    );
+    let new_file = job_file_id(RESUMED, &out.id);
+    let moved = record_of(&w, &new_file).expect("the new job's file");
+    assert_eq!(
+        moved.uncharged, before.uncharged,
+        "the charge moves with it"
+    );
+    assert!(
+        record_of(&w, &old_file).unwrap().uncharged,
+        "the old copy gives nothing back"
+    );
+    let selector = json!({ "outputsOf": { "step": "a" } });
+    let list = json!({ "v": 1, "commands": [{ "start": { "step": "c", "method": "step", "inputs": [selector] } }] });
+    end_tick(&mut w, "j0-9-0:t3", &list, vec![]);
+    let ids: Vec<String> = w
+        .record("j0-9-0:s3.0")
+        .inputs
+        .iter()
+        .map(|i| i.id.clone())
+        .collect();
+    assert_eq!(ids, [new_file]);
+}
+
+#[test]
+fn a_resume_of_a_resume_inherits_both_jobs_done_steps_and_its_receipt_lists_them_apart() {
+    let mut w = half_done();
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    let start = json!({ "v": 1, "commands": [{ "start": { "step": "c", "method": "step" } }] });
+    end_tick(&mut w, "j0-9-0:t3", &start, vec![]);
+    let _done = end_done(&mut w, "j0-9-0:s3.0", b"\"ok\"", vec![file_mark(6)]);
+    let fail = json!({ "v": 1, "commands": [{ "fail": { "reason": "d" } }] });
+    end_tick(&mut w, "j0-9-0:t4", &fail, vec![]);
+    let again = resume_as("j0-9-1", RESUMED, None, false);
+    call_with(&mut w, person(), None, vec![again]);
+    let c = w.r.machine.job("j0-9-1").expect("no second resume");
+    assert_eq!(c.resumed_from.as_deref(), Some(RESUMED));
+    assert_eq!(
+        args_of(&w, &format!("j0-9-1:t{}", c.ticks - 1))["inherited"],
+        json!(["a", "c"])
+    );
+    let finish = json!({ "v": 1, "commands": [{ "finish": {} }] });
+    end_tick(&mut w, &format!("j0-9-1:t{}", c.ticks - 1), &finish, vec![]);
+    let source =
+        w.r.machine
+            .job_receipt_source("j0-9-1", false)
+            .expect("a receipt");
+    let runs = |p: &[calimero_client::receipt::StepRunProof]| -> Vec<String> {
+        p.iter().map(|p| p.run.clone()).collect()
+    };
+    assert_eq!(runs(&source.inherited), ["j0-1-0:s0.0", "j0-9-0:s3.0"]);
+    assert_eq!(runs(&source.runs), [format!("j0-9-1:t{}", c.ticks - 1)]);
+    assert_eq!(source.job.resumed_from.as_deref(), Some(RESUMED));
+}
+
+#[test]
+fn a_done_step_whose_output_was_pruned_is_not_inherited() {
+    let mut w = half_done();
+    let old_file = job_file_id("j0-1-0", &file_mark(5).id);
+    let _gone = (w.r.machine.state.component.tables.job_files()).remove(&old_file);
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    let new = resumed(&w).expect("no resumed job");
+    assert!(w.r.machine.job_steps(RESUMED, 0).is_empty(), "a reruns");
+    assert_eq!((new.runs, new.kept_outputs), (1, 0));
+}
+
+#[test]
+fn a_resume_inherits_at_most_its_bound_of_steps_and_outputs_in_start_order() {
+    let mut w = submitted(None);
+    let start = |s: &str| json!({ "start": { "step": s, "method": "step" } });
+    let list = json!({ "v": 1, "commands": [start("a"), start("b"), start("c")] });
+    end_tick(&mut w, T0, &list, vec![]);
+    for (i, files) in [(0u16, vec![5, 6]), (1, vec![7]), (2, vec![8])] {
+        let outs = files.into_iter().map(file_mark).collect();
+        let _done = end_done(&mut w, &format!("j0-1-0:s0.{i}"), b"\"ok\"", outs);
+    }
+    let names = |w: &World, steps, outputs| -> Vec<String> {
+        (w.r.machine
+            .inheritable("j0-1-0", steps, outputs)
+            .into_iter())
+        .map(|(_, row)| row.step)
+        .collect()
+    };
+    assert_eq!(names(&w, 2, 100), ["a", "b"], "by steps");
+    assert_eq!(names(&w, 100, 3), ["a", "b"], "by outputs");
+    assert_eq!(names(&w, 100, 2), ["a"], "stops at the first past it");
+    assert_eq!(names(&w, 100, 100), ["a", "b", "c"]);
+}
+
+#[test]
+fn a_resume_keeps_the_pins_of_the_job_it_resumes() {
+    let mut w = world();
+    submit_pinned(&mut w, PKG, vec![pin(0xaa)]);
+    cancel(&mut w, person());
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    assert_eq!(w.r.machine.job_pins(RESUMED), [pin(0xaa)]);
+    let new = resumed(&w).unwrap();
+    let tick = w.record(&format!("{RESUMED}:t{}", new.ticks - 1));
+    assert_eq!(tick.method, "drive");
+    assert_eq!(tick.compute_bundle, Some("aa".repeat(32)));
+    assert_eq!(new.pin_count, 1);
+}
+
+#[test]
+fn a_resume_is_dropped_unless_its_submitter_or_the_owner_resumes_an_ended_job_with_its_files() {
+    let released = || {
+        let mut w = failed_job();
+        release(&mut w, person());
+        w
+    };
+    let finished = || {
+        let mut w = submitted(None);
+        finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+        w
+    };
+    let resumed_once = || {
+        let mut w = failed_job();
+        let other = resume_as("j0-8-0", "j0-1-0", None, false);
+        call_with(&mut w, person(), None, vec![other]);
+        assert!(w.r.machine.job("j0-8-0").is_some());
+        w
+    };
+    // A delivery left pending holds the job out of release, so only the resume rules refuse it.
+    let delivering = |list: Value, resume: bool| {
+        let mut w = submitted(None);
+        edit_job(&mut w, |j| j.delivery_count = 1);
+        end_tick(&mut w, T0, &list, vec![]);
+        if resume {
+            call_with(
+                &mut w,
+                person(),
+                None,
+                vec![resume_as("j0-8-0", "j0-1-0", None, false)],
+            );
+            assert!(w.r.machine.job("j0-8-0").is_some());
+        }
+        assert!(!w
+            .r
+            .machine
+            .state
+            .component
+            .head
+            .releasing
+            .contains("j0-1-0"));
+        w
+    };
+    let finish = json!({ "v": 1, "commands": [{ "finish": {} }] });
+    let fail = json!({ "v": 1, "commands": [{ "fail": { "reason": "boom" } }] });
+    let root = || Caller::Account {
+        account: "root".into(),
+    };
+    // A release that takes several sweeps has begun but left the job's files listed.
+    let releasing = || {
+        let mut w = failed_job();
+        let head = &mut w.r.machine.state.component.head;
+        head.kept_files.clear();
+        let _new = head.releasing.insert("j0-1-0".into());
+        w
+    };
+    // A delivery left pending keeps a released job out of `releasing`: only its mark refuses it.
+    let released_delivering = || {
+        let mut w = submitted(None);
+        edit_job(&mut w, |j| j.delivery_count = 1);
+        let list = json!({ "v": 1, "commands": [{ "fail": { "reason": "boom" } }] });
+        end_tick(&mut w, T0, &list, vec![]);
+        release(&mut w, person());
+        let head = &w.r.machine.state.component.head;
+        assert!(job(&w).released && !head.releasing.contains("j0-1-0"));
+        w
+    };
+    let cases: [(&str, Caller, Build); 14] = [
+        (
+            "released, delivering",
+            person(),
+            Box::new(released_delivering),
+        ),
+        ("releasing", person(), Box::new(releasing)),
+        (
+            "finished, delivering",
+            person(),
+            Box::new(move || delivering(finish.clone(), false)),
+        ),
+        (
+            "resumed already, delivering",
+            person(),
+            Box::new(move || delivering(fail.clone(), true)),
+        ),
+        ("running", person(), Box::new(|| submitted(None))),
+        ("the owner, not said to be", root(), Box::new(failed_job)),
+        ("finished", person(), Box::new(finished)),
+        ("released", person(), Box::new(released)),
+        ("resumed already", person(), Box::new(resumed_once)),
+        (
+            "another account",
+            Caller::Account {
+                account: "bob".into(),
+            },
+            Box::new(failed_job),
+        ),
+        ("public", Caller::Public, Box::new(failed_job)),
+        (
+            "visitor",
+            Caller::Visitor {
+                link: "l".into(),
+                key: "v".into(),
+            },
+            Box::new(failed_job),
+        ),
+        (
+            "an app",
+            Caller::App {
+                app: "other".into(),
+            },
+            Box::new(failed_job),
+        ),
+        ("the system", Caller::System, Box::new(failed_job)),
+    ];
+    for (case, caller, world) in cases {
+        let mut w = world();
+        call_with(&mut w, caller, None, vec![resume_of("j0-1-0", None)]);
+        assert!(resumed(&w).is_none(), "{case}");
+    }
+    let mut w = failed_job();
+    let by_owner = resume_as(RESUMED, "j0-1-0", None, true);
+    call_with(&mut w, root(), None, vec![by_owner]);
+    assert_eq!(resumed(&w).expect("the owner's").principal, root());
+}
+
+#[test]
+fn a_failed_job_resumes_on_day_thirty_and_its_files_go_ninety_days_after_it_ended() {
+    let mut w = failed_job();
+    let ended = job(&w).ended_ms;
+    sweep_at(&mut w, ended + 30 * DAY_MS);
+    assert!(!job_files(&w).is_empty(), "kept for a resume");
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    assert!(resumed(&w).is_some(), "day 30");
+
+    let mut w = failed_job();
+    sweep_at(&mut w, ended + JOB_KEEP_MS);
+    assert!(job_files(&w).is_empty(), "aged out with its record");
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    assert!(resumed(&w).is_none(), "day 90");
+
+    let mut w = submitted(None);
+    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+    assert!(
+        w.r.machine
+            .state
+            .component
+            .head
+            .releasing
+            .contains("j0-1-0"),
+        "a finished job's files at once"
+    );
+}
+
+#[test]
+fn a_job_ninety_days_ended_is_not_resumed_before_a_sweep_releases_it() {
+    let mut w = failed_job();
+    let due = job(&w).ended_ms + JOB_KEEP_MS;
+    w.r.machine.state.component.head.last_ts_ms = due;
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    assert!(resumed(&w).is_none());
+}
+
+#[test]
+fn a_sweep_ends_at_most_its_release_step_of_kept_jobs() {
+    let mut w = failed_job();
+    let at = job(&w).ended_ms + JOB_KEEP_MS;
+    let head = &mut w.r.machine.state.component.head;
+    for n in 0..JOB_RELEASE_STEP + 5 {
+        let _new = head.kept_files.insert((at, format!("j9-{n}-0")));
+    }
+    sweep_at(&mut w, at);
+    assert_eq!(w.r.machine.state.component.head.kept_files.len(), 6);
+}
+
+#[test]
+fn a_released_failed_job_is_never_resumed_and_its_receipt_still_reads() {
+    let mut w = failed_job();
+    let sealed = receipt_rows(&w);
+    release(&mut w, person());
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    assert!(resumed(&w).is_none(), "released, not yet swept");
+    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    sweep_at(&mut w, at);
+    assert!(job_files(&w).is_empty());
+    let mut root = failed_job();
+    release(&mut root, person());
+    let by_owner = resume_as(RESUMED, "j0-1-0", None, true);
+    call_with(
+        &mut root,
+        Caller::Account {
+            account: "root".into(),
+        },
+        None,
+        vec![by_owner],
+    );
+    assert!(resumed(&root).is_none(), "not even by the owner");
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    assert!(resumed(&w).is_none(), "released and swept");
+    assert_eq!(status(&w).unwrap().reason.as_deref(), Some("boom"));
+    assert!(w.r.machine.job_receipt_source("j0-1-0", true).is_ok());
+    assert_eq!(receipt_rows(&w), sealed);
+}
+
+#[test]
+fn a_failed_jobs_files_hold_their_charge_while_kept_and_give_it_back_on_release() {
+    let mut w = world();
+    let charged = copy_bytes(&w.r.machine.state.component.blobs.records, &submission());
+    assert!(charged > 0);
+    let change = charging(submit_of("j0-1-0", submission()), charged);
+    call_with(&mut w, person(), None, vec![change]);
+    let list = json!({ "v": 1, "commands": [{ "fail": { "reason": "boom" } }] });
+    end_tick(&mut w, T0, &list, vec![]);
+    let files = job_files(&w);
+    let at = job(&w).ended_ms + 30 * DAY_MS;
+    sweep_at(&mut w, at);
+    sweep_at(&mut w, at + BLOB_IDLE_MS + SWEEP_EVERY_MS);
+    assert_eq!(refunded(&w, &files), 0, "held while kept");
+    release(&mut w, person());
+    let at = at + BLOB_IDLE_MS + 2 * SWEEP_EVERY_MS;
+    sweep_at(&mut w, at);
+    sweep_at(&mut w, at + BLOB_IDLE_MS + SWEEP_EVERY_MS);
+    assert_eq!(refunded(&w, &files), charged, "given back on release");
+}
+
+#[test]
+fn a_resume_is_dropped_once_the_app_runs_another_release() {
+    let resume_under = |release: &str| {
+        let mut w = failed_job();
+        let mut change = resume_of("j0-1-0", None);
+        if let JobChange::Resume { release: named, .. } = &mut change {
+            release.clone_into(named);
+        }
+        call_with(&mut w, person(), None, vec![change]);
+        resumed(&w)
+    };
+    assert!(resume_under("com.test.app@2.0.0").is_none());
+    let same = resume_under(super::jobs::RELEASE).expect("the release it was submitted under");
+    assert_eq!(same.release, super::jobs::RELEASE);
+}
+
+#[test]
+fn a_call_that_resumes_starts_no_second_job_and_a_resume_needs_the_stated_budget() {
+    let mut w = failed_job();
+    let again = resume_as("j0-9-1", "j0-1-0", None, false);
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![resume_of("j0-1-0", None), again],
+    );
+    assert!(resumed(&w).is_some());
+    assert!(w.r.machine.job("j0-9-1").is_none(), "one job per call");
+
+    let mut w = failed_job();
+    call_stating(
+        &mut w,
+        person(),
+        None,
+        None,
+        vec![resume_of("j0-1-0", None)],
+    );
+    assert!(resumed(&w).is_none(), "no budget stated, no job");
+}
+
+#[test]
+fn an_account_over_its_open_jobs_resumes_none() {
+    let mut w = failed_job();
+    for n in 0..calimero_app_host::MAX_OPEN_JOBS_PER_ACCOUNT {
+        let id = format!("j0-{}-0", 20 + n);
+        call_with(&mut w, person(), None, vec![submit_of(&id, submission())]);
+    }
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    assert!(resumed(&w).is_none());
 }
