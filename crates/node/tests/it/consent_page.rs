@@ -17,6 +17,7 @@ use calimero_client::Request;
 use harness::{fixture, home_org, kv_wasm, signed_up, typed, wire, Cluster, ORIGIN};
 use reqwest::Method;
 
+mod bytes_egress;
 mod capabilities;
 mod delegation;
 mod install;
@@ -43,6 +44,8 @@ struct Declares<'a> {
     uses: Option<Value>,
     /// The display name (default `Notes`).
     name: Option<&'a str>,
+    /// `bytes.egress`.
+    bytes_egress: bool,
 }
 
 /// A signed single-service `.mpk` of `PACKAGE`, and its manifest's hash.
@@ -110,7 +113,9 @@ fn release_of(
         lineage: None,
         services: None,
         files: None,
-        bytes: None,
+        bytes: d
+            .bytes_egress
+            .then_some(calimero_bundle::BundleBytes { egress: true }),
         recipes: Vec::new(),
         signature: None,
     };

@@ -2111,13 +2111,15 @@ pub struct BytesEgressSwitch {
     pub extra: Map<String, Value>,
 }
 
-/// `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (declared and switched on; callers its grants admit stream regardless), and the switch as last set (absent while it never was: off, and for a member).
+/// `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (declared and switched on; callers its grants admit stream regardless), and the switch as last set (absent while it never was: off, and for a member), and `canChange`: whether the caller may change it (the owner or an admin), which `switch` cannot say while it never was set.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BytesEgress {
     pub declared: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<bool>,
     pub switch: Option<BytesEgressSwitch>,
+    #[serde(rename = "canChange")]
+    pub can_change: bool,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2264,6 +2266,8 @@ pub enum ConsentResultKind {
     CreatePublicLink,
     /// `revokePublicLink`.
     RevokePublicLink,
+    /// `setBytesEgress`.
+    SetBytesEgress,
     /// A value this client does not know yet.
     Other(String),
 }
@@ -2297,6 +2301,7 @@ impl ConsentResultKind {
             Self::Updates => "updates",
             Self::CreatePublicLink => "createPublicLink",
             Self::RevokePublicLink => "revokePublicLink",
+            Self::SetBytesEgress => "setBytesEgress",
             Self::Other(s) => s,
         }
     }
@@ -2335,6 +2340,7 @@ impl<'de> Deserialize<'de> for ConsentResultKind {
             "updates" => Self::Updates,
             "createPublicLink" => Self::CreatePublicLink,
             "revokePublicLink" => Self::RevokePublicLink,
+            "setBytesEgress" => Self::SetBytesEgress,
             other => Self::Other(other.to_owned()),
         })
     }
@@ -2407,6 +2413,8 @@ pub struct ConsentResultOutcome {
     pub app: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<bool>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -7946,6 +7954,12 @@ pub struct ConsentPageCreateRequestRevokePublicLinkSubject {
     pub link: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConsentPageCreateRequestSetBytesEgressSubject {
+    pub app: String,
+    pub on: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum ConsentPageCreateRequest {
@@ -8095,6 +8109,12 @@ pub enum ConsentPageCreateRequest {
         #[serde(rename = "returnTo")]
         return_to: String,
         subject: ConsentPageCreateRequestRevokePublicLinkSubject,
+    },
+    #[serde(rename = "setBytesEgress")]
+    SetBytesEgress {
+        #[serde(rename = "returnTo")]
+        return_to: String,
+        subject: ConsentPageCreateRequestSetBytesEgressSubject,
     },
 }
 

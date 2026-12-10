@@ -215,6 +215,9 @@ from .consent_page_create_body_type_22_subject import ConsentPageCreateBodyType2
 from .consent_page_create_body_type_23 import ConsentPageCreateBodyType23
 from .consent_page_create_body_type_23_kind import ConsentPageCreateBodyType23Kind
 from .consent_page_create_body_type_23_subject import ConsentPageCreateBodyType23Subject
+from .consent_page_create_body_type_24 import ConsentPageCreateBodyType24
+from .consent_page_create_body_type_24_kind import ConsentPageCreateBodyType24Kind
+from .consent_page_create_body_type_24_subject import ConsentPageCreateBodyType24Subject
 from .consent_page_create_body_type_2_kind import ConsentPageCreateBodyType2Kind
 from .consent_page_create_body_type_2_subject import ConsentPageCreateBodyType2Subject
 from .consent_page_create_body_type_3 import ConsentPageCreateBodyType3
@@ -969,6 +972,9 @@ __all__ = (
     "ConsentPageCreateBodyType23",
     "ConsentPageCreateBodyType23Kind",
     "ConsentPageCreateBodyType23Subject",
+    "ConsentPageCreateBodyType24",
+    "ConsentPageCreateBodyType24Kind",
+    "ConsentPageCreateBodyType24Subject",
     "ConsentPageCreateBodyType2Kind",
     "ConsentPageCreateBodyType2Subject",
     "ConsentPageCreateBodyType3",

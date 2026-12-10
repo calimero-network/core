@@ -218,7 +218,7 @@ clear, never carries it), `{ "org" }` for `acceptInvite` (`{ "app", "org" }` for
 for `renameOrg`, `{ "apps" }` (the apps deleted) for `deleteOrg`, `{ "link", "token" }`
 for `createPublicLink` (the token is minted on the node and, like an invite's, never
 reaches the page's answer or the redirect) and `{ "app", "link" }` for
-`revokePublicLink`; the other
+`revokePublicLink`, `{ "app", "on" }` for `setBytesEgress`; the other
 kinds' routes answer nothing, and neither does `outcome`. The request is
 held in memory and never logged, so an invite token in an `acceptInvite`
 request, or minted by a `createInvite` one, leaves with it.
@@ -262,6 +262,7 @@ feature gate is new:
 | `setEgress` | `POST /orgs/{org}/egress`, or `POST /apps/{app}/egress` with `app` | an admin (`403`); a member (`404`), the app in the organization (`404`), and a change (`409`). Turning egress back on (`egress: true`) is made only here: the routes refuse it elsewhere `403 CONSENT_PAGE_REQUIRED` |
 | `createPublicLink` | `POST /apps/{app}/public-links` | whoever may change the instance's access (`403`); an instance the session may name (`404`, another package's instance answers nothing more), its organization allowing public links (`403`), the feature active (`409`), and terms the route takes (`400`: `label`, `expiresAt`, `ratePerMinute`), so terms the route would refuse never get a page |
 | `revokePublicLink` | `DELETE /apps/{app}/public-links/{link}` | the link's creator, or whoever may change the instance's access; else `404`, as for a link that does not exist. The page names the link by its label |
+| `setBytesEgress` | `POST /apps/{app}/egress/bytes` | the instance's owner or an admin of its organization (`403`; a member sees the app, so is told); an instance the session may name (`404`, another package's instance answers nothing more); turning it on needs a release that declares `bytes.egress` (`409 BYTES_EGRESS_NOT_DECLARED`). The page says what changes: on, anyone with a share link can view what was shared without signing in; off, every share link of the instance stops working |
 
 Outside the organization every kind answers `404`, and ids longer than
 `MAX_SUBJECT_ID_BYTES` (128) are `400`. The page names people by the name
@@ -507,6 +508,7 @@ text only.
 | `setEgress` | `org:<org> / __set_egress / { app, egress }` (`app: null` for the organization) |
 | `createPublicLink` | `<app> / __create_public_link / { linkKey, label, expiresAt, ratePerMinute }` (logged, as the route's; one approval makes one link) |
 | `revokePublicLink` | `<app> / __revoke_public_link / { linkKey }` (logged, as the route's) |
+| `setBytesEgress` | `<app> / __bytes_egress / { on }` (logged, as the route's) |
 
 Before asking for the passkey and again before writing, the page checks that
 what it showed still holds: the app still runs the bundle it ran, the target

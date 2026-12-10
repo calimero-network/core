@@ -134,9 +134,9 @@ public protocol APIProtocol: Sendable {
     func appSetEgress(_ input: Operations.AppSetEgress.Input) async throws -> Operations.AppSetEgress.Output
     /// Whether an app allows public file links
     ///
-    /// Whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.
+    /// Whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a session bound to its package) reads its own instance's; another package's instance is `404`. It asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
     ///
-    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    /// **Who:** a passkey session (an API key is refused).
     ///
     /// - Remark: HTTP `GET /apps/{app}/egress/bytes`.
     /// - Remark: Generated from `#/paths//apps/{app}/egress/bytes/get(bytes_egress_read)`.
@@ -1867,9 +1867,9 @@ extension APIProtocol {
     }
     /// Whether an app allows public file links
     ///
-    /// Whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.
+    /// Whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a session bound to its package) reads its own instance's; another package's instance is `404`. It asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
     ///
-    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    /// **Who:** a passkey session (an API key is refused).
     ///
     /// - Remark: HTTP `GET /apps/{app}/egress/bytes`.
     /// - Remark: Generated from `#/paths//apps/{app}/egress/bytes/get(bytes_egress_read)`.
@@ -8350,7 +8350,7 @@ public enum Components {
                 case deadLetters
             }
         }
-        /// `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (declared and switched on; callers its grants admit stream regardless), and the switch as last set (absent while it never was: off, and for a member).
+        /// `GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (declared and switched on; callers its grants admit stream regardless), and the switch as last set (absent while it never was: off, and for a member), and `canChange`: whether the caller may change it (the owner or an admin), which `switch` cannot say while it never was set.
         ///
         /// - Remark: Generated from `#/components/schemas/BytesEgress`.
         public struct BytesEgress: Codable, Hashable, Sendable {
@@ -8395,25 +8395,31 @@ public enum Components {
             }
             /// - Remark: Generated from `#/components/schemas/BytesEgress/switch`.
             public var _switch: Components.Schemas.BytesEgress.SwitchPayload?
+            /// - Remark: Generated from `#/components/schemas/BytesEgress/canChange`.
+            public var canChange: Swift.Bool
             /// Creates a new `BytesEgress`.
             ///
             /// - Parameters:
             ///   - declared:
             ///   - on:
             ///   - _switch:
+            ///   - canChange:
             public init(
                 declared: Swift.Bool,
                 on: Swift.Bool? = nil,
-                _switch: Components.Schemas.BytesEgress.SwitchPayload? = nil
+                _switch: Components.Schemas.BytesEgress.SwitchPayload? = nil,
+                canChange: Swift.Bool
             ) {
                 self.declared = declared
                 self.on = on
                 self._switch = _switch
+                self.canChange = canChange
             }
             public enum CodingKeys: String, CodingKey {
                 case declared
                 case on
                 case _switch = "switch"
+                case canChange
             }
         }
         /// `GET /apps/{app}/egress/bytes/log`: the last 1,000 rows of streams to callers outside the instance (neither the owner, a member, nor a caller its grants admit), oldest first (`GET /apps/{app}/export/log` answers the same shape for the exports of the owner and members, each row one export, with `whole` set on a whole-app export's): `refs` (the first 16 distinct files, hex), `refCount`, `by` (`account:<id>`, `key:<id>`, `visitor:<key>` or `public`), `bytes`, `atMs` and `count` (the identical streams of that caller within a minute of the first that the row folds, `bytes` their sum); `totals` count every stream ever logged, which the trimming of `rows` does not lower.
@@ -8684,6 +8690,7 @@ public enum Components {
                 case updates = "updates"
                 case createPublicLink = "createPublicLink"
                 case revokePublicLink = "revokePublicLink"
+                case setBytesEgress = "setBytesEgress"
             }
             /// - Remark: Generated from `#/components/schemas/ConsentResult/kind`.
             public var kind: Components.Schemas.ConsentResult.KindPayload
@@ -8737,6 +8744,8 @@ public enum Components {
                 public var app: Swift.String?
                 /// - Remark: Generated from `#/components/schemas/ConsentResult/outcome/link`.
                 public var link: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/ConsentResult/outcome/on`.
+                public var on: Swift.Bool?
                 /// Creates a new `OutcomePayload`.
                 ///
                 /// - Parameters:
@@ -8750,6 +8759,7 @@ public enum Components {
                 ///   - links:
                 ///   - app:
                 ///   - link:
+                ///   - on:
                 public init(
                     orgId: Swift.String? = nil,
                     teamId: Swift.String? = nil,
@@ -8760,7 +8770,8 @@ public enum Components {
                     appId: Swift.String? = nil,
                     links: Components.Schemas.ConsentResult.OutcomePayload.LinksPayload? = nil,
                     app: Swift.String? = nil,
-                    link: Swift.String? = nil
+                    link: Swift.String? = nil,
+                    on: Swift.Bool? = nil
                 ) {
                     self.orgId = orgId
                     self.teamId = teamId
@@ -8772,6 +8783,7 @@ public enum Components {
                     self.links = links
                     self.app = app
                     self.link = link
+                    self.on = on
                 }
                 public enum CodingKeys: String, CodingKey {
                     case orgId
@@ -8784,6 +8796,7 @@ public enum Components {
                     case links
                     case app
                     case link
+                    case on
                 }
             }
             /// - Remark: Generated from `#/components/schemas/ConsentResult/outcome`.
@@ -19862,6 +19875,82 @@ public enum Components {
                 ])
             }
         }
+        /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodySetBytesEgress`.
+        public struct ConsentPageCreateBodySetBytesEgress: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodySetBytesEgress/kind`.
+            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case setBytesEgress = "setBytesEgress"
+            }
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodySetBytesEgress/kind`.
+            public var kind: Components.Schemas.ConsentPageCreateBodySetBytesEgress.KindPayload
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodySetBytesEgress/subject`.
+            public struct SubjectPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodySetBytesEgress/subject/app`.
+                public var app: Swift.String
+                /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodySetBytesEgress/subject/on`.
+                public var on: Swift.Bool
+                /// Creates a new `SubjectPayload`.
+                ///
+                /// - Parameters:
+                ///   - app:
+                ///   - on:
+                public init(
+                    app: Swift.String,
+                    on: Swift.Bool
+                ) {
+                    self.app = app
+                    self.on = on
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case app
+                    case on
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodySetBytesEgress/subject`.
+            public var subject: Components.Schemas.ConsentPageCreateBodySetBytesEgress.SubjectPayload
+            /// - Remark: Generated from `#/components/schemas/ConsentPageCreateBodySetBytesEgress/returnTo`.
+            public var returnTo: Swift.String
+            /// Creates a new `ConsentPageCreateBodySetBytesEgress`.
+            ///
+            /// - Parameters:
+            ///   - kind:
+            ///   - subject:
+            ///   - returnTo:
+            public init(
+                kind: Components.Schemas.ConsentPageCreateBodySetBytesEgress.KindPayload,
+                subject: Components.Schemas.ConsentPageCreateBodySetBytesEgress.SubjectPayload,
+                returnTo: Swift.String
+            ) {
+                self.kind = kind
+                self.subject = subject
+                self.returnTo = returnTo
+            }
+            public enum CodingKeys: String, CodingKey {
+                case kind
+                case subject
+                case returnTo
+            }
+            public init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.kind = try container.decode(
+                    Components.Schemas.ConsentPageCreateBodySetBytesEgress.KindPayload.self,
+                    forKey: .kind
+                )
+                self.subject = try container.decode(
+                    Components.Schemas.ConsentPageCreateBodySetBytesEgress.SubjectPayload.self,
+                    forKey: .subject
+                )
+                self.returnTo = try container.decode(
+                    Swift.String.self,
+                    forKey: .returnTo
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "kind",
+                    "subject",
+                    "returnTo"
+                ])
+            }
+        }
     }
     /// Types generated from the `#/components/parameters` section of the OpenAPI document.
     public enum Parameters {}
@@ -21831,9 +21920,9 @@ public enum Operations {
     }
     /// Whether an app allows public file links
     ///
-    /// Whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`.
+    /// Whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a session bound to its package) reads its own instance's; another package's instance is `404`. It asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
     ///
-    /// **Who:** an account holder (a passkey session not bound to an app's frontend).
+    /// **Who:** a passkey session (an API key is refused).
     ///
     /// - Remark: HTTP `GET /apps/{app}/egress/bytes`.
     /// - Remark: Generated from `#/paths//apps/{app}/egress/bytes/get(bytes_egress_read)`.
@@ -34678,6 +34767,8 @@ public enum Operations {
                     case revokePublicLink(Components.Schemas.ConsentPageCreateBodyRevokePublicLink)
                     /// - Remark: Generated from `#/paths/consent/requests/POST/requestBody/json/ConsentPageCreateBodySetAllApps`.
                     case setAllApps(Components.Schemas.ConsentPageCreateBodySetAllApps)
+                    /// - Remark: Generated from `#/paths/consent/requests/POST/requestBody/json/ConsentPageCreateBodySetBytesEgress`.
+                    case setBytesEgress(Components.Schemas.ConsentPageCreateBodySetBytesEgress)
                     /// - Remark: Generated from `#/paths/consent/requests/POST/requestBody/json/ConsentPageCreateBodySetCapabilities`.
                     case setCapabilities(Components.Schemas.ConsentPageCreateBodySetCapabilities)
                     /// - Remark: Generated from `#/paths/consent/requests/POST/requestBody/json/ConsentPageCreateBodySetEgress`.
@@ -34736,6 +34827,8 @@ public enum Operations {
                             self = .revokePublicLink(try .init(from: decoder))
                         case "setAllApps":
                             self = .setAllApps(try .init(from: decoder))
+                        case "setBytesEgress":
+                            self = .setBytesEgress(try .init(from: decoder))
                         case "setCapabilities":
                             self = .setCapabilities(try .init(from: decoder))
                         case "setEgress":
@@ -34793,6 +34886,8 @@ public enum Operations {
                         case let .revokePublicLink(value):
                             try value.encode(to: encoder)
                         case let .setAllApps(value):
+                            try value.encode(to: encoder)
+                        case let .setBytesEgress(value):
                             try value.encode(to: encoder)
                         case let .setCapabilities(value):
                             try value.encode(to: encoder)

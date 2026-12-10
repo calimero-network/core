@@ -4,7 +4,9 @@
 //! - `POST /apps/{app}/egress/bytes`: the instance's owner or an admin of its organization
 //!   turns it on (`{ on: true }`) or off, with a passkey either way. A new install starts off.
 //! - `GET /apps/{app}/egress/bytes`: they read the switch and whether the release declares it;
-//!   a member of the organization reads only whether it is on.
+//!   a member of the organization reads only whether it is on. The app's own page reads it for
+//!   its instance, with `canChange` saying whether to offer the change, and asks for the change
+//!   on the consent page (`setBytesEgress`), which runs [`set_bytes_egress`] as the person.
 //! - `GET /apps/{app}/egress/bytes/log`: they read the log of every stream to a caller outside
 //!   the owner, the organization's members and the callers the instance's grants admit.
 //!
@@ -25,8 +27,8 @@ use tokio::task::JoinHandle;
 
 use super::files::Logged;
 use super::{
-    consent, grants_admit, holder, inside_app, manages_app, may_handle_files, reaches, ApiResult,
-    Reach, FEATURE_NOT_ACTIVE,
+    consent, grants_admit, holder, inside_app, manages_app, may_handle_files, person, reaches,
+    ApiResult, ConfirmBody, Principal, Reach, FEATURE_NOT_ACTIVE,
 };
 use crate::app::Status;
 use crate::component::blobs::{
@@ -42,6 +44,7 @@ const NOT_DECLARED: &str = "BYTES_EGRESS_NOT_DECLARED";
 pub(crate) const EGRESS_UNCONFIRMED: &str = "EGRESS_UNCONFIRMED"; // a view whose switch could not be confirmed
 const EGRESS_RECHECK: Duration = Duration::from_millis(250); // how often a non-member's stream asks if egress is still on
 const EGRESS_GRACE: Duration = Duration::from_secs(5); // how long a stream goes on without a confirmation
+const SETS: &str = "sets its public file links"; // finishes "only the app's owner or an admin ..."
 
 pub(super) fn routes() -> Router<Arc<Node>> {
     Router::new()
@@ -75,6 +78,9 @@ pub struct BytesEgress {
     on: Option<bool>,
     /// The switch as last set; none while it never was (off), and none for a member.
     switch: Option<EgressSwitch>,
+    /// Whether the caller may change the switch (the app's owner or an admin of its organization).
+    #[serde(default)]
+    can_change: bool,
 }
 
 /// What `GET /apps/{app}/egress/bytes/log` and `GET /apps/{app}/export/log` answer.
@@ -105,10 +111,28 @@ async fn permitted(
     app_id: &str,
     what: &str,
     may: fn(&Node, &AppRecord, Option<&str>) -> bool,
-) -> Result<(super::Principal, AppRecord), ApiError> {
+) -> Result<(Principal, AppRecord), ApiError> {
+    let app = files_app(node, app_id).await?;
+    let p = holder(node, headers).await?;
+    let app = admit(node, &p, app, what, may).await?;
+    Ok((p, app))
+}
+
+async fn files_app(node: &Node, app_id: &str) -> Result<AppRecord, ApiError> {
     let app = node.app(&node.canonical_app_id(app_id)).await?;
     crate::types::require_files_app(&app)?;
-    let p = holder(node, headers).await?;
+    Ok(app)
+}
+
+/// `app` when `p` reaches it and `may` holds of its account, else refused as for an app they
+/// cannot see.
+async fn admit(
+    node: &Node,
+    p: &Principal,
+    app: AppRecord,
+    what: &str,
+    may: fn(&Node, &AppRecord, Option<&str>) -> bool,
+) -> Result<AppRecord, ApiError> {
     require_caught_up(node.org_fresh(&app.org).await)?;
     p.within(node, &app)?;
     if !may(node, &app, p.caller.account()) {
@@ -122,32 +146,64 @@ async fn permitted(
             refused,
         ));
     }
-    Ok((p, app))
+    Ok(app)
 }
 
-/// Turn the app's bytes egress on or off: its owner or an admin, with a passkey over `{ on }`.
-pub(super) async fn bytes_egress_set(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Path(app_id): Path<String>,
-    Json(body): Json<EgressBody>,
-) -> ApiResult<Json<Logged>> {
-    let (p, app) = manager(&node, &headers, &app_id, "sets its public file links").await?;
-    if body.on && !node.declares_bytes_egress(&app.app_id, &app.bundle) {
-        return Err(ApiError::new(
-            409,
-            NOT_DECLARED,
-            "the app's release does not declare bytes.egress, so public file links cannot be allowed",
-        ));
+fn require_declared(node: &Node, app: &AppRecord) -> Result<(), ApiError> {
+    if node.declares_bytes_egress(&app.app_id, &app.bundle) {
+        return Ok(());
     }
+    Err(ApiError::new(
+        409,
+        NOT_DECLARED,
+        "the app's release does not declare bytes.egress, so public file links cannot be allowed",
+    ))
+}
+
+/// The app, when `p` may turn its bytes egress `on` as the route judges it: the owner or an
+/// admin, a release that declares it for `on`, and an instance `p`'s session reaches. The
+/// consent page asks it before the sheet, so nobody approves what the route would refuse.
+pub(crate) async fn may_set_bytes_egress(
+    node: &Node,
+    p: &Principal,
+    app_id: &str,
+    on: bool,
+) -> Result<AppRecord, ApiError> {
+    let app = files_app(node, app_id).await?;
+    let app = admit(node, p, app, SETS, manages_app).await?;
+    if on {
+        require_declared(node, &app)?;
+    }
+    Ok(app)
+}
+
+/// Turn the app's bytes egress on or off as `p`, judged on fresh state, with a passkey over `{ on }`.
+pub(crate) async fn set_bytes_egress(
+    node: &Node,
+    p: &Principal,
+    app_id: &str,
+    on: bool,
+    confirm: Option<ConfirmBody>,
+) -> ApiResult<Json<Logged>> {
+    let app = may_set_bytes_egress(node, p, app_id, on).await?;
+    write_switch(node, p, &app, on, confirm).await
+}
+
+async fn write_switch(
+    node: &Node,
+    p: &Principal,
+    app: &AppRecord,
+    on: bool,
+    confirm: Option<ConfirmBody>,
+) -> ApiResult<Json<Logged>> {
     let account = p.account()?;
     let _consent = consent(
-        &node,
-        &p,
+        node,
+        p,
         &app.app_id,
         "__bytes_egress",
-        &json!({ "on": body.on }),
-        body.confirm,
+        &json!({ "on": on }),
+        confirm,
     )
     .await?;
     let a = node
@@ -156,8 +212,8 @@ pub(super) async fn bytes_egress_set(
             ..CallRequest::host(
                 app.app_id.clone(),
                 "__bytes_egress",
-                json!({ "on": body.on, "by": format!("account:{account}"), "epoch": app.egress_epoch }),
-                p.caller,
+                json!({ "on": on, "by": format!("account:{account}"), "epoch": app.egress_epoch }),
+                p.caller.clone(),
             )
         })
         .await?;
@@ -167,6 +223,20 @@ pub(super) async fn bytes_egress_set(
     Ok(Json(Logged { index: a.index }))
 }
 
+/// Turn the app's bytes egress on or off: its owner or an admin, with a passkey over `{ on }`.
+pub(super) async fn bytes_egress_set(
+    State(node): State<Arc<Node>>,
+    headers: HeaderMap,
+    Path(app_id): Path<String>,
+    Json(body): Json<EgressBody>,
+) -> ApiResult<Json<Logged>> {
+    let (p, app) = manager(&node, &headers, &app_id, SETS).await?;
+    if body.on {
+        require_declared(&node, &app)?;
+    }
+    write_switch(&node, &p, &app, body.on, body.confirm).await
+}
+
 /// Whether `account` manages `app`, or is a member of its organization that its grants reach.
 fn reads_switch(node: &Node, app: &AppRecord, account: Option<&str>) -> bool {
     manages_app(node, app, account)
@@ -174,29 +244,26 @@ fn reads_switch(node: &Node, app: &AppRecord, account: Option<&str>) -> bool {
 }
 
 /// Whether callers outside the instance's grants may receive the app's bytes (`on`), for the
-/// owner, admins and members, who stream regardless; the switch itself only for the owner and admins.
+/// owner, admins and members, who stream regardless; the switch itself only for the owner and
+/// admins. A session on the app's own page reads its own instance's.
 pub(super) async fn bytes_egress_read(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult<Json<BytesEgress>> {
-    let (p, app) = permitted(
-        &node,
-        &headers,
-        &app_id,
-        "or a member it admits reads its public file links",
-        reads_switch,
-    )
-    .await?;
+    let app = files_app(&node, &app_id).await?;
+    let p = person(&node, &headers).await?;
+    let what = "or a member it admits reads its public file links";
+    let app = admit(&node, &p, app, what, reads_switch).await?;
     let state = node.bytes_egress_strong(&app, false).await?;
     let on = node.egress_open(&app.app_id, &app.bundle, state.on_under());
     let switch = state.switch.map(|s| EgressSwitch { on, ..s });
+    let can_change = manages_app(&node, &app, p.caller.account());
     Ok(Json(BytesEgress {
         declared: node.declares_bytes_egress(&app.app_id, &app.bundle),
         on: Some(on),
-        switch: manages_app(&node, &app, p.caller.account())
-            .then_some(switch)
-            .flatten(),
+        switch: can_change.then_some(switch).flatten(),
+        can_change,
     }))
 }
 

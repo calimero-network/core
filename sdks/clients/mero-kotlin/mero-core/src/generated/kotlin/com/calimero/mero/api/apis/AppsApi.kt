@@ -3565,7 +3565,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/egress/bytes
      * Whether an app allows public file links
-     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and whether \&quot;Allow public file links\&quot; is on: whether callers outside the instance&#39;s grants may receive the app&#39;s bytes (&#x60;on&#x60;: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app&#39;s owner or any member of its organization, a member getting no &#x60;switch&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and whether \&quot;Allow public file links\&quot; is on: whether callers outside the instance&#39;s grants may receive the app&#39;s bytes (&#x60;on&#x60;: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app&#39;s owner or any member of its organization, a member getting no &#x60;switch&#x60;, and &#x60;canChange&#x60; saying whether the caller may change it. An app&#39;s own page (a session bound to its package) reads its own instance&#39;s; another package&#39;s instance is &#x60;404&#x60;. It asks for the change on the consent page (&#x60;kind: setBytesEgress&#x60;), because &#x60;POST&#x60; refuses it.  **Who:** a passkey session (an API key is refused).
      * @param app 
      * @return BytesEgress
      * @throws IllegalStateException If the request is not correctly configured
@@ -3597,7 +3597,7 @@ open class AppsApi(basePath: kotlin.String = defaultBasePath, client: Call.Facto
     /**
      * GET /apps/{app}/egress/bytes
      * Whether an app allows public file links
-     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and whether \&quot;Allow public file links\&quot; is on: whether callers outside the instance&#39;s grants may receive the app&#39;s bytes (&#x60;on&#x60;: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app&#39;s owner or any member of its organization, a member getting no &#x60;switch&#x60;.  **Who:** an account holder (a passkey session not bound to an app&#39;s frontend).
+     * Whether the app&#39;s release declares &#x60;bytes.egress&#x60; and whether \&quot;Allow public file links\&quot; is on: whether callers outside the instance&#39;s grants may receive the app&#39;s bytes (&#x60;on&#x60;: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app&#39;s owner or any member of its organization, a member getting no &#x60;switch&#x60;, and &#x60;canChange&#x60; saying whether the caller may change it. An app&#39;s own page (a session bound to its package) reads its own instance&#39;s; another package&#39;s instance is &#x60;404&#x60;. It asks for the change on the consent page (&#x60;kind: setBytesEgress&#x60;), because &#x60;POST&#x60; refuses it.  **Who:** a passkey session (an API key is refused).
      * @param app 
      * @return ApiResponse<BytesEgress?>
      * @throws IllegalStateException If the request is not correctly configured

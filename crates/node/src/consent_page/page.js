@@ -108,6 +108,7 @@
     outbound: "Outbound access", createOrg: "New organization", createInvite: "Invite",
     acceptInvite: "Invitation", install: "New app", updatePolicy: "Update policy", updates: "Updates",
     setEgress: "Data leaving the cluster", createPublicLink: "Public link", revokePublicLink: "Public link",
+    setBytesEgress: "Public file links",
   };
   // The updates page (`updates`): approving unlocks its list instead of leaving.
   var hub = false;

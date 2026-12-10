@@ -22,16 +22,19 @@ class BytesEgress:
     """`GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress` and whether "Allow public file
     links" is on: whether callers outside the instance's grants may receive the app's bytes (declared and switched on;
     callers its grants admit stream regardless), and the switch as last set (absent while it never was: off, and for a
-    member).
+    member), and `canChange`: whether the caller may change it (the owner or an admin), which `switch` cannot say while
+    it never was set.
 
         Attributes:
             declared (bool):
             switch (Union['BytesEgressSwitchType0', None]):
+            can_change (bool):
             on (Union[Unset, bool]):
     """
 
     declared: bool
     switch: Union["BytesEgressSwitchType0", None]
+    can_change: bool
     on: Union[Unset, bool] = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -46,6 +49,8 @@ class BytesEgress:
         else:
             switch = self.switch
 
+        can_change = self.can_change
+
         on = self.on
 
         field_dict: dict[str, Any] = {}
@@ -54,6 +59,7 @@ class BytesEgress:
             {
                 "declared": declared,
                 "switch": switch,
+                "canChange": can_change,
             }
         )
         if on is not UNSET:
@@ -83,11 +89,14 @@ class BytesEgress:
 
         switch = _parse_switch(d.pop("switch"))
 
+        can_change = d.pop("canChange")
+
         on = d.pop("on", UNSET)
 
         bytes_egress = cls(
             declared=declared,
             switch=switch,
+            can_change=can_change,
             on=on,
         )
 

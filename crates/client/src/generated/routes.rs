@@ -124,7 +124,7 @@ impl Apps<'_> {
 
     /// Whether an app allows public file links.
     ///
-    /// `GET /apps/{app}/egress/bytes` (`bytes_egress_read`). Who: an account holder (a passkey session not bound to an app's frontend).
+    /// `GET /apps/{app}/egress/bytes` (`bytes_egress_read`). Who: a passkey session (an API key is refused).
     pub async fn bytes_egress_read(self, app: &str) -> Result<BytesEgress> {
         let req = Request::new(
             Method::GET,

@@ -41,6 +41,7 @@ import kotlinx.serialization.Contextual
  * @param links 
  * @param app 
  * @param link 
+ * @param on 
  */
 @Serializable
 
@@ -74,7 +75,10 @@ data class ConsentResultOutcome (
     val app: kotlin.String? = null,
 
     @SerialName(value = "link")
-    val link: kotlin.String? = null
+    val link: kotlin.String? = null,
+
+    @SerialName(value = "on")
+    val on: kotlin.Boolean? = null
 
 ) {
 
