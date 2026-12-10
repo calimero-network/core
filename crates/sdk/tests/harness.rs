@@ -153,10 +153,15 @@ fn confirm_needs_confirmed() {
         t.as_("ada").confirmed().view("adminRelease", args),
         refused("ConfirmNotAView")
     );
-    for method in ["releaseNoShows", "init"] {
+    for method in ["releaseNoShows", "init", "onDelivered"] {
         assert_eq!(t.as_("ada").view(method, json!({})), refused("WrongKind"));
         assert_eq!(t.as_("ada").call(method, json!({})), refused("WrongKind"));
     }
+    // Only a node's delivery reaches a job delivery method, never the system's own call.
+    assert_eq!(
+        t.system().call("onDelivered", json!({})),
+        refused("WrongKind")
+    );
     assert_eq!(
         t.as_("ada").call("__upgrade", json!({})),
         refused("UnknownMethod")

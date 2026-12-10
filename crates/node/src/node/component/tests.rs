@@ -13,6 +13,7 @@ fn egressing_call(args: Value) -> ComponentCmd {
         id_seq: 0,
         outcome: Outcome::default(),
         xcall: None,
+        delivery: None,
         base_digest: None,
         body: None,
         received: Vec::new(),
@@ -372,8 +373,17 @@ fn compute_and_compute_result_methods_are_refused_to_every_caller() {
     for caller in [account, Caller::System, Caller::Public] {
         for (view, from_action) in [(false, false), (true, false), (false, true)] {
             for method in ["digest", "onDone"] {
-                let refused = abi_check(&prepared, method, &caller, view, true, from_action, false)
-                    .unwrap_err();
+                let refused = abi_check(
+                    &prepared,
+                    method,
+                    &caller,
+                    view,
+                    true,
+                    from_action,
+                    false,
+                    false,
+                )
+                .unwrap_err();
                 assert_eq!(refused.details["code"], "WrongKind", "{method} {caller:?}");
             }
         }
@@ -385,9 +395,71 @@ fn compute_and_compute_result_methods_are_refused_to_every_caller() {
         false,
         true,
         false,
+        false,
         false
     )
     .is_ok());
+}
+
+#[test]
+fn a_job_delivery_method_is_reached_only_by_a_delivery() {
+    let abi = calimero_app_host::Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "onDelivered": { "kind": "call", "jobDelivery": true },
+            "plain": { "kind": "call", "allowSystem": true, "allowApps": ["*"] },
+        }
+    }))
+    .unwrap();
+    let prepared = Prepared {
+        hash: String::new(),
+        abi,
+        inner: std::sync::Arc::new(()),
+    };
+    let check = |method: &str, caller: &Caller, view: bool, action: bool, delivery: bool| {
+        abi_check(
+            &prepared, method, caller, view, true, action, false, delivery,
+        )
+        .map_err(|e| e.details["code"].clone())
+    };
+    let account = Caller::Account {
+        account: "alice".to_owned(),
+    };
+    let app = Caller::App {
+        app: "com.other".to_owned(),
+    };
+    let refused = Err(json!("WrongKind"));
+    // A client's call, with or without a body, a view, an xcall, a timer's or a handler's
+    // system call, and an action: none is a delivery.
+    assert_eq!(check("onDelivered", &account, false, false, false), refused);
+    assert_eq!(check("onDelivered", &account, true, false, false), refused);
+    assert_eq!(check("onDelivered", &app, false, false, false), refused);
+    assert_eq!(
+        check("onDelivered", &Caller::System, false, false, false),
+        refused
+    );
+    assert_eq!(check("onDelivered", &account, false, true, false), refused);
+    assert_eq!(
+        check("onDelivered", &Caller::Public, false, false, false),
+        refused
+    );
+    // A delivery runs that method alone, as the system, never as a view or from an action.
+    assert_eq!(
+        check("onDelivered", &Caller::System, false, false, true),
+        Ok(())
+    );
+    assert_eq!(check("plain", &Caller::System, false, false, true), refused);
+    assert_eq!(check("onDelivered", &account, false, false, true), refused);
+    assert_eq!(check("onDelivered", &app, false, false, true), refused);
+    assert_eq!(
+        check("onDelivered", &Caller::System, true, false, true),
+        refused
+    );
+    assert_eq!(
+        check("onDelivered", &Caller::System, false, true, true),
+        refused
+    );
+    assert_eq!(check("plain", &Caller::System, false, false, false), Ok(()));
 }
 
 #[test]
@@ -406,7 +478,7 @@ fn the_anonymous_caller_reaches_a_public_view_only_through_the_public_route() {
         inner: std::sync::Arc::new(()),
     };
     let check = |method: &str, caller: &Caller, view: bool, route: bool| {
-        abi_check(&prepared, method, caller, view, true, false, route)
+        abi_check(&prepared, method, caller, view, true, false, route, false)
     };
     let account = Caller::Account {
         account: "alice".to_owned(),
@@ -444,6 +516,42 @@ fn the_anonymous_caller_reaches_a_public_view_only_through_the_public_route() {
     assert!(
         check("shown", &account, true, false).is_ok(),
         "a signed-in caller as before"
+    );
+}
+
+#[test]
+fn a_delivery_whose_method_an_upgrade_moved_is_retried_not_dead_lettered() {
+    // The release after the upgrade marks `onFiles`; the leader's request still names
+    // `onDelivered`, read from the release before it. The conflicted entry runs again
+    // inside `call_component` with the same request, judged against the new release.
+    let abi = calimero_app_host::Abi::from_json(&json!({
+        "abiVersion": 1,
+        "methods": {
+            "onDelivered": { "kind": "call", "allowSystem": true },
+            "onFiles": { "kind": "call", "jobDelivery": true },
+        }
+    }))
+    .unwrap();
+    let after = Prepared {
+        hash: String::new(),
+        abi,
+        inner: std::sync::Arc::new(()),
+    };
+    let ran = abi_check(
+        &after,
+        "onDelivered",
+        &Caller::System,
+        false,
+        false,
+        false,
+        false,
+        true,
+    )
+    .map(|()| false);
+    assert_eq!(
+        settle(&ran, 0, 1),
+        Settled::Retry,
+        "a moved method is retried with the running release, not ended: {ran:?}"
     );
 }
 

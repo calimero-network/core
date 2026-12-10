@@ -62,6 +62,7 @@ use crate::component::blobs::{
     sources_overflow, Blobs, COLLECT_BATCH, MAX_COMPONENT_BLOBS, MAX_REF_SOURCES,
     MAX_UNREFERENCED_PER_SOURCE,
 };
+use crate::component::job_deliveries::{settle, Backoff, Settled, FILE_GONE, NO_DELIVERY_METHOD};
 use crate::component::xcall::{
     backoff_ms, delivery_refs, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
 };
@@ -281,7 +282,21 @@ fn action_wall_secs(prepared: &Prepared, method: &str) -> Option<u32> {
     }
 }
 
+/// Why the leader refuses a job delivery's call: no longer pending, or not what its row makes.
+fn delivery_refusal(m: &AppMachine, req: &CallRequest) -> Option<ApiError> {
+    let from = req.delivery.as_ref()?;
+    let Some((args, copy)) = m.delivery_call(from) else {
+        return Some(ApiError::conflict("the delivery is not pending"));
+    };
+    let exact = req.args == args && req.refs == [copy] && req.xcall.is_none() && req.body.is_none();
+    (!exact).then(|| ApiError::bad_request("BAD_BODY", "not the delivery's call"))
+}
+
 /// The ABI checks of [`Node::abi_gate`] against `prepared`, the bundle that runs.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each flag is one fact of the invocation the checks read; the call sites name them"
+)]
 fn abi_check(
     prepared: &Prepared,
     method: &str,
@@ -290,6 +305,7 @@ fn abi_check(
     consented: bool,
     from_action: bool,
     public_view: bool,
+    delivery: bool,
 ) -> Result<(), ApiError> {
     if super::reserved_method(method) {
         return Err(app_refusal("UnknownMethod"));
@@ -297,6 +313,16 @@ fn abi_check(
     let Some(m) = prepared.abi.methods.get(method) else {
         return Err(app_refusal("UnknownMethod"));
     };
+    // A job delivery method runs only for the node's delivery, as the system's call, and a
+    // delivery runs no other method.
+    if m.job_delivery != delivery
+        || delivery && (!matches!(caller, Caller::System) || view || from_action)
+    {
+        return Err(app_refusal("WrongKind"));
+    }
+    if delivery {
+        return Ok(());
+    }
     // A call of an action starts it (logged as started, run later by the leader's action
     // runner); an action never runs as a view, nor is it started by an action, an xcall
     // or the system.
@@ -454,6 +480,7 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::Barrier
         | ComponentCmd::Restored { .. }
         | ComponentCmd::XcallDone { .. }
+        | ComponentCmd::JobDeliveryDone { .. }
         | ComponentCmd::ActionEnd { .. }
         | ComponentCmd::UnloggedRun { .. } => {}
     }
@@ -970,6 +997,29 @@ impl Node {
             .limits
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = limits;
+    }
+
+    /// Holds this node's job deliveries while `on`: a delivery round that started waits before
+    /// each delivery until it is lifted. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn hold_deliveries(&self, on: bool) {
+        self.probes.deliveries_held.store(on, Ordering::SeqCst);
+        if !on {
+            self.probes.deliveries_go.notify_waiters();
+        }
+    }
+
+    /// Waits while [`Node::hold_deliveries`] holds this node's deliveries.
+    #[cfg(feature = "testing")]
+    async fn deliveries_held(&self) {
+        loop {
+            // Made before the flag is read, so a lift between the two still wakes it.
+            let go = self.probes.deliveries_go.notified();
+            if !self.probes.deliveries_held.load(Ordering::SeqCst) {
+                return;
+            }
+            go.await;
+        }
     }
 
     /// Makes a replica count as running an older release than this node. Tests only.
@@ -1613,6 +1663,10 @@ impl Node {
                         let cmd = ComponentCmd::Init {
                             bundle: bundle.clone(),
                             compute_bundle: compute_bundle.clone(),
+                            job_delivery: prepared
+                                .as_ref()
+                                .ok()
+                                .and_then(|p| p.abi.job_delivery_method().map(str::to_owned)),
                             base_index,
                             ts_ms,
                             id_term,
@@ -1698,6 +1752,7 @@ impl Node {
                 let mut cmd = ComponentCmd::Init {
                     bundle: app.bundle.clone(),
                     compute_bundle: app.compute_bundle.clone(),
+                    job_delivery: None,
                     base_index: m.state.last_index,
                     ts_ms: self.stamp(m),
                     id_term,
@@ -1784,6 +1839,7 @@ impl Node {
             return;
         };
         self.deliver_xcalls(g, &app_id, &prepared).await;
+        self.deliver_job_files(g, &app_id).await;
         self.run_actions(g, &app_id, &prepared);
         let now = self.clock.now_ms();
         for (timer, method) in &prepared.abi.methods {
@@ -2277,7 +2333,11 @@ impl Node {
                                     .or(req.chain_budget),
                                 read_set: false,
                                 body: req.body.clone(),
-                                received: (received.iter().filter(|b| !b.known)).cloned().collect(),
+                                // A delivery names its file even when the app holds those bytes already.
+                                received: (received.iter())
+                                    .filter(|b| !b.known || req.delivery.is_some())
+                                    .cloned()
+                                    .collect(),
                             },
                         );
                         ran_for = Some(started.elapsed());
@@ -2368,6 +2428,7 @@ impl Node {
                         id_seq,
                         outcome,
                         xcall: req.xcall.clone(),
+                        delivery: req.delivery.clone(),
                         base_digest: Some(hex::encode(basis.digest)),
                         body,
                         received,
@@ -2460,7 +2521,12 @@ impl Node {
                 req.consent.is_some(),
                 req.action.is_some(),
                 false,
+                req.delivery.is_some(),
             ) {
+                refused = Some(e);
+                return Staged::Done(Proposal::Reply(Vec::new()));
+            }
+            if let Some(e) = delivery_refusal(m, req) {
                 refused = Some(e);
                 return Staged::Done(Proposal::Reply(Vec::new()));
             }
@@ -2503,10 +2569,18 @@ impl Node {
                 compute_component: m.state.component.head.compute_bundle.is_some(),
                 secrets: m.instance_secrets(),
                 egress_epoch: m.state.component.blobs.egress_epoch(),
-                unreferenced: req.xcall.as_ref().map_or(0, |from| {
-                    let sender = format!("app:{}", from.source);
-                    m.state.component.blobs.unreferenced_from(&sender)
-                }),
+                unreferenced: {
+                    let sender = (req
+                        .xcall
+                        .as_ref()
+                        .map(|from| format!("app:{}", from.source)))
+                    .or_else(|| {
+                        req.delivery
+                            .as_ref()
+                            .map(|from| format!("job:{}", from.job))
+                    });
+                    sender.map_or(0, |s| m.state.component.blobs.unreferenced_from(&s))
+                },
             })
         };
         // Built before the calls ahead of it commit; every replica refuses such a call on a
@@ -2813,6 +2887,7 @@ impl Node {
             consented,
             from_action,
             false,
+            false,
         )?;
         self.public_rate(&prepared, app, method, caller)
     }
@@ -2865,6 +2940,7 @@ impl Node {
             false,
             from_action,
             req.public_view,
+            false,
         )?;
         self.public_rate(&prepared, app, method, caller)
     }
@@ -2982,6 +3058,10 @@ impl Node {
     /// takes none, a mark that is not a file's, or bytes the source may not send to this app now.
     fn refs_refusal(&self, prepared: &Prepared, req: &CallRequest) -> Option<ApiError> {
         if req.refs.is_empty() {
+            return None;
+        }
+        if req.delivery.is_some() {
+            // Judged with the leader's state by `delivery_refusal`.
             return None;
         }
         let Some(from) = &req.xcall else {
@@ -3163,6 +3243,7 @@ impl Node {
             false,
             req.action.is_some(),
             req.public_view,
+            false,
         )?;
         self.prepare_linked(&req.app_id).await;
         if record
@@ -3745,6 +3826,101 @@ impl Node {
         }
     }
 
+    /// Deliver the app's pending job files to its job delivery method, oldest first, at most
+    /// [`DELIVER_BATCH`] a round. One that cannot be delivered yet waits its backoff and blocks
+    /// the ones after it; past [`XCALL_WINDOW_MS`] from its queueing it ends `TIMEOUT`.
+    /// Each names the method the head marks as it is built, never one an upgrade replaced.
+    async fn deliver_job_files(&self, g: &Group<AppMachine>, app_id: &str) {
+        for _ in 0..DELIVER_BATCH {
+            #[cfg(feature = "testing")]
+            self.deliveries_held().await;
+            let Some((from, queued_ms, method, call)) = g.read_local(|m, _| {
+                let (from, delivery) = m.next_delivery()?;
+                let call = m.delivery_call(&from);
+                let method = m.state.component.head.job_delivery.clone();
+                Some((from, delivery.queued_ms, method, call))
+            }) else {
+                self.forget_backoff(app_id);
+                return;
+            };
+            let now = self.clock.now_ms();
+            let waiting =
+                (self.delivery_retry.lock().ok()).and_then(|r| Backoff::of(r.get(app_id), &from));
+            if waiting.is_some_and(|(_, next_at)| now < next_at) {
+                return;
+            }
+            let settled = match (method, call) {
+                (None, _) => Settled::Dead(NO_DELIVERY_METHOD),
+                (_, None) => Settled::Dead(FILE_GONE),
+                (Some(method), Some((args, copy))) => {
+                    let req = CallRequest {
+                        idempotency_key: Some(format!(
+                            "{}job-deliver-{}-{}",
+                            crate::app::NODE_KEY_PREFIX,
+                            from.job,
+                            from.index
+                        )),
+                        delivery: Some(from.clone()),
+                        refs: vec![copy],
+                        ..CallRequest::new(app_id.to_owned(), method, args, Caller::System)
+                    };
+                    let ran = self.call_component(&req).await.map(|a| a.timeout);
+                    settle(&ran, queued_ms, now)
+                }
+            };
+            if settled == Settled::Retry {
+                let attempts = waiting.map_or(0, |(a, _)| a) + 1;
+                let next_at = now + backoff_ms(attempts);
+                if let Ok(mut r) = self.delivery_retry.lock() {
+                    let _prev = r.insert(
+                        app_id.to_owned(),
+                        Backoff {
+                            from,
+                            attempts,
+                            next_at,
+                        },
+                    );
+                }
+                return;
+            }
+            if let Settled::Dead(code) = settled {
+                let done = g
+                    .propose_led(|m, _, _| {
+                        if !m.may_end_delivery(&from, code) {
+                            return Proposal::Reply(Vec::new());
+                        }
+                        Proposal::Append(crate::component::encode_entry(
+                            &ComponentCmd::JobDeliveryDone {
+                                job: from.job.clone(),
+                                index: from.index,
+                                code: code.to_owned(),
+                                ts_ms: self.stamp(m),
+                            },
+                        ))
+                    })
+                    .await;
+                // An ending apply did not take means the head moved since the read: the next
+                // round reads it again.
+                let ended = done.is_ok_and(|p| {
+                    p.appended
+                        && serde_json::from_slice::<Applied>(&p.output)
+                            .is_ok_and(|a| a.status == Status::Ok)
+                });
+                if !ended {
+                    return;
+                }
+            }
+            self.forget_backoff(app_id);
+        }
+    }
+
+    /// Drops `app`'s delivery backoff: its delivery ended, here or by any other path.
+    fn forget_backoff(&self, app: &str) {
+        if let Ok(mut r) = self.delivery_retry.lock() {
+            let _was = r.remove(app);
+        }
+    }
+
     /// One delivery attempt: `Ok(None)` the target answered (whatever it answered),
     /// `Ok(Some(reason))` it never can (dead letter), `Err` try again later.
     async fn deliver_one(
@@ -3982,6 +4158,7 @@ impl Node {
                 let mut cmd = ComponentCmd::Upgrade {
                     bundle: bundle.to_owned(),
                     compute_bundle: compute_bundle.map(str::to_owned),
+                    job_delivery: target.abi.job_delivery_method().map(str::to_owned),
                     base_index: m.state.last_index,
                 };
                 let (entry, _replaced) = entry_bytes(&mut cmd);

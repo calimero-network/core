@@ -66,6 +66,8 @@ struct Attrs {
     allow_apps: Vec<String>,
     compute: Option<ComputeAttr>,
     compute_result: bool,
+    /// `job_delivery`: receives a job's delivered files; only the node's delivery runs it.
+    job_delivery: bool,
     /// `accepts_body`: the call may carry a byte body, read with `bytes::body()`.
     accepts_body: bool,
     /// `public_view`: the view is served to anyone at `GET /apps/{app}/public/{method}`.
@@ -313,6 +315,7 @@ fn parse_attrs(f: &mut ImplItemFn) -> syn::Result<Attrs> {
                 attrs.allow_system = true;
             }
             "compute" => attrs.compute = Some(compute_attr(&attr)?),
+            "job_delivery" => attrs.job_delivery = true,
             "compute_result" => {
                 attrs.compute_result = true;
                 // The node runs it as the system caller (a compute run's outcome).
@@ -446,6 +449,15 @@ fn method(f: &mut ImplItemFn) -> syn::Result<Option<Method>> {
     if attrs.answers_stream && (kind != Kind::View || attrs.confirm) {
         return fail("`answers_stream` goes on a view");
     }
+    if attrs.job_delivery && (kind != Kind::Call || attrs.compute_result || attrs.accepts_body) {
+        return fail("`job_delivery` goes on a plain call method");
+    }
+    if attrs.job_delivery
+        && (attrs.public || attrs.allow_system || attrs.action_only || attrs.confirm)
+        || attrs.job_delivery && !attrs.allow_apps.is_empty()
+    {
+        return fail("a `job_delivery` method takes no caller attribute: only the node runs it");
+    }
     if attrs.compute_result && attrs.public {
         return fail("a `compute_result` method is not public: only the node runs it");
     }
@@ -557,6 +569,9 @@ fn abi_entry(m: &Method) -> Value {
     if m.attrs.compute_result {
         let _ = entry.insert("computeResult".into(), true.into());
     }
+    if m.attrs.job_delivery {
+        let _ = entry.insert("jobDelivery".into(), true.into());
+    }
     if m.attrs.accepts_body {
         let _ = entry.insert("acceptsBody".into(), true.into());
     }
@@ -663,9 +678,9 @@ fn run_arm(index: usize, m: &Method, state: &Type) -> TokenStream {
             None => quote! { #sdk::__private::encode(&__out) },
         }
     };
-    if m.attrs.compute_result {
+    if m.attrs.compute_result || m.attrs.job_delivery {
         if let [(name, ty)] = m.params.as_slice() {
-            // The node's outcome is one JSON object that the parameter takes whole.
+            // The node's outcome or delivery is one JSON object that the parameter takes whole.
             return quote! {
                 #index => {
                     let #name: #ty = #sdk::__private::decode_args::<#ty>(args)?;
@@ -738,6 +753,12 @@ pub fn expand(mut item: ItemImpl) -> syn::Result<TokenStream> {
                 ),
             ));
         }
+    }
+    if let Some(second) = methods.iter().filter(|m| m.attrs.job_delivery).nth(1) {
+        return Err(syn::Error::new_spanned(
+            &second.rust,
+            "an app has at most one `job_delivery` method",
+        ));
     }
     let (compute, app): (Vec<&Method>, Vec<&Method>) =
         methods.iter().partition(|m| m.kind == Kind::Compute);
@@ -861,6 +882,7 @@ fn dispatch(state: &Type, methods: &[&Method]) -> TokenStream {
         // The node admits the anonymous caller to a public view only through its own route.
         let public = m.attrs.public || m.attrs.public_view;
         let allow_system = m.attrs.allow_system;
+        let job_delivery = m.attrs.job_delivery;
         let apps = &m.attrs.allow_apps;
         quote! {
             #sdk::__private::Method {
@@ -869,6 +891,7 @@ fn dispatch(state: &Type, methods: &[&Method]) -> TokenStream {
                 public: #public,
                 allow_system: #allow_system,
                 allow_apps: &[#(#apps),*],
+                job_delivery: #job_delivery,
             }
         }
     });
@@ -1158,6 +1181,46 @@ mod tests {
         let out = out.replace(r#"\""#, "\"");
         assert!(out.contains(digest), "{out}");
         assert!(out.contains(result), "{out}");
+    }
+
+    #[test]
+    fn job_delivery_lands_in_the_abi_once_on_a_plain_call_only_the_node_runs() {
+        let item: ItemImpl = parse_quote! {
+            impl S {
+                #[app::job_delivery]
+                pub fn on_delivered(&mut self, job: String) -> Result<()> { Ok(()) }
+            }
+        };
+        let out = expand(item).unwrap().to_string().replace(r#"\""#, "\"");
+        let entry = r#""onDelivered":{"allowSystem":false,"confirm":false,"jobDelivery":true,"kind":"call""#;
+        assert!(out.contains(entry), "{out}");
+        for (attrs, why) in [
+            (quote::quote! { #[app::view] }, "plain call"),
+            (quote::quote! { #[app::accepts_body] }, "plain call"),
+            (quote::quote! { #[app::compute_result] }, "plain call"),
+            (quote::quote! { #[app::public] }, "only the node"),
+            (quote::quote! { #[app::allow(system)] }, "only the node"),
+            (quote::quote! { #[app::allow(app = "x")] }, "only the node"),
+            (quote::quote! { #[app::confirm] }, "only the node"),
+        ] {
+            let msg = refused(parse_quote! {
+                impl S {
+                    #[app::job_delivery]
+                    #attrs
+                    pub fn m(&mut self) -> Result<()> { Ok(()) }
+                }
+            });
+            assert!(msg.contains(why), "{attrs}: {msg}");
+        }
+        let msg = refused(parse_quote! {
+            impl S {
+                #[app::job_delivery]
+                pub fn a(&mut self) -> Result<()> { Ok(()) }
+                #[app::job_delivery]
+                pub fn b(&mut self) -> Result<()> { Ok(()) }
+            }
+        });
+        assert!(msg.contains("one `job_delivery`"), "{msg}");
     }
 
     #[test]

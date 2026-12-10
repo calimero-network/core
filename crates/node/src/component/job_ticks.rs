@@ -217,7 +217,11 @@ pub fn judge_commands(
                     return Err(BAD_COMMANDS);
                 }
                 let file = look(&d.file).ok_or(BAD_COMMANDS)?;
-                tick_out.delivers.push(Delivery { file, name: d.name });
+                tick_out.delivers.push(Delivery {
+                    file,
+                    name: d.name,
+                    queued_ms: 0,
+                });
             }
             Command::Finish(FinishCommand {}) => tick_out.end = Some(Ok(())),
             Command::Fail(f) if fail_reason_fits(&f.reason) => tick_out.end = Some(Err(f.reason)),
@@ -405,7 +409,11 @@ impl AppMachine {
         job.state_file = commands.state;
         for delivery in commands.delivers {
             let key = (job.id.clone(), job.delivery_count);
-            let _new = (self.state.component.tables.job_deliveries()).insert(key, delivery);
+            let queued = Delivery {
+                queued_ms: entry.ts_ms,
+                ..delivery
+            };
+            let _new = (self.state.component.tables.job_deliveries()).insert(key, queued);
             job.delivery_count += 1;
         }
         self.add_job_pins(&mut job, commands.pins);

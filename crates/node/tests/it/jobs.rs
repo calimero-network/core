@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Request};
+use calimero_identity::testing::SoftAuthenticator;
 use calimero_node::component::jobs::{job_file_id, Job, JobState};
 use calimero_node::node::ComputeLimits;
 use calimero_node::Node;
@@ -23,9 +24,15 @@ use common::{
 };
 
 async fn cluster_with_app() -> (Cluster, Client, String) {
+    let (c, owner, _pk, app) = cluster_with_owned_app().await;
+    (c, owner, app)
+}
+
+/// [`cluster_with_app`], and the owner's passkey.
+async fn cluster_with_owned_app() -> (Cluster, Client, SoftAuthenticator, String) {
     let both = common::components("fixture-compute");
     let c = Cluster::start_with(3, |cfg| cfg.allow_unsigned_bundles = false).await;
-    let (owner, _pk) = signed_up(&c, 0, "owner").await;
+    let (owner, pk) = signed_up(&c, 0, "owner").await;
     let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
     let compute = both.compute.expect("a compute component");
     let _installed = owner
@@ -45,7 +52,7 @@ async fn cluster_with_app() -> (Cluster, Client, String) {
         .map(wire)
         .unwrap();
     let app = created["appId"].as_str().unwrap().to_owned();
-    (c, owner, app)
+    (c, owner, pk, app)
 }
 
 const WAIT: Duration = Duration::from_secs(180);
@@ -180,19 +187,13 @@ async fn a_jobs_ticks_run_on_job_nodes_carrying_the_runners_state_until_it_finis
         .unwrap()
         .read_local(|m, _| m.run_record(&format!("{job}:t0")));
     let kept = &tick0.unwrap().final_.unwrap().outputs[0];
-    let deliveries = node
-        .hosted(&app)
-        .unwrap()
-        .read_local(|m, _| m.job_deliveries(&job));
-    let [delivered] = &deliveries[..] else {
-        panic!("{deliveries:?}")
-    };
+    let delivered = delivered_to(&owner, node, &app, &job).await;
     assert_eq!(
-        delivered.file.id,
-        job_file_id(&job, &kept.id),
+        delivered["files"],
+        json!([kept.id]),
         "tick 0's state, read by tick 1"
     );
-    assert_eq!(delivered.name, "state.txt");
+    assert_eq!(delivered["name"], "state.txt");
     assert!(record.state_file.is_none(), "tick 1 kept no state");
     assert_eq!(record.budget.held.fuel, 0);
     assert!(record.budget.used.fuel > 0);
@@ -257,6 +258,58 @@ async fn ended_job<'c>(
     (job, node)
 }
 
+/// What `app`'s `onDelivered` recorded for job `job`'s one delivery, once it reached the app and
+/// no row of it is left pending.
+async fn delivered_to(owner: &Client, node: &Node, app: &str, job: &str) -> Value {
+    let reached = || {
+        let pending = node
+            .hosted(app)
+            .unwrap()
+            .read_local(|m, _| m.job_deliveries(job));
+        job_of(node, app, job).delivered == 1 && pending.is_empty()
+    };
+    crate::harness::poll::until(WAIT, "the file reached the app", reached).await;
+    let said = owner
+        .apps()
+        .view(
+            app,
+            "delivery",
+            Some(json!({ "job": job, "index": 0 })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .unwrap();
+    serde_json::from_str(said.result.as_str().expect("no delivery recorded")).unwrap()
+}
+
+/// The SHA-256 and uploader of `app`'s own file `id`, as its record on `node` holds them.
+fn own_file(node: &Node, app: &str, id: &Value) -> (String, Option<String>) {
+    let raw: [u8; 32] = hex::decode(id.as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let record = node
+        .hosted(app)
+        .unwrap()
+        .read_local(|m, _| m.state.component.blobs.records.get(&raw).cloned())
+        .expect("the app holds no such file");
+    (hex::encode(&record.file.sha256.0), record.file.uploader)
+}
+
+/// Another instance of the compute package.
+async fn second_app(owner: &Client) -> String {
+    let created = owner
+        .apps()
+        .create(typed(
+            json!({ "name": "other", "package": "com.test.compute", "version": "1.0.0" }),
+        ))
+        .await
+        .map(wire)
+        .unwrap();
+    created["appId"].as_str().unwrap().to_owned()
+}
+
 fn job_of(node: &Node, app: &str, job: &str) -> Job {
     node.hosted(app)
         .unwrap()
@@ -289,24 +342,36 @@ async fn a_jobs_second_step_reads_what_its_first_made_on_a_job_node() {
         .unwrap()
         .read_local(|m, _| m.run_record(&format!("{job}:s0.0")));
     assert!(gone.is_none(), "tick 0's runs go once tick 2 starts");
-    let delivered = node
-        .hosted(&app)
-        .unwrap()
-        .read_local(|m, _| m.job_deliveries(&job));
-    let [out] = &delivered[..] else {
-        panic!("{delivered:?}")
-    };
+    let delivered = delivered_to(&owner, node, &app, &job).await;
+    let submitter = record.principal.account().unwrap();
+    assert_eq!(
+        (
+            &delivered["name"],
+            &delivered["submitter"],
+            &delivered["via"]
+        ),
+        (&json!("out.txt"), &json!(submitter), &Value::Null)
+    );
     let want = [&yaml[..], b"!!"].concat();
     assert_eq!(
-        (out.name.as_str(), out.file.size),
-        ("out.txt", want.len() as u64)
-    );
-    assert_eq!(
-        out.file.sha256,
-        sha256_hex(&want),
-        "each step appended once"
+        own_file(node, &app, &delivered["files"][0]),
+        (sha256_hex(&want), Some(format!("job:{job}"))),
+        "each step appended once, and the app holds its own copy"
     );
     assert_eq!(record.budget.held.fuel, 0);
+    let other = second_app(&owner).await;
+    let none = owner
+        .apps()
+        .view(
+            &other,
+            "delivery",
+            Some(json!({ "job": job, "index": 0 })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(none.result, Value::Null, "another app got the delivery");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -357,16 +422,10 @@ async fn a_jobs_step_runs_the_package_release_it_pinned_on_a_job_node() {
         (pins[0].package.as_str(), pins[0].version.as_str()),
         ("com.test.redact", "1.0.0")
     );
-    let delivered = node
-        .hosted(&app)
-        .unwrap()
-        .read_local(|m, _| m.job_deliveries(&job));
-    let [out] = &delivered[..] else {
-        panic!("{delivered:?}")
-    };
-    assert_eq!(out.name, "redacted.csv");
+    let delivered = delivered_to(&owner, node, &app, &job).await;
+    assert_eq!(delivered["name"], "redacted.csv");
     assert_eq!(
-        out.file.sha256,
+        own_file(node, &app, &delivered["files"][0]).0,
         sha256_hex(b"name,secret\nann,\n"),
         "the secret cells are dropped"
     );
@@ -411,6 +470,14 @@ async fn a_jobs_finals_draw_no_id_app_code_could_count() {
             .read_local(|m, _| m.job(&first).unwrap().state != JobState::Running)
     };
     crate::harness::poll::until(WAIT, "the job ended", ended).await;
+    let pending = || {
+        node.hosted(&app)
+            .unwrap()
+            .read_local(|m, _| m.job_deliveries(&first).is_empty())
+    };
+    crate::harness::poll::until(WAIT, "its deliveries ended", pending).await;
+    // A delivery runs the app's own method, so it draws an id as any call does.
+    let delivered = u64::from(job_of(node, &app, &first).delivered);
     let second = intent(&owner, &app, body).await.unwrap()["result"]
         .as_str()
         .unwrap()
@@ -418,8 +485,77 @@ async fn a_jobs_finals_draw_no_id_app_code_could_count() {
     let (term, seq) = drawn_at(&first);
     assert_eq!(
         drawn_at(&second),
-        (term, seq + 1),
+        (term, seq + 1 + delivered),
         "the first job's two tick finals drew ids app code sees"
     );
     drop(job_node);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deliveries_pending_across_an_upgrade_that_renames_the_method_reach_the_new_one() {
+    let (c, owner, mut pk, app) = cluster_with_owned_app().await;
+    let _job_node = with_job_node(&c).await;
+    let nodes = || c.nodes.iter().flatten().map(|n| &n.node);
+    // The leader's round reads the release, then waits here with each delivery pending.
+    for n in nodes() {
+        n.hold_deliveries(true);
+    }
+    let (first, _) = ended_job(&c, &owner, &app, "chain", b"one").await;
+    let (second, node) = ended_job(&c, &owner, &app, "chain", b"two").await;
+    for job in [&first, &second] {
+        let pending = node
+            .hosted(&app)
+            .unwrap()
+            .read_local(|m, _| m.job_deliveries(job));
+        assert_eq!(pending.len(), 1, "{job}'s delivery waits");
+    }
+    let v2 = common::components("fixture-compute-v2");
+    let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
+    let _installed = owner
+        .packages()
+        .upload(
+            mpk_with("com.test.compute", "2.0.0", &v2.app, None, &key),
+            Some(&home_org(&owner).await),
+        )
+        .await
+        .unwrap();
+    let up = owner
+        .apps()
+        .upgrade(&app, typed(json!({ "version": "2.0.0" })), Some(&mut pk))
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(up["status"], "ok", "{up}");
+    for n in nodes() {
+        n.hold_deliveries(false);
+    }
+    for job in [&first, &second] {
+        let node: &Node = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
+        let ended = || {
+            let pending = node
+                .hosted(&app)
+                .unwrap()
+                .read_local(|m, _| m.job_deliveries(job));
+            pending.is_empty()
+        };
+        crate::harness::poll::until(WAIT, "the delivery ended", ended).await;
+        assert_eq!(
+            job_of(node, &app, job).delivered,
+            1,
+            "{job} was dead-lettered"
+        );
+        let said = owner
+            .apps()
+            .view(
+                &app,
+                "delivery",
+                Some(json!({ "job": job, "index": 0 })),
+                Some(ViewsRequestConsistency::Strong),
+                None,
+            )
+            .await
+            .unwrap();
+        let said: Value = serde_json::from_str(said.result.as_str().unwrap()).unwrap();
+        assert_eq!(said["method"], "onFiles", "{said}");
+    }
 }

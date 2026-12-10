@@ -1099,6 +1099,7 @@ async fn a_confirm_method_a_stale_front_missed_still_asks_for_a_passkey() {
                 &calimero_node::component::ComponentCmd::Upgrade {
                     bundle: kv.clone(),
                     compute_bundle: None,
+                    job_delivery: None,
                     base_index: m.state.last_index,
                 },
             ))

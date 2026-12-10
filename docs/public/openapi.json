@@ -45486,6 +45486,9 @@
             "format": "int64",
             "minimum": 0
           },
+          "job": {
+            "type": "string"
+          },
           "app": {
             "type": "string"
           },
@@ -45508,7 +45511,7 @@
           "reason",
           "atMs"
         ],
-        "description": "A cross-app call that was never delivered: its sequence number, the target app and method, why, and when (`atMs`, Unix milliseconds)."
+        "description": "A cross-app call, or a job's delivered file, that never reached its method: its sequence number (a delivery's index, with its `job`), the target app and method, why, and when (`atMs`, Unix milliseconds)."
       },
       "Governance": {
         "type": "object",

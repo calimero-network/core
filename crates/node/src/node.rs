@@ -456,6 +456,10 @@ pub struct CallRequest {
     /// along on `internal/call`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_usage: Option<crate::component::budget::Units>,
+    /// A job's delivered file: which job and delivery. Set only by the app's own leader
+    /// (`Node::deliver_job_files`), its one ref in `refs`; peers pass it along on `internal/call`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<crate::component::job_deliveries::DeliveryFrom>,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
@@ -522,6 +526,7 @@ impl CallRequest {
             site: None,
             body: None,
             refs: Vec::new(),
+            delivery: None,
         }
     }
 
@@ -744,6 +749,8 @@ pub struct Node {
     /// Outbox messages this node failed to deliver as a source's leader: per
     /// (source app, seq), the attempts and the app time of the next one.
     xcall_retry: Mutex<HashMap<(String, u64), (u32, u64)>>,
+    /// Per app this node delivers job files for, the backoff of the delivery heading its queue.
+    delivery_retry: Mutex<HashMap<String, crate::component::job_deliveries::Backoff>>,
     /// Actions this node is running as their app's leader, and each owner's long-action time.
     actions_running: Mutex<crate::component::action::Runner>,
     /// When an action that timed out may run again, app time.
@@ -1395,6 +1402,7 @@ impl Node {
             swept: Mutex::new(HashMap::new()),
             peer_usage: Mutex::default(),
             xcall_retry: Mutex::new(HashMap::new()),
+            delivery_retry: Mutex::new(HashMap::new()),
             actions_running: Mutex::new(crate::component::action::Runner::default()),
             action_retry: Mutex::new(HashMap::new()),
             action_slots: Arc::new(tokio::sync::Semaphore::new(

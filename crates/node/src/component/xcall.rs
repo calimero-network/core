@@ -131,6 +131,9 @@ pub struct DeadLetter {
     /// Its outbox sequence number; for one sent with no budget left, which never takes
     /// one, the number the next message sent takes.
     pub seq: u64,
+    /// The job whose delivered file this was; `seq` is then the delivery's index, not a message's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
     pub app: String,
     pub method: String,
     pub reason: String,
@@ -266,7 +269,7 @@ impl XcallHead {
         true
     }
 
-    fn dead(
+    pub(super) fn dead(
         &mut self,
         tables: &AppTables,
         seq: u64,
@@ -285,11 +288,17 @@ impl XcallHead {
         }
         let letter = DeadLetter {
             seq,
+            job: None,
             app: app.to_owned(),
             method: method.to_owned(),
             reason,
             at_ms,
         };
+        self.push_dead(tables, letter);
+    }
+
+    /// Keeps `letter` among the newest [`MAX_DEAD_LETTERS`].
+    pub(super) fn push_dead(&mut self, tables: &AppTables, letter: DeadLetter) {
         let _new = tables.dead_letters().insert(self.dead_next, letter);
         self.dead_next += 1;
         while self.dead_next - self.dead_first > MAX_DEAD_LETTERS {

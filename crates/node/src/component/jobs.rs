@@ -230,6 +230,11 @@ pub enum StepStatus {
 pub struct Delivery {
     pub file: RunInputRef,
     pub name: String,
+    /// The entry timestamp it was queued at: retried for [`XCALL_WINDOW_MS`] from it.
+    ///
+    /// [`XCALL_WINDOW_MS`]: crate::component::xcall::XCALL_WINDOW_MS
+    #[serde(default)]
+    pub queued_ms: u64,
 }
 
 /// What a submit named, as the outcome carries it.
