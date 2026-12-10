@@ -1,9 +1,10 @@
 name: Release
 
-# A release cut builds and publishes: the push to master of a commit titled
-# `chore(release): cut X.Y.Z` (its pull request's title), where X.Y.Z
+# A release cut builds and publishes: the push to master or to release/X.Y of a
+# commit titled `chore(release): cut X.Y.Z` (its pull request's title), where X.Y.Z
 # is the release the root Cargo.toml carries. `prepare` names the cut X.Y.Z-rc.N, N
-# one more than the highest -rc.N of any tag (one counter, never reset), and creates its tag and GitHub pre-release, holding a lock no other cut
+# one more than the highest -rc.N of any tag (one counter for every branch, never
+# reset), and creates its tag and GitHub pre-release, holding a lock no other cut
 # can take meanwhile (scripts/release-cut.py, RELEASING.md). Every job builds and
 # publishes under that name (CALIMERO_RELEASE for the binaries, `release-cut.py
 # stamp` for the crates and the SDKs). It publishes the binaries (Linux
@@ -12,7 +13,9 @@ name: Release
 # installs from this repository's tag) and the downstream bump PRs (cargo and tee;
 # npm and mobile once those SDKs are published), and the merod image (amd64 and
 # arm64) under the cut's name and `prerelease`, once that image passed its smoke e2e.
-# Cuts run from master only. Any other push builds nothing: `prepare` decides in seconds. PRs and the merge
+# A cut on release/X.Y publishes the same, but moves no `prerelease` image tag, no
+# Homebrew formula and no fleet bump (those follow master's cuts). Any other push
+# builds nothing: `prepare` decides in seconds. PRs and the merge
 # queue build no release: ci-checks tests every crate, and e2e.yml runs a release
 # merod in the queue. `workflow_dispatch` builds and tests a release on any branch
 # and publishes nothing, except a promotion: dispatched from a candidate tag with
@@ -24,6 +27,7 @@ on:
   push:
     branches:
       - master
+      - "release/*"
   workflow_dispatch:
     inputs:
       promote:
@@ -63,8 +67,8 @@ jobs:
     name: Prepare
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # The lock every cut takes from naming to creating its tag, so two cuts (two
-    # quick merges) never take the same number. A push
+    # The lock every cut takes from naming to creating its tag, so two cuts (master
+    # and a release branch, or two quick merges) never take the same number. A push
     # that is no cut gets a group of its own and never waits. A third cut that
     # arrives while one runs and one waits cancels the waiting one (GitHub keeps one
     # pending run per group): re-run that one, and it takes the next number.
@@ -718,6 +722,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Master's cuts only: a release branch's candidates move no formula.
   brew-update:
     name: Update Homebrew Tap
     if: github.ref == 'refs/heads/master' && needs.prepare.outputs.binary_release == 'true'
@@ -948,6 +953,8 @@ jobs:
       SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
       SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
 
+  # The fleet bumps follow master's cuts only: a release branch's candidates open no
+  # bump pull request (its hotfix bump into mero-tee's matching branch is not built yet).
   # The apps that pin the JavaScript SDKs, once both are published.
   fleet-bump-npm:
     name: Open SDK npm bump PRs

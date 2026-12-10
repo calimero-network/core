@@ -2,10 +2,10 @@
 """Names a release cut, and stamps that name into a checkout.
 
 A cut is the push of a commit titled `chore(release): cut X.Y.Z` (its pull
-request's title) to master. The commit carries the release
+request's title) to master or to `release/X.Y`. The commit carries the release
 `X.Y.Z` in `[workspace.metadata.workspaces]` of the root Cargo.toml (an older
 candidate's suffix, `X.Y.Z-rc.N`, is ignored); the cut takes the next number of
-one counter shared by every release and never reset, the highest `-rc.N` among
+one counter shared by every branch and never reset, the highest `-rc.N` among
 the repository's tags from 1.0.0 on plus one: `X.Y.Z-rc.N` (the 0.x lines kept
 counters of their own; 0.11.0 reached rc.90). release.yml runs this
 under a lock, so two cuts never take the same number.
@@ -16,7 +16,7 @@ under a lock, so two cuts never take the same number.
         that point at the commit being cut. A cut whose commit already carries a
         candidate tag of its release reuses that name (a re-run), never a new one.
         Exit 2 when the push is a cut that cannot be named (the title names
-        another release, or the branch is not master).
+        another release, or the branch is not that release's).
 
     release-cut.py promotion --ref REF --tags FILE --here FILE
         Prints `candidate=`, `final=` and `latest=` lines for $GITHUB_OUTPUT: a
@@ -48,6 +48,7 @@ CARGO_TOML = ROOT / "Cargo.toml"
 CORE_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$")
 CANDIDATE_TAG_RE = re.compile(r"^(\d+\.\d+\.\d+)-rc\.(\d+)$")
 CUT_SUBJECT_RE = re.compile(r"^chore\(release\): cut (\d+\.\d+\.\d+)(?:-rc\.\d+)?(?:\s|$)")
+RELEASE_BRANCH_RE = re.compile(r"^refs/heads/release/(\d+)\.(\d+)$")
 
 
 class CutError(Exception):
@@ -68,10 +69,15 @@ def cut_release(subject: str) -> str | None:
     return m.group(1) if m else None
 
 
-def check_branch(ref: str) -> None:
-    """A cut runs from master only."""
-    if ref != "refs/heads/master":
-        raise CutError(f"{ref} is not master; a cut runs only from master")
+def check_branch(release: str, ref: str) -> None:
+    """A cut runs from master, or from `release/X.Y` for an `X.Y.*` release."""
+    if ref == "refs/heads/master":
+        return
+    m = RELEASE_BRANCH_RE.match(ref)
+    if not m:
+        raise CutError(f"{ref} is neither master nor a release/X.Y branch; a cut runs only from those")
+    if release.split(".")[:2] != [m.group(1), m.group(2)]:
+        raise CutError(f"{ref} cuts {m.group(1)}.{m.group(2)}.* releases; this commit carries {release}")
 
 
 # The counter starts with 1.0.0: the 0.x lines numbered their own candidates
@@ -96,7 +102,7 @@ def plan(version: str, ref: str, subject: str, tags: list[str], here: list[str])
     release = release_of(version)
     if cuts != release:
         raise CutError(f"the title cuts {cuts}, but the commit carries {release} in Cargo.toml")
-    check_branch(ref)
+    check_branch(release, ref)
     own = sorted(
         (int(m.group(2)), t.strip())
         for t in here
