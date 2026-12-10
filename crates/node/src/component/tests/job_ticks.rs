@@ -2609,3 +2609,111 @@ fn a_sweep_with_a_large_release_backlog_reads_at_most_its_budget() {
     );
     assert!(left > backlog - JOB_RELEASE_STEP, "{left} still queued");
 }
+
+#[test]
+fn a_job_with_nothing_to_release_is_slimmed_behind_many_ended_jobs_with_active_runs() {
+    let mut w = submitted(None);
+    let run = w.record(T0);
+    cancel(&mut w, person());
+    assert!(
+        w.record(T0).state.is_active(),
+        "the cancelled job's run is still active"
+    );
+    let ended = job(&w);
+    let c = &mut w.r.machine.state.component;
+    let stuck = JOB_RELEASE_STEP / JOB_SLIM_ROWS + 10;
+    for id in (0..stuck)
+        .map(|i| format!("a{i:03}"))
+        .chain(["z".to_owned()])
+    {
+        let _new = c.tables.jobs().insert(
+            id.clone(),
+            Job {
+                id: id.clone(),
+                ..ended.clone()
+            },
+        );
+        let _new = c.tables.job_releasing().insert(id.clone(), 0);
+        if id != "z" {
+            let record = RunRecord {
+                run: format!("{id}:t0"),
+                job: Some(id.clone()),
+                ..run.clone()
+            };
+            let _new = c.tables.job_runs().insert(record.run.clone(), record);
+        }
+    }
+    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    sweep_at(&mut w, at);
+    assert!(
+        !queued(&w, "z"),
+        "z has no runs or files left and is not slimmed"
+    );
+    assert!(w.r.machine.job("z").unwrap().slim_until_ms != 0);
+}
+
+fn kept_of(w: &World, who: &Caller) -> u32 {
+    let account = who.account().unwrap();
+    w.r.machine
+        .state
+        .component
+        .tables
+        .kept_jobs()
+        .get(account)
+        .unwrap_or(0)
+}
+
+fn slimmed_of(w: &World, who: &Caller) -> u32 {
+    let account = who.account().unwrap();
+    let rows = w.r.machine.state.component.tables.jobs().under(&[]);
+    let n = rows
+        .into_iter()
+        .filter(|(_, j)| j.slim_until_ms != 0 && j.principal.account() == Some(account))
+        .count();
+    u32::try_from(n).unwrap()
+}
+
+fn assert_counts_match(w: &World, at: &str) {
+    for who in [person(), bob()] {
+        assert_eq!(kept_of(w, &who), slimmed_of(w, &who), "{at}: {who:?}");
+    }
+}
+
+#[test]
+fn the_kept_count_equals_the_slimmed_rows_through_every_sweep_until_all_are_gone() {
+    let mut w = world();
+    ada_ends_jobs(&mut w, 6);
+    call_with(
+        &mut w,
+        bob(),
+        None,
+        vec![submit_of("j0-20-0", submission())],
+    );
+    assert!(
+        w.r.machine.job("j0-20-0").is_some(),
+        "j0-20-0 was not submitted"
+    );
+    end_tick(&mut w, "j0-20-0:t0", &finish_list(), vec![file_mark(4)]);
+    let release = JobChange::Release {
+        job: "j0-3-0".into(),
+    };
+    call_with(&mut w, person(), None, vec![release]);
+    let start = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    for k in 0..12 {
+        sweep_at(&mut w, start + k * RELEASE_EVERY_MS);
+        assert_counts_match(&w, &format!("release sweep {k}"));
+    }
+    assert_eq!(kept_of(&w, &person()), 6);
+    assert_eq!(kept_of(&w, &bob()), 1);
+    for k in 0..12 {
+        sweep_at(&mut w, start + JOB_KEEP_MS + k * RELEASE_EVERY_MS);
+        assert_counts_match(&w, &format!("removal sweep {k}"));
+    }
+    assert_eq!(kept_of(&w, &person()) + kept_of(&w, &bob()), 0);
+    let t = &w.r.machine.state.component.tables;
+    assert!(
+        t.kept_jobs().under(&[]).is_empty(),
+        "no keptJobs row is left"
+    );
+    assert!(t.job_releasing().under(&[]).is_empty());
+}
