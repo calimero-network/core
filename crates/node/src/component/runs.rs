@@ -217,6 +217,9 @@ pub struct RunRecord {
     /// The pipeline step this run belongs to, if a pipeline started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<PipelineLink>,
+    /// The job this run is a tick of: the node started it, and no app code reaches it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
     /// The step cache key of a pipeline step run; a done run writes its entry under it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_key: Option<String>,
@@ -505,6 +508,10 @@ impl Outcome {
         for start in &mut self.compute_starts {
             owner.clone_into(&mut start.owner);
         }
+        for change in &mut self.job_changes {
+            let super::jobs::JobChange::Submit { owner: named, .. } = change;
+            owner.clone_into(named);
+        }
     }
 }
 
@@ -527,7 +534,7 @@ impl AppMachine {
     }
 
     /// Up to `limit` records older than `before` `(start_ts_ms, run)`, newest first, and the key to
-    /// continue from. Reads every kept record: at most `MAX_ACTIVE_RUNS` + `FINISHED_RUNS_KEPT`.
+    /// continue from; a job's runs are seen only through its status. Reads every kept record: at most `MAX_ACTIVE_RUNS` + `FINISHED_RUNS_KEPT`.
     #[must_use]
     pub fn runs_page(
         &self,
@@ -540,6 +547,7 @@ impl AppMachine {
             .iter()
             .chain(&head.finished_runs)
             .filter_map(|run| self.run_record(run))
+            .filter(|r| r.job.is_none())
             .filter(|r| before.is_none_or(|(ts, run)| (r.start_ts_ms, &r.run) < (*ts, run)))
             .collect();
         all.sort_by(|a, b| (b.start_ts_ms, &b.run).cmp(&(a.start_ts_ms, &a.run)));
@@ -575,6 +583,7 @@ impl AppMachine {
                     .active_runs()
                     .into_iter()
                     .filter(|id| Some(id.as_str()) != ending)
+                    .filter(|id| !self.state.component.head.job_runs.contains(id))
                     .collect(),
                 open_jobs: self
                     .state
@@ -599,56 +608,12 @@ impl AppMachine {
         outcome: &Outcome,
     ) {
         for start in &outcome.compute_starts {
-            let head = &mut self.state.component.head;
-            let known = head.active_runs.contains(&start.run)
-                || self.state.component.tables.runs().contains_key(&start.run);
-            if known || head.active_runs.len() >= host::MAX_ACTIVE_RUNS {
-                continue;
-            }
-            let Some(bundle) = self.state.bundle.clone() else {
-                continue;
-            };
-            if !self.holds_files(&start.inputs) {
-                continue;
-            }
-            let record = RunRecord {
-                run: start.run.clone(),
-                method: start.method.clone(),
-                args: start.args.clone(),
-                args_hash: hex::encode(calimero_identity::sha256(&start.args.0)),
-                inputs: start.inputs.clone(),
-                caps: start.caps,
-                result_method: start.result_method.clone(),
-                bundle,
-                compute_bundle: self.state.component.head.compute_bundle.clone(),
-                caller: caller.clone(),
-                owner: start.owner.clone(),
-                start_ts_ms: ts_ms,
-                state: RunState::Queued,
-                cancel_requested: false,
-                attempts: Vec::new(),
-                final_: None,
-                pipeline: None,
-                cache_key: None,
-                pool: None,
-                log: None,
-            };
-            let _new = self
-                .state
-                .component
-                .tables
-                .runs()
-                .insert(record.run.clone(), record);
-            let _new = self
-                .state
-                .component
-                .head
-                .active_runs
-                .insert(start.run.clone());
-            self.pin_inputs(tx, &start.inputs, 1, ts_ms);
+            let compute = self.state.component.head.compute_bundle.clone();
+            let _started = self.start_run(tx, ts_ms, caller, start, (None, compute));
         }
         for run in &outcome.compute_cancels {
-            if !self.state.component.head.active_runs.contains(run) {
+            let head = &self.state.component.head;
+            if !head.active_runs.contains(run) || head.job_runs.contains(run) {
                 continue;
             }
             if let Some(mut record) = self.state.component.tables.runs().get(run) {
@@ -661,6 +626,67 @@ impl AppMachine {
                     .insert(record.run.clone(), record);
             }
         }
+    }
+
+    /// Records `start` as a queued run of `job`, or of the app's code when none, that executes
+    /// `compute_bundle`; false, recording nothing, when its id is known, the app's active runs are
+    /// full (job runs are not the app's), or an input is not one the run may read.
+    pub(super) fn start_run(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        ts_ms: u64,
+        caller: &Caller,
+        start: &ComputeStart,
+        (job, compute_bundle): (Option<&str>, Option<String>),
+    ) -> bool {
+        let head = &self.state.component.head;
+        let known = head.active_runs.contains(&start.run)
+            || self.state.component.tables.runs().contains_key(&start.run);
+        let full = head.active_runs.len() - head.job_runs.len() >= host::MAX_ACTIVE_RUNS;
+        if known || (job.is_none() && full) {
+            return false;
+        }
+        let Some(bundle) = self.state.bundle.clone() else {
+            return false;
+        };
+        let readable = match job {
+            Some(job) => self.holds_job_files(job, &start.inputs),
+            None => self.holds_files(&start.inputs),
+        };
+        if !readable {
+            return false;
+        }
+        let record = RunRecord {
+            run: start.run.clone(),
+            method: start.method.clone(),
+            args: start.args.clone(),
+            args_hash: hex::encode(calimero_identity::sha256(&start.args.0)),
+            inputs: start.inputs.clone(),
+            caps: start.caps,
+            result_method: start.result_method.clone(),
+            bundle,
+            compute_bundle,
+            caller: caller.clone(),
+            owner: start.owner.clone(),
+            start_ts_ms: ts_ms,
+            state: RunState::Queued,
+            cancel_requested: false,
+            attempts: Vec::new(),
+            final_: None,
+            pipeline: None,
+            job: job.map(str::to_owned),
+            cache_key: None,
+            pool: None,
+            log: None,
+        };
+        let _new = (self.state.component.tables.runs()).insert(record.run.clone(), record);
+        let head = &mut self.state.component.head;
+        let _new = head.active_runs.insert(start.run.clone());
+        if job.is_some() {
+            let _new = head.job_runs.insert(start.run.clone());
+        }
+        self.pin_inputs(tx, &start.inputs, 1, ts_ms);
+        true
     }
 
     /// `computeAttempt`: the next attempt of an active run that was not cancelled.
@@ -687,6 +713,9 @@ impl AppMachine {
         if entry.attempt > 1 {
             if let Err(why) = self.hold_retry(&record) {
                 return no_op(why);
+            }
+            if !self.hold_job_retry(&record) {
+                return no_op(super::pipelines::BUDGET_EXHAUSTED);
             }
         }
         record.state = RunState::Running;
@@ -725,7 +754,8 @@ impl AppMachine {
             return Applied::conflict(index, STALE_BASE);
         }
         record.state = entry.outcome.state();
-        let log = self.kept_log(entry);
+        // A job run's log is the runner's or a step's writing, which app code never reads.
+        let log = self.kept_log(entry).filter(|_| record.job.is_none());
         record.log = log.map(|log| RunInputRef {
             id: log.id.clone(),
             size: log.size,
@@ -739,9 +769,9 @@ impl AppMachine {
             ts_ms: entry.ts_ms,
             id_term: entry.id_term,
             id_seq: entry.id_seq,
-            message: entry
-                .report
-                .as_ref()
+            // A job run's message is the runner's or a step's writing, which no one reads.
+            message: (entry.report.as_ref())
+                .filter(|_| record.job.is_none())
                 .map(|r| r.message.clone())
                 .unwrap_or_default(),
             reported: entry.report.is_some(),
@@ -757,9 +787,11 @@ impl AppMachine {
         // Registered before the result method's diff, so a `BlobRef` it stores is counted.
         // Only a signed done report carries outputs (`check_final`), so these are a done run's.
         let taint = &entry.origins.sources;
-        for output in &entry.outputs {
-            let blobs = &mut self.state.component.blobs;
-            blobs.add_output(tx, output, entry.ts_ms, taint);
+        if record.job.is_none() {
+            for output in &entry.outputs {
+                let blobs = &mut self.state.component.blobs;
+                blobs.add_output(tx, output, entry.ts_ms, taint);
+            }
         }
         if let (Some(log), Some(held)) = (log, &record.log) {
             let blobs = &mut self.state.component.blobs;
@@ -771,6 +803,7 @@ impl AppMachine {
         Self::write_step_proof(&self.state.component.tables, &record, entry);
         let tainted = !taint.is_empty();
         self.settle_step_run(tx, &record, &entry.outputs, (result, tainted), entry.ts_ms);
+        self.end_job_run(tx, &record, entry);
         self.apply_component_outcome(
             tx,
             index,
@@ -833,6 +866,7 @@ impl AppMachine {
     fn finish_run(&mut self, tx: &mut StateTx<'_>, run: &str, ts_ms: u64) {
         let head = &mut self.state.component.head;
         let _was = head.active_runs.remove(run);
+        let _was = head.job_runs.remove(run);
         head.finished_runs.push_back(run.to_owned());
         let mut dropped = Vec::new();
         while head.finished_runs.len() > FINISHED_RUNS_KEPT {

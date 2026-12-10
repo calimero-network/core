@@ -32,6 +32,7 @@ pub mod action;
 pub mod blobs;
 pub mod budget;
 mod holds;
+mod job_ticks;
 pub mod jobs;
 mod pipelines;
 mod proofs;
@@ -1185,6 +1186,9 @@ pub struct ComponentHead {
     /// The last finished runs, oldest first; their records are kept until they leave it.
     #[serde(default)]
     pub finished_runs: VecDeque<String>,
+    /// The active runs a job started (ticks): in `active_runs`, but never the app code's.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub job_runs: BTreeSet<String>,
     /// The ids of the jobs that are open (at most `MAX_OPEN_JOBS`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub open_jobs: BTreeSet<String>,
@@ -1868,7 +1872,12 @@ impl AppMachine {
             }) => self.note_id(*id_term, *id_seq),
             Ok(ComponentCmd::Call(call)) => self.note_id(call.id_term, call.id_seq),
             Ok(ComponentCmd::Tick(tick)) => self.note_id(tick.id_term, tick.id_seq),
-            Ok(ComponentCmd::ComputeFinal(done)) => self.note_id(done.id_term, done.id_seq),
+            // A job run's final runs no app code, so app code's ids never count it.
+            Ok(ComponentCmd::ComputeFinal(done))
+                if self.run_record(&done.run).is_none_or(|r| r.job.is_none()) =>
+            {
+                self.note_id(done.id_term, done.id_seq);
+            }
             _ => {}
         }
         let applied = match cmd {
@@ -2575,6 +2584,7 @@ mod tests {
         crate::stored::read(&entry[1..]).unwrap()
     }
 
+    mod job_ticks;
     mod jobs;
     mod pipelines;
     mod runs;

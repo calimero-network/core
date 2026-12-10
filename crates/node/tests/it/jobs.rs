@@ -1,14 +1,18 @@
 //! Jobs through a cluster: the budget a call states over HTTP reaches the call's entry and the job
-//! app code submits, and every bad budget is refused before anything runs.
+//! app code submits, every bad budget is refused before anything runs, and a job's ticks run on
+//! job nodes until the runner finishes.
 
 #![allow(
     clippy::result_large_err,
     reason = "the helper passes on calimero_client::Error as the client returns it"
 )]
 
+use std::time::Duration;
+
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Request};
-use calimero_node::component::jobs::job_file_id;
+use calimero_node::component::jobs::{job_file_id, JobState};
+use calimero_node::node::ComputeLimits;
 use calimero_node::Node;
 use serde_json::{json, Value};
 
@@ -41,6 +45,8 @@ async fn cluster_with_app() -> (Cluster, Client, String) {
     let app = created["appId"].as_str().unwrap().to_owned();
     (c, owner, app)
 }
+
+const WAIT: Duration = Duration::from_secs(180);
 
 async fn intent(owner: &Client, app: &str, body: Value) -> calimero_client::Result<Value> {
     owner
@@ -129,4 +135,136 @@ async fn every_bad_budget_is_refused_at_the_route_before_anything_runs() {
         .await
         .unwrap_err();
     assert_eq!(view.code(), Some("BAD_MAX_USAGE"), "{view}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_jobs_ticks_run_on_job_nodes_carrying_the_runners_state_until_it_finishes() {
+    let (c, owner, app) = cluster_with_app().await;
+    for n in c.nodes.iter().flatten() {
+        n.node.set_compute_limits(ComputeLimits {
+            poll: Duration::from_millis(200),
+            ..ComputeLimits::default()
+        });
+    }
+    let job_node = c.start_job_node(4, |_| {}).await;
+    c.register_job_node(4, &job_node.url).await;
+    let yaml = owner
+        .upload_bytes(&app, b"steps: []".to_vec())
+        .await
+        .unwrap();
+    let yaml = yaml["id"].as_str().unwrap().to_owned();
+    let stated = json!({ "fuel": "100000000000", "wallMs": "600000" });
+    let args = json!({ "runner": "runner", "yaml": yaml, "inputs": [] });
+    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
+    let answer = intent(&owner, &app, body).await.unwrap();
+    let job = answer["result"].as_str().unwrap().to_owned();
+
+    let leader = c.app_leader(&app).unwrap();
+    let node: &Node = &c.nodes[leader].as_ref().unwrap().node;
+    let read = || {
+        node.hosted(&app)
+            .unwrap()
+            .read_local(|m, _| m.job(&job).unwrap())
+    };
+    crate::harness::poll::until(WAIT, "the job ended", || read().state != JobState::Running).await;
+    let record = read();
+    assert_eq!(
+        (record.state, record.reason.as_deref()),
+        (JobState::Finished, None)
+    );
+    assert_eq!((record.ticks, record.runs), (2, 2));
+    let tick0 = node
+        .hosted(&app)
+        .unwrap()
+        .read_local(|m, _| m.run_record(&format!("{job}.t0")));
+    let kept = &tick0.unwrap().final_.unwrap().outputs[0];
+    let [delivered] = &record.deliveries[..] else {
+        panic!("{:?}", record.deliveries)
+    };
+    assert_eq!(
+        delivered.file.id,
+        job_file_id(&job, &kept.id),
+        "tick 0's state, read by tick 1"
+    );
+    assert_eq!(delivered.name, "state.txt");
+    assert!(record.state_file.is_none(), "tick 1 kept no state");
+    assert_eq!(record.budget.held.fuel, 0);
+    assert!(record.budget.used.fuel > 0);
+    let status = owner
+        .apps()
+        .view(
+            &app,
+            "jobState",
+            Some(json!({ "job": job })),
+            Some(ViewsRequestConsistency::Strong),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(status.result, "finished");
+    let t0 = format!("{job}.t0");
+    let listed = owner.apps().runs(&app, None, None).await.unwrap();
+    assert!(
+        listed.runs.iter().all(|r| r.run != t0),
+        "a job's run is listed"
+    );
+    let e = owner.apps().run(&app, &t0).await.unwrap_err();
+    assert_eq!(
+        e.code(),
+        Some("NOT_FOUND"),
+        "a job is seen only through jobs.status"
+    );
+    drop(job_node);
+}
+
+/// The `(term, seq)` the id of job `job` was drawn at.
+fn drawn_at(job: &str) -> (u64, u64) {
+    let mut parts = job
+        .trim_start_matches('j')
+        .split('-')
+        .map(|n| n.parse().unwrap());
+    (parts.next().unwrap(), parts.next().unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_jobs_finals_draw_no_id_app_code_could_count() {
+    let (c, owner, app) = cluster_with_app().await;
+    for n in c.nodes.iter().flatten() {
+        n.node.set_compute_limits(ComputeLimits {
+            poll: Duration::from_millis(200),
+            ..ComputeLimits::default()
+        });
+    }
+    let job_node = c.start_job_node(4, |_| {}).await;
+    c.register_job_node(4, &job_node.url).await;
+    let yaml = owner
+        .upload_bytes(&app, b"steps: []".to_vec())
+        .await
+        .unwrap();
+    let args = json!({ "runner": "runner", "yaml": yaml["id"], "inputs": [] });
+    let stated = json!({ "fuel": "100000000000", "wallMs": "600000" });
+    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
+    let first = intent(&owner, &app, body.clone()).await.unwrap()["result"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let leader = c.app_leader(&app).unwrap();
+    let node: &Node = &c.nodes[leader].as_ref().unwrap().node;
+    let ended = || {
+        node.hosted(&app)
+            .unwrap()
+            .read_local(|m, _| m.job(&first).unwrap().state != JobState::Running)
+    };
+    crate::harness::poll::until(WAIT, "the job ended", ended).await;
+    let second = intent(&owner, &app, body).await.unwrap()["result"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (term, seq) = drawn_at(&first);
+    assert_eq!(
+        drawn_at(&second),
+        (term, seq + 1),
+        "the first job's two tick finals drew ids app code sees"
+    );
+    drop(job_node);
 }

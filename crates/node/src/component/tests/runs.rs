@@ -2019,7 +2019,7 @@ fn owner_cmd(w: &mut World, cmd: &ComponentCmd) -> Applied {
 }
 
 /// The `OutputRef` a job reports for `mark`.
-fn reported_as(mark: &FileMark) -> OutputRef {
+pub(super) fn reported_as(mark: &FileMark) -> OutputRef {
     OutputRef {
         id: mark.id.clone(),
         size: mark.size,

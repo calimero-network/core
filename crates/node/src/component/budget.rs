@@ -281,6 +281,7 @@ mod tests {
                 reported: false,
             }),
             pipeline: None,
+            job: None,
             cache_key: None,
             pool: None,
             log: None,
