@@ -29,6 +29,7 @@ mod deployment;
 mod dev;
 #[cfg(test)]
 mod doc_commands;
+mod endpoints;
 mod env;
 mod file;
 mod group;
@@ -42,6 +43,7 @@ mod pipeline;
 mod proxy;
 mod registry;
 
+use endpoints::EndpointProfile;
 use env::{json_arg, load_dev_passkey, save_passkey, to_json, write_private, Env, Home, Trust};
 
 #[derive(Debug, Parser)]
@@ -74,6 +76,19 @@ struct Cli {
     /// Directory for meroctl's saved nodes and sessions.
     #[arg(long, value_name = "PATH", env = "CALIMERO_HOME", default_value_os_t = default_home())]
     home: PathBuf,
+    /// Which Calimero Cloud: its app registry and Cloud API, and saved nodes,
+    /// sessions and credentials of its own. A flag naming one endpoint
+    /// (`--registry`, `--cloud`, `--url`) or its variable wins. Not the TEE
+    /// image profiles (`--tee-profiles`): it changes no trust.
+    #[arg(
+        long = "profile",
+        value_name = "NAME",
+        env = "CALIMERO_PROFILE",
+        value_enum,
+        default_value_t = EndpointProfile::Production,
+        global = true
+    )]
+    endpoint_profile: EndpointProfile,
     /// The node's URL (any node of the cluster).
     #[arg(long, value_name = "URL", env = "CALIMERO_API")]
     api: Option<String>,
@@ -89,7 +104,8 @@ struct Cli {
     /// Trust a release's debug profiles (the host can read a debug image's memory).
     #[arg(long)]
     allow_debug_profiles: bool,
-    /// Image profiles a real node's signed mero-tee release must list it under.
+    /// Image profiles a real node's signed mero-tee release must list it under
+    /// (TEE images, not the endpoint `--profile`).
     #[arg(long, env = "CALIMERO_TEE_PROFILES", value_delimiter = ',')]
     tee_profiles: Vec<String>,
     /// The oldest mero-tee release to trust.
@@ -397,6 +413,7 @@ async fn main() -> eyre::Result<()> {
     };
     let home = Home {
         dir: cli.home.clone(),
+        profile: cli.endpoint_profile,
     };
     if let Cmd::Node(cmd) = &cli.cmd {
         return print(&node::run(cmd, &home)?);
@@ -1176,6 +1193,131 @@ mod tests {
         ] {
             let parsed = Cli::try_parse_from(args);
             assert!(parsed.is_ok(), "{args:?}: {}", parsed.unwrap_err());
+        }
+    }
+
+    /// `--profile` (or `CALIMERO_PROFILE`) picks the registry and Cloud a
+    /// command reaches: production unless it says staging; a flag naming the
+    /// endpoint wins. The variables are not read here: an explicit
+    /// `--profile` beats `CALIMERO_PROFILE`, and an endpoint flag beats its
+    /// variable, as clap orders them.
+    mod endpoint_profile {
+        use clap::Parser;
+
+        use super::super::{Cli, Cmd};
+        use crate::app::AppCmd;
+        use crate::endpoints::{EndpointProfile, PRODUCTION, STAGING};
+        use crate::env::Home;
+
+        fn parse(args: &[&str]) -> (Home, Cmd) {
+            let cli = Cli::try_parse_from(args).unwrap();
+            let home = Home {
+                dir: cli.home.clone(),
+                profile: cli.endpoint_profile,
+            };
+            (home, cli.cmd)
+        }
+
+        /// The registry `meroctl registry` reads.
+        fn registry(args: &[&str]) -> String {
+            let (home, cmd) = parse(args);
+            let Cmd::Registry(r) = cmd else {
+                panic!("not a registry command: {args:?}")
+            };
+            home.registry_url(r.registry.as_deref())
+        }
+
+        /// The registry and Cloud `meroctl app publish --org` reaches.
+        fn publish(args: &[&str]) -> (String, String) {
+            let (home, cmd) = parse(args);
+            let Cmd::App(AppCmd::Publish(a)) = cmd else {
+                panic!("not app publish: {args:?}")
+            };
+            (
+                home.registry_url(a.registry.as_deref()),
+                home.cloud_url(a.cloud.as_deref()),
+            )
+        }
+
+        #[test]
+        fn production_is_the_default() {
+            let (home, _) = parse(&["meroctl", "registry", "list"]);
+            assert_eq!(home.profile, EndpointProfile::Production);
+            assert_eq!(
+                registry(&["meroctl", "registry", "list"]),
+                PRODUCTION.registry
+            );
+            assert_eq!(
+                publish(&["meroctl", "app", "publish", "a.mpk", "--org", "o"]),
+                (PRODUCTION.registry.to_owned(), PRODUCTION.cloud.to_owned())
+            );
+        }
+
+        #[test]
+        fn staging_selects_stagings_endpoints() {
+            // Before the command, or after it (the flag is global).
+            for args in [
+                &["meroctl", "--profile", "staging", "registry", "list"][..],
+                &["meroctl", "registry", "list", "--profile", "staging"],
+            ] {
+                assert_eq!(registry(args), STAGING.registry, "{args:?}");
+            }
+            assert_eq!(
+                publish(&[
+                    "meroctl",
+                    "--profile",
+                    "staging",
+                    "app",
+                    "publish",
+                    "a.mpk",
+                    "--org",
+                    "o"
+                ]),
+                (STAGING.registry.to_owned(), STAGING.cloud.to_owned())
+            );
+        }
+
+        #[test]
+        fn an_explicit_endpoint_flag_wins_over_the_profile() {
+            assert_eq!(
+                registry(&[
+                    "meroctl",
+                    "--profile",
+                    "staging",
+                    "registry",
+                    "--registry",
+                    "https://r.example",
+                    "list",
+                ]),
+                "https://r.example"
+            );
+            assert_eq!(
+                publish(&[
+                    "meroctl",
+                    "--profile",
+                    "staging",
+                    "app",
+                    "publish",
+                    "a.mpk",
+                    "--org",
+                    "o",
+                    "--registry",
+                    "https://r.example",
+                    "--cloud",
+                    "https://c.example",
+                ]),
+                (
+                    "https://r.example".to_owned(),
+                    "https://c.example".to_owned()
+                )
+            );
+        }
+
+        #[test]
+        fn an_unknown_profile_is_refused() {
+            assert!(
+                Cli::try_parse_from(["meroctl", "--profile", "dev", "registry", "list"]).is_err()
+            );
         }
     }
 }

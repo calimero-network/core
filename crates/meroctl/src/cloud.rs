@@ -22,7 +22,6 @@ use serde_json::{json, Value};
 
 use crate::env::{write_private, Home, SavedNode};
 
-pub const DEFAULT_CLOUD: &str = "https://cloud.calimero.network";
 const REFRESH_HEADER: &str = "x-mdma-session-refresh";
 
 #[derive(Debug, Subcommand)]
@@ -44,9 +43,9 @@ pub enum CloudCmd {
         /// is used without `login`, and wins over what is saved.
         #[arg(long)]
         api_key: Option<String>,
-        /// The Cloud.
-        #[arg(long, env = "CALIMERO_CLOUD_URL", default_value = DEFAULT_CLOUD)]
-        url: String,
+        /// The Cloud's manager API (default: the `--profile`'s).
+        #[arg(long, env = "CALIMERO_CLOUD_URL")]
+        url: Option<String>,
     },
     /// Forget the saved session.
     Logout,
@@ -174,7 +173,8 @@ enum Kind {
     ApiKey,
 }
 
-/// The saved credential, `{home}/meroctl/cloud.json` (owner-only).
+/// The saved credential, `cloud.json` in the profile's state directory
+/// (`{home}/meroctl/` for production; owner-only).
 #[derive(Debug, Serialize, Deserialize)]
 struct Saved {
     url: String,
@@ -187,7 +187,7 @@ const API_KEY_ENV: &str = "CALIMERO_CLOUD_API_KEY";
 const URL_ENV: &str = "CALIMERO_CLOUD_URL";
 
 fn file(home: &Home) -> PathBuf {
-    home.dir.join("meroctl").join("cloud.json")
+    home.state_dir().join("cloud.json")
 }
 
 fn load(home: &Home) -> eyre::Result<Saved> {
@@ -205,15 +205,17 @@ fn save(home: &Home, saved: &Saved) -> eyre::Result<()> {
 }
 
 /// The API key in `CALIMERO_CLOUD_API_KEY`, at `CALIMERO_CLOUD_URL` (default
-/// the Cloud): nothing is read from or written to `cloud.json`.
-fn key_from_env() -> Option<Saved> {
+/// the profile's Cloud): nothing is read from or written to `cloud.json`.
+fn key_from_env(home: &Home) -> Option<Saved> {
     let token = std::env::var(API_KEY_ENV)
         .ok()
         .filter(|k| !k.trim().is_empty())?;
-    let url = std::env::var(URL_ENV)
-        .ok()
-        .filter(|u| !u.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_CLOUD.to_owned());
+    let url = home.cloud_url(
+        std::env::var(URL_ENV)
+            .ok()
+            .filter(|u| !u.trim().is_empty())
+            .as_deref(),
+    );
     Some(Saved {
         url,
         token: token.trim().to_owned(),
@@ -224,7 +226,7 @@ fn key_from_env() -> Option<Saved> {
 /// One manager request (`path` under `/api/`) with the key in the environment,
 /// else the saved credential; a session's refreshed token is saved.
 async fn call(home: &Home, method: Method, path: &str, body: Option<Value>) -> eyre::Result<Value> {
-    if let Some(key) = key_from_env() {
+    if let Some(key) = key_from_env(home) {
         return Ok(request(&key, method, path, body).await?.0);
     }
     let mut saved = load(home)?;
@@ -368,6 +370,7 @@ pub async fn run(cmd: CloudCmd, home: &Home) -> eyre::Result<Value> {
             api_key,
             url,
         } => {
+            let url = home.cloud_url(url.as_deref());
             if let Some(key) = api_key {
                 // A key is checked on a route a key may call: `orgs` is a person's.
                 let cred = Saved {
