@@ -2176,7 +2176,7 @@ impl AppMachine {
             Ok(ComponentCmd::JobsTransferred { owner, ts_ms }) => {
                 let head = &mut self.state.component.head;
                 head.last_ts_ms = head.last_ts_ms.max(ts_ms);
-                self.end_jobs_of_other_owners(&owner);
+                self.end_jobs_of_other_owners(&owner, ts_ms);
                 host_answer(index, true, "")
             }
             Ok(ComponentCmd::JobDeliveryDone {

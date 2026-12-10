@@ -846,6 +846,8 @@ impl AppMachine {
             resumed_from: Some(of.to_owned()),
             resumed_by: None,
             resume_tick: first,
+            dead_codes: Vec::new(),
+            final_delivery: Some(FinalDelivery::Owed),
         };
         self.add_job_pins(&mut record, pins);
         old.resumed_by = Some(job.to_owned());
@@ -1196,19 +1198,19 @@ impl AppMachine {
 
     /// Ends cancelled `APP_TRANSFERRED` each running job submitted under an owner other than
     /// `owner`, the app's new one; its active runs are told to stop.
-    pub(super) fn end_jobs_of_other_owners(&mut self, owner: &str) {
+    pub(super) fn end_jobs_of_other_owners(&mut self, owner: &str, ts_ms: u64) {
         let open: Vec<String> = (self.state.component.head.open_jobs.iter().cloned()).collect();
         for id in open {
             let record = self.state.component.tables.jobs().get(&id);
             if let Some(job) = record.filter(|j| j.state == JobState::Running && j.owner != owner) {
-                self.end_job(job, JobState::Cancelled, Some(APP_TRANSFERRED));
+                self.end_job(job, JobState::Cancelled, Some(APP_TRANSFERRED), ts_ms);
             }
         }
     }
 
     /// Whether `job` took its submit's owner, `named` by an attempt of one of its runs; if it did
     /// not (an attempt naming no owner included), the job ends `APP_TRANSFERRED`.
-    pub(super) fn job_keeps_owner(&mut self, job: &str, named: &str) -> bool {
+    pub(super) fn job_keeps_owner(&mut self, job: &str, named: &str, ts_ms: u64) -> bool {
         let Some(record) = self.state.component.tables.jobs().get(job) else {
             return true;
         };
@@ -1216,7 +1218,7 @@ impl AppMachine {
             return true;
         }
         if record.state == JobState::Running {
-            self.end_job(record, JobState::Cancelled, Some(APP_TRANSFERRED));
+            self.end_job(record, JobState::Cancelled, Some(APP_TRANSFERRED), ts_ms);
         }
         false
     }

@@ -802,7 +802,9 @@ impl AppMachine {
         if record.cancel_requested {
             return no_op(CANCEL_REQUESTED);
         }
-        if (record.job.as_deref()).is_some_and(|job| !self.job_keeps_owner(job, &entry.owner)) {
+        if (record.job.as_deref())
+            .is_some_and(|job| !self.job_keeps_owner(job, &entry.owner, entry.ts_ms))
+        {
             return no_op(OWNER_CHANGED);
         }
         if entry.attempt > MAX_ATTEMPTS {

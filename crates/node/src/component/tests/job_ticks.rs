@@ -13,6 +13,7 @@ use super::*;
 use crate::api::app_export::{classify, Row};
 use crate::app::rows;
 use crate::component::budget::Units;
+use crate::component::job_deliveries::DeliveryFrom;
 use crate::component::job_receipts::{SealedFile, Unready, FILE_DELIVERY};
 use crate::component::job_ticks::*;
 use crate::component::jobs::{
@@ -3634,7 +3635,10 @@ fn resumed(w: &World) -> Option<Job> {
 
 /// Job `j0-1-0`: tick 0 starts `a` and `b`; `a` ends done with file 5, `b` fails, tick 1 fails.
 fn half_done() -> World {
-    let mut w = submitted(None);
+    half_done_in(submitted(None))
+}
+
+fn half_done_in(mut w: World) -> World {
     let start = |s: &str| json!({ "start": { "step": s, "method": "step" } });
     end_tick(
         &mut w,
@@ -4114,4 +4118,128 @@ fn an_account_over_its_open_jobs_resumes_none() {
     }
     call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
     assert!(resumed(&w).is_none());
+}
+
+/// A world whose running release marks `onDelivered` as its job delivery method.
+fn delivering(mut w: World) -> World {
+    let a = w.push(&ComponentCmd::Upgrade {
+        bundle: "b3".into(),
+        compute_bundle: None,
+        job_delivery: Some("onDelivered".into()),
+        base_index: w.last,
+    });
+    assert!(a.status == Status::Ok, "{a:?}");
+    w
+}
+
+/// The final deliveries queued for `job`: the rows that carry an end.
+fn finals(w: &World, job: &str) -> Vec<crate::component::jobs::Delivery> {
+    let rows = w.r.machine.job_deliveries(job);
+    rows.into_iter().filter(|d| d.end.is_some()).collect()
+}
+
+#[test]
+fn every_ending_path_queues_exactly_one_final_delivery() {
+    let attempt = |owner: &str| {
+        let a = serde_json::from_value::<AttemptEntry>(json!({
+            "run": T0, "attempt": 1, "node": 4, "jobKey": "ab".repeat(32),
+            "assignmentDigest": "cd".repeat(32), "tsMs": 1, "owner": owner,
+        }))
+        .unwrap();
+        ComponentCmd::ComputeAttempt(Box::new(a))
+    };
+    let transfer = |w: &World| {
+        let ts = w.r.machine.state.component.head.last_ts_ms + 1;
+        raw_entry(
+            &json!({ "op": "componentJobsTransferred", "args": { "owner": "carol", "ts_ms": ts } }),
+        )
+    };
+    type Ending<'a> = Box<dyn Fn(&mut World) + 'a>;
+    let paths: Vec<(&str, Ending<'_>)> = vec![
+        (
+            "cancel",
+            Box::new(|w| w.r.machine.cancel_running("j0-1-0", 7).unwrap()),
+        ),
+        (
+            "transfer",
+            Box::new(|w| {
+                w.last += 1;
+                let a = w.r.apply(w.last, &transfer(w));
+                assert!(a.status == Status::Ok, "{a:?}");
+            }),
+        ),
+        (
+            "another owner's attempt",
+            Box::new(move |w| {
+                let _ = w.push(&attempt("carol"));
+            }),
+        ),
+        (
+            "no owner on the attempt",
+            Box::new(move |w| {
+                let _ = w.push(&attempt(""));
+            }),
+        ),
+        (
+            "expired",
+            Box::new(|w| {
+                let at = job(w).expires_ms;
+                let a = w.push(&ComponentCmd::Sweep { ts_ms: at });
+                assert!(a.status == Status::Ok, "{a:?}");
+            }),
+        ),
+    ];
+    for (name, end) in paths {
+        let mut w = delivering(submitted(None));
+        end(&mut w);
+        assert_ne!(job(&w).state, JobState::Running, "{name} ended the job");
+        assert_eq!(finals(&w, "j0-1-0").len(), 1, "{name}: one final");
+        let mut j = job(&w);
+        w.r.machine.queue_final(&mut j, 99);
+        assert_eq!(finals(&w, "j0-1-0").len(), 1, "{name}: not queued again");
+    }
+}
+
+#[test]
+fn a_resumed_job_owes_its_own_final_delivery_counting_only_its_own_deliveries() {
+    let mut w = half_done_in(delivering(submitted(None)));
+    let old = finals(&w, "j0-1-0");
+    assert_eq!(old.len(), 1, "the failed job's own final");
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    let new = resumed(&w).expect("no resumed job");
+    assert_eq!(
+        new.final_delivery,
+        Some(crate::component::jobs::FinalDelivery::Owed)
+    );
+    assert_eq!((new.delivery_count, new.delivered), (0, 0));
+    assert!(
+        w.r.machine.job_deliveries(RESUMED).is_empty(),
+        "inherited outputs are not delivered"
+    );
+
+    let mine = file_mark(6);
+    let list = json!({ "v": 1, "commands": [
+        { "deliver": { "file": mine.id, "name": "f" } }, { "finish": {} }] });
+    end_tick(&mut w, "j0-9-0:t3", &list, vec![mine]);
+    let from = |index| DeliveryFrom {
+        job: RESUMED.into(),
+        index,
+    };
+    assert!(
+        finals(&w, RESUMED).is_empty(),
+        "no final while its file is pending"
+    );
+    assert!(w.r.machine.end_delivery(&from(0), None, 9));
+    let own = finals(&w, RESUMED);
+    assert_eq!(own.len(), 1);
+    let end = own[0].end.as_ref().unwrap();
+    assert_eq!(
+        (end.state, end.delivered, end.dropped),
+        (JobState::Finished, 1, 0)
+    );
+    assert_eq!(
+        finals(&w, "j0-1-0").len(),
+        1,
+        "the old job's final is untouched"
+    );
 }

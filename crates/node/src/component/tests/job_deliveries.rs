@@ -682,9 +682,10 @@ fn a_job_that_finished_with_no_output_gets_a_final_delivery_of_zero_and_zero() {
         .machine
         .state
         .component
-        .head
-        .releasing
-        .contains("j0-1-0"));
+        .tables
+        .job_releasing()
+        .get("j0-1-0")
+        .is_some());
 }
 
 #[test]
@@ -701,9 +702,10 @@ fn the_final_delivery_is_queued_only_after_every_file_delivery_resolved() {
         .machine
         .state
         .component
-        .head
-        .releasing
-        .contains("j0-1-0"));
+        .tables
+        .job_releasing()
+        .get("j0-1-0")
+        .is_some());
     for i in 0..2 {
         assert!(deliver(&mut w, i).status == Status::Ok);
         assert_eq!(
@@ -724,9 +726,10 @@ fn the_final_delivery_is_queued_only_after_every_file_delivery_resolved() {
         .machine
         .state
         .component
-        .head
-        .releasing
-        .contains("j0-1-0"));
+        .tables
+        .job_releasing()
+        .get("j0-1-0")
+        .is_some());
     assert!(deliver(&mut w, 3).status == Status::Ok);
     assert_eq!(job(&w).delivered, 3);
     assert!(w
@@ -734,9 +737,10 @@ fn the_final_delivery_is_queued_only_after_every_file_delivery_resolved() {
         .machine
         .state
         .component
-        .head
-        .releasing
-        .contains("j0-1-0"));
+        .tables
+        .job_releasing()
+        .get("j0-1-0")
+        .is_some());
 }
 
 #[test]
@@ -801,9 +805,10 @@ fn a_final_delivery_that_times_out_stays_queued_and_a_dead_one_is_dead_lettered(
         .machine
         .state
         .component
-        .head
-        .releasing
-        .contains("j0-1-0"));
+        .tables
+        .job_releasing()
+        .get("j0-1-0")
+        .is_some());
 }
 
 #[test]
@@ -958,7 +963,8 @@ fn a_job_ending_on_a_release_with_no_delivery_method_queues_no_final_delivery() 
         .machine
         .state
         .component
-        .head
-        .releasing
-        .contains("j0-1-0"));
+        .tables
+        .job_releasing()
+        .get("j0-1-0")
+        .is_some());
 }
