@@ -160,7 +160,7 @@ async fn load(
                     let start = Instant::now();
                     let ok = client
                         .apps()
-                        .call(&app, "set", Some(args), None, None)
+                        .call(&app, "set", Some(args), None, None, None)
                         .await
                         .is_ok();
                     let took = start.elapsed();
@@ -541,6 +541,7 @@ async fn main() {
             Some(json!({ "key": "warm", "value": "x" })),
             None,
             None,
+            None,
         )
         .await
         .expect("a answers");
@@ -550,6 +551,7 @@ async fn main() {
             &b,
             "set",
             Some(json!({ "key": "warm", "value": "x" })),
+            None,
             None,
             None,
         )

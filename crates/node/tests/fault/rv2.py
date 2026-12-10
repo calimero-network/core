@@ -177,6 +177,10 @@ class _QuietHandler(SimpleHTTPRequestHandler):
         pass
 
 
+class _RegistryServer(ThreadingHTTPServer):
+    request_queue_size = 128  # a full backlog of the default 5 stalls a node's fetch past its connect timeout
+
+
 class PackageRegistry:
     """A package registry on 127.0.0.1 (an ephemeral port), laid out as the real one:
     `artifacts/{package}/{version}/{package}-{version}.mpk`. Nodes started with its
@@ -186,7 +190,7 @@ class PackageRegistry:
         self.root = Path(root)
         (self.root / "artifacts").mkdir(parents=True, exist_ok=True)
         handler = partial(_QuietHandler, directory=str(self.root))
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.server = _RegistryServer(("127.0.0.1", 0), handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 

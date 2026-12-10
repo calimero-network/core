@@ -147,7 +147,7 @@ impl Rig {
         let r = self
             .alice
             .apps()
-            .call(&self.app, method, Some(args), None, None)
+            .call(&self.app, method, Some(args), None, None, None)
             .await
             .unwrap();
         r.result.as_str().unwrap().to_owned()
@@ -274,7 +274,7 @@ impl Rig {
         let _ok = self
             .alice
             .apps()
-            .call(&self.app, "ping", Some(json!({})), None, None)
+            .call(&self.app, "ping", Some(json!({})), None, None, None)
             .await
             .unwrap();
     }
@@ -345,6 +345,7 @@ impl Rig {
             id_term: 0,
             id_seq: 0,
             origins: Default::default(),
+            pins: Vec::new(),
         }))
     }
 
@@ -483,7 +484,14 @@ async fn a_cancel_ends_the_run_and_stops_the_job() {
     let _ok = rig
         .alice
         .apps()
-        .call(&rig.app, "cancel", Some(json!({ "run": run })), None, None)
+        .call(
+            &rig.app,
+            "cancel",
+            Some(json!({ "run": run })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let outcome = rig.outcome(&run).await;
@@ -576,6 +584,7 @@ async fn a_final_not_signed_by_the_assigned_job_node_changes_nothing() {
         id_term: 0,
         id_seq: 0,
         origins: Default::default(),
+        pins: Vec::new(),
     }));
     let (_index, answer) = g
         .write(calimero_node::component::encode_entry(&forged))
@@ -999,7 +1008,14 @@ async fn a_cancel_ends_the_run_even_when_the_job_node_never_stops() {
     let _ok = rig
         .alice
         .apps()
-        .call(&rig.app, "cancel", Some(json!({ "run": run })), None, None)
+        .call(
+            &rig.app,
+            "cancel",
+            Some(json!({ "run": run })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let outcome = rig.outcome_within(&run, 30).await;
@@ -1296,7 +1312,14 @@ async fn a_cancel_ends_within_its_deadline_when_the_job_node_stops_answering() {
     let _ok = rig
         .alice
         .apps()
-        .call(&rig.app, "cancel", Some(json!({ "run": run })), None, None)
+        .call(
+            &rig.app,
+            "cancel",
+            Some(json!({ "run": run })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let started = Instant::now();
@@ -1328,7 +1351,14 @@ async fn a_cancel_whose_job_node_goes_silent_ends_with_the_report_the_leader_hol
     let _ok = rig
         .alice
         .apps()
-        .call(&rig.app, "cancel", Some(json!({ "run": run })), None, None)
+        .call(
+            &rig.app,
+            "cancel",
+            Some(json!({ "run": run })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     for n in rig.c.nodes.iter().flatten() {
@@ -1369,6 +1399,7 @@ async fn a_cancel_is_not_delayed_by_another_run_of_the_app_stuck_in_a_transfer()
             Some(json!({ "run": first })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1395,7 +1426,14 @@ async fn waiting_for_our_own_control_places_is_not_a_job_nodes_silence() {
     let _ok = rig
         .alice
         .apps()
-        .call(&rig.app, "cancel", Some(json!({ "run": run })), None, None)
+        .call(
+            &rig.app,
+            "cancel",
+            Some(json!({ "run": run })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     // Our own queue is full, not the job node silent: the cancel must not end at zero usage yet.
@@ -1433,7 +1471,14 @@ async fn a_held_report_waiting_on_the_leaders_push_is_not_replaced_by_a_zero_can
     let _ok = rig
         .alice
         .apps()
-        .call(&rig.app, "cancel", Some(json!({ "run": run })), None, None)
+        .call(
+            &rig.app,
+            "cancel",
+            Some(json!({ "run": run })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     // Twice the cancel deadline: a cancel with no report would have ended the run by now.
@@ -1605,6 +1650,8 @@ async fn a_run_whose_compute_component_is_missing_is_refused_promptly_without_a_
             opened: None,
             page_key: false,
             judged: false,
+            via: None,
+            max_usage: None,
             method: "ping".into(),
             args: json!({}),
             caller: Caller::System,
@@ -1674,7 +1721,7 @@ async fn only_a_call_that_starts_a_run_wakes_the_run_driver() {
     let _ok = rig
         .alice
         .apps()
-        .call(&rig.app, "ping", Some(json!({})), None, None)
+        .call(&rig.app, "ping", Some(json!({})), None, None, None)
         .await
         .unwrap();
     assert_eq!(leader.run_kicks(), before, "an ordinary call woke it");
@@ -1729,7 +1776,14 @@ async fn a_cancel_with_a_held_report_ends_at_the_ceiling_while_every_push_fails(
     let _ok = rig
         .alice
         .apps()
-        .call(&rig.app, "cancel", Some(json!({ "run": run })), None, None)
+        .call(
+            &rig.app,
+            "cancel",
+            Some(json!({ "run": run })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     // digestBrief's wall cap is 10 s: the ceiling is that plus the grace and the credit.
@@ -2042,7 +2096,14 @@ async fn a_cancelled_run_is_billed_what_its_job_node_signed_when_it_stopped() {
     let _ok = rig
         .alice
         .apps()
-        .call(&rig.app, "cancel", Some(json!({ "run": run })), None, None)
+        .call(
+            &rig.app,
+            "cancel",
+            Some(json!({ "run": run })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let outcome = rig.outcome(&run).await;
@@ -2067,7 +2128,14 @@ async fn a_cancel_with_no_report_bills_nothing_and_counts_its_attempt_unaccounte
     let _ok = rig
         .alice
         .apps()
-        .call(&rig.app, "cancel", Some(json!({ "run": run })), None, None)
+        .call(
+            &rig.app,
+            "cancel",
+            Some(json!({ "run": run })),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let rec = until_ended(&rig, &run, 60).await;

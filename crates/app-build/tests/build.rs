@@ -10,7 +10,7 @@ use serde_json::json;
 use common::{assert_world_imports, guest, repo, shared_target};
 
 /// The world every guest here is built against.
-const APP_WORLD: &str = "calimero:app@1.0.1";
+const APP_WORLD: &str = "calimero:app@1.0.2";
 
 #[test]
 fn echo_guest_builds_into_a_component_with_only_world_imports() {
@@ -63,6 +63,7 @@ fn a_crate_with_compute_methods_builds_a_second_component_that_cannot_reach_stat
             "hog",
             "peek",
             "quiet",
+            "runner",
             "spin"
         ]
     );
@@ -77,7 +78,7 @@ fn a_crate_with_compute_methods_builds_a_second_component_that_cannot_reach_stat
     assert!(app
         .imports
         .iter()
-        .all(|i| !i.starts_with("calimero:app/job")));
+        .all(|i| !i.starts_with("calimero:app/job@")));
     assert_eq!(app.abi.expect("an app ABI")["world"], APP_WORLD);
 }
 

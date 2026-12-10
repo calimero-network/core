@@ -81,6 +81,7 @@ async fn organizations_gate_apps_and_api_keys_are_scoped() {
             Some(json!({ "key": "from", "value": "bob" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -90,6 +91,7 @@ async fn organizations_gate_apps_and_api_keys_are_scoped() {
             &app,
             "set",
             Some(json!({ "key": "from", "value": "carol" })),
+            None,
             None,
             None,
         )
@@ -113,6 +115,7 @@ async fn organizations_gate_apps_and_api_keys_are_scoped() {
                 Some(json!({ "key": "x", "value": "y" })),
                 None,
                 None,
+                None,
             )
             .await
             .is_err()
@@ -127,6 +130,7 @@ async fn organizations_gate_apps_and_api_keys_are_scoped() {
             &app,
             "set",
             Some(json!({ "key": "x", "value": "y" })),
+            None,
             None,
             None,
         )
@@ -164,6 +168,7 @@ async fn organizations_gate_apps_and_api_keys_are_scoped() {
             &app,
             "set",
             Some(json!({ "key": "a", "value": "b" })),
+            None,
             None,
             None,
         )

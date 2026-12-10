@@ -2,13 +2,14 @@
 //! and `onDone` receives the run's outcome and keeps its outputs by `BlobRef`, which is what
 //! retains them. The output is the input XOR the run's seeded random stream, so two runs of
 //! one assignment write the same bytes. `spin`, `hog`, `burn` and `peek` each break one
-//! limit of a run.
+//! limit of a run. `runner` drives a job through two ticks.
 
 use std::io::{Read, Write};
 
 use calimero_sdk::blob::BlobRef;
 use calimero_sdk::compute::{self, ComputeOutcome, ComputeStatus, RunId};
 use calimero_sdk::prelude::*;
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 #[app::error]
@@ -21,6 +22,21 @@ const PIECE: usize = 64 * 1024;
 
 /// The bytes the result method of `digestMake` writes.
 pub const MADE: &[u8] = b"made by the result method";
+
+/// A job tick's command list, as the node reads a runner's result.
+#[derive(Serialize, AbiType)]
+pub struct Commands {
+    v: u32,
+    state: Option<String>,
+    commands: Vec<Command>,
+}
+
+#[derive(Serialize, AbiType)]
+#[serde(rename_all = "lowercase")]
+pub enum Command {
+    Deliver { file: String, name: String },
+    Finish {},
+}
 
 #[app::state(version = 1)]
 pub struct Compute {
@@ -107,6 +123,37 @@ impl Compute {
         writer.write_all(b"!")?;
         writer.finish()?;
         Ok(total)
+    }
+
+    /// A job's runner: the first tick checks the yaml and keeps a state file; the tick that reads
+    /// it delivers it and finishes.
+    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    pub fn runner(tick: u32, state: bool, steps: Vec<String>) -> app::Result<Commands> {
+        let inputs = compute::inputs();
+        let mut yaml = Vec::new();
+        calimero_sdk::files::open(&inputs[0])?.read_to_end(&mut yaml)?;
+        if yaml != b"steps: []" || !steps.is_empty() || state != (tick > 0) {
+            app::bail!(Error::Failed);
+        }
+        if !state {
+            let mut writer = calimero_sdk::files::create()?;
+            writer.write_all(b"state")?;
+            let kept = writer.finish()?;
+            return Ok(Commands {
+                v: 1,
+                state: Some(kept.id()),
+                commands: Vec::new(),
+            });
+        }
+        let delivered = Command::Deliver {
+            file: inputs[1].id(),
+            name: "state.txt".into(),
+        };
+        Ok(Commands {
+            v: 1,
+            state: None,
+            commands: vec![delivered, Command::Finish {}],
+        })
     }
 
     /// Returns its argument, so a pipeline test sees what a step was given.
@@ -252,6 +299,33 @@ impl Compute {
     /// Starts the argument-less compute method `method` with no input.
     pub fn start_run(&mut self, method: String) -> app::Result<RunId> {
         compute::start(&method, &(), &[])
+    }
+
+    /// Submits a job of `runner` over `yaml` and `inputs`, its fuel lowered to `fuel` when given;
+    /// answers its id, or `refused:<code>`.
+    pub fn submit_job(
+        &mut self,
+        runner: String,
+        yaml: BlobRef,
+        inputs: Vec<BlobRef>,
+        fuel: Option<u64>,
+    ) -> app::Result<String> {
+        let job = compute::JobSubmit {
+            runner: &runner,
+            yaml: &yaml,
+            inputs: &inputs,
+            max_usage: fuel.map(|f| (f, u64::MAX)),
+        };
+        Ok(compute::submit_job(job).unwrap_or_else(|code| format!("refused:{code}")))
+    }
+
+    /// Job `job`'s state in lowercase, or `refused:<code>`.
+    #[app::view]
+    pub fn job_state(&self, job: String) -> app::Result<String> {
+        Ok(compute::job_status(&job).map_or_else(
+            |code| format!("refused:{code}"),
+            |s| format!("{:?}", s.state).to_lowercase(),
+        ))
     }
 
     /// Asks for the active run `run` to end.

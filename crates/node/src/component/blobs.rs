@@ -328,6 +328,15 @@ impl FileSeal {
     pub fn leaves(&self) -> bool {
         !self.held || self.final_refs > 0
     }
+
+    /// The file's id by its content: the hash of its segment list, whatever key its record has.
+    #[must_use]
+    pub fn content_id(&self) -> Option<String> {
+        let segments: Vec<[u8; 32]> = (self.segments.iter())
+            .map(|s| super::parse_hex32(s))
+            .collect::<Option<_>>()?;
+        Some(hex::encode(calimero_sealed::file::file_id(&segments)))
+    }
 }
 
 /// A blob forgotten by retention: its id, the quota it held, and the segments of a sealed file.
@@ -527,6 +536,26 @@ impl BlobTable {
         sources: &[String],
     ) {
         self.add_sealed(tx, mark, ts_ms, true, sources, |seal| seal.output = true);
+    }
+
+    /// Records `record`'s bytes as the job file `key`, a record only its job uses and never an
+    /// app file's, held from the start; one the job has already is kept as it is. Whether it is new.
+    pub fn add_job_file(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        key: [u8; 32],
+        mut record: BlobRecord,
+        ts_ms: u64,
+    ) -> bool {
+        if self.records.contains_key(&key) {
+            return false;
+        }
+        (record.refs, record.idle_since_ms) = (0, ts_ms);
+        let seal = &mut record.file;
+        (seal.held, seal.final_refs, seal.uploader, seal.scope) = (true, 0, None, None);
+        let _new = self.idle.insert((ts_ms, key));
+        self.put(tx, key, record);
+        true
     }
 
     /// Holds the unreferenced file `id` from `ts_ms` on, as a new mark of it would: an xcall
@@ -871,5 +900,12 @@ mod tests {
         ref_deltas(&mut d, None, Some(&tagged(2)));
         assert_eq!(d.get(&[1; 32]), Some(&-1));
         assert_eq!(d.get(&[2; 32]), Some(&2));
+    }
+
+    #[test]
+    fn a_files_content_id_is_read_off_its_segments_whatever_key_its_record_has() {
+        let mark = crate::component::FileMark::fixture(3, 10);
+        let (_, record) = BlobRecord::sealed(&mark, 0).unwrap();
+        assert_eq!(record.file.content_id().as_deref(), Some(mark.id.as_str()));
     }
 }

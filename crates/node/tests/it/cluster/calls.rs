@@ -41,6 +41,7 @@ async fn the_first_call_after_a_leader_change_commits_without_a_rerun() {
             Some(json!({ "key": "a", "value": "1" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -60,6 +61,7 @@ async fn the_first_call_after_a_leader_change_commits_without_a_rerun() {
                 &app,
                 "set",
                 Some(json!({ "key": "a", "value": "2" })),
+                None,
                 None,
                 None,
             )
@@ -98,6 +100,7 @@ async fn calls_without_a_key_each_run_once() {
             Some(json!({ "key": "k", "value": "1" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -107,6 +110,7 @@ async fn calls_without_a_key_each_run_once() {
             &app,
             "set",
             Some(json!({ "key": "k", "value": "1" })),
+            None,
             None,
             None,
         )
@@ -126,6 +130,7 @@ async fn calls_without_a_key_each_run_once() {
             Some(json!({ "key": "k", "value": "2" })),
             Some("mine"),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -138,6 +143,7 @@ async fn calls_without_a_key_each_run_once() {
             "set",
             Some(json!({ "key": "k", "value": "2" })),
             Some("mine"),
+            None,
             None,
         )
         .await
@@ -178,6 +184,7 @@ async fn a_node_past_its_request_bound_answers_503_and_calls_go_through() {
                     &app,
                     "set",
                     Some(json!({ "key": format!("k{i}"), "value": "v" })),
+                    None,
                     None,
                     None,
                 )

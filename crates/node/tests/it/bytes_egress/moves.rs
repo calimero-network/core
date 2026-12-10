@@ -39,7 +39,8 @@ async fn declaring_again_after_a_release_that_does_not_needs_a_fresh_turn_on() {
     let mut w = open(true).await;
     let key = ed25519_dalek::SigningKey::from_bytes(&common::PUBLISHER);
     let wasm = common::component("fixture-files");
-    let plain = common::mpk_parts(PACKAGE, "1.1.0", Some(&wasm), None, "0.1.0", &key);
+    let bare = common::component_without_public_views("fixture-files");
+    let plain = common::mpk_parts(PACKAGE, "1.1.0", Some(&bare), None, "0.1.0", &key);
     let again = common::mpk_with_bytes_egress(PACKAGE, "1.2.0", &wasm, &key);
     for mpk in [plain, again] {
         let _ok = w.alice.packages().upload(mpk, Some(&w.org)).await.unwrap();

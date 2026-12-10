@@ -278,6 +278,59 @@ To read a compute method's log lines, run it on your own machine with `meroctl l
   Hitting the fuel or memory cap ends the run failed with `fuel` or `memory`; nothing is recorded as done and no output is registered.
   Hitting the wall cap ends the run failed with `timeout`, charged what its job node signed; it is not retried (see CA25).
 
+## Jobs
+
+A job is a pipeline a runner drives in sealed job nodes, under a usage budget its caller stated.
+App code submits one with `jobs.submit({ runner, yaml, inputs, maxUsage })` in a logged write (a call, a timer, `init` or an xcall delivery), never in a result method (`NOT_IN_RESULT_METHOD`), and gets its id back.
+The node records who submitted it from the entry: the caller the call ran as, and the app a person's call came through (`via`); the submission cannot name a submitter.
+`runner` names a compute method as a module reference: `<method>`, of the app's own compute component, or `<package>@<version>:<method>`, of an installed package's compute component at an exact semver version (`BAD_RUNNER` for an empty reference, one past 256 bytes or one that is neither; `NOT_A_COMPUTE_METHOD` for any other method; `NO_COMPUTE_COMPONENT` for `<method>` in an app without one).
+The job pins the app's own component at submit, so an upgrade moves none of its runs; it pins a package's release, its compute component's hash and its methods' caps, the first time a reference names it, and keeps that pin for its life.
+A job may use a package the app may: the app's own release, one the operator installed, a public one, or a private one with the app's release's signer or installed for every organization the app's release is private to (it must name at least one), as seen by the app's owner (`MODULE_NOT_ALLOWED`); one not installed, or installed before releases recorded their methods' caps, is `MODULE_UNAVAILABLE`.
+The host resolves a package runner at submit, the lookup charged as a state read, and the submit carries the pin.
+`yaml` and each of `inputs` are files the app holds (`JOB_FILE_MISSING`) that go with no pipeline run's scope (`JOB_FILE_SCOPED`, at apply too), at most 1,024 inputs (`TOO_MANY_JOB_INPUTS`), each named once (`JOB_INPUT_TWICE`); every file looked up is charged as a state read, a refused submit's too.
+At apply the job gets its own copy of each, keyed by a hash of the job id and the file id: held, pinned while the job keeps it, and never an app file, so nothing the job does reaches the app's file with the same bytes.
+Every job has a usage budget, and it comes from the caller, never from app code.
+A call states `maxUsage { fuel, wallMs }` in its JSON body (`POST /apps/{app}/intents` or `/apps/{app}/methods/{method}`), each figure a decimal string above zero and at most 10^18 fuel and 10^11 ms, else `400 BAD_MAX_USAGE`; the call's entry records it.
+No xcall carries it, delivered or synchronous, so another app never submits a job from it, and a byte-body call states none.
+A submit in a run whose caller stated none is refused (`MAX_USAGE_REQUIRED`), a person's included, so a timer, `init`, an action or an xcall submits no job; apply ignores a budget an xcall's entry records.
+A job belongs to an account: a caller without one (an app, the system, the public, a visitor) submits none (`JOB_SUBMITTER_UNKNOWN`).
+A call submits at most one job (`ONE_JOB_PER_CALL`), so one stated budget funds one job.
+The submission's `maxUsage` may only lower it: the job's budget is the lower of each figure (`BAD_MAX_USAGE` for a zero one).
+An account, with all its API keys, has at most `MAX_OPEN_JOBS_PER_ACCOUNT` (4) jobs open in an app, and an app at most `MAX_OPEN_JOBS` (256) (`TOO_MANY_JOBS`); a job that finished or failed no longer counts.
+A job's id is `j` and the call's unique id with `-` for `.`: at most 64 bytes, with no `.` or `/`, which apply checks too.
+Apply judges a submit again from the entry and drops one that breaks a rule, so a job exists on every replica or on none.
+`jobs.status(id)`, from any run of the app, answers the job's state (`running`, `finished`, `failed` or `cancelled`), the units its runs used and the files it delivered, or `NO_SUCH_JOB`; the read is charged.
+
+**Ticks.** The runner drives the job in ticks, each a compute run `<job>.t<n>` of the runner on a job node, started by the node: tick 0 when the submit applies, each next one when the last ended with nothing to wait on.
+A tick is granted the runner's caps cut to what the job's budget has left, held while it runs and settled when it ends; a retry holds one more grant only while the budget has it, else the tick ends `timeout`.
+A job starts at most `MAX_JOB_RUNS` (20,000) runs, ticks and steps together, so a runner that never ends stops there even with budget left (`TOO_MANY_RUNS`); one the budget cannot grant ends the job `BUDGET_EXHAUSTED`.
+A tick reads the job's yaml and, after the first, the state file the last tick kept; its arguments are `{ "tick": n, "state": bool, "steps": [] }`.
+No result method runs for a job's run, its outputs are the job's own files (keyed like its copies), never the app's, and neither its log nor its failure message is kept; an export leaves out the job's records and runs.
+The run view names no input, output, message or progress of a job's run to anyone, and app code neither lists nor cancels one; nor does a job's run count toward the app's active runs.
+
+A tick's result is its command list, which apply judges from the result, the job's record and its files alone:
+
+```json
+{ "v": 1,
+  "state": "<content id of one of this tick's outputs>",
+  "commands": [
+    { "start":   { "step": "s1", "method": "m", "args": {}, "inputs": ["<content id>"] } },
+    { "deliver": { "file": "<content id>", "name": "report.csv" } },
+    { "finish":  {} } ] }
+```
+
+`v` is 1 and no field is unknown; `state`, when given, is one of the tick's own outputs, kept for the next tick.
+A tick starts at most 256 steps and delivers at most 256 files, and a job delivers at most `MAX_JOB_DELIVERIES` (4,096).
+A step's name is 1 to 128 bytes with no `.` or `/`, once per tick; its method is a module reference, as `runner` is, to a compute method of the app's own component or of a pinned package; its arguments at most 64 KiB as the node writes them; its inputs at most 64, each named once.
+A delivered file's name is 1 to 255 bytes with no `/` or NUL.
+Every file named is a file of the job by its content id, and a tick looks up at most `MAX_TICK_LOOKUPS` (4,096) in all.
+`finish` or `fail { reason }` comes last, at most once, and never in a tick that starts a step; a reason is 1 to 128 bytes of printable ASCII.
+A list that breaks a rule fails the job with `BAD_COMMANDS` and starts nothing; a tick that does not end done fails it with `RUNNER_FAILED`.
+The leader pins the packages a tick's starts name for the first time when it builds the tick's final, from its own system state, and the final carries them; apply reads no installed package, so every replica judges the same.
+Apply takes the final's pins only when each is a well-formed release (a refused one carries no component), new to the job and named by a start of the list, and the job then holds at most 16 (`MAX_JOB_MODULES`), each with at most 256 methods; else it takes none of them.
+A start whose package has no pin fails the job with `MODULE_UNAVAILABLE`, and one whose pin is refused with `MODULE_NOT_ALLOWED`.
+A valid list records its steps as the job's (`<job>.s<n>.<step>`) and queues its deliveries; `finish` ends the job `finished`, `fail` ends it `failed` with the runner's reason, and a list with neither and no step starts the next tick.
+
 ## Pipeline runs
 
 A release that registers pipelines (`pipelines` in its manifest, checked at install) can run them in the group of any app made from it, compute-only apps included.

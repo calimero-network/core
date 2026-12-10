@@ -93,6 +93,7 @@ impl World {
             id_term: 1,
             id_seq: 7,
             origins: Default::default(),
+            pins: Vec::new(),
         }
     }
 
@@ -1072,6 +1073,7 @@ fn an_output_the_app_holds_is_that_file_and_one_listed_twice_is_refused() {
         egressed: None,
         opened: None,
         page_key: false,
+        via: None,
         outcome: Outcome {
             files: vec![out(1)],
             ..Outcome::default()
@@ -2018,7 +2020,7 @@ fn owner_cmd(w: &mut World, cmd: &ComponentCmd) -> Applied {
 }
 
 /// The `OutputRef` a job reports for `mark`.
-fn reported_as(mark: &FileMark) -> OutputRef {
+pub(super) fn reported_as(mark: &FileMark) -> OutputRef {
     OutputRef {
         id: mark.id.clone(),
         size: mark.size,

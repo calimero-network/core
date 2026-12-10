@@ -83,9 +83,8 @@ def sync_detailed(
 ) -> Response[Union[BytesEgressLog, Error]]:
     """An app's bytes egress log
 
-     Every stream that started to a caller who is neither the app's owner nor a member of its
-    organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's
-    owner or an admin of its organization.
+     Every stream that started to a caller outside the instance, as core logged it (the app cannot write
+    or drop a row), the last 1,000; the app's owner or an admin of its organization.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -118,9 +117,8 @@ def sync(
 ) -> Optional[Union[BytesEgressLog, Error]]:
     """An app's bytes egress log
 
-     Every stream that started to a caller who is neither the app's owner nor a member of its
-    organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's
-    owner or an admin of its organization.
+     Every stream that started to a caller outside the instance, as core logged it (the app cannot write
+    or drop a row), the last 1,000; the app's owner or an admin of its organization.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -148,9 +146,8 @@ async def asyncio_detailed(
 ) -> Response[Union[BytesEgressLog, Error]]:
     """An app's bytes egress log
 
-     Every stream that started to a caller who is neither the app's owner nor a member of its
-    organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's
-    owner or an admin of its organization.
+     Every stream that started to a caller outside the instance, as core logged it (the app cannot write
+    or drop a row), the last 1,000; the app's owner or an admin of its organization.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 
@@ -181,9 +178,8 @@ async def asyncio(
 ) -> Optional[Union[BytesEgressLog, Error]]:
     """An app's bytes egress log
 
-     Every stream that started to a caller who is neither the app's owner nor a member of its
-    organization, as core logged it (the app cannot write or drop a row), the last 1,000; the app's
-    owner or an admin of its organization.
+     Every stream that started to a caller outside the instance, as core logged it (the app cannot write
+    or drop a row), the last 1,000; the app's owner or an admin of its organization.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend).
 

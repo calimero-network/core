@@ -873,6 +873,7 @@ async fn an_owner_sets_its_instances_own_secret_and_it_goes_only_where_declared(
                 Some(json!({ "key": "acme", "value": "acme.com" })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -882,6 +883,7 @@ async fn an_owner_sets_its_instances_own_secret_and_it_goes_only_where_declared(
                 &app,
                 "startEnrich",
                 Some(json!({ "key": "acme" })),
+                None,
                 None,
                 None,
             )
@@ -1080,6 +1082,7 @@ async fn an_operator_secret_needs_the_operator_and_reaches_no_instance_it_does_n
             Some(json!({ "key": "acme", "value": "acme.com" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1089,6 +1092,7 @@ async fn an_operator_secret_needs_the_operator_and_reaches_no_instance_it_does_n
             &app,
             "startEnrich",
             Some(json!({ "key": "acme" })),
+            None,
             None,
             None,
         )
@@ -1498,6 +1502,7 @@ async fn enrich_spending(
             Some(json!({ "key": key, "value": "acme.com" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1510,7 +1515,7 @@ async fn enrich_spending(
     };
     let _started = cl
         .apps()
-        .call(app, method, Some(args), None, None)
+        .call(app, method, Some(args), None, None, None)
         .await
         .unwrap();
     let (got, failed) = crate::harness::poll::eventually(

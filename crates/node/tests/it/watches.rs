@@ -107,6 +107,7 @@ async fn set(c: &Client, app: &str, key: &str, value: &str) -> u64 {
             Some(json!({ "key": key, "value": value })),
             None,
             None,
+            None,
         )
         .await
         .unwrap()
@@ -204,6 +205,7 @@ async fn a_scan_is_noticed_for_writes_in_what_it_read_only() {
             &app,
             "note",
             Some(json!({ "id": "n1", "title": "t", "body": "b" })),
+            None,
             None,
             None,
         )
@@ -413,6 +415,7 @@ async fn a_burst_is_one_frame_per_interval_and_a_large_answer_a_bare_notice() {
             &app,
             "put",
             Some(json!({ "key": "a", "value": big })),
+            None,
             None,
             None,
         )

@@ -1719,7 +1719,7 @@ fn upgrade_attention(sheet: &Value) -> Vec<Value> {
     if sheet["bytesEgress"]["added"] == json!(true) {
         out.push(attention(
             "egressesBytes",
-            "Lets the app stream your bytes to your organization on its own page, and to people outside your organization once you turn that on.".to_owned(),
+            "Lets the app stream your bytes to people outside the app's access once you turn that on.".to_owned(),
             vec![],
         ));
     }

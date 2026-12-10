@@ -68,6 +68,9 @@ pub struct PyCloudClient {
 /// verify half.
 pub(crate) type OperatorKey = ed25519_dalek::SigningKey;
 
+/// A raw answer for Python: status, headers and body.
+pub(crate) type RawAnswer = (u16, Vec<(String, String)>, Py<PyAny>);
+
 /// An operator key from its 32-byte seed, hex.
 pub(crate) fn operator_key_from_hex(seed: &str) -> PyResult<OperatorKey> {
     hex::decode(seed.trim())
@@ -439,6 +442,7 @@ impl PyCloudClient {
     /// no node could be reached or attested, and `413 TOO_LARGE` when the
     /// node refused the envelope as too large.
     #[pyo3(signature = (method, path, headers, body, mode = "run", retry_unavailable = false))]
+    #[allow(clippy::too_many_arguments)] // Python's signature
     fn request(
         &self,
         py: Python<'_>,
@@ -448,7 +452,7 @@ impl PyCloudClient {
         body: Vec<u8>,
         mode: &str,
         retry_unavailable: bool,
-    ) -> PyResult<(u16, Vec<(String, String)>, Py<PyAny>)> {
+    ) -> PyResult<RawAnswer> {
         let mode = Mode::parse(mode)?;
         let req = RawRequest {
             method,
@@ -532,7 +536,7 @@ impl PyCloudClient {
         path: String,
         headers: Vec<(String, String)>,
         body: Vec<u8>,
-    ) -> PyResult<(u16, Vec<(String, String)>, Py<PyAny>)> {
+    ) -> PyResult<RawAnswer> {
         let Some(key) = self.nodes.api_key() else {
             return Err(PyValueError::new_err(
                 "a leader is sent the request only with an API key",

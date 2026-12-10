@@ -133,6 +133,27 @@ async fn a_restarted_node_reads_its_system_state_from_its_rows_without_replaying
         tokio::time::sleep(Duration::from_millis(100)).await;
         states = node.system_family_states();
     }
+    let opened = |states: &[(String, SystemState)]| -> Vec<(String, usize)> {
+        states
+            .iter()
+            .map(|(name, st)| (name.clone(), st.sessions.refresh.len()))
+            .collect()
+    };
+    let unformed = node.sys(|s| {
+        calimero_node::Node::session_group_ids()
+            .iter()
+            .filter(|g| !s.formed_groups.contains(g))
+            .count()
+    });
+    assert_eq!(
+        sessions(&states),
+        session_groups,
+        "the session groups did not all open in 10 s of the restart: open {:?} (group, refresh rows), \
+         expected {session_groups} session groups; root applied {}, session groups root does not \
+         record formed: {unformed}",
+        opened(&states),
+        node.system.applied(),
+    );
     let after = seen(&states);
     let reopened = node.system.applied();
     let checkpoint = node
@@ -142,7 +163,12 @@ async fn a_restarted_node_reads_its_system_state_from_its_rows_without_replaying
     for g in &held {
         calimero_log::testing::release_apply(&dir, *g);
     }
-    assert_eq!(after, before, "read back from the rows, nothing applied");
+    assert_eq!(
+        after,
+        before,
+        "read back from the rows, nothing applied; groups after {:?}",
+        opened(&states)
+    );
     assert_eq!(reopened, applied, "resumed at the index it had applied");
     assert!(checkpoint.is_none(), "no checkpoint row");
 }

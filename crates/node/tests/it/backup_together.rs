@@ -7,6 +7,8 @@
 //! `No such file or directory`
 //! ([operator](https://github.com/calimero-network/core/blob/master/docs/src/content/docs/protocol/operator.mdx#backups)).
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -20,6 +22,31 @@ const HOLD: Duration = Duration::from_secs(10);
 /// How long the second backup is given to reach the held write, if it can.
 const SECOND: Duration = Duration::from_millis(500);
 
+/// The snapshot files a backup directory holds, by subject: `(index, snapshot id)` of each.
+fn snapshots(dir: &Path) -> BTreeMap<String, BTreeSet<(u64, String)>> {
+    let mut out = BTreeMap::new();
+    for subject in std::fs::read_dir(dir).unwrap().flatten() {
+        let Ok(files) = std::fs::read_dir(subject.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let name = file.file_name().to_string_lossy().into_owned();
+            let mut parts = name.strip_suffix(".snap").unwrap_or("").split('.');
+            if let (Some(index), Some(_group), Some(id)) =
+                (parts.next(), parts.next(), parts.next())
+            {
+                if let Ok(index) = index.parse() {
+                    let _new = out
+                        .entry(subject.file_name().to_string_lossy().into_owned())
+                        .or_insert_with(BTreeSet::new)
+                        .insert((index, id.to_owned()));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The first backup is held once it has copied the system group's new snapshot;
 /// a second one starts meanwhile. Both answer, and the snapshot is backed up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -32,6 +59,7 @@ async fn two_backups_on_one_node_at_once_both_succeed() {
     let _first = node.backup_everything().await.unwrap();
     let _alice = signed_up(&c, 0, "alice").await;
 
+    let before = snapshots(&dir);
     testing::slow_backup_files(&dir, HOLD);
     let run = |node: Arc<calimero_node::Node>| {
         tokio::spawn(async move { node.backup_everything().await })
@@ -56,9 +84,18 @@ async fn two_backups_on_one_node_at_once_both_succeed() {
             "the system group's snapshot is backed up: {report:?}"
         );
     }
-    assert_eq!(
-        first.written + second.written,
-        first.written.max(second.written),
-        "one of the two wrote the snapshot, the other found it there"
-    );
+    // A group that applied an entry between the two backups is written again, at its new index;
+    // one that did not is found there, so a group never gains two snapshots at one index.
+    let after = snapshots(&dir);
+    for (subject, files) in &after {
+        let held = before.get(subject).cloned().unwrap_or_default();
+        let added: Vec<_> = files.difference(&held).collect();
+        let indexes: BTreeSet<u64> = added.iter().map(|(index, _)| *index).collect();
+        assert_eq!(
+            indexes.len(),
+            added.len(),
+            "{subject} gained two snapshots at one index (index, id): {added:?}; before: {:?}",
+            held
+        );
+    }
 }

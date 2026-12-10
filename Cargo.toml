@@ -286,6 +286,11 @@ opt-level = 3
 [profile.dev.package.ppv-lite86]
 opt-level = 3
 
+# The generic ChaCha blocks (no NEON backend on aarch64) are instantiated in this crate, so
+# the opt-level above does not reach them.
+[profile.dev.package.calimero-app-host]
+opt-level = 3
+
 [profile.release]
 lto = "fat"
 codegen-units = 1

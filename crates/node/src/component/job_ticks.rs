@@ -1,0 +1,416 @@
+//! A job's ticks: each is a compute run of its runner, granted from the job's budget, and its
+//! result is a command list the node judges at apply ([jobs](https://calimero-network.github.io/core/protocol/compute-actions/#jobs)).
+//!
+//! The judgment is a function of the result, the job's record and its files alone, so every
+//! replica starts, delivers or ends the same; a list that breaks a rule fails the job and starts
+//! nothing.
+
+use std::collections::BTreeSet;
+
+use calimero_app_host as host;
+use calimero_log::{Bytes, StateTx};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::blobs::BlobRecord;
+use super::budget::Units;
+use super::jobs::{job_file_id, Delivery, Job, JobPin, JobState, JobStep};
+use super::pipelines::BUDGET_EXHAUSTED;
+use super::runs::{ComputeStart, RunInputRef, RunRecord, RunState};
+use super::{parse_hex32, FileMark, FinalEntry};
+use crate::app::AppMachine;
+
+pub const MAX_TICK_STARTS: usize = 256; // steps one tick starts
+pub const MAX_TICK_DELIVERS: usize = 256; // files one tick delivers
+pub const MAX_TICK_LOOKUPS: usize = 4_096; // job files one tick's commands name, all told
+pub const MAX_STEP_NAME_BYTES: usize = 128; // a step's name, part of its run id
+pub const MAX_DELIVER_NAME_BYTES: usize = 255; // a delivered file's name
+pub const MAX_FAIL_REASON_BYTES: usize = 128; // the runner's own fail reason
+pub const MAX_JOB_RUNS: u32 = 20_000; // ticks and steps one job starts, bounding empty ticks
+pub const MAX_JOB_DELIVERIES: usize = 4_096; // files one job delivers in all
+
+/// Why a job failed, besides the runner's own reason.
+pub const BAD_COMMANDS: &str = "BAD_COMMANDS";
+pub const RUNNER_FAILED: &str = "RUNNER_FAILED";
+pub const TOO_MANY_RUNS: &str = "TOO_MANY_RUNS";
+pub const TICK_NOT_STARTED: &str = "TICK_NOT_STARTED";
+
+/// A tick's result as the runner writes it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandList {
+    v: u32,
+    #[serde(default)]
+    state: Option<String>,
+    commands: Vec<Command>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "lowercase")]
+enum Command {
+    Start(StartCommand),
+    Deliver(DeliverCommand),
+    Finish(FinishCommand),
+    Fail(FailCommand),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartCommand {
+    step: String,
+    method: String,
+    #[serde(default)]
+    args: Value,
+    #[serde(default)]
+    inputs: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeliverCommand {
+    file: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FinishCommand {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FailCommand {
+    reason: String,
+}
+
+/// What a tick's command list asks for, every file in it one of the job's.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Tick {
+    pub state: Option<RunInputRef>,
+    pub starts: Vec<JobStep>,
+    pub delivers: Vec<Delivery>,
+    /// `Ok` for `finish`, the runner's reason for `fail`.
+    pub end: Option<Result<(), String>>,
+    /// The packages its starts pinned, new to the job.
+    pub pins: Vec<JobPin>,
+}
+
+/// The packages `result`'s starts name, as `(package, version)`, each once and in order: what the
+/// leader pins for a tick before its final, read with apply's own parser.
+#[must_use]
+pub fn named_packages(result: &[u8]) -> Vec<(String, String)> {
+    let Ok(list) = serde_json::from_slice::<CommandList>(result) else {
+        return Vec::new();
+    };
+    let mut named = Vec::new();
+    for command in &list.commands {
+        if let Command::Start(s) = command {
+            if let Some(host::ModuleRef::Package {
+                package, version, ..
+            }) = host::module_ref(&s.method)
+            {
+                let release = (package.to_owned(), version.to_owned());
+                if !named.contains(&release) {
+                    named.push(release);
+                }
+            }
+        }
+    }
+    named
+}
+
+/// The leader's new `pins` for a tick, if apply takes them: each fits, is new to `job` and named
+/// by one of `named`, within `MAX_JOB_MODULES` in all. Apply takes none of a list that breaks one.
+fn new_pins(job: &Job, pins: &[JobPin], named: &[(String, String)]) -> Vec<JobPin> {
+    let mut seen: Vec<&JobPin> = job.pins.iter().collect();
+    let fits = job.pins.len() + pins.len() <= host::MAX_JOB_MODULES
+        && pins.iter().all(|pin| {
+            let new = !seen.iter().any(|p| p.names(&pin.package, &pin.version));
+            seen.push(pin);
+            new && pin.fits() && named.iter().any(|(p, v)| pin.names(p, v))
+        });
+    if fits {
+        pins.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Judges tick `tick`'s `result` for `job`: `outputs` are the tick's own, `pins` the packages the
+/// leader pinned for it, and `file` answers the job's file of a content id. Any broken rule is the
+/// code the job fails with; the result is no larger than `MAX_COMPUTE_RESULT_BYTES`, as a final is
+/// refused past it.
+pub fn judge_commands(
+    result: &[u8],
+    job: &Job,
+    tick: u32,
+    outputs: &[FileMark],
+    pins: &[JobPin],
+    file: impl Fn(&str) -> Option<RunInputRef>,
+) -> Result<Tick, &'static str> {
+    let list: CommandList = serde_json::from_slice(result).map_err(|_| BAD_COMMANDS)?;
+    if list.v != 1 {
+        return Err(BAD_COMMANDS);
+    }
+    let pins = new_pins(job, pins, &named_packages(result));
+    let mut lookups = 0;
+    let mut look = |cid: &str| {
+        lookups += 1;
+        (lookups <= MAX_TICK_LOOKUPS).then(|| file(cid)).flatten()
+    };
+    let mut tick_out = Tick::default();
+    if let Some(cid) = &list.state {
+        if !outputs.iter().any(|o| &o.id == cid) {
+            return Err(BAD_COMMANDS);
+        }
+        tick_out.state = Some(look(cid).ok_or(BAD_COMMANDS)?);
+    }
+    let mut names = BTreeSet::new();
+    for command in list.commands {
+        if tick_out.end.is_some() {
+            return Err(BAD_COMMANDS);
+        }
+        match command {
+            Command::Start(s) => {
+                let fits = tick_out.starts.len() < MAX_TICK_STARTS
+                    && step_name_fits(&s.step)
+                    && names.insert(s.step.clone())
+                    && s.inputs.len() <= host::MAX_RUN_INPUTS
+                    && s.inputs.iter().collect::<BTreeSet<_>>().len() == s.inputs.len();
+                let args = match s.args {
+                    Value::Null => Vec::new(),
+                    args => args.to_string().into_bytes(),
+                };
+                if !fits || args.len() > host::MAX_COMPUTE_ARGS_BYTES {
+                    return Err(BAD_COMMANDS);
+                }
+                let _resolved = job.resolve(&s.method, &pins)?;
+                let inputs = (s.inputs.iter())
+                    .map(|cid| look(cid))
+                    .collect::<Option<Vec<_>>>();
+                tick_out.starts.push(JobStep {
+                    run: format!("{}.s{tick}.{}", job.id, s.step),
+                    step: s.step,
+                    method: s.method,
+                    args: Bytes(args),
+                    inputs: inputs.ok_or(BAD_COMMANDS)?,
+                });
+            }
+            Command::Deliver(d) => {
+                let room = tick_out.delivers.len() < MAX_TICK_DELIVERS
+                    && job.deliveries.len() + tick_out.delivers.len() < MAX_JOB_DELIVERIES;
+                if !room || !deliver_name_fits(&d.name) {
+                    return Err(BAD_COMMANDS);
+                }
+                let file = look(&d.file).ok_or(BAD_COMMANDS)?;
+                tick_out.delivers.push(Delivery { file, name: d.name });
+            }
+            Command::Finish(FinishCommand {}) => tick_out.end = Some(Ok(())),
+            Command::Fail(f) if fail_reason_fits(&f.reason) => tick_out.end = Some(Err(f.reason)),
+            Command::Fail(_) => return Err(BAD_COMMANDS),
+        }
+    }
+    if tick_out.end.is_some() && !tick_out.starts.is_empty() {
+        return Err(BAD_COMMANDS);
+    }
+    tick_out.pins = pins.into_iter().filter(|p| !p.refused).collect();
+    Ok(tick_out)
+}
+
+/// A step's name: 1 to `MAX_STEP_NAME_BYTES` bytes, with no `.` or `/`, as its run id holds it.
+fn step_name_fits(name: &str) -> bool {
+    (1..=MAX_STEP_NAME_BYTES).contains(&name.len()) && !name.contains(['.', '/'])
+}
+
+fn deliver_name_fits(name: &str) -> bool {
+    (1..=MAX_DELIVER_NAME_BYTES).contains(&name.len()) && !name.contains(['/', '\0'])
+}
+
+fn fail_reason_fits(reason: &str) -> bool {
+    (1..=MAX_FAIL_REASON_BYTES).contains(&reason.len())
+        && reason.bytes().all(|b| (0x20..=0x7e).contains(&b))
+}
+
+impl AppMachine {
+    /// Starts `job`'s next tick, granted from its budget, and keeps the record; a tick it cannot
+    /// start ends the job failed.
+    pub(super) fn start_tick(&mut self, tx: &mut StateTx<'_>, ts_ms: u64, mut job: Job) {
+        let runner = job.resolve(&job.runner, &[]).ok();
+        let grant = (runner.as_ref()).and_then(|r| job.budget.grant(r.caps));
+        let refused = if job.runs >= MAX_JOB_RUNS {
+            Some(TOO_MANY_RUNS)
+        } else if grant.is_none() {
+            Some(BUDGET_EXHAUSTED)
+        } else {
+            None
+        };
+        let (Some(runner), Some(grant), None) = (runner, grant, refused) else {
+            return self.end_job(job, JobState::Failed, refused);
+        };
+        let n = job.ticks;
+        let start = ComputeStart {
+            run: format!("{}.t{n}", job.id),
+            method: runner.method,
+            args: Bytes(
+                json!({ "tick": n, "state": job.state_file.is_some(), "steps": [] })
+                    .to_string()
+                    .into_bytes(),
+            ),
+            inputs: std::iter::once(&job.yaml)
+                .chain(&job.state_file)
+                .cloned()
+                .collect(),
+            caps: grant,
+            result_method: String::new(),
+            owner: job.owner.clone(),
+        };
+        let pin = (Some(job.id.as_str()), runner.bundle);
+        let principal = job.principal.clone();
+        if !self.start_run(tx, ts_ms, &principal, &start, pin) {
+            return self.end_job(job, JobState::Failed, Some(TICK_NOT_STARTED));
+        }
+        job.budget.hold(grant);
+        job.ticks += 1;
+        job.runs += 1;
+        let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
+    }
+
+    /// A job's run ended: it settles with the job's budget, its outputs become the job's files,
+    /// and a tick's command list is judged and followed.
+    pub(super) fn end_job_run(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        record: &RunRecord,
+        entry: &FinalEntry,
+    ) {
+        let Some(id) = &record.job else {
+            return;
+        };
+        let Some(mut job) = self.state.component.tables.jobs().get(id) else {
+            return;
+        };
+        job.budget.settle(record);
+        for output in &entry.outputs {
+            self.add_job_output(tx, id, output, &entry.origins.sources, entry.ts_ms);
+        }
+        if job.state != JobState::Running {
+            let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
+            return;
+        }
+        if record.state != RunState::Done {
+            return self.end_job(job, JobState::Failed, Some(RUNNER_FAILED));
+        }
+        let result = entry.report.as_ref().map_or(&[][..], |r| &r.result[..]);
+        let tick = job.ticks.saturating_sub(1);
+        let judged = judge_commands(result, &job, tick, &entry.outputs, &entry.pins, |cid| {
+            self.job_file(id, cid)
+        });
+        let commands = match judged {
+            Ok(commands) => commands,
+            Err(code) => return self.end_job(job, JobState::Failed, Some(code)),
+        };
+        job.state_file = commands.state;
+        job.deliveries.extend(commands.delivers);
+        job.pins.extend(commands.pins);
+        match commands.end {
+            Some(Ok(())) => self.end_job(job, JobState::Finished, None),
+            Some(Err(reason)) => {
+                job.reason = Some(reason);
+                self.end_job(job, JobState::Failed, None);
+            }
+            None if commands.starts.is_empty() => self.start_tick(tx, entry.ts_ms, job),
+            None => {
+                let runs = u32::try_from(commands.starts.len()).unwrap_or(u32::MAX);
+                if job.runs.saturating_add(runs) > MAX_JOB_RUNS {
+                    return self.end_job(job, JobState::Failed, Some(TOO_MANY_RUNS));
+                }
+                // The steps run once steps from commands land; until then the job waits on them.
+                job.runs += runs;
+                job.steps = commands.starts;
+                let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
+            }
+        }
+    }
+
+    /// Ends `job` in `state`, with `code` as its reason when given; it no longer counts as open.
+    fn end_job(&mut self, mut job: Job, state: JobState, code: Option<&str>) {
+        job.state = state;
+        if let Some(code) = code {
+            job.reason = Some(code.to_owned());
+        }
+        let _was = self.state.component.head.open_jobs.remove(&job.id);
+        let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
+    }
+
+    /// Records a job run's output as the job's file of that content, pinned while the job keeps it.
+    fn add_job_output(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        job: &str,
+        output: &FileMark,
+        taint: &[String],
+        ts_ms: u64,
+    ) {
+        let id = job_file_id(job, &output.id);
+        let (Some((_, mut record)), Some(key)) =
+            (BlobRecord::sealed(output, ts_ms), parse_hex32(&id))
+        else {
+            return;
+        };
+        record.file.sources = taint.to_vec();
+        if self
+            .state
+            .component
+            .blobs
+            .add_job_file(tx, key, record, ts_ms)
+        {
+            self.pin_files(tx, [&id], 1, ts_ms);
+        }
+    }
+
+    /// The job's own file of content `cid`: held, and no log.
+    fn job_file(&self, job: &str, cid: &str) -> Option<RunInputRef> {
+        let id = job_file_id(job, cid);
+        let record = self.state.component.blobs.records.get(&parse_hex32(&id)?)?;
+        (record.file.held && !record.file.log).then(|| RunInputRef {
+            id,
+            size: record.size,
+            sha256: hex::encode(&record.file.sha256.0),
+        })
+    }
+
+    /// Whether each of `inputs` is one of `job`'s own held files: never an app file or another
+    /// job's.
+    pub(super) fn holds_job_files(&self, job: &str, inputs: &[RunInputRef]) -> bool {
+        let blobs = &self.state.component.blobs.records;
+        inputs.iter().all(|i| {
+            let record = parse_hex32(&i.id).and_then(|id| blobs.get(&id));
+            record.is_some_and(|r| {
+                let cid = r.file.content_id();
+                r.file.held && !r.file.log && cid.is_some_and(|c| job_file_id(job, &c) == i.id)
+            })
+        })
+    }
+
+    /// Another attempt of a job's run holds one more grant of its budget; false when the budget
+    /// cannot hold it. A run of no job always may.
+    pub(super) fn hold_job_retry(&mut self, record: &RunRecord) -> bool {
+        let tables = &self.state.component.tables;
+        let Some(mut job) = record.job.as_ref().and_then(|id| tables.jobs().get(id)) else {
+            return true;
+        };
+        let held = job.budget.hold_retry(record.caps);
+        if held {
+            let _new = tables.jobs().insert(job.id.clone(), job);
+        }
+        held
+    }
+
+    /// Whether another attempt of `record` fits its job's budget; a run of no job always does.
+    #[must_use]
+    pub fn job_affords_attempt(&self, record: &RunRecord) -> bool {
+        let tables = &self.state.component.tables;
+        (record.job.as_ref())
+            .and_then(|id| tables.jobs().get(id))
+            .is_none_or(|job| job.budget.left().covers(Units::of(record.caps)))
+    }
+}

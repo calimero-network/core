@@ -49,10 +49,9 @@ async fn bump(w: &World) {
     let _ok = read_call(w, &w.alice).await.unwrap();
 }
 
-/// A member's console watches take no log, and the same account's page watch of the same view
-/// must still be logged by its refresh, whichever refresh runs first.
+/// A member's page watch takes no log, as its console watches take none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_page_watch_is_logged_though_the_same_accounts_console_watches_ran_first() {
+async fn a_members_page_watch_is_not_logged_either() {
     let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
     set(&mut w, true).await;
     let (page, console) = member_on_page(&mut w).await;
@@ -61,12 +60,13 @@ async fn a_page_watch_is_logged_though_the_same_accounts_console_watches_ran_fir
     for _ in 0..CONSOLE_WATCHES {
         watches.push(watch(&console, &w).await);
     }
-    watches.push(watch(&page, &w).await);
-    let by = until_streams(&w, &[&dave], 1).await;
-    assert_eq!(by[&dave], 1, "the page watch's add: {by:?}");
+    let mut on_page = watch(&page, &w).await;
     bump(&w).await;
-    let by = until_streams(&w, &[&dave], 2).await;
-    assert_eq!(by[&dave], 2, "the page watch's refresh: {by:?}");
+    let refreshed = tokio::time::timeout(Duration::from_secs(10), on_page.frames.next()).await;
+    let (_id, kind, _data) = refreshed.expect("the page watch refreshes").unwrap();
+    assert_eq!(kind, "view-result");
+    let by = streams_by(&w).await;
+    assert!(!by.contains_key(&dave), "{by:?}");
 }
 
 /// A member's refresh of a view takes no log; a non-member's refresh of the same view at the same

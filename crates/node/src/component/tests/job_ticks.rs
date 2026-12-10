@@ -1,0 +1,1047 @@
+//! A job's ticks: started from its budget, their command lists judged at apply alone, and every
+//! broken rule failing the job with a fixed code and starting nothing.
+
+use calimero_app_host::{MODULE_NOT_ALLOWED, MODULE_UNAVAILABLE};
+use serde_json::json;
+
+use super::jobs::{call_with, person, seal_of, submission, submit_of, world, RUNNER_CAPS};
+use super::runs::{job_key, leader, report, reported_as, signed_timeout, World, DIGEST, INPUT};
+use super::*;
+use crate::api::app_export::{classify, Row};
+use crate::app::rows;
+use crate::component::budget::Units;
+use crate::component::job_ticks::*;
+use crate::component::jobs::{job_file_id, pin_for, Job, JobChange, JobPin, JobState, Submission};
+use crate::job_wire::{sign_report, FailReason, ReportStatus};
+use crate::types::AppRecord;
+
+const T0: &str = "j1.t0";
+
+/// A world where job `j1` was submitted by [`person`], with `max_usage` when set.
+fn submitted(max_usage: Option<Units>) -> World {
+    let mut w = world();
+    let s = Submission {
+        max_usage,
+        ..submission()
+    };
+    call_with(&mut w, person(), None, vec![submit_of("j1", s)]);
+    w
+}
+
+fn job(w: &World) -> Job {
+    w.r.machine.job("j1").expect("no job")
+}
+
+/// A new attempt of `run` and its job node's signed done final with `result` and `outputs`, and
+/// `log` when set.
+fn tick_final(
+    w: &mut World,
+    run: &str,
+    result: &[u8],
+    outputs: Vec<FileMark>,
+    log: Option<&FileMark>,
+) -> FinalEntry {
+    let a = w.assign(run, &job_key(1));
+    assert!(a.status == Status::Ok, "{a:?}");
+    let n = u32::try_from(w.record(run).attempts.len()).unwrap();
+    let mut rep = report(run, n, ReportStatus::Done, None, &outputs);
+    rep.result = result.to_vec();
+    rep.log = log.map(reported_as);
+    FinalEntry {
+        signature: Some(sign_report(&job_key(1), &DIGEST, &rep).unwrap()),
+        report: Some(rep),
+        outputs,
+        log: log.cloned(),
+        result: Outcome::default(),
+        ..w.done(run, &job_key(1))
+    }
+}
+
+fn end_done(w: &mut World, run: &str, result: &[u8], outputs: Vec<FileMark>) -> Applied {
+    let entry = tick_final(w, run, result, outputs, None);
+    let a = w.finish(entry);
+    assert!(a.status == Status::Ok, "{a:?}");
+    a
+}
+
+fn end_tick(w: &mut World, run: &str, list: &Value, outputs: Vec<FileMark>) {
+    let _a = end_done(w, run, list.to_string().as_bytes(), outputs);
+}
+
+fn file_mark(n: u8) -> FileMark {
+    FileMark::fixture(n, 10 + u64::from(n))
+}
+
+/// Rewrites job `j1`'s record, as no entry could, to set up a limit.
+fn edit_job(w: &mut World, edit: impl FnOnce(&mut Job)) {
+    let mut j = job(w);
+    edit(&mut j);
+    let _old =
+        w.r.machine
+            .state
+            .component
+            .tables
+            .jobs()
+            .insert(j.id.clone(), j);
+}
+
+#[test]
+fn tick_0_starts_at_submit_granted_from_the_jobs_budget() {
+    let w = submitted(None);
+    let j = job(&w);
+    let tick = w.record(T0);
+    assert_eq!(tick.method, "runner");
+    assert_eq!(tick.inputs, std::slice::from_ref(&j.yaml));
+    assert_eq!(tick.caps, RUNNER_CAPS);
+    assert_eq!(
+        tick.result_method, "",
+        "no result method runs for a job's run"
+    );
+    assert_eq!(tick.owner, "alice");
+    assert_eq!(tick.job.as_deref(), Some("j1"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&tick.args.0).unwrap(),
+        json!({ "tick": 0, "state": false, "steps": [] })
+    );
+    assert_eq!((j.ticks, j.runs), (1, 1));
+    assert_eq!(j.budget.held, Units::of(RUNNER_CAPS));
+    assert_eq!(w.active(), [T0]);
+}
+
+#[test]
+fn a_tick_is_granted_at_most_what_the_budget_has_left_and_none_fails_the_job() {
+    let lower = Units {
+        fuel: 30,
+        wall_ms: 4_500,
+    };
+    let w = submitted(Some(lower));
+    let caps = w.record(T0).caps;
+    assert_eq!((caps.fuel, caps.wall_secs), (30, 4));
+
+    let w = submitted(Some(Units {
+        fuel: 30,
+        wall_ms: 999,
+    }));
+    let j = job(&w);
+    assert_eq!(j.state, JobState::Failed);
+    assert_eq!(
+        j.reason.as_deref(),
+        Some(super::super::pipelines::BUDGET_EXHAUSTED)
+    );
+    assert!(w.r.machine.run_record(T0).is_none());
+    assert!(w.r.machine.state.component.head.open_jobs.is_empty());
+}
+
+#[test]
+fn a_tick_that_cannot_start_fails_the_job() {
+    let mut w = world();
+    w.start(T0);
+    call_with(&mut w, person(), None, vec![submit_of("j1", submission())]);
+    let j = job(&w);
+    assert_eq!(
+        (j.state, j.reason.as_deref()),
+        (JobState::Failed, Some(TICK_NOT_STARTED))
+    );
+    assert!(
+        w.record(T0).job.is_none(),
+        "the run with that id is untouched"
+    );
+    assert!(w.r.machine.state.component.head.open_jobs.is_empty());
+}
+
+#[test]
+fn a_job_run_is_outside_the_apps_active_cap_and_app_code_neither_lists_nor_cancels_it() {
+    let mut w = world();
+    for n in 0..calimero_app_host::MAX_ACTIVE_RUNS {
+        w.start(&format!("r{n}"));
+    }
+    call_with(&mut w, person(), None, vec![submit_of("j1", submission())]);
+    assert_eq!(
+        w.active().len(),
+        calimero_app_host::MAX_ACTIVE_RUNS + 1,
+        "the app's runs are full"
+    );
+    let listed = w.r.machine.runs_provider(None).active().unwrap();
+    assert!(
+        listed.iter().all(|r| r.run != T0),
+        "the host never lists a job's run"
+    );
+    let a = w.call(Vec::new(), &[T0]);
+    assert!(!a.conflict, "{a:?}");
+    assert!(!w.record(T0).cancel_requested);
+}
+
+#[test]
+fn the_apps_runs_page_leaves_out_a_jobs_runs() {
+    let mut w = submitted(None);
+    w.start("r1");
+    let (page, next) = w.r.machine.runs_page(1, None);
+    let runs: Vec<&str> = page.iter().map(|r| r.run.as_str()).collect();
+    assert_eq!((runs, next), (vec!["r1"], None));
+}
+
+#[test]
+fn a_finish_ends_the_job_and_settles_its_budget() {
+    let mut w = submitted(None);
+    end_tick(
+        &mut w,
+        T0,
+        &json!({ "v": 1, "commands": [{ "finish": {} }] }),
+        Vec::new(),
+    );
+    let j = job(&w);
+    assert_eq!((j.state, j.reason), (JobState::Finished, None));
+    assert_eq!(j.budget.held, Units::default());
+    assert_eq!(j.budget.used.fuel, 5, "what the job node reported");
+    assert!(w.active().is_empty());
+    assert!(w.r.machine.state.component.head.open_jobs.is_empty());
+    assert_eq!(
+        w.r.machine
+            .runs_provider(None)
+            .job("j1")
+            .unwrap()
+            .unwrap()
+            .used
+            .fuel,
+        5
+    );
+}
+
+#[test]
+fn a_fail_ends_the_job_with_the_runners_reason() {
+    let mut w = submitted(None);
+    let list = json!({ "v": 1, "commands": [{ "fail": { "reason": "no rows" } }] });
+    end_tick(&mut w, T0, &list, Vec::new());
+    let j = job(&w);
+    assert_eq!(j.state, JobState::Failed);
+    assert_eq!(j.reason.as_deref(), Some("no rows"));
+}
+
+#[test]
+fn a_jobs_ticks_never_advance_the_ids_app_code_draws() {
+    let mut w = submitted(None);
+    let before = w.r.machine.state.component.head.last_id;
+    let list = json!({ "v": 1, "commands": [] });
+    let mut entry = tick_final(&mut w, T0, list.to_string().as_bytes(), Vec::new(), None);
+    entry.id_seq = 100;
+    let a = w.finish(entry);
+    assert!(a.status == Status::Ok, "{a:?}");
+    assert_eq!(job(&w).ticks, 2, "tick 1 started");
+    assert_eq!(
+        w.r.machine.state.component.head.last_id, before,
+        "app code's next unique_id seq counts the job's tick finals"
+    );
+}
+
+#[test]
+fn a_tick_with_nothing_to_wait_on_starts_the_next_with_its_state() {
+    let mut w = submitted(None);
+    let state = file_mark(3);
+    let list = json!({ "v": 1, "state": state.id, "commands": [] });
+    end_tick(&mut w, T0, &list, vec![state.clone(), file_mark(4)]);
+
+    let j = job(&w);
+    let kept = job_file_id("j1", &state.id);
+    assert_eq!(
+        j.state_file.as_ref().map(|f| f.id.as_str()),
+        Some(kept.as_str())
+    );
+    assert_eq!((j.ticks, j.runs), (2, 2));
+    let next = w.record("j1.t1");
+    assert_eq!(next.inputs, [j.yaml.clone(), j.state_file.clone().unwrap()]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&next.args.0).unwrap(),
+        json!({ "tick": 1, "state": true, "steps": [] })
+    );
+    assert_eq!(
+        j.budget.held,
+        Units::of(RUNNER_CAPS),
+        "only the running tick's grant"
+    );
+}
+
+#[test]
+fn a_ticks_outputs_are_the_jobs_own_files_and_never_the_apps() {
+    let mut w = submitted(None);
+    let (state, other) = (file_mark(3), file_mark(4));
+    let list = json!({ "v": 1, "state": state.id, "commands": [] });
+    end_tick(&mut w, T0, &list, vec![state.clone(), other.clone()]);
+    let blobs = &w.r.machine.state.component.blobs.records;
+    for mark in [&state, &other] {
+        let app_file = parse_hex32(&mark.id).unwrap();
+        assert!(!blobs.contains_key(&app_file), "no app file");
+    }
+    assert_eq!(seal_of(&w, &job_file_id("j1", &other.id)), (true, 1));
+    assert_eq!(
+        seal_of(&w, &job_file_id("j1", &state.id)),
+        (true, 2),
+        "pinned by the job and by the tick that reads it"
+    );
+}
+
+#[test]
+fn a_ticks_outputs_carry_its_origins_and_its_log_is_not_kept() {
+    let mut w = submitted(None);
+    let (f, log) = (file_mark(4), file_mark(9));
+    let list = json!({ "v": 1, "commands": [] });
+    let mut entry = tick_final(
+        &mut w,
+        T0,
+        list.to_string().as_bytes(),
+        vec![f.clone()],
+        Some(&log),
+    );
+    entry.origins.sources = vec!["a".to_owned()];
+    let a = w.finish(entry);
+    assert!(a.status == Status::Ok, "{a:?}");
+    let blobs = &w.r.machine.state.component.blobs.records;
+    let kept = &blobs[&parse_hex32(&job_file_id("j1", &f.id)).unwrap()];
+    assert_eq!(kept.file.sources, ["a"]);
+    assert!(
+        !blobs.contains_key(&parse_hex32(&log.id).unwrap()),
+        "the runner's log"
+    );
+    assert!(w.record(T0).log.is_none());
+}
+
+#[test]
+fn a_job_run_reads_only_the_jobs_own_held_files() {
+    let mut w = submitted(None);
+    call_with(&mut w, person(), None, vec![submit_of("j2", submission())]);
+    let (j1, j2) = (job(&w), w.r.machine.job("j2").unwrap());
+    let m = &w.r.machine;
+    assert!(m.holds_job_files("j1", std::slice::from_ref(&j1.yaml)));
+    assert!(
+        !m.holds_job_files("j1", std::slice::from_ref(&j2.yaml)),
+        "another job's"
+    );
+    let app_file = RunInputRef {
+        id: fid(INPUT),
+        ..j1.yaml.clone()
+    };
+    assert!(!m.holds_job_files("j1", &[app_file]), "the app's own file");
+}
+
+#[test]
+fn a_tick_that_does_not_end_done_fails_the_job() {
+    let mut w = submitted(None);
+    let a = w.assign(T0, &job_key(1));
+    assert!(a.status == Status::Ok, "{a:?}");
+    let timeout = signed_timeout(&w, T0, &job_key(1));
+    let a = w.finish(timeout);
+    assert!(a.status == Status::Ok, "{a:?}");
+    let j = job(&w);
+    assert_eq!(j.state, JobState::Failed);
+    assert_eq!(j.reason.as_deref(), Some(RUNNER_FAILED));
+    assert_eq!(j.budget.held, Units::default());
+}
+
+#[test]
+fn a_broken_command_list_fails_the_job_and_starts_nothing() {
+    let mut w = submitted(None);
+    let f = file_mark(4);
+    let _a = end_done(
+        &mut w,
+        T0,
+        br#"{"v":1,"commands":[{"start":{"step":"a.b","method":"step"}}]}"#,
+        vec![f],
+    );
+    let j = job(&w);
+    assert_eq!(
+        (j.state, j.reason.as_deref()),
+        (JobState::Failed, Some(BAD_COMMANDS))
+    );
+    assert!(j.steps.is_empty());
+    assert!(w.r.machine.run_record("j1.t1").is_none());
+    assert!(w.r.machine.state.component.head.open_jobs.is_empty());
+}
+
+#[test]
+fn a_ticks_starts_are_recorded_and_its_delivers_queued() {
+    let mut w = submitted(None);
+    let f = file_mark(4);
+    let list = json!({ "v": 1, "commands": [
+        { "start": { "step": "a", "method": "step", "args": { "k": 1 }, "inputs": [f.id] } },
+        { "deliver": { "file": f.id, "name": "report.csv" } },
+    ] });
+    end_tick(&mut w, T0, &list, vec![f.clone()]);
+    let j = job(&w);
+    assert_eq!(j.state, JobState::Running);
+    assert_eq!(j.runs, 2);
+    let [step] = &j.steps[..] else {
+        panic!("{:?}", j.steps)
+    };
+    assert_eq!(
+        (step.run.as_str(), step.method.as_str()),
+        ("j1.s0.a", "step")
+    );
+    assert_eq!(step.args.0, br#"{"k":1}"#);
+    assert_eq!(step.inputs[0].id, job_file_id("j1", &f.id));
+    assert_eq!(j.deliveries.len(), 1);
+    assert_eq!(j.deliveries[0].name, "report.csv");
+    assert!(w.active().is_empty(), "the job waits on its steps");
+}
+
+#[test]
+fn a_job_starts_at_most_its_run_cap_ticks_and_steps_together() {
+    let empty = json!({ "v": 1, "commands": [] });
+    for (runs, next_starts) in [(MAX_JOB_RUNS - 1, true), (MAX_JOB_RUNS, false)] {
+        let mut w = submitted(None);
+        edit_job(&mut w, |j| j.runs = runs);
+        end_tick(&mut w, T0, &empty, Vec::new());
+        let j = job(&w);
+        assert_eq!(
+            w.r.machine.run_record("j1.t1").is_some(),
+            next_starts,
+            "{runs}"
+        );
+        if !next_starts {
+            assert_eq!(j.reason.as_deref(), Some(TOO_MANY_RUNS));
+        }
+    }
+    let f = file_mark(4);
+    let start =
+        |step: &str| json!({ "start": { "step": step, "method": "step", "inputs": [f.id] } });
+    let mut w = submitted(None);
+    edit_job(&mut w, |j| j.runs = MAX_JOB_RUNS - 1);
+    let list = json!({ "v": 1, "commands": [start("a"), start("b")] });
+    end_tick(&mut w, T0, &list, vec![f.clone()]);
+    let j = job(&w);
+    assert_eq!(
+        (j.state, j.reason.as_deref()),
+        (JobState::Failed, Some(TOO_MANY_RUNS))
+    );
+    assert!(j.steps.is_empty());
+}
+
+#[test]
+fn a_ticks_retry_holds_another_grant_only_when_the_budget_has_it() {
+    for (fuel, retried) in [(150, false), (200, true)] {
+        let mut w = submitted(Some(Units {
+            fuel,
+            wall_ms: 60_000,
+        }));
+        let _a = w.assign(T0, &job_key(1));
+        let rec = w.record(T0);
+        assert_eq!(w.r.machine.job_affords_attempt(&rec), retried, "{fuel}");
+        let a = w.assign(T0, &job_key(2));
+        assert_eq!(w.record(T0).attempts.len() == 2, retried, "{fuel}: {a:?}");
+        let held = Units::of(RUNNER_CAPS).times(if retried { 2 } else { 1 });
+        assert_eq!(job(&w).budget.held, held, "{fuel}");
+    }
+}
+
+/// Judges `list` as tick 0's of a job whose files are `f<n>` content ids, its outputs `outputs`.
+fn judge(job: &Job, list: &Value, outputs: &[FileMark]) -> Result<Tick, &'static str> {
+    judge_pinned(job, list, outputs, &[])
+}
+
+/// [`judge`], with `pins` as the leader's for the tick.
+fn judge_pinned(
+    job: &Job,
+    list: &Value,
+    outputs: &[FileMark],
+    pins: &[JobPin],
+) -> Result<Tick, &'static str> {
+    judge_commands(list.to_string().as_bytes(), job, 0, outputs, pins, |cid| {
+        cid.starts_with('f').then(|| RunInputRef {
+            id: job_file_id(&job.id, cid),
+            size: 1,
+            sha256: "00".repeat(32),
+        })
+    })
+}
+
+fn submitted_job() -> Job {
+    job(&submitted(None))
+}
+
+fn start(step: &str, inputs: &[String]) -> Value {
+    json!({ "start": { "step": step, "method": "step", "inputs": inputs } })
+}
+
+#[test]
+fn a_command_list_that_breaks_a_rule_is_refused_with_its_code() {
+    let j = submitted_job();
+    let long = |n: usize| "x".repeat(n);
+    let many = |n: usize, f: &dyn Fn(usize) -> Value| (0..n).map(f).collect::<Vec<_>>();
+    let deliver = |name: &str| json!({ "deliver": { "file": "f1", "name": name } });
+    let fail = |reason: &str| json!({ "fail": { "reason": reason } });
+    let cases: Vec<(&str, Value)> = vec![
+        ("v 2", json!({ "v": 2, "commands": [] })),
+        ("unknown field", json!({ "v": 1, "commands": [], "x": 1 })),
+        (
+            "unknown command",
+            json!({ "v": 1, "commands": [{ "stop": {} }] }),
+        ),
+        ("no commands", json!({ "v": 1 })),
+        (
+            "state not an output",
+            json!({ "v": 1, "state": "f1", "commands": [] }),
+        ),
+        (
+            "too many starts",
+            json!({ "v": 1, "commands": many(MAX_TICK_STARTS + 1, &|n| start(&format!("s{n}"), &[])) }),
+        ),
+        (
+            "too many delivers",
+            json!({ "v": 1, "commands": many(MAX_TICK_DELIVERS + 1, &|n| deliver(&format!("d{n}"))) }),
+        ),
+        (
+            "empty step",
+            json!({ "v": 1, "commands": [start("", &[])] }),
+        ),
+        (
+            "long step",
+            json!({ "v": 1, "commands": [start(&long(MAX_STEP_NAME_BYTES + 1), &[])] }),
+        ),
+        (
+            "dot step",
+            json!({ "v": 1, "commands": [start("a.b", &[])] }),
+        ),
+        (
+            "slash step",
+            json!({ "v": 1, "commands": [start("a/b", &[])] }),
+        ),
+        (
+            "step twice",
+            json!({ "v": 1, "commands": [start("a", &[]), start("a", &[])] }),
+        ),
+        (
+            "no such method",
+            json!({ "v": 1, "commands": [{ "start": { "step": "a", "method": "other" } }] }),
+        ),
+        (
+            "package method",
+            json!({ "v": 1, "commands": [{ "start": { "step": "a", "method": "p@h:step" } }] }),
+        ),
+        (
+            "too many inputs",
+            json!({ "v": 1, "commands": [start("a", &files(calimero_app_host::MAX_RUN_INPUTS + 1))] }),
+        ),
+        (
+            "input twice",
+            json!({ "v": 1, "commands": [start("a", &["f1".into(), "f1".into()])] }),
+        ),
+        (
+            "input no job file",
+            json!({ "v": 1, "commands": [start("a", &["g1".into()])] }),
+        ),
+        (
+            "deliver no job file",
+            json!({ "v": 1, "commands": [{ "deliver": { "file": "g1", "name": "n" } }] }),
+        ),
+        ("empty name", json!({ "v": 1, "commands": [deliver("")] })),
+        (
+            "long name",
+            json!({ "v": 1, "commands": [deliver(&long(MAX_DELIVER_NAME_BYTES + 1))] }),
+        ),
+        (
+            "slash name",
+            json!({ "v": 1, "commands": [deliver("a/b")] }),
+        ),
+        ("nul name", json!({ "v": 1, "commands": [deliver("a\0b")] })),
+        (
+            "after finish",
+            json!({ "v": 1, "commands": [{ "finish": {} }, deliver("a")] }),
+        ),
+        (
+            "two ends",
+            json!({ "v": 1, "commands": [{ "finish": {} }, fail("x")] }),
+        ),
+        (
+            "finish with a start",
+            json!({ "v": 1, "commands": [start("a", &[]), { "finish": {} }] }),
+        ),
+        (
+            "fail with a start",
+            json!({ "v": 1, "commands": [start("a", &[]), fail("x")] }),
+        ),
+        ("empty reason", json!({ "v": 1, "commands": [fail("")] })),
+        (
+            "long reason",
+            json!({ "v": 1, "commands": [fail(&long(MAX_FAIL_REASON_BYTES + 1))] }),
+        ),
+        (
+            "unprintable reason",
+            json!({ "v": 1, "commands": [fail("a\nb")] }),
+        ),
+        (
+            "non-ascii reason",
+            json!({ "v": 1, "commands": [fail("caf\u{e9}")] }),
+        ),
+    ];
+    for (case, list) in cases {
+        assert_eq!(judge(&j, &list, &[]), Err(BAD_COMMANDS), "{case}");
+    }
+}
+
+fn files(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("f{i}")).collect()
+}
+
+/// A step's args are kept as JSON the node writes, which can outgrow what the runner wrote
+/// (`1E2` is `100.0`), so they are measured again.
+#[test]
+fn a_steps_args_past_their_limit_once_written_are_refused() {
+    let j = submitted_job();
+    let args = |n: usize| format!("[{}]", vec!["1E2"; n].join(","));
+    let list = |n: usize| {
+        format!(
+            r#"{{"v":1,"commands":[{{"start":{{"step":"a","method":"step","args":{}}}}}]}}"#,
+            args(n)
+        )
+    };
+    let n = 15_000;
+    assert!(list(n).len() <= calimero_app_host::MAX_COMPUTE_RESULT_BYTES);
+    let judged = judge_commands(list(n).as_bytes(), &j, 0, &[], &[], |_| None);
+    assert_eq!(judged, Err(BAD_COMMANDS));
+    let fits = judge_commands(list(10_000).as_bytes(), &j, 0, &[], &[], |_| None).unwrap();
+    assert!(fits.starts[0].args.0.len() <= calimero_app_host::MAX_COMPUTE_ARGS_BYTES);
+}
+
+#[test]
+fn a_command_list_at_each_limit_is_followed() {
+    let j = submitted_job();
+    let outputs = [FileMark::fixture(1, 1)];
+    let list = json!({ "v": 1, "state": outputs[0].id, "commands": [
+        { "start": { "step": "x".repeat(MAX_STEP_NAME_BYTES), "method": "step", "args": { "k": 1 }, "inputs": ["f1"] } },
+        { "deliver": { "file": "f2", "name": "n".repeat(MAX_DELIVER_NAME_BYTES) } },
+    ] });
+    let judged = judge_commands(list.to_string().as_bytes(), &j, 0, &outputs, &[], |cid| {
+        (cid.starts_with('f') || cid == outputs[0].id).then(|| RunInputRef {
+            id: job_file_id(&j.id, cid),
+            size: 1,
+            sha256: "00".repeat(32),
+        })
+    })
+    .unwrap();
+    assert_eq!(judged.state.unwrap().id, job_file_id("j1", &outputs[0].id));
+    assert_eq!(
+        judged.starts[0].run,
+        format!("j1.s0.{}", "x".repeat(MAX_STEP_NAME_BYTES))
+    );
+    assert_eq!(judged.delivers.len(), 1);
+    assert_eq!(judged.end, None);
+
+    let reason = "~".repeat(MAX_FAIL_REASON_BYTES);
+    let fail = json!({ "v": 1, "commands": [{ "fail": { "reason": reason } }] });
+    assert_eq!(judge(&j, &fail, &[]).unwrap().end, Some(Err(reason)));
+    let finish = json!({ "v": 1, "commands": [{ "deliver": { "file": "f1", "name": "a" } }, { "finish": {} }] });
+    assert_eq!(judge(&j, &finish, &[]).unwrap().end, Some(Ok(())));
+}
+
+#[test]
+fn a_tick_looks_up_at_most_its_limit_of_job_files() {
+    let j = submitted_job();
+    let per = calimero_app_host::MAX_RUN_INPUTS;
+    let inputs = files(per);
+    let list = |starts: usize| {
+        let commands: Vec<Value> = (0..starts)
+            .map(|s| start(&format!("s{s}"), &inputs))
+            .collect();
+        json!({ "v": 1, "commands": commands })
+    };
+    let at = MAX_TICK_LOOKUPS / per;
+    assert!(judge(&j, &list(at), &[]).is_ok());
+    assert_eq!(judge(&j, &list(at + 1), &[]), Err(BAD_COMMANDS));
+}
+
+#[test]
+fn a_job_delivers_at_most_its_limit_of_files() {
+    let mut j = submitted_job();
+    let one = json!({ "v": 1, "commands": [{ "deliver": { "file": "f1", "name": "a" } }] });
+    let delivery = crate::component::jobs::Delivery {
+        file: j.yaml.clone(),
+        name: "a".into(),
+    };
+    j.deliveries = vec![delivery; MAX_JOB_DELIVERIES - 1];
+    assert!(judge(&j, &one, &[]).is_ok());
+    j.deliveries.push(j.deliveries[0].clone());
+    assert_eq!(judge(&j, &one, &[]), Err(BAD_COMMANDS));
+}
+
+/// The bytes of every row of the app group's state an export keeps: the node's tables, the
+/// files' records, the app's storage and idempotency rows, and the head.
+fn exported(w: &World, all: bool) -> Vec<u8> {
+    let state = w.r.engine.group_state(5);
+    let mut out = state.get(rows::HEAD).unwrap_or_default();
+    for tag in [rows::TABLES, rows::CBLOB, rows::CKV, rows::CIDEM] {
+        let keep = |key: &[u8], value: &[u8]| {
+            let row = calimero_log::PortableRow::Hidden {
+                tag,
+                key: key.to_vec(),
+                value: value.to_vec(),
+            };
+            all || !matches!(classify(&row).unwrap(), Row::Skip)
+        };
+        state
+            .scan_hidden(tag, |key, value| {
+                if keep(key, value) {
+                    out.extend(key);
+                    out.extend(value);
+                }
+                Ok(true)
+            })
+            .unwrap();
+    }
+    out
+}
+
+fn holds(bytes: &[u8], text: &str) -> bool {
+    bytes.windows(text.len()).any(|w| w == text.as_bytes())
+}
+
+#[test]
+fn an_export_carries_nothing_a_runner_wrote() {
+    let mut w = submitted(None);
+    let f = file_mark(4);
+    let list = json!({ "v": 1, "commands": [
+        { "start": { "step": "secretstep", "method": "step", "args": { "k": "SECRET-ARGS" } } },
+        { "deliver": { "file": f.id, "name": "SECRET-NAME" } },
+    ] });
+    end_tick(&mut w, T0, &list, vec![f]);
+    call_with(&mut w, person(), None, vec![submit_of("j2", submission())]);
+    let failed = list_failing(&mut w, "j2.t0", "SECRET-MESSAGE");
+    let a = w.finish(failed);
+    assert!(a.status == Status::Ok, "{a:?}");
+    call_with(&mut w, person(), None, vec![submit_of("j3", submission())]);
+    let fail = json!({ "v": 1, "commands": [{ "fail": { "reason": "SECRET-REASON" } }] });
+    end_tick(&mut w, "j3.t0", &fail, Vec::new());
+
+    let state = exported(&w, true);
+    for text in ["secretstep", "SECRET-ARGS", "SECRET-NAME", "SECRET-REASON"] {
+        assert!(holds(&state, text), "the state keeps {text}");
+    }
+    let export = exported(&w, false);
+    for text in [
+        "secretstep",
+        "SECRET-ARGS",
+        "SECRET-NAME",
+        "SECRET-REASON",
+        "SECRET-MESSAGE",
+    ] {
+        assert!(!holds(&export, text), "the export carries {text}");
+    }
+    assert!(
+        !holds(&state, "SECRET-MESSAGE"),
+        "a job run's message is never kept"
+    );
+}
+
+/// A new attempt of `run` and its job node's signed app-error final with `message`.
+fn list_failing(w: &mut World, run: &str, message: &str) -> FinalEntry {
+    let a = w.assign(run, &job_key(1));
+    assert!(a.status == Status::Ok, "{a:?}");
+    let n = u32::try_from(w.record(run).attempts.len()).unwrap();
+    let mut rep = report(
+        run,
+        n,
+        ReportStatus::Failed,
+        Some(FailReason::AppError),
+        &[],
+    );
+    rep.message = message.to_owned();
+    FinalEntry {
+        signature: Some(sign_report(&job_key(1), &DIGEST, &rep).unwrap()),
+        usage: rep.usage,
+        report: Some(rep),
+        ..leader(
+            w,
+            run,
+            FinalOutcome::Failed {
+                reason: FailedReason::AppError,
+            },
+        )
+    }
+}
+
+const PKG: &str = "pkg@1.0.0:drive";
+
+/// `pkg@1.0.0` pinned at the compute component `<n>` repeated.
+fn pin(n: u8) -> JobPin {
+    JobPin {
+        package: "pkg".into(),
+        version: "1.0.0".into(),
+        refused: false,
+        compute: format!("{n:02x}").repeat(32),
+        methods: [("drive".to_owned(), RUNNER_CAPS)].into_iter().collect(),
+    }
+}
+
+fn other(n: u8) -> JobPin {
+    JobPin {
+        package: "other".into(),
+        version: "2.0.0".into(),
+        ..pin(n)
+    }
+}
+
+fn refused(p: JobPin) -> JobPin {
+    JobPin {
+        refused: true,
+        compute: String::new(),
+        methods: BTreeMap::new(),
+        ..p
+    }
+}
+
+/// A submit of job `j1` with the runner `runner` and the leader's `modules`.
+fn submit_pinned(w: &mut World, runner: &str, modules: Vec<JobPin>) {
+    let s = Submission {
+        runner: runner.into(),
+        ..submission()
+    };
+    let JobChange::Submit {
+        job,
+        submission,
+        methods,
+        owner,
+        ..
+    } = submit_of("j1", s);
+    let change = JobChange::Submit {
+        job,
+        submission,
+        methods,
+        owner,
+        modules,
+    };
+    call_with(w, person(), None, vec![change]);
+}
+
+fn starting(method: &str) -> Value {
+    json!({ "v": 1, "commands": [{ "start": { "step": "a", "method": method } }] })
+}
+
+/// Ends `run` done with `list` as its result and `pins` as the leader resolved them.
+fn end_pinned(w: &mut World, run: &str, list: &Value, pins: Vec<JobPin>) {
+    let entry = FinalEntry {
+        pins,
+        ..tick_final(w, run, list.to_string().as_bytes(), Vec::new(), None)
+    };
+    let a = w.finish(entry);
+    assert!(a.status == Status::Ok, "{a:?}");
+}
+
+#[test]
+fn a_package_runner_runs_the_release_pinned_at_submit() {
+    let mut w = world();
+    submit_pinned(&mut w, PKG, vec![pin(0xaa)]);
+    let tick = w.record(T0);
+    assert_eq!(tick.method, "drive");
+    assert_eq!(tick.compute_bundle, Some("aa".repeat(32)));
+    assert_eq!(tick.caps, RUNNER_CAPS);
+    assert_eq!(job(&w).pins, [pin(0xaa)]);
+}
+
+#[test]
+fn a_submit_without_its_runners_pin_alone_is_dropped() {
+    let unfit = |edit: fn(&mut JobPin)| {
+        let mut p = pin(0xaa);
+        edit(&mut p);
+        p
+    };
+    let cases = [
+        (PKG, vec![]),
+        (PKG, vec![refused(pin(0))]),
+        (PKG, vec![pin(0xaa), other(0xbb)]),
+        (PKG, vec![other(0xbb)]),
+        (PKG, vec![unfit(|p| p.compute = "ab".into())]),
+        (PKG, vec![unfit(|p| p.methods.clear())]),
+        (PKG, vec![unfit(|p| p.version = "1.0".into())]),
+        ("pkg@1.0.0:other", vec![pin(0xaa)]),
+        ("runner", vec![pin(0xaa)]),
+    ];
+    for (runner, modules) in cases {
+        let mut w = world();
+        submit_pinned(&mut w, runner, modules.clone());
+        assert!(w.r.machine.job("j1").is_none(), "{runner} {modules:?}");
+    }
+}
+
+#[test]
+fn a_pin_holds_for_the_jobs_life_and_a_new_one_for_its_release_is_refused() {
+    let mut w = world();
+    submit_pinned(&mut w, PKG, vec![pin(0xaa)]);
+    // A leader whose store now resolves `pkg@1.0.0` to other bytes pins it again.
+    end_pinned(
+        &mut w,
+        T0,
+        &json!({ "v": 1, "commands": [] }),
+        vec![pin(0xbb)],
+    );
+    assert_eq!(job(&w).pins, [pin(0xaa)]);
+    assert_eq!(w.record("j1.t1").compute_bundle, Some("aa".repeat(32)));
+
+    end_pinned(&mut w, "j1.t1", &starting(PKG), vec![pin(0xbb)]);
+    let j = job(&w);
+    assert_eq!((j.state, j.steps.len()), (JobState::Running, 1));
+    assert_eq!(j.pins, [pin(0xaa)]);
+    let step = j.resolve(&j.steps[0].method, &[]).unwrap();
+    assert_eq!(step.bundle, Some("aa".repeat(32)));
+}
+
+#[test]
+fn a_ticks_new_pin_is_taken_only_from_a_list_that_obeys_every_rule() {
+    let j = submitted_job();
+    let named = starting("other@2.0.0:drive");
+    let taken = judge_pinned(&j, &named, &[], &[other(0xcc)]).unwrap();
+    assert_eq!(taken.pins, [other(0xcc)]);
+
+    let mut unfit = other(0xcc);
+    unfit.compute = "00".into();
+    for pins in [
+        vec![other(0xcc), pin(0xaa)],
+        vec![other(0xcc), other(0xdd)],
+        vec![unfit],
+    ] {
+        assert_eq!(
+            judge_pinned(&j, &named, &[], &pins),
+            Err(MODULE_UNAVAILABLE),
+            "{pins:?}"
+        );
+    }
+    let mut full = j.clone();
+    full.pins = (0..calimero_app_host::MAX_JOB_MODULES)
+        .map(|n| JobPin {
+            package: format!("p{n}"),
+            ..pin(1)
+        })
+        .collect();
+    assert_eq!(
+        judge_pinned(&full, &named, &[], &[other(0xcc)]),
+        Err(MODULE_UNAVAILABLE)
+    );
+    assert_eq!(
+        judge_pinned(&j, &starting("other@2.0.0:nope"), &[], &[other(0xcc)]),
+        Err(BAD_COMMANDS)
+    );
+}
+
+/// A system state where the app `a`, owned by alice, runs `app@1.0.0` private to `o1`, and
+/// `other@2.0.0` ships a compute component at `visibility`; `installed` false leaves it out.
+fn packages(visibility: &str, installed: bool) -> (crate::system::SystemState, AppRecord) {
+    let mut s = crate::system::SystemState::default();
+    let release = |version: &str, visibility: &str, orgs: &[&str]| {
+        json!({
+            "version": version, "mpk": "m", "mpkSize": 1, "source": "upload", "services": {},
+            "installedBy": "bob", "installedAt": 1, "visibility": visibility, "orgs": orgs,
+            "compute": { "": "cc".repeat(32) },
+            "computeMethods": { "drive": { "fuel": 100, "memoryMib": 64, "wallSecs": 10 } },
+        })
+    };
+    let record = |name: &str, signer: &str, v: Value| {
+        serde_json::from_value::<crate::system::PackageRecord>(json!({
+            "name": name, "signerId": signer, "owner": "bob",
+            "versions": { v["version"].as_str().unwrap(): v },
+        }))
+        .unwrap()
+    };
+    let app_release = record("app", "did:key:a", release("1.0.0", "private", &["o1"]));
+    let _prev = s.packages.records.insert("app".into(), app_release);
+    if installed {
+        let r = record("other", "did:key:o", release("2.0.0", visibility, &["o2"]));
+        let _prev = s.packages.records.insert("other".into(), r);
+    }
+    let app = serde_json::from_value(json!({
+        "appId": "a", "name": "a", "group": 5, "bundle": "b", "owner": "alice", "org": "o1",
+        "replicas": [1], "createdAt": 1, "release": { "package": "app", "version": "1.0.0" },
+    }))
+    .unwrap();
+    (s, app)
+}
+
+#[test]
+fn a_leader_pins_what_the_app_may_use_and_refuses_the_rest() {
+    let (s, app) = packages("public", true);
+    let public = pin_for(&s, &app, "other", "2.0.0").unwrap();
+    assert!(
+        !public.refused && public.compute == "cc".repeat(32),
+        "{public:?}"
+    );
+    assert_eq!(public.methods["drive"], RUNNER_CAPS);
+    assert!(pin_for(&s, &app, "other", "2.0.1").is_none());
+    let own = pin_for(&s, &app, "app", "1.0.0").unwrap();
+    assert!(!own.refused, "the app's own release");
+
+    let (s, app) = packages("private", true);
+    let private = pin_for(&s, &app, "other", "2.0.0").unwrap();
+    assert_eq!(
+        private,
+        refused(other(0)),
+        "a private release of another org"
+    );
+    assert!(pin_for(&packages("public", false).0, &app, "other", "2.0.0").is_none());
+
+    // Alice belongs to `o2` too; the app's release is still private to `o1` alone.
+    let (mut s, app) = packages("private", true);
+    let _prev = s.orgs.records.insert("o2".into(), member_of_o2());
+    let private = pin_for(&s, &app, "other", "2.0.0").unwrap();
+    assert_eq!(private, refused(other(0)), "the owner's membership in o2");
+}
+
+fn member_of_o2() -> crate::types::Org {
+    serde_json::from_value(json!({
+        "orgId": "o2", "name": "o2", "members": { "alice": "member" }, "teams": {},
+    }))
+    .unwrap()
+}
+
+#[test]
+fn module_refusals_are_decided_by_the_log_not_by_a_replicas_packages() {
+    // The leader's store refuses `other@2.0.0`, or lacks it; a follower's allows it.
+    for (leader, code) in [
+        (packages("private", true), MODULE_NOT_ALLOWED),
+        (packages("public", false), MODULE_UNAVAILABLE),
+    ] {
+        let follower = packages("public", true);
+        let theirs = pin_for(&follower.0, &follower.1, "other", "2.0.0");
+        assert!(
+            theirs.is_some_and(|p| !p.refused),
+            "the follower would allow it"
+        );
+        let pins: Vec<JobPin> = pin_for(&leader.0, &leader.1, "other", "2.0.0")
+            .into_iter()
+            .collect();
+        let outcomes: Vec<Job> = (0..2)
+            .map(|_| {
+                let mut w = submitted(None);
+                end_pinned(&mut w, T0, &starting("other@2.0.0:drive"), pins.clone());
+                job(&w)
+            })
+            .collect();
+        assert_eq!(outcomes[0], outcomes[1]);
+        let j = &outcomes[0];
+        assert_eq!(
+            (j.state, j.reason.as_deref()),
+            (JobState::Failed, Some(code))
+        );
+        assert!(j.steps.is_empty() && j.pins.is_empty(), "{j:?}");
+    }
+}
+
+#[test]
+fn the_owners_org_membership_never_widens_what_an_app_may_pin() {
+    let o2 = member_of_o2();
+    for app_vis in ["public", "private-no-org"] {
+        let (mut s, app) = packages("private", true);
+        let _prev = s.orgs.records.insert("o2".into(), o2.clone());
+        let v = s
+            .packages
+            .records
+            .get_mut("app")
+            .unwrap()
+            .versions
+            .get_mut("1.0.0")
+            .unwrap();
+        if app_vis == "public" {
+            v.visibility = Some(crate::system::Visibility::Public);
+        }
+        v.orgs.clear();
+        let pin = pin_for(&s, &app, "other", "2.0.0").unwrap();
+        assert!(
+            pin.refused,
+            "{app_vis} app pinned org o2's private release: {pin:?}"
+        );
+    }
+}

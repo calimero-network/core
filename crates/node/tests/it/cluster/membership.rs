@@ -19,6 +19,7 @@ async fn a_node_added_to_a_running_cluster_hosts_replicas() {
             Some(json!({ "key": "a", "value": "1" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -114,6 +115,7 @@ async fn a_replica_move_sent_to_a_node_without_the_app_is_made_by_a_replica() {
             &app,
             "set",
             Some(json!({ "key": "a", "value": "1" })),
+            None,
             None,
             None,
         )
@@ -216,6 +218,7 @@ async fn a_node_is_removed_once_no_app_keeps_a_replica_on_it() {
             &app,
             "set",
             Some(json!({ "key": "a", "value": "1" })),
+            None,
             None,
             None,
         )
@@ -431,6 +434,7 @@ async fn a_replica_move_onto_lower_id_nodes_never_forms_a_second_group() {
                 &app,
                 "set",
                 Some(json!({ "key": format!("k{i}"), "value": format!("v{i}") })),
+                None,
                 None,
                 None,
             )

@@ -315,6 +315,7 @@ async fn a_green_update_applies_after_its_hold_and_is_undone_within_a_week() {
             Some(json!({ "key": "k", "value": "before" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -382,6 +383,7 @@ async fn a_green_update_applies_after_its_hold_and_is_undone_within_a_week() {
             Some(json!({ "key": "k", "value": "after" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -420,6 +422,7 @@ async fn a_green_update_applies_after_its_hold_and_is_undone_within_a_week() {
             &app,
             "set",
             Some(json!({ "key": "k", "value": "again" })),
+            None,
             None,
             None,
         )
@@ -548,6 +551,7 @@ async fn auto_app(
             &app,
             "set",
             Some(json!({ "key": "k", "value": "before" })),
+            None,
             None,
             None,
         )
@@ -711,6 +715,7 @@ async fn an_undo_counts_lost_writes_after_the_restore_points_node_lost_the_app()
             &app,
             "set",
             Some(json!({ "key": "k", "value": "after" })),
+            None,
             None,
             None,
         )
@@ -1075,6 +1080,7 @@ async fn a_green_update_that_drops_a_method_waits_for_a_person() {
             &plugin,
             "askWho",
             Some(json!({ "app": calendar })),
+            None,
             None,
             None,
         )

@@ -50,6 +50,15 @@ impl Units {
         }
     }
 
+    /// The lower of each figure.
+    #[must_use]
+    pub fn min(self, o: Self) -> Self {
+        Self {
+            fuel: self.fuel.min(o.fuel),
+            wall_ms: self.wall_ms.min(o.wall_ms),
+        }
+    }
+
     /// Whether `self` has at least as much of both as `need`.
     #[must_use]
     pub fn covers(self, need: Self) -> bool {
@@ -272,6 +281,7 @@ mod tests {
                 reported: false,
             }),
             pipeline: None,
+            job: None,
             cache_key: None,
             pool: None,
             log: None,

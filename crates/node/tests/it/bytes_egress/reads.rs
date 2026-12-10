@@ -242,18 +242,16 @@ async fn a_non_members_run_that_opens_a_file_is_logged_and_a_members_is_not() {
     assert_eq!(rows.iter().map(|r| r.count).sum::<u64>(), 2, "{rows:?}");
 }
 
-/// A member signed in on the app's own page reads as a non-member: its run's opens are logged.
+/// A member signed in on the app's own page reads as a member: its run's opens are not logged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_view_on_the_apps_own_page_is_logged_as_a_read_outside_the_organization() {
+async fn a_view_on_the_apps_own_page_is_not_logged_for_a_member() {
     let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
     set(&mut w, true).await;
     let (page, console) = member_on_page(&mut w).await;
     assert_eq!(read_view(&w, &console).await.unwrap(), read_ok(), "console");
     assert!(log(&w).await.is_empty());
     assert_eq!(read_view(&w, &page).await.unwrap(), read_ok(), "page");
-    let rows = log(&w).await;
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0].refs, [w.file.clone()]);
+    assert!(log(&w).await.is_empty());
 }
 
 /// A read that cannot be logged is not answered: past the caller's starts of the minute the view
@@ -271,9 +269,8 @@ async fn a_view_whose_read_cannot_be_logged_is_not_answered() {
     assert_eq!(read_view(&w, &w.bob).await.unwrap(), read_ok(), "a member");
 }
 
-/// What the declaration alone opens on the app's own page is a stream, a ref the node hands out
-/// whole and logged: a view or call there that reads a file's bytes with `bytes.open` still
-/// needs the owner's switch, whoever signed in.
+/// A view or call that reads a file's bytes with `bytes.open` needs the owner's switch, whoever
+/// signed in and wherever: a member on the app's own page is no exception.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn bytes_open_on_the_apps_own_page_still_follows_the_switch_for_a_member() {
     let mut w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
@@ -281,7 +278,7 @@ async fn bytes_open_on_the_apps_own_page_still_follows_the_switch_for_a_member()
     assert_eq!(
         stream(&w, &page).await.unwrap(),
         file_bytes(),
-        "the page streams under the declaration"
+        "the page streams with the switch off"
     );
     egress_off(
         read_view(&w, &page).await,

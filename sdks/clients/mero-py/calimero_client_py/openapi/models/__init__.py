@@ -64,6 +64,7 @@ from .app_list import AppList
 from .app_metadata_response_200 import AppMetadataResponse200
 from .app_method_json_body import AppMethodJsonBody
 from .app_method_json_body_consistency import AppMethodJsonBodyConsistency
+from .app_method_json_body_max_usage import AppMethodJsonBodyMaxUsage
 from .app_move_body import AppMoveBody
 from .app_moved import AppMoved
 from .app_offered import AppOffered
@@ -347,6 +348,7 @@ from .holder_recovered import HolderRecovered
 from .init_failed import InitFailed
 from .intent_result import IntentResult
 from .intents_body import IntentsBody
+from .intents_body_max_usage import IntentsBodyMaxUsage
 from .interval_proof import IntervalProof
 from .invite_body import InviteBody
 from .invite_key import InviteKey
@@ -408,6 +410,9 @@ from .operator_secret_view import OperatorSecretView
 from .operator_signature_required import OperatorSignatureRequired
 from .ops_apps import OpsApps
 from .ops_cluster_owner_body import OpsClusterOwnerBody
+from .ops_deployment import OpsDeployment
+from .ops_deployment_owner import OpsDeploymentOwner
+from .ops_deployment_owner_kind import OpsDeploymentOwnerKind
 from .ops_groups import OpsGroups
 from .ops_groups_groups_item import OpsGroupsGroupsItem
 from .ops_managed_package_set_body import OpsManagedPackageSetBody
@@ -897,6 +902,7 @@ __all__ = (
     "AppMetadataResponse200",
     "AppMethodJsonBody",
     "AppMethodJsonBodyConsistency",
+    "AppMethodJsonBodyMaxUsage",
     "AppMoveBody",
     "AppMoved",
     "AppOffered",
@@ -1152,6 +1158,7 @@ __all__ = (
     "InitFailed",
     "IntentResult",
     "IntentsBody",
+    "IntentsBodyMaxUsage",
     "IntervalProof",
     "InviteBody",
     "InviteKey",
@@ -1207,6 +1214,9 @@ __all__ = (
     "OperatorSignatureRequired",
     "OpsApps",
     "OpsClusterOwnerBody",
+    "OpsDeployment",
+    "OpsDeploymentOwner",
+    "OpsDeploymentOwnerKind",
     "OpsGroups",
     "OpsGroupsGroupsItem",
     "OpsManagedPackageSetBody",

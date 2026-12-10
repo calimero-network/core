@@ -449,10 +449,11 @@ pub struct CallRequest {
     /// Set only by the source's leader; peers pass it along on `internal/call`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<crate::component::CallBody>,
-    /// The caller's session was opened on the app's own page, so it is outside the organization
-    /// whoever signed in. Set only by the API.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub own_page: bool,
+    /// The compute budget the caller stated for what this call starts: a run group takes at most
+    /// this. Set only by the API from the client's request, never for an xcall; peers pass it
+    /// along on `internal/call`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_usage: Option<crate::component::budget::Units>,
 }
 
 /// The node's own commands, run by [`Node::call`] only for a [`CallRequest::host`]
@@ -515,10 +516,10 @@ impl CallRequest {
             via: None,
             sys_index: None,
             chain_budget: None,
+            max_usage: None,
             site: None,
             body: None,
             refs: Vec::new(),
-            own_page: false,
         }
     }
 
