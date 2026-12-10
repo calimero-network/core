@@ -11,8 +11,8 @@ use reqwest::Method;
 use serde_json::{json, Value};
 
 use crate::common::egress::{
-    applied_everywhere, big_file, file_bytes, log, open, open_with, s, set, World, BIG_LEN,
-    BIG_PARTS, FILE_LEN, PACKAGE, SHORT_READ_WAIT,
+    applied_everywhere, big_file, file_bytes, log, open, open_with, s, set, set_everywhere, World,
+    BIG_LEN, BIG_PARTS, FILE_LEN, PACKAGE, SHORT_READ_WAIT,
 };
 use crate::common::{self, drain, sha256_hex, typed, wire};
 
@@ -272,7 +272,7 @@ async fn only_a_marked_view_answers_and_every_refusal_says_the_same() {
 }
 
 /// A declaration with the switch off is the same `404` as an unknown method;
-/// turning the switch on opens it and off closes it at once, on every node.
+/// turning the switch on opens it and off closes it, on every node once it applied the entry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_switched_off_egress_answers_not_found() {
     let mut w = open(true).await;
@@ -289,11 +289,11 @@ async fn a_switched_off_egress_answers_not_found() {
         let got = get(&w, node, "publicParts", &whole(&w)).await;
         assert_eq!(got.status, 404, "a stream, declared, off");
     }
-    set(&mut w, true).await;
+    set_everywhere(&mut w, true).await;
     for node in 0..3 {
         assert_eq!(get(&w, node, "publicEcho", &echo).await.status, 200, "on");
     }
-    set(&mut w, false).await;
+    set_everywhere(&mut w, false).await;
     for node in 0..3 {
         let got = get(&w, node, "publicEcho", &echo).await;
         assert_eq!((got.status, &got.body), (404, &unknown.body), "off again");

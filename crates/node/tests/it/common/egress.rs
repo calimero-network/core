@@ -225,12 +225,23 @@ pub async fn stream(w: &World, client: &Client) -> Result<Vec<u8>, calimero_clie
 }
 
 pub async fn set(w: &mut World, on: bool) {
-    let _logged = w
-        .alice
+    let _logged = write_switch(w, on).await;
+}
+
+/// [`set`], then waits until every node applied it: the switch is a replicated write, so a read
+/// on another node answers by the old setting until its replica applies the entry.
+pub async fn set_everywhere(w: &mut World, on: bool) {
+    let index = write_switch(w, on).await;
+    applied_everywhere(&w.c, &w.app, index).await;
+}
+
+async fn write_switch(w: &mut World, on: bool) -> u64 {
+    w.alice
         .apps()
         .bytes_egress_set(&w.app, on, Some(&mut w.alice_pk))
         .await
-        .unwrap();
+        .unwrap()
+        .index
 }
 
 pub async fn log(w: &World) -> Vec<calimero_client::types::BytesEgressLogRowsItem> {
