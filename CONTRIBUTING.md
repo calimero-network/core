@@ -54,7 +54,7 @@ The shared release version of the public crates is `version` under
 and the rules for titles and breaking changes shared by every repository.
 
 A release PR is titled `chore(release): cut X.Y.Z`, for the release `Cargo.toml`
-carries; merging it to master (or to `release/X.Y`) publishes the next candidate,
+carries; merging it to master publishes the next candidate,
 `X.Y.Z-rc.N`, numbered by `release.yml` from the highest tag, with notes generated
 from the titles of the pull requests merged since the last one (`release.yml`: the
 tag, the binaries, the image).

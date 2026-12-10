@@ -156,7 +156,7 @@ and each cut of it is numbered by CI; the rules above still apply to every title
   writes it into every SDK's version files; the `SDK scope` job fails while they differ).
 - **The cut's name.** A cut of `X.Y.Z` is named `X.Y.Z-rc.N`, where `N` is one more
   than the highest `-rc.N` of any tag from 1.0.0 on (`scripts/release-cut.py`): one
-  counter shared by master and every `release/X.Y` branch, never reset (the 0.x lines
+  counter shared by every release, never reset (the 0.x lines
   kept their own; 0.11.0 reached rc.90). `release.yml` reads the tags and creates the
   new tag while holding a lock (the `release-cut-name` concurrency group), so two cuts
   never take the same number. The binaries, the image, the crates and the SDKs all
@@ -168,11 +168,12 @@ and each cut of it is numbered by CI; the rules above still apply to every title
   `X.Y.Z` is the release `Cargo.toml` carries (a title for another release fails the
   run). The title is what makes its merge a cut; the pull request changes whatever the
   cut needs (the upgrade path pin, docs), and the version only when the release itself
-  moves (freezing moves master to the next minor, a hotfix moves the patch on its
-  branch). Deciding to cut a release and merging this pull request is
+  moves (freezing moves master to the next minor). Cuts run from master only:
+  cutting from `release/X.Y` branches waits on restricting who can create them.
+  Deciding to cut a release and merging this pull request is
   a human's call; an agent drafts one only when asked. It runs `e2e.yml` in full
   before it merges (any other PR runs it after, on master): the merge publishes. Cut
-  it from a green branch, with no open `master is red` issue.
+  it from a green master, with no open `master is red` issue.
 - **Release notes, not a changelog file.** Core keeps no `CHANGELOG.md`: a
   hand-written one conflicted in nearly every pull request. The release's notes
   are generated when it is created (`gh release create --generate-notes`): every
@@ -181,12 +182,12 @@ and each cut of it is numbered by CI; the rules above still apply to every title
   something (a hard cutover always does). What a caller or operator must do goes
   in the PR body, which the notes link. Entries up to 1.0.0-rc.30 are in the
   [last `CHANGELOG.md`](https://github.com/calimero-network/core/blob/5757c837baf65fc1b58c79b111c489acfb05a300/CHANGELOG.md).
-- **Merge to master or `release/X.Y`.** [`release.yml`](.github/workflows/release.yml) runs on
-  every push to master and to `release/*`. Its `prepare` job looks for a cut among the
+- **Merge to master.** [`release.yml`](.github/workflows/release.yml) runs on
+  every push to master. Its `prepare` job looks for a cut among the
   pushed commits (`chore(release): cut X.Y.Z`, wherever the merge queue put it); for
   one, it names the cut and creates the GitHub pre-release and its tag `X.Y.Z-rc.N`
   (the bare version, no `v`) at the pushed head. Any other push builds and releases
-  nothing. On `release/X.Y` only `X.Y.*` releases are cut. Only a cut builds the
+  nothing. Only a cut builds the
   binaries and the image, tests the image (`E2E on the merod image`), and then
   publishes. A manual dispatch of `release.yml` builds and tests the version the tree
   states without publishing.
@@ -199,9 +200,7 @@ and each cut of it is numbered by CI; the rules above still apply to every title
 
 ### What a release publishes
 
-All from `release.yml`, on a cut (master or `release/X.Y`). A cut on `release/X.Y`
-publishes the same under its name but moves no `prerelease` image tag, opens no
-Homebrew pull request and no fleet bump; its SDKs go to npm `next-X.Y`, never `next`:
+All from `release.yml`, on a cut (master only):
 
 | What | Where |
 | --- | --- |
@@ -227,7 +226,7 @@ above. No other image tags are pushed: there is no `edge` or per-commit image.
 ### Pre-releases
 
 - Every cut is a candidate, `X.Y.Z-rc.N`: a GitHub pre-release, the
-  `prerelease` image tag (master's cuts), and pre-release crate and SDK versions.
+  `prerelease` image tag, and pre-release crate and SDK versions.
   Only a promotion makes a final `X.Y.Z`.
 
 ### Promoting a candidate

@@ -27,8 +27,8 @@ class Plan(unittest.TestCase):
     def test_the_next_number_follows_the_highest_tag_of_any_release(self):
         out = rc.plan("1.0.0", MASTER, "chore(release): cut 1.0.0 (#6100)", TAGS, [])
         self.assertEqual(out, {"cut": "true", "name": "1.0.0-rc.45", "reused": "false"})
-        # The counter is shared: a 1.0.1 hotfix cut on release/1.0 takes rc.45 as well.
-        out = rc.plan("1.0.1", "refs/heads/release/1.0", "chore(release): cut 1.0.1 (#6101)", TAGS, [])
+        # The counter is shared: a 1.0.1 cut takes rc.45 as well.
+        out = rc.plan("1.0.1", MASTER, "chore(release): cut 1.0.1 (#6101)", TAGS, [])
         self.assertEqual(out["name"], "1.0.1-rc.45")
 
     def test_the_commits_old_suffix_and_the_titles_number_are_ignored(self):
@@ -53,11 +53,10 @@ class Plan(unittest.TestCase):
         with self.assertRaisesRegex(rc.CutError, "title cuts 1.1.0"):
             rc.plan("1.0.0", MASTER, "chore(release): cut 1.1.0 (#1)", TAGS, [])
 
-    def test_refuses_another_branch_or_another_line(self):
-        with self.assertRaisesRegex(rc.CutError, "neither master nor"):
-            rc.plan("1.0.0", "refs/heads/feature", "chore(release): cut 1.0.0", TAGS, [])
-        with self.assertRaisesRegex(rc.CutError, "cuts 1.1"):
-            rc.plan("1.0.0", "refs/heads/release/1.1", "chore(release): cut 1.0.0", TAGS, [])
+    def test_refuses_any_branch_but_master(self):
+        for ref in ["refs/heads/feature", "refs/heads/release/1.0"]:
+            with self.assertRaisesRegex(rc.CutError, "not master", msg=ref):
+                rc.plan("1.0.0", ref, "chore(release): cut 1.0.0", TAGS, [])
 
 
 class Promotion(unittest.TestCase):
