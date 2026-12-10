@@ -99,6 +99,9 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --check
 
+      - name: Run clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
       # Without `--features python`, deliberately: that feature turns on pyo3's
       # `extension-module`, which leaves libpython unlinked, right for a wheel's
       # shared object and fatal for a test binary.
