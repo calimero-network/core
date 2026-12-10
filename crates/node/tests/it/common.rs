@@ -287,7 +287,12 @@ impl Cluster {
 
     /// Start node `i` again from its data directory, its configuration changed by `configure`.
     pub async fn restart(&mut self, i: usize, configure: impl Fn(&mut Config)) {
+        let node = self.nodes[i]
+            .as_ref()
+            .map(|r| std::sync::Arc::downgrade(&r.node));
         self.stop(i).await;
+        // Whatever still holds the node after its stop keeps the store, and its lock, open.
+        let held = || node.as_ref().map_or(0, std::sync::Weak::strong_count);
         let mut config = self.configs[i].clone();
         config.bootstrap = false;
         configure(&mut config);
@@ -303,7 +308,11 @@ impl Cluster {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        panic!("node {i} did not restart: {:#}", last.unwrap());
+        panic!(
+            "node {i} did not restart: {:#}; {} strong references to its Node outlived its stop",
+            last.unwrap(),
+            held()
+        );
     }
 
     pub fn app_leader(&self, app: &str) -> Option<usize> {

@@ -489,6 +489,22 @@ async fn app_with_a_slow_first_holder() -> (Cluster, Client, String) {
         !node_of(holders[0]).has_prepared(&record),
         "the first holder has not prepared the app"
     );
+    // The second holder prepares the app now, so its answer inside the relay's window waits
+    // for nothing but the view.
+    let second = c.client((holders[1] - 1) as usize);
+    second.use_session(alice.session().await.unwrap()).await;
+    second
+        .transport()
+        .json(
+            calimero_client::Request::new(reqwest::Method::POST, format!("apps/{app}/views"))
+                .json(json!({ "method": "get", "args": { "key": "a" } })),
+        )
+        .await
+        .expect("a view on the second holder");
+    assert!(
+        node_of(holders[1]).has_prepared(&record),
+        "the second holder has prepared the app"
+    );
     calimero_node::testing::relay_timeout(
         &node_of(via).config.public_url,
         std::time::Duration::from_secs(2),

@@ -27,8 +27,12 @@ fn an_engine_without_the_address_space_falls_back_to_bounds_checked_slots() {
         rlim_cur: ADDRESS_SPACE_LIMIT,
         rlim_max: ADDRESS_SPACE_LIMIT,
     };
-    // SAFETY: setrlimit reads the struct it is given; lowering the limit is always allowed.
-    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_AS, &limit) }, 0);
+    // SAFETY: setrlimit reads the struct it is given.
+    if unsafe { libc::setrlimit(libc::RLIMIT_AS, &limit) } != 0 {
+        // macOS refuses any RLIMIT_AS change (EINVAL): the fallback cannot be provoked there.
+        eprintln!("skipped: {}", std::io::Error::last_os_error());
+        return;
+    }
 
     let cache = tempfile::tempdir().unwrap();
     let engine = engine(cache.path());
