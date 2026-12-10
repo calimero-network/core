@@ -1,0 +1,21 @@
+# What staging runs (RELEASING.md, "Pins").
+#
+# `platform:` is the candidate set. mero-tee proposes it when it publishes a candidate (a core
+# rc bundled into a mero-tee image); freezing a candidate sets `frozen:` to its release branch,
+# and only that branch's candidates enter until the frozen set is promoted or dropped. A drop
+# puts production's values back here. On merge, pin.yml sets each staging ring's default in the
+# staging manager: the candidate pair runs this set, the production-line and services pairs run
+# releases/production.yaml's.
+#
+# Edited by scripts/release/pins.py; keep this shape (two-space indent, quoted values).
+environment: staging
+manager: https://manager.staging.cloud.calimero.network
+frozen: null
+platform:
+  core: "1.0.0-rc.45"
+  build: "rc.45"
+  mero_tee: "2.3.170"
+rings:
+  candidate: platform
+  production-line: production
+  services: production

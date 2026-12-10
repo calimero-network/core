@@ -233,6 +233,41 @@ Who reads it:
 Versions order on the clean version, then the build counter: `1.0.0-rc.41` and
 `1.0.0+rc.41` are one build.
 
+### Pins
+
+`releases/staging.yaml` and `releases/production.yaml` say which core build and which
+mero-tee release (node and KMS images) each environment runs. Production's pins are set
+only from here; the production manager shows them read-only. `scripts/release/pins.py`
+edits and checks them.
+
+- **Staging.** When mero-tee publishes candidate `N`, it opens a PR here that sets
+  staging's `platform:` to `N` and the core rc it bundles (`pins.py stage`). While
+  `frozen:` names a `release/X.Y` branch, only that branch's candidates enter. A dropped
+  candidate puts production's values back. The `rings:` map says which staging ring runs
+  which set: the candidate pair runs `platform`, the production-line and services pairs
+  run production's.
+- **Production.** After core's promotion (`1.0.0` on the commit of `1.0.0-rc.N`) and
+  mero-tee's `promote.yaml`, mero-tee opens a PR here that copies staging's set into
+  production with the clean version (`pins.py promote`). `Release records` fails it
+  unless staging ran that set for the soak time (72 hours; 24 for a hotfix; the
+  `release:expedited-sev1` label uses the `SOAK_HOURS_SEV1` variable), nothing in it is a
+  pre-release, the last `Release drift` run passed, and, across a hard cutover in
+  `compat.yaml`, two people other than the author approved and a backup succeeded in the
+  last 24 hours. The PR's check log lists the breaks it crosses.
+- **The pin job.** On merge, `pin.yml` calls each manager's
+  `POST /api/machine/releases/pin` with a GitHub OIDC token whose audience is the
+  manager's URL; mdma accepts only this workflow on master. Production gets one active
+  pin; staging gets one default per ring. The calls are idempotent, and a ring-less pin
+  older than the active one is refused: roll forward. After a database restore, dispatch
+  `pin.yml` (`dry_run` off) to re-apply the files.
+- **Drift.** `release-drift.yml` runs hourly. It compares production's active pin, the
+  catalog row (KMS and node policy digests) and staging's production-line and services
+  rings with `production.yaml`. Host TCB, microcode and machine shapes are not compared yet.
+- **Rings.** Pinning does not roll anything out. mdma then offers the release ring by
+  ring (0: Calimero's apps; 1: dev apps and opted-in customers; 2: the shared cluster;
+  3: everyone else), each app's approver approves, and the next ring opens when the
+  previous one is healthy.
+
 ### Flag day (a release with a hard cutover)
 
 After 1.0, a hard cutover ships only on a planned flag day, at most two a year, each

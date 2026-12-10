@@ -1,0 +1,20 @@
+# What production runs. Production's pins are set only from here (RELEASING.md, "Pins").
+#
+# A promotion PR copies staging's `platform:` set here; mero-tee's promote.yaml proposes it
+# once core and mero-tee are both promoted. `Release records` checks it: production runs only
+# what staging ran, for at least the soak time; no pre-release; and a move across a hard
+# cutover (compat.yaml) needs two approvers and a fresh backup. On merge, pin.yml calls the
+# production manager's pin API with the pin job's own identity (GitHub OIDC); the manager
+# shows pins read-only. mdma then offers the release ring by ring.
+#
+# Edited by scripts/release/pins.py; keep this shape (two-space indent, quoted values).
+environment: production
+manager: https://manager.cloud.calimero.network
+platform:
+  # The core release tag production runs: a clean X.Y.Z once promoted. The value below
+  # predates the first promotion (a candidate tag) and is grandfathered until it changes.
+  core: "1.0.0-rc.44"
+  # Its build counter: the binaries report X.Y.Z+<build>.
+  build: "rc.44"
+  # The mero-tee release (mero-tee-vN, mero-kms-vN) whose images production pins.
+  mero_tee: "2.3.169"
