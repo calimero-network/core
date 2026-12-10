@@ -134,7 +134,7 @@ public protocol APIProtocol: Sendable {
     func appSetEgress(_ input: Operations.AppSetEgress.Input) async throws -> Operations.AppSetEgress.Output
     /// Whether an app allows public file links
     ///
-    /// Whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a session bound to its package) reads its own instance's; another package's instance is `404`. It asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
+    /// Whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a session bound to its package) reads its package's instances; another package's instance is `404`. It asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -1867,7 +1867,7 @@ extension APIProtocol {
     }
     /// Whether an app allows public file links
     ///
-    /// Whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a session bound to its package) reads its own instance's; another package's instance is `404`. It asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
+    /// Whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a session bound to its package) reads its package's instances; another package's instance is `404`. It asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///
@@ -8396,7 +8396,7 @@ public enum Components {
             /// - Remark: Generated from `#/components/schemas/BytesEgress/switch`.
             public var _switch: Components.Schemas.BytesEgress.SwitchPayload?
             /// - Remark: Generated from `#/components/schemas/BytesEgress/canChange`.
-            public var canChange: Swift.Bool
+            public var canChange: Swift.Bool?
             /// Creates a new `BytesEgress`.
             ///
             /// - Parameters:
@@ -8408,7 +8408,7 @@ public enum Components {
                 declared: Swift.Bool,
                 on: Swift.Bool? = nil,
                 _switch: Components.Schemas.BytesEgress.SwitchPayload? = nil,
-                canChange: Swift.Bool
+                canChange: Swift.Bool? = nil
             ) {
                 self.declared = declared
                 self.on = on
@@ -21920,7 +21920,7 @@ public enum Operations {
     }
     /// Whether an app allows public file links
     ///
-    /// Whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a session bound to its package) reads its own instance's; another package's instance is `404`. It asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
+    /// Whether the app's release declares `bytes.egress` and whether "Allow public file links" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a session bound to its package) reads its package's instances; another package's instance is `404`. It asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
     ///
     /// **Who:** a passkey session (an API key is refused).
     ///

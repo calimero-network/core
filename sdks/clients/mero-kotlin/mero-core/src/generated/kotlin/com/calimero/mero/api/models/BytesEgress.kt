@@ -34,8 +34,8 @@ import kotlinx.serialization.Contextual
  *
  * @param declared 
  * @param switch 
- * @param canChange 
  * @param on 
+ * @param canChange 
  */
 @Serializable
 
@@ -47,11 +47,11 @@ data class BytesEgress (
     @SerialName(value = "switch")
     val switch: BytesEgressSwitch?,
 
-    @SerialName(value = "canChange")
-    val canChange: kotlin.Boolean,
-
     @SerialName(value = "on")
-    val on: kotlin.Boolean? = null
+    val on: kotlin.Boolean? = null,
+
+    @SerialName(value = "canChange")
+    val canChange: kotlin.Boolean? = null
 
 ) {
 

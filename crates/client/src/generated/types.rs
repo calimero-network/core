@@ -2119,7 +2119,8 @@ pub struct BytesEgress {
     pub on: Option<bool>,
     pub switch: Option<BytesEgressSwitch>,
     #[serde(rename = "canChange")]
-    pub can_change: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_change: Option<bool>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

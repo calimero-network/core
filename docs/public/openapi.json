@@ -1838,7 +1838,7 @@
         ],
         "x-calimero-group": "apps",
         "summary": "Whether an app allows public file links",
-        "description": "Whether the app's release declares `bytes.egress` and whether \"Allow public file links\" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a session bound to its package) reads its own instance's; another package's instance is `404`. It asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.\n\n**Who:** a passkey session (an API key is refused).",
+        "description": "Whether the app's release declares `bytes.egress` and whether \"Allow public file links\" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a session bound to its package) reads its package's instances; another package's instance is `404`. It asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.\n\n**Who:** a passkey session (an API key is refused).",
         "security": [
           {
             "session": []
@@ -36499,8 +36499,7 @@
         },
         "required": [
           "declared",
-          "switch",
-          "canChange"
+          "switch"
         ],
         "description": "`GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress` and whether \"Allow public file links\" is on: whether callers outside the instance's grants may receive the app's bytes (declared and switched on; callers its grants admit stream regardless), and the switch as last set (absent while it never was: off, and for a member), and `canChange`: whether the caller may change it (the owner or an admin), which `switch` cannot say while it never was set."
       },

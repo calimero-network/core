@@ -88,8 +88,8 @@ def sync_detailed(
     switched on; the owner, members and callers its grants admit stream regardless), and the switch as
     last set (none while it never was: off); the app's owner or any member of its organization, a member
     getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a
-    session bound to its package) reads its own instance's; another package's instance is `404`. It asks
-    for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
+    session bound to its package) reads its package's instances; another package's instance is `404`. It
+    asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -127,8 +127,8 @@ def sync(
     switched on; the owner, members and callers its grants admit stream regardless), and the switch as
     last set (none while it never was: off); the app's owner or any member of its organization, a member
     getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a
-    session bound to its package) reads its own instance's; another package's instance is `404`. It asks
-    for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
+    session bound to its package) reads its package's instances; another package's instance is `404`. It
+    asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -161,8 +161,8 @@ async def asyncio_detailed(
     switched on; the owner, members and callers its grants admit stream regardless), and the switch as
     last set (none while it never was: off); the app's owner or any member of its organization, a member
     getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a
-    session bound to its package) reads its own instance's; another package's instance is `404`. It asks
-    for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
+    session bound to its package) reads its package's instances; another package's instance is `404`. It
+    asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
 
     **Who:** a passkey session (an API key is refused).
 
@@ -198,8 +198,8 @@ async def asyncio(
     switched on; the owner, members and callers its grants admit stream regardless), and the switch as
     last set (none while it never was: off); the app's owner or any member of its organization, a member
     getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a
-    session bound to its package) reads its own instance's; another package's instance is `404`. It asks
-    for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
+    session bound to its package) reads its package's instances; another package's instance is `404`. It
+    asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.
 
     **Who:** a passkey session (an API key is refused).
 

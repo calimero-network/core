@@ -79,8 +79,8 @@ pub struct BytesEgress {
     /// The switch as last set; none while it never was (off), and none for a member.
     switch: Option<EgressSwitch>,
     /// Whether the caller may change the switch (the app's owner or an admin of its organization).
-    #[serde(default)]
-    can_change: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    can_change: Option<bool>,
 }
 
 /// What `GET /apps/{app}/egress/bytes/log` and `GET /apps/{app}/export/log` answer.
@@ -112,14 +112,17 @@ async fn permitted(
     what: &str,
     may: fn(&Node, &AppRecord, Option<&str>) -> bool,
 ) -> Result<(Principal, AppRecord), ApiError> {
-    let app = files_app(node, app_id).await?;
     let p = holder(node, headers).await?;
+    let app = files_app(node, &p, app_id).await?;
     let app = admit(node, &p, app, what, may).await?;
     Ok((p, app))
 }
 
-async fn files_app(node: &Node, app_id: &str) -> Result<AppRecord, ApiError> {
+/// The instance `p` may name, as a component app: another package's instance of any kind is
+/// `404` before the kind is judged, so a bound session learns nothing past a missing one.
+async fn files_app(node: &Node, p: &Principal, app_id: &str) -> Result<AppRecord, ApiError> {
     let app = node.app(&node.canonical_app_id(app_id)).await?;
+    p.within(node, &app)?;
     crate::types::require_files_app(&app)?;
     Ok(app)
 }
@@ -134,7 +137,6 @@ async fn admit(
     may: fn(&Node, &AppRecord, Option<&str>) -> bool,
 ) -> Result<AppRecord, ApiError> {
     require_caught_up(node.org_fresh(&app.org).await)?;
-    p.within(node, &app)?;
     if !may(node, &app, p.caller.account()) {
         let refused = ApiError::forbidden(&format!(
             "only the app's owner or an admin of its organization {what}"
@@ -169,7 +171,7 @@ pub(crate) async fn may_set_bytes_egress(
     app_id: &str,
     on: bool,
 ) -> Result<AppRecord, ApiError> {
-    let app = files_app(node, app_id).await?;
+    let app = files_app(node, p, app_id).await?;
     let app = admit(node, p, app, SETS, manages_app).await?;
     if on {
         require_declared(node, &app)?;
@@ -245,14 +247,14 @@ fn reads_switch(node: &Node, app: &AppRecord, account: Option<&str>) -> bool {
 
 /// Whether callers outside the instance's grants may receive the app's bytes (`on`), for the
 /// owner, admins and members, who stream regardless; the switch itself only for the owner and
-/// admins. A session on the app's own page reads its own instance's.
+/// admins. A session on the app's own page reads its package's instances.
 pub(super) async fn bytes_egress_read(
     State(node): State<Arc<Node>>,
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult<Json<BytesEgress>> {
-    let app = files_app(&node, &app_id).await?;
     let p = person(&node, &headers).await?;
+    let app = files_app(&node, &p, &app_id).await?;
     let what = "or a member it admits reads its public file links";
     let app = admit(&node, &p, app, what, reads_switch).await?;
     let state = node.bytes_egress_strong(&app, false).await?;
@@ -263,7 +265,7 @@ pub(super) async fn bytes_egress_read(
         declared: node.declares_bytes_egress(&app.app_id, &app.bundle),
         on: Some(on),
         switch: can_change.then_some(switch).flatten(),
-        can_change,
+        can_change: Some(can_change),
     }))
 }
 

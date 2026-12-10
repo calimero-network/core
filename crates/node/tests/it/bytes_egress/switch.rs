@@ -274,14 +274,14 @@ async fn create(w: &World, name: &str, grants: Value) -> String {
     s(&w.alice.apps().create(typed(body)).await.map(wire).unwrap()["appId"])
 }
 
-/// A session on the app's own page reads its own instance's switch, with `canChange` for who
+/// A session on the app's own page reads its package's instances' switch, with `canChange` for who
 /// manages the app, but cannot set it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_session_on_the_apps_own_page_reads_the_switch_and_cannot_set_it() {
     let w = open_with(true, |cfg| cfg.apps_domain = Some("localhost".into())).await;
     let page = on_own_page(&w.c, 0, &w.alice_pk).await;
     let read = page.apps().bytes_egress_read(&w.app).await.unwrap();
-    assert!(read.can_change, "the owner on the page");
+    assert_eq!(read.can_change, Some(true), "the owner on the page");
     let e = page
         .apps()
         .bytes_egress_set(&w.app, true, None)

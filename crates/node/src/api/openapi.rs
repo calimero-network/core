@@ -1272,7 +1272,7 @@ fn components() -> Vec<Component> {
         component(
             "BytesEgress",
             "`GET /apps/{app}/egress/bytes`: whether the app's release declares `bytes.egress` and whether \"Allow public file links\" is on: whether callers outside the instance's grants may receive the app's bytes (declared and switched on; callers its grants admit stream regardless), and the switch as last set (absent while it never was: off, and for a member), and `canChange`: whether the caller may change it (the owner or an admin), which `switch` cannot say while it never was set.",
-            "{ declared: bool, on?: bool, switch: { on: bool, by: string, atMs: uint, epoch: uint } | null, canChange: bool }",
+            "{ declared: bool, on?: bool, switch: { on: bool, by: string, atMs: uint, epoch: uint } | null, canChange?: bool }",
         )
         .of::<super::bytes_egress::BytesEgress>(),
         component(
@@ -3023,7 +3023,7 @@ fn operations() -> Vec<Op> {
             .step_up()
             .errors(&[(403, "FORBIDDEN"), (403, "CONSENT_PAGE_REQUIRED"), (404, "NOT_FOUND")]),
         get("/apps/{app}/egress/bytes", "bytes_egress_read", Session, "Whether an app allows public file links")
-            .about("Whether the app's release declares `bytes.egress` and whether \"Allow public file links\" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a session bound to its package) reads its own instance's; another package's instance is `404`. It asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.")
+            .about("Whether the app's release declares `bytes.egress` and whether \"Allow public file links\" is on: whether callers outside the instance's grants may receive the app's bytes (`on`: declared and switched on; the owner, members and callers its grants admit stream regardless), and the switch as last set (none while it never was: off); the app's owner or any member of its organization, a member getting no `switch`, and `canChange` saying whether the caller may change it. An app's own page (a session bound to its package) reads its package's instances; another package's instance is `404`. It asks for the change on the consent page (`kind: setBytesEgress`), because `POST` refuses it.")
             .ok("#BytesEgress")
             .errors(&[(403, "FORBIDDEN"), (404, "NOT_FOUND")]),
         post("/apps/{app}/egress/bytes", "bytes_egress_set", AccountHolder, "Allow or stop public file links for an app")
