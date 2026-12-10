@@ -37,6 +37,16 @@ fn refused_and_denied_calls_owe_for_the_bytes_they_were_handed() {
     assert!(matches!(view.storage_put(b"k", &long), Err(HostDenied(_))));
     let owed = view.take_host_fuel();
     assert!(owed >= 4_096, "a denied 4 KiB write owes {owed}");
+
+    let text = "x".repeat(4_096);
+    for core in [&mut call, &mut view] {
+        core.search_query("t", &text);
+        let owed = core.take_host_fuel();
+        assert!(
+            owed >= 4_096,
+            "a 4 KiB search answered that it moved owes {owed}"
+        );
+    }
 }
 
 /// A write refused with a run limit (`put-checked`, `delete-checked`,

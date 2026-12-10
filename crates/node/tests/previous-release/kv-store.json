@@ -25,6 +25,8 @@
     { "name": "Both writes count", "type": "view", "account": "alice", "app": "{{pkg_app}}", "method": "len", "expect": 2 },
     { "name": "A removal answers the value it removed", "type": "call", "account": "alice", "app": "{{pkg_app}}", "method": "remove", "args": { "key": "b" }, "expect": "2" },
     { "name": "A note is written", "type": "call", "account": "bob", "app": "{{pkg_app}}", "method": "note", "args": { "id": "n1", "title": "Release notes", "body": "carried across releases" } },
+    { "name": "Search answers that it moved, as an app error", "type": "view", "account": "alice", "app": "{{pkg_app}}", "method": "findNotes", "args": { "text": "releases" },
+      "expect": { "error": "Storage", "fields": { "message": "search: full-text search moved to Confidential Docs" } } },
 
     { "name": "The release's component uploads as a raw bundle", "type": "deploy", "account": "alice", "wasm": "{{env.PREVIOUS_RELEASE_DIR}}/kv.wasm",
       "app_name": "kv-raw", "org": "{{org}}", "outputs": { "raw_app": "appId" } },
