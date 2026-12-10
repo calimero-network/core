@@ -3651,7 +3651,8 @@ fn still_current(node: &Node, req: &ConsentRequest) -> Result<(), ApiError> {
         | Action::AcceptInvite { .. }
         | Action::PublicLink(_) => Ok(()),
         Action::BytesEgress { app, org, .. } => {
-            let now = node.sys(|s| s.apps.records.get(app).map(|a| a.org.clone()));
+            // Root's mirror can lag a move; the tenant's record cannot.
+            let now = node.authoritative_app(app).map(|a| a.org);
             if now.as_ref() != Some(org) {
                 return Err(stale("the app's organization"));
             }

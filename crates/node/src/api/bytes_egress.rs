@@ -5,7 +5,7 @@
 //!   turns it on (`{ on: true }`) or off, with a passkey either way. A new install starts off.
 //! - `GET /apps/{app}/egress/bytes`: they read the switch and whether the release declares it;
 //!   a member of the organization reads only whether it is on. The app's own page reads it for
-//!   its instance, with `canChange` saying whether to offer the change, and asks for the change
+//!   its package's instances, with `canChange` saying whether to offer the change, and asks for the change
 //!   on the consent page (`setBytesEgress`), which runs [`set_bytes_egress`] as the person.
 //! - `GET /apps/{app}/egress/bytes/log`: they read the log of every stream to a caller outside
 //!   the owner, the organization's members and the callers the instance's grants admit.

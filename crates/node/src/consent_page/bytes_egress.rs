@@ -41,13 +41,13 @@ pub(super) async fn request(
             format!("Allow public file links of {name}"),
             [
                 format!("Anyone can read the views {name} marks as public, without signing in."),
-                "People outside the workspace can download its files, such as visitors of a public link."
+                "People without access to the workspace can download its files, such as visitors of a public link."
                     .to_owned(),
                 "The app's own code can read the contents of files, which it cannot while this is off."
                     .to_owned(),
                 "You, or an admin of the organization, can turn it off again.".to_owned(),
             ],
-            "Until you approve, callers outside the workspace get no public views or files, and the app's code cannot read file contents."
+            "Until you approve, people without access to the workspace get no public views or files, and the app's code cannot read file contents."
                 .to_owned(),
             "Once you approve, they do, and the app's code can read file contents.".to_owned(),
         )
@@ -56,13 +56,13 @@ pub(super) async fn request(
             format!("Stop public file links of {name}"),
             [
                 format!("The public views of {name} stop answering, from the next request."),
-                "Visitors of a public link and other people outside the workspace can no longer download its files."
+                "Visitors of a public link and other people without access to the workspace can no longer download its files."
                     .to_owned(),
                 "The app's own code can no longer read the contents of files, for anyone.".to_owned(),
                 "The owner, members and callers an access grant admits keep streaming files."
                     .to_owned(),
             ],
-            "Until you approve, callers outside the workspace still get public views and files, and the app's code can read file contents."
+            "Until you approve, people without access to the workspace still get public views and files, and the app's code can read file contents."
                 .to_owned(),
             "Once you approve, they do not, and the app's code cannot read file contents.".to_owned(),
         )

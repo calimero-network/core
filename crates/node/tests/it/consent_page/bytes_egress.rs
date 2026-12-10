@@ -222,7 +222,7 @@ async fn an_apps_page_asks_the_owner_or_an_admin_to_turn_public_links_on_and_off
     let sheet = format!("{} {} {}", model["points"], model["before"], model["after"]);
     for phrase in [
         "views design marks as public, without signing in",
-        "outside the workspace can download its files",
+        "without access to the workspace can download its files",
         "code can read the contents of files",
     ] {
         assert!(sheet.contains(phrase), "{phrase}: {model}");
