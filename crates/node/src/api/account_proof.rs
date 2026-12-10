@@ -127,7 +127,9 @@ async fn require_admin(
             .and_then(|o| o.role(account))
     } else {
         require_caught_up(node.org_fresh_from(sys_index, org).await)?;
-        node.sys_org(org, |s| s.orgs.get(org).and_then(|o| o.role(account)))
+        node.sys_org(org, |s| {
+            s.orgs.records.get(org).and_then(|o| o.role(account))
+        })
     };
     match role {
         None => Err(ApiError::not_found("no such organization")),

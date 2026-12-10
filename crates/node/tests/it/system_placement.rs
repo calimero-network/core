@@ -325,7 +325,6 @@ async fn a_node_without_a_copy_proves_an_org_admin_from_the_organizations_leader
     use calimero_client::types::OrgRole;
 
     let c = Cluster::start(5).await;
-    placement_on(&c).await;
     let (alice, mut alice_pk) = signed_up(&c, 0, "alice").await;
     let org = alice
         .orgs()

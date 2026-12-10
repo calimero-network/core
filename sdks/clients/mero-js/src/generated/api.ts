@@ -1401,9 +1401,9 @@ export interface paths {
         put?: never;
         /**
          * Prove the account to another party
-         * @description A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`.
+         * @description A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`. With `org`, the statement also names that organization, signed only for its owner or an admin (a member gets `403`, anyone else `404`) after a fresh passkey assertion (`412` first); without it the statement has no `org`.
          *
-         *     **Who:** a passkey session (an API key is refused).
+         *     **Who:** a passkey session (an API key is refused). **Step-up:** when the body names `org`, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
          */
         post: operations["account_proof_prove"];
         delete?: never;
@@ -7171,7 +7171,7 @@ export interface components {
             key: string;
             signature: string;
         };
-        /** @description What an account proof states: the cluster and node, the account, the nonce and audience it binds, and when it was issued and expires (Unix seconds). */
+        /** @description What an account proof states: the cluster and node, the account, the nonce and audience it binds, when it was issued and expires (Unix seconds), and `org` when the account proved it administers that organization. */
         AccountStatement: {
             cluster: string;
             /** Format: int64 */
@@ -7183,6 +7183,7 @@ export interface components {
             issuedAt: number;
             /** Format: int64 */
             expiresAt: number;
+            org?: string;
         };
         /** @description A custom frontend origin of a package: the rp-id its passkeys use, who registered it and when (RFC 3339), whether the cluster serves the package's frontend there, and the instance its sessions reach alone (`app`, an instance's origin). */
         PackageOrigin: {
@@ -14145,6 +14146,8 @@ export interface operations {
                 "application/json": {
                     nonce: string;
                     audience: string;
+                    org?: string;
+                    confirm?: components["schemas"]["Confirm"];
                 };
             };
         };
@@ -14158,7 +14161,7 @@ export interface operations {
                     "application/json": components["schemas"]["AccountProof"];
                 };
             };
-            /** @description `BAD_AUDIENCE`; `BAD_NONCE`; `BAD_REQUEST`: the request is malformed */
+            /** @description `BAD_AUDIENCE`; `BAD_NONCE`; `BAD_ORG`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14176,8 +14179,26 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only) */
+            /** @description `ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED` */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `NOT_FOUND`: no such object, or one the caller may not see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`. */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };

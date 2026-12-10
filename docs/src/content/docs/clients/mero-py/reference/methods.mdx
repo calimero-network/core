@@ -104,7 +104,7 @@ Generated from core's `docs/public/openapi.json`.
 | Method | Route | What it does |
 | --- | --- | --- |
 | `account_apps(after=…, limit=…)` | `GET /auth/apps` | The account's own apps |
-| `account_proof_prove(nonce, audience)` | `POST /auth/account-proof` | Prove the account to another party. *Refusals:* `400 BAD_AUDIENCE`, `400 BAD_NONCE`, `415 UNSUPPORTED_MEDIA_TYPE` |
+| `account_proof_prove(nonce, audience, org=…, confirm=None)` | `POST /auth/account-proof` | Prove the account to another party. **passkey** (the body names `org`). *Refusals:* `400 BAD_AUDIENCE`, `400 BAD_NONCE`, `400 BAD_ORG`, `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `account_recovery_begin(code)` | `POST /auth/recovery/begin` | Start an account recovery. *Refusals:* `415 UNSUPPORTED_MEDIA_TYPE` |
 | `account_recovery_cancel(confirm=None)` | `POST /auth/recovery/cancel` | Cancel an account recovery. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `415 UNSUPPORTED_MEDIA_TYPE` |
 | `account_recovery_finish(account_id=…, confirm=None)` | `POST /auth/recovery/finish` | Finish an account recovery. **passkey**. *Refusals:* `403 ASSERTION_REFUSED`, `403 SIGN_COUNT_REPLAYED`, `409 RECOVERY_NOT_READY`, `415 UNSUPPORTED_MEDIA_TYPE` |

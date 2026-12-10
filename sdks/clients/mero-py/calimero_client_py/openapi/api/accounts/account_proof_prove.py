@@ -55,6 +55,16 @@ def _parse_response(
 
         return response_403
 
+    if response.status_code == 404:
+        response_404 = Error.from_dict(response.json())
+
+        return response_404
+
+    if response.status_code == 412:
+        response_412 = Error.from_dict(response.json())
+
+        return response_412
+
     if response.status_code == 413:
         response_413 = Error.from_dict(response.json())
 
@@ -95,9 +105,13 @@ def sync_detailed(
     """Prove the account to another party
 
      A statement signed with this node's receipt key that the caller's passkey session asked to bind
-    `nonce` for `audience`.
+    `nonce` for `audience`. With `org`, the statement also names that organization, signed only for its
+    owner or an admin (a member gets `403`, anyone else `404`) after a fresh passkey assertion (`412`
+    first); without it the statement has no `org`.
 
-    **Who:** a passkey session (an API key is refused).
+    **Who:** a passkey session (an API key is refused). **Step-up:** when the body names `org`, answers
+    `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
+    `details.challenge`.
 
     Args:
         body (AccountProofProveBody):
@@ -129,9 +143,13 @@ def sync(
     """Prove the account to another party
 
      A statement signed with this node's receipt key that the caller's passkey session asked to bind
-    `nonce` for `audience`.
+    `nonce` for `audience`. With `org`, the statement also names that organization, signed only for its
+    owner or an admin (a member gets `403`, anyone else `404`) after a fresh passkey assertion (`412`
+    first); without it the statement has no `org`.
 
-    **Who:** a passkey session (an API key is refused).
+    **Who:** a passkey session (an API key is refused). **Step-up:** when the body names `org`, answers
+    `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
+    `details.challenge`.
 
     Args:
         body (AccountProofProveBody):
@@ -158,9 +176,13 @@ async def asyncio_detailed(
     """Prove the account to another party
 
      A statement signed with this node's receipt key that the caller's passkey session asked to bind
-    `nonce` for `audience`.
+    `nonce` for `audience`. With `org`, the statement also names that organization, signed only for its
+    owner or an admin (a member gets `403`, anyone else `404`) after a fresh passkey assertion (`412`
+    first); without it the statement has no `org`.
 
-    **Who:** a passkey session (an API key is refused).
+    **Who:** a passkey session (an API key is refused). **Step-up:** when the body names `org`, answers
+    `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
+    `details.challenge`.
 
     Args:
         body (AccountProofProveBody):
@@ -190,9 +212,13 @@ async def asyncio(
     """Prove the account to another party
 
      A statement signed with this node's receipt key that the caller's passkey session asked to bind
-    `nonce` for `audience`.
+    `nonce` for `audience`. With `org`, the statement also names that organization, signed only for its
+    owner or an admin (a member gets `403`, anyone else `404`) after a fresh passkey assertion (`412`
+    first); without it the statement has no `org`.
 
-    **Who:** a passkey session (an API key is refused).
+    **Who:** a passkey session (an API key is refused). **Step-up:** when the body names `org`, answers
+    `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
+    `details.challenge`.
 
     Args:
         body (AccountProofProveBody):
