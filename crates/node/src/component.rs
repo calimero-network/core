@@ -52,7 +52,7 @@ use tracing::error;
 
 use crate::app::{rows, AppMachine, Status, Write};
 use crate::component::action::{ActionOut, ActionRecord, ActionsHead};
-use crate::component::blobs::{ref_deltas, BlobTable, MAX_COLLECT_QUEUE};
+use crate::component::blobs::{diff_deltas, ref_deltas, BlobTable, MAX_COLLECT_QUEUE};
 use crate::component::xcall::{XcallFrom, XcallHead, XcallOut};
 use crate::idempotency;
 use crate::node::Node;
@@ -1530,11 +1530,13 @@ impl AppMachine {
             return Applied::conflict(index, "conflict: retry");
         }
         if outcome.status == Status::Ok {
-            let blobs = &self.state.component.blobs;
+            let c = &self.state.component;
+            let deltas = (!outcome.joins.is_empty()).then(|| diff_deltas(&c.kv, &outcome.diff));
             let refused = outcome.joins.iter().find_map(|j| {
                 let mark = outcome.files.iter().find(|f| f.id == j.id);
                 mark.map_or(Some("conflict: a join without its file"), |m| {
-                    blobs.join_refusal(m, &j.parts)
+                    let deltas = deltas.as_ref()?;
+                    c.blobs.join_refusal(m, &j.parts, deltas)
                 })
             });
             if let Some(why) = refused {
@@ -1545,19 +1547,15 @@ impl AppMachine {
         c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
         if outcome.status == Status::Ok {
             // Files first, so the references this entry's diff stores to them are counted.
+            let mut known = BTreeSet::new();
             for mark in &outcome.files {
                 match outcome.joins.iter().find(|j| j.id == mark.id) {
                     Some(j) => {
                         let sources = c.blobs.join_sources(&j.parts, taint);
-                        let held =
-                            parse_hex32(&j.id).is_some_and(|id| c.blobs.records.contains_key(&id));
-                        c.blobs.add_file(tx, mark, ts_ms, &sources);
-                        // The app already held this content: it pays once, for that file.
-                        for (id, charged) in c.blobs.consume_parts(tx, &j.id, &j.parts) {
-                            if held {
-                                c.queue_collect(hex::encode(id), charged);
-                            }
+                        if parse_hex32(&j.id).is_some_and(|id| c.blobs.records.contains_key(&id)) {
+                            let _new = known.insert(&j.id);
                         }
+                        c.blobs.add_file(tx, mark, ts_ms, &sources);
                     }
                     None => c.blobs.add_file(tx, mark, ts_ms, taint),
                 }
@@ -1596,6 +1594,14 @@ impl AppMachine {
                     // Sent with the entry's other changes once it applied (`AppMachine::apply`).
                     self.changed_keys
                         .extend(outcome.diff.iter().map(|w| w.key.0.clone()));
+                }
+            }
+            let c = &mut self.state.component;
+            for j in &outcome.joins {
+                for (id, charged) in c.blobs.consume_parts(tx, &j.id, &j.parts) {
+                    if known.contains(&j.id) {
+                        c.queue_collect(hex::encode(id), charged);
+                    }
                 }
             }
             self.apply_run_changes(tx, ts_ms, starter, outcome);
@@ -3799,9 +3805,19 @@ mod tests {
 
     /// A call that joins the files `parts` into one, stored as a ref under key `k`.
     fn join_call(base: u64, ts_ms: u64, parts: &[u8]) -> Vec<u8> {
+        join_call_with(base, ts_ms, parts, Vec::new())
+    }
+
+    /// [`join_call`] whose diff also does `extra`.
+    pub(super) fn join_call_with(
+        base: u64,
+        ts_ms: u64,
+        parts: &[u8],
+        extra: Vec<Write>,
+    ) -> Vec<u8> {
         let (joined, mark) = joined_mark(parts);
-        let mut cmd: ComponentCmd =
-            decode_entry(&call(base, None, vec![store_blob("k", joined)])).unwrap();
+        let diff = [vec![store_blob("k", joined)], extra].concat();
+        let mut cmd: ComponentCmd = decode_entry(&call(base, None, diff)).unwrap();
         if let ComponentCmd::Call(c) = &mut cmd {
             c.ts_ms = ts_ms;
             c.outcome.files = vec![mark.clone()];

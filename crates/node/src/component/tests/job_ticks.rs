@@ -4296,13 +4296,38 @@ fn a_submit_past_the_kept_cap_is_refused_and_one_below_it_is_not() {
     assert!(w.r.machine.job("j0-1-0").is_some(), "one below the cap");
     w.r.machine.cancel_running("j0-1-0", 5).unwrap();
     assert_eq!(kept(&w), cap);
-    call_with(
-        &mut w,
-        person(),
-        None,
-        vec![submit_of("j0-1-1", submission())],
-    );
-    assert!(w.r.machine.job("j0-1-1").is_none(), "at the cap");
+    let id = "j0-9-9";
+    call_with(&mut w, person(), None, vec![submit_of(id, submission())]);
+    assert!(w.r.machine.job(id).is_none(), "at the cap");
+    // The cap alone refused it: one job fewer kept and the same submit goes through.
+    set(&mut w, cap - 1);
+    call_with(&mut w, person(), None, vec![submit_of(id, submission())]);
+    assert!(w.r.machine.job(id).is_some(), "below the cap again");
+}
+
+#[test]
+fn dropping_a_job_that_was_never_counted_leaves_the_kept_count_at_zero() {
+    let mut w = world();
+    ada_ends_jobs(&mut w, 2);
+    let account = person().account().unwrap().to_owned();
+    let _old =
+        w.r.machine
+            .state
+            .component
+            .tables
+            .kept_jobs()
+            .remove(&account);
+    for id in ["j0-1-0", "j0-2-0"] {
+        let release = JobChange::Release { job: id.into() };
+        call_with(&mut w, person(), None, vec![release]);
+    }
+    let start = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    for k in 0..12 {
+        sweep_at(&mut w, start + JOB_KEEP_MS + k * RELEASE_EVERY_MS);
+    }
+    assert_eq!(kept_of(&w, &person()), 0, "never wrapped");
+    let rows = w.r.machine.state.component.tables.kept_jobs().under(&[]);
+    assert!(rows.is_empty(), "no keptJobs row is left");
 }
 
 /// A resume judges each pin again, because a pin an earlier owner's rights allowed can be

@@ -165,11 +165,12 @@ pub struct BlobRecord {
 }
 
 impl BlobRecord {
-    /// Whether a join may consume this file: nothing refers to it, no run or job holds it.
+    /// Whether a run, a job or a log holds this file beyond its references: a join never
+    /// consumes it.
     #[must_use]
-    pub fn joinable(&self) -> bool {
+    pub fn pinned(&self) -> bool {
         let seal = &self.file;
-        self.refs == 0 && !seal.held && !seal.log && seal.final_refs == 0 && !self.uncharged
+        seal.held || seal.log || seal.final_refs != 0 || self.uncharged
     }
 }
 
@@ -688,18 +689,28 @@ impl BlobTable {
     }
 
     /// Why a join of `parts` into `mark` is refused, if it is: a part the app does not hold,
-    /// one a run, a job or a value still holds, or a mark that is not the parts in order.
+    /// one a run or job holds, or one a value still refers to once the entry's `deltas` apply,
+    /// or a mark that is not the parts in order.
     #[must_use]
-    pub fn join_refusal(&self, mark: &FileMark, parts: &[String]) -> Option<&'static str> {
+    pub fn join_refusal(
+        &self,
+        mark: &FileMark,
+        parts: &[String],
+        deltas: &BTreeMap<[u8; 32], i64>,
+    ) -> Option<&'static str> {
         let (mut segments, mut size) = (Vec::new(), 0u64);
         let mut seen = BTreeSet::new();
         for part in parts {
-            let record = parse_hex32(part).and_then(|raw| self.records.get(&raw));
+            let raw = parse_hex32(part);
+            let record = raw.and_then(|raw| self.records.get(&raw));
             let record = record.filter(|_| seen.insert(part));
-            let Some(record) = record else {
+            let (Some(raw), Some(record)) = (raw, record) else {
                 return Some("conflict: a join part is missing or repeated");
             };
-            if *part != mark.id && !record.joinable() {
+            let refs = i64::try_from(record.refs)
+                .unwrap_or(i64::MAX)
+                .saturating_add(deltas.get(&raw).copied().unwrap_or(0));
+            if *part != mark.id && (record.pinned() || refs > 0) {
                 return Some("conflict: a join part is in use");
             }
             segments.extend(record.file.segments.iter());
@@ -909,6 +920,24 @@ fn log_key(prefix: &[u8], seq: u64) -> Vec<u8> {
     let mut key = prefix.to_vec();
     key.extend_from_slice(&seq.to_be_bytes());
     key
+}
+
+/// The reference counts `diff` moves on `kv`, a key written twice counted from its last value.
+#[must_use]
+pub fn diff_deltas(kv: &super::Kv, diff: &[crate::app::Write]) -> BTreeMap<[u8; 32], i64> {
+    let mut deltas = BTreeMap::new();
+    let mut latest: BTreeMap<&[u8], Option<&[u8]>> = BTreeMap::new();
+    for w in diff {
+        let key = w.key.0.as_slice();
+        let prev = latest
+            .get(key)
+            .copied()
+            .unwrap_or_else(|| kv.get(key).map(Vec::as_slice));
+        let new = w.value.as_ref().map(|v| v.0.as_slice());
+        ref_deltas(&mut deltas, prev, new);
+        let _old = latest.insert(key, new);
+    }
+    deltas
 }
 
 /// The reference-count changes of replacing `old` with `new` in one stored value.

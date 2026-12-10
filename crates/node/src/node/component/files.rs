@@ -642,11 +642,11 @@ impl Files for NodeFiles {
 }
 
 impl NodeFiles {
-    /// The committed file `id` a join may take: one the app holds that no value, run or job
-    /// holds.
+    /// The committed file `id` a join may take: one the app holds that no run or job holds;
+    /// apply judges the values that refer to it, after the call's own diff.
     fn joinable(&self, id: &str) -> Option<&BlobRecord> {
         let record = self.blobs.get(&parse_blob_id(id)?)?;
-        record.joinable().then_some(record)
+        (!record.pinned()).then_some(record)
     }
 
     /// Lists the segments of `parts`' records in one file, hashing the whole content once with
