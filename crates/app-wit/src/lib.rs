@@ -11,7 +11,7 @@
 /// The `calimero:app` package version, as in `package calimero:app@…;` of the WIT.
 macro_rules! app_version {
     () => {
-        "1.0.6"
+        "1.0.8"
     };
 }
 
@@ -93,6 +93,8 @@ pub mod jobs {
     pub const MAX_JOB_RUNS: u32 = 2_000; // ticks and steps one job starts: every one its receipt proves
     pub const MAX_JOB_DELIVERIES: usize = 4_096; // files one job delivers in all
     pub const MAX_JOB_KEPT_OUTPUTS: usize = 50_000; // output ids a job's step rows keep, all told
+    pub const MAX_INHERITED_STEPS: usize = 256; // done steps a resumed job inherits
+    pub const MAX_INHERITED_OUTPUTS: usize = 10_000; // outputs those steps keep, all told
 }
 
 const ALLOWED_IMPORTS: &[&str] = with_guest_wasi![

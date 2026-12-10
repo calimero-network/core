@@ -288,7 +288,8 @@ fn delivery_refusal(m: &AppMachine, req: &CallRequest) -> Option<ApiError> {
     let Some((args, copy)) = m.delivery_call(from) else {
         return Some(ApiError::conflict("the delivery is not pending"));
     };
-    let exact = req.args == args && req.refs == [copy] && req.xcall.is_none() && req.body.is_none();
+    let refs: Vec<CallBody> = copy.into_iter().collect();
+    let exact = req.args == args && req.refs == refs && req.xcall.is_none() && req.body.is_none();
     (!exact).then(|| ApiError::bad_request("BAD_BODY", "not the delivery's call"))
 }
 
@@ -552,11 +553,14 @@ fn new_file_bytes(cmd: &ComponentCmd) -> Option<u64> {
     let held = entry_held(cmd).into_iter().map(|m| m.size);
     let copies = (outcome.job_changes.iter()).map(|c| match c {
         JobChange::Submit { charged, .. } => *charged,
-        JobChange::Cancel { .. } | JobChange::Release { .. } => 0,
+        JobChange::Resume { .. } | JobChange::Cancel { .. } | JobChange::Release { .. } => 0,
     });
+    // A joined file's bytes were charged as its parts.
+    let joined = |f: &FileMark| outcome.joins.iter().any(|j| j.id == f.id);
     (outcome
         .files
         .iter()
+        .filter(|f| !joined(f))
         .map(|f| f.size)
         .chain(held)
         .chain(copies))
@@ -1372,7 +1376,8 @@ impl Node {
                 let host = match extras.runs {
                     Some(runs) => host
                         .with_compute(prepared.abi.clone(), runs)
-                        .with_compute_component(extras.compute_component),
+                        .with_compute_component(extras.compute_component)
+                        .with_release(release.clone()),
                     None => host,
                 };
                 let host = match xcalls {
@@ -1392,7 +1397,12 @@ impl Node {
                 let read_set = out.read_set.take();
                 let (opened, from) = (files.opened(), files.opened_from());
                 print_app_logs(app_id, kind, &method, &out.logs);
-                let blobs: Vec<Blob> = out.new_files.iter_mut().flat_map(blobs_of).collect();
+                // A joined file lists segments the app holds already: nothing to store.
+                let joined: Vec<&str> = out.joined.iter().map(|j| j.id.as_str()).collect();
+                let blobs: Vec<Blob> = (out.new_files.iter_mut())
+                    .filter(|f| !joined.contains(&f.id.as_str()))
+                    .flat_map(blobs_of)
+                    .collect();
                 files.forget_made(&blobs);
                 let mut outcome = Outcome::from_host(out);
                 outcome.name_app(&owner, &release);
@@ -3834,6 +3844,7 @@ impl Node {
                 (None, _) => Settled::Dead(NO_DELIVERY_METHOD),
                 (_, None) => Settled::Dead(FILE_GONE),
                 (Some(method), Some((args, copy))) => {
+                    let refs = copy.into_iter().collect();
                     let req = CallRequest {
                         idempotency_key: Some(format!(
                             "{}job-deliver-{}-{}",
@@ -3842,7 +3853,7 @@ impl Node {
                             from.index
                         )),
                         delivery: Some(from.clone()),
-                        refs: vec![copy],
+                        refs,
                         ..CallRequest::new(app_id.to_owned(), method, args, Caller::System)
                     };
                     let ran = self.call_component(&req).await.map(|a| a.timeout);

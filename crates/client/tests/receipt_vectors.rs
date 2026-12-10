@@ -545,13 +545,19 @@ fn step_assignment() -> JobAssignment {
     job_assignment([0xef; 32], vec![file_ref(3, 7, 4), output_file("t0")])
 }
 
+/// An inherited step ran the pinned `com.test.load` module over a job input.
+fn inherited_assignment() -> JobAssignment {
+    job_assignment([0xef; 32], vec![file_ref(3, 7, 4)])
+}
+
 /// Tick 1 runs the job's own module over its yaml and the step's output.
 fn tick1_assignment() -> JobAssignment {
     job_assignment([0x12; 32], vec![file_ref(1, 64, 2), output_file("s00")])
 }
 
 /// The version 2 receipt of a finished job: a tick and a step signed by job node 4, a step the
-/// leader ended as lost on node 5, and a second tick.
+/// leader ended as lost on node 5, and a second tick. It resumed `j7-10-0`, so it also lists the
+/// steps it inherited from that job and from `j7-9-0`, drawn first and so listed first.
 fn job_run_receipt() -> Value {
     job_run_receipt_of("owner-account")
 }
@@ -597,6 +603,11 @@ fn job_run_receipt_of(owner: &str) -> Value {
             job_proof("j7-3-0:s0.0", "load", 0, 0x41, node, "s00", &owned(step_assignment())),
             lost,
             job_proof("j7-3-0:t1", "", 1, 0x41, node, "t1", &owned(tick1_assignment())),
+        ],
+        "resumedFrom": "j7-10-0",
+        "inherited": [
+            job_proof("j7-9-0:s0.0", "load", 0, 0x41, node, "i0", &owned(inherited_assignment())),
+            job_proof("j7-10-0:s3.1", "merge", 1, 0x41, node, "i1", &owned(inherited_assignment())),
         ],
         "usage": {"fuel": "100000", "wallMs": "2000"},
         "jobAttestations": {hx(public(0x41)): doc},
@@ -704,6 +715,25 @@ fn job_run_refusals(receipt: &Value, answer: &ReceiptAnswer) -> Vec<Value> {
         resigned("a job key on two nodes", &|r| {
             r["runs"][3]["node"] = json!(9)
         }),
+        resigned("inherited runs without a resumed job", &|r| {
+            r.as_object_mut().unwrap().remove("resumedFrom");
+        }),
+        resigned("an inherited run of the job itself", &|r| {
+            r["inherited"][0]["run"] = json!("j7-3-0:s0.0")
+        }),
+        resigned("an inherited tick", &|r| {
+            r["inherited"][0] =
+                job_proof("j7-9-0:t0", "", 0, 0x41, 4, "i0", &inherited_assignment())
+        }),
+        resigned("inherited runs out of order", &|r| {
+            r["inherited"].as_array_mut().unwrap().swap(0, 1)
+        }),
+        resigned("an inherited output the job did not sign", &|r| {
+            r["inherited"][1]["outputs"][0]["size"] = json!(2049)
+        }),
+        resigned("an inherited job key on two nodes", &|r| {
+            r["inherited"][0]["node"] = json!(9)
+        }),
         resigned("a run without its evidence", &|r| {
             r["runs"][1].as_object_mut().unwrap().remove("job");
         }),
@@ -776,6 +806,9 @@ fn job_run_refusals(receipt: &Value, answer: &ReceiptAnswer) -> Vec<Value> {
         resigned("a file of 2^60 bytes read as an input", &|r| {
             let a = job_assignment([0xef; 32], vec![file_ref(3, 1 << 60, 4), output_file("t0")]);
             r["runs"][1] = job_proof("j7-3-0:s0.0", "load", 0, 0x41, 4, "s00", &a);
+            let big = job_assignment([0xef; 32], vec![file_ref(3, 1 << 60, 4)]);
+            r["inherited"][0] = job_proof("j7-9-0:s0.0", "load", 0, 0x41, 4, "i0", &big);
+            r["inherited"][1] = job_proof("j7-10-0:s3.1", "merge", 1, 0x41, 4, "i1", &big);
             r["inputs"][0]["size"] = json!(1u64 << 60);
         }),
         resigned("an empty method run as an empty reference", &|r| {
@@ -841,6 +874,12 @@ const ERROR_FRAGMENTS: &[(&str, &str)] = &[
     ),
     ("a leader-ended run", "by the leader, yet names a report"),
     ("a job key on two nodes", "is named on two nodes"),
+    ("inherited runs without", "resumed no job"),
+    ("an inherited run of", "is no run of a job"),
+    ("an inherited tick", "only steps are inherited"),
+    ("inherited runs out of order", "out of start order or twice"),
+    ("an inherited output", "is not that of what the proof says"),
+    ("an inherited job key", "is named on two nodes"),
     ("a run without its evidence", "has no job evidence"),
     (
         "a module the receipt",

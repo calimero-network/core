@@ -12,7 +12,7 @@ use calimero_client::receipt::{Delivered, FileRef, StepRunProof};
 use calimero_collections::encoding::key::KeyPart;
 use serde::{Deserialize, Serialize};
 
-use super::job_ticks::{run_position, MAX_JOB_RUNS};
+use super::job_ticks::{run_position, JOB_RUN_MARK, MAX_JOB_RUNS};
 use super::jobs::{Job, JobPin, JobState};
 use super::runs::RunInputRef;
 use super::tables::AppTables;
@@ -49,6 +49,9 @@ pub struct JobReceiptSource {
     pub deliveries: Vec<Delivered>,
     /// Each run's proof in start order, without what its job signed unless evidence was asked for.
     pub runs: Vec<StepRunProof>,
+    /// The proofs of the runs a resumed job inherited, by job then start order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inherited: Vec<StepRunProof>,
     /// Each job key a proof names, when evidence was asked for.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub attestations: BTreeMap<String, AttestationDoc>,
@@ -194,7 +197,11 @@ pub fn receipt_source_within(
     }
     let kept = deliveries.len() == job.delivery_count as usize;
     let yaml = yaml.filter(|_| kept).ok_or(Unready::NoRecord)?;
+    let (mut runs, mut inherited): (Vec<_>, Vec<_>) = runs
+        .into_iter()
+        .partition(|p| run_position(id, &p.run).is_some());
     runs.sort_by_key(|p| run_position(id, &p.run));
+    inherited.sort_by_key(|p| inherited_position(&p.run));
     let pins = (tables.job_pins().under(&prefix))
         .into_iter()
         .map(|(_, p)| p)
@@ -209,6 +216,7 @@ pub fn receipt_source_within(
         inputs,
         deliveries,
         runs,
+        inherited,
         attestations,
     };
     match serde_json::to_vec(&source) {
@@ -291,4 +299,21 @@ impl AppMachine {
                 .insert(key, sealed);
         }
     }
+}
+
+/// Where an inherited `run` falls: its job by when it was drawn, then its place in that job's
+/// start order.
+pub(super) fn inherited_position(run: &str) -> Option<(Drawn, (u32, u32))> {
+    let (job, _) = run.split_once(JOB_RUN_MARK)?;
+    Some((drawn(job)?, run_position(job, run)?))
+}
+
+/// The (term, seq, n) a job id was drawn at: the order jobs, and so a resume chain, were made in.
+type Drawn = (u64, u64, u32);
+
+/// The [`Drawn`] of job id `j<term>-<seq>-<n>`.
+fn drawn(job: &str) -> Option<Drawn> {
+    let mut parts = job.strip_prefix('j')?.split('-');
+    let draw = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    Some((draw.0, draw.1, parts.next()?.parse().ok()?))
 }

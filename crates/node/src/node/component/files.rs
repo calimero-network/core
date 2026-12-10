@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use calimero_app_host::{
     parse_blob_id, FileError, FileInfo, FileRead, FileWrite, Files, InvocationKind, NewFile,
-    NewSegment, ReadError, FILE_FAILED, NO_SUCH_FILE,
+    NewSegment, ReadError, FILE_CORRUPT, FILE_FAILED, JOIN_BAD_PART, JOIN_NO_PARTS, NO_SUCH_FILE,
 };
 use calimero_log::NodeId;
+use ring::digest::{Context, SHA256};
 use serde_json::json;
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -21,7 +22,7 @@ use crate::app::AppMachine;
 use crate::component::blobs::{BlobRecord, Blobs, FileSeal};
 use crate::component::{parse_hex32, CallBody, ComponentCmd, FileMark};
 use crate::error::ApiError;
-use crate::files::{Segment, SegmentReader, SegmentWriter, SEGMENT_BYTES};
+use crate::files::{file_id, Segment, SegmentReader, SegmentWriter, SEGMENT_BYTES};
 use crate::node::{off_workers, Node, FORWARD_TIMEOUT};
 use crate::system::SystemCmd;
 
@@ -366,6 +367,8 @@ pub(super) struct NodeFiles {
     bytes_readable: Option<bool>,
     /// The files this run opened with `bytes.open`, each once, with its size.
     opened: Arc<std::sync::Mutex<Vec<(String, u64)>>>,
+    /// The parts this run already joined.
+    joined: std::sync::Mutex<BTreeSet<String>>,
 }
 
 fn pending_of(node: &Node) -> PendingBytes {
@@ -397,6 +400,7 @@ impl NodeFiles {
             received: Vec::new(),
             bytes_readable: Some(false),
             opened: Arc::default(),
+            joined: Default::default(),
         }
     }
 
@@ -556,6 +560,31 @@ impl SegmentSource {
 }
 
 impl Files for NodeFiles {
+    fn join(&self, parts: &[String]) -> Result<NewFile, FileError> {
+        if parts.is_empty() {
+            return Err(FileError::Failed(JOIN_NO_PARTS.to_owned()));
+        }
+        let records: Vec<&BlobRecord> = parts
+            .iter()
+            .map(|id| self.joinable(id))
+            .collect::<Option<_>>()
+            .ok_or_else(|| FileError::Failed(NO_SUCH_FILE.to_owned()))?;
+        // Segments are listed as they are, so all but the file's last must be whole.
+        let last = records.len() - 1;
+        let whole = |(at, r): (usize, &&BlobRecord)| r.whole_part(at == last);
+        if !records.iter().enumerate().all(whole) {
+            return Err(FileError::Failed(JOIN_BAD_PART.to_owned()));
+        }
+        // A part goes into one join of a call: apply refuses a second.
+        let mut joined = self.joined.lock().unwrap_or_else(|e| e.into_inner());
+        if parts.iter().any(|p| joined.contains(p)) {
+            return Err(FileError::Failed(NO_SUCH_FILE.to_owned()));
+        }
+        joined.extend(parts.iter().cloned());
+        drop(joined);
+        self.joined_file(&records)
+    }
+
     fn open(&self, id: &str) -> Result<Box<dyn FileRead>, FileError> {
         let (raw, seal) = self
             .sealed(id)
@@ -623,7 +652,56 @@ impl Files for NodeFiles {
     }
 }
 
-impl NodeFiles {}
+impl NodeFiles {
+    /// The committed file `id` a join may take: one the app holds that no run or job holds;
+    /// apply judges the values that refer to it, after the call's own diff.
+    fn joinable(&self, id: &str) -> Option<&BlobRecord> {
+        let record = self.blobs.get(&parse_blob_id(id)?)?;
+        (!record.pinned()).then_some(record)
+    }
+
+    /// Lists the segments of `parts`' records in one file, hashing the whole content once with
+    /// each segment checked against its hash and each part against its own mark.
+    fn joined_file(&self, records: &[&BlobRecord]) -> Result<NewFile, FileError> {
+        let corrupt = || FileError::Failed(FILE_CORRUPT.to_owned());
+        let held = u32::try_from(SEGMENT_BYTES).map_err(|_| FileError::Unavailable)?;
+        let _permits = self.reserve(held).ok_or(FileError::Unavailable)?;
+        let source = self.source();
+        let mut whole = Context::new(&SHA256);
+        let (mut size, mut segments) = (0u64, Vec::new());
+        for record in records {
+            let listed: Vec<[u8; 32]> = (record.file.segments.iter())
+                .map(|s| parse_hex32(s))
+                .collect::<Option<_>>()
+                .ok_or_else(corrupt)?;
+            let mut check = SegmentReader::new(listed.clone());
+            for hash in &record.file.segments {
+                let bytes = source.get(hash).ok_or(FileError::Unavailable)?;
+                check.check(&bytes).map_err(|_| corrupt())?;
+                whole.update(&bytes);
+            }
+            let sha =
+                <[u8; 32]>::try_from(record.file.sha256.0.as_slice()).map_err(|_| corrupt())?;
+            check
+                .finish_expecting(record.size, &sha)
+                .map_err(|_| corrupt())?;
+            size += record.size;
+            segments.extend(listed);
+        }
+        Ok(NewFile {
+            id: hex::encode(file_id(&segments)),
+            size,
+            sha256: whole.finish().as_ref().to_vec(),
+            segments: (segments.into_iter())
+                .map(|hash| NewSegment {
+                    hash,
+                    bytes: Vec::new(),
+                })
+                .collect(),
+            content_type: None,
+        })
+    }
+}
 
 /// Cuts what the guest writes into segments and stores each here as it completes, so a writer
 /// holds at most its partial segment in memory, counted against the node's pending budget.

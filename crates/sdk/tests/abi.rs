@@ -201,7 +201,7 @@ fn abi_lists_every_method_with_its_attributes() {
     );
 
     assert_eq!(abi_json["abiVersion"], 1);
-    assert_eq!(abi_json["world"], "calimero:app@1.0.6");
+    assert_eq!(abi_json["world"], "calimero:app@1.0.8");
     assert_eq!(
         abi_json["state"],
         json!({
@@ -269,6 +269,17 @@ fn abi_types_carry_the_shapes_methods_answer_and_the_json_matches() {
                     ["name", "string"],
                     ["submitter", "string"],
                     ["via", "option<string>"],
+                    ["end", "option<JobEnd>", { "optional": true }],
+                ],
+            },
+            "JobEnd": {
+                "kind": "record",
+                "fields": [
+                    ["state", "string"],
+                    ["reason", "option<string>"],
+                    ["delivered", "u32"],
+                    ["dropped", "u32"],
+                    ["droppedCodes", "list<string>"],
                 ],
             },
             "Meter": { "kind": "record", "fields": [["readings", "list<Reading>"]] },

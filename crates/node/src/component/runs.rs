@@ -515,8 +515,22 @@ impl host::Runs for NodeRuns {
             },
             delivered: job.delivered,
             submitter: job.principal.account().map(str::to_owned),
+            released: job.released || !super::jobs::copies_listed(&self.tables, &job),
+            resumed: job.resumed_by.is_some(),
+            inherits: job.runs.saturating_add(job.kept_outputs),
+            release: job.release,
+            runner: job.runner,
             reason: job.reason,
         }))
+    }
+
+    fn job_pins(&self, id: &str) -> Result<Vec<(String, String)>, String> {
+        let pins = self.tables.job_pins().under(&[KeyPart::Str(id.to_owned())]);
+        self.tables.take_fault().map_or(Ok(()), Err)?;
+        Ok((pins.into_iter())
+            .filter(|(_, p)| !p.refused)
+            .map(|(_, p)| (p.package, p.version))
+            .collect())
     }
 
     fn job_receipt(&self, id: &str, evidence: bool) -> Result<Result<String, String>, String> {
@@ -541,6 +555,11 @@ impl Outcome {
         }
         for change in &mut self.job_changes {
             if let super::jobs::JobChange::Submit {
+                release: named,
+                owner: named_owner,
+                ..
+            }
+            | super::jobs::JobChange::Resume {
                 release: named,
                 owner: named_owner,
                 ..
@@ -792,7 +811,9 @@ impl AppMachine {
         if record.cancel_requested {
             return no_op(CANCEL_REQUESTED);
         }
-        if (record.job.as_deref()).is_some_and(|job| !self.job_keeps_owner(job, &entry.owner)) {
+        if (record.job.as_deref())
+            .is_some_and(|job| !self.job_keeps_owner(job, &entry.owner, entry.ts_ms))
+        {
             return no_op(OWNER_CHANGED);
         }
         if entry.attempt > MAX_ATTEMPTS {

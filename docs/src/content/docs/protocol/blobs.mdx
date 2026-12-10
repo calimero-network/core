@@ -68,6 +68,25 @@ A write refused for a size cap, or failed in the node, leaves the writer failed:
 A run that finishes bytes the app already holds, or the same bytes twice, gets that file's id and makes no new file.
 An unknown reader or writer handle traps `HostDenied`.
 
+### Joining files
+
+A file is made of its segments, so an app can make one file of several it holds without moving a byte: `files.join` (`files::join` in the Rust SDK, `calimero:app` 1.0.8) takes 1 to 1,024 files the app holds, each once, and answers a new file that lists their segments in the order given.
+It works in a call, a timer, `init` or an xcall delivery, never in a view or a compute run.
+The size is the sum of the parts' sizes (at most 2 GiB), and the SHA-256 is the plaintext's, as for any file.
+SHA-256 cannot be put together from the hashes of the parts, so the leader reads the parts once to hash the content, checking each segment and each part against its mark, and the run is charged fuel as for that many bytes read; the bytes are neither copied nor stored again, and the guest reads none.
+A segment is a whole 16 MiB except a file's last, so every part but the last must be a multiple of 16 MiB and none may be empty (else the soft error `a join part must be whole segments, the last one excepted`).
+A part must be a file the app holds that no run holds and a job did not copy in (else `no such file`).
+The other soft errors are `a join needs at least one part`, `too many join parts` and `a file may be joined once`.
+The joined file has no content type and no uploader, and carries the origins of every part, so its bytes leave the app only where each part's would.
+
+The parts are consumed.
+The entry that makes the joined file forgets the parts in the same step, so one file owns the segments and the quota is counted once: the new file's bytes are charged as the parts' were, the entry charges nothing for it and the parts give nothing back.
+A reference in state to a consumed part is left dangling, as one to any forgotten file is, so a call that joins drops them.
+A join of one file is that file, which stays.
+The segments are on the app's replicas already, so the call pushes no bytes and its entry is as small as any file's marks.
+A failed run, or one the node replaces as too large, joins nothing.
+The joined file reads like any other: whole, by byte range across a part boundary, in an export, as a job input and from a follower.
+
 The bytes live on the app's replicas, not on every node.
 Before the leader proposes the entry, the new files are stored on it and pushed to the app's other replicas.
 The call proceeds only once a majority of the app's voters hold every new file; otherwise it fails with a retryable `503`, nothing is logged, and its idempotency key is not spent.
@@ -469,6 +488,9 @@ A replica that lost a bundle fetches it from a peer, or from its release's sourc
    It needs a majority of voters, this node counted; a voter with no address still counts.
 4. Without a majority the call is `503 FILES_UNAVAILABLE`: the forward loops pass it on unretried, and the pushed bytes are removed.
 5. `Node::discard` undoes bytes and charge if the entry does not commit; `NodeFiles::forget_made` deletes segments no entry marks when the run ends.
+
+A join (`NodeFiles::join`) takes the parts' records from the run's view of the app, hashes the content through the parts' segments, and answers a file with no segment bytes.
+`Outcome::joins` names the joined file and its parts: no blob is pushed or stored for it, `new_file_bytes` charges nothing for it, and `apply` records the file with the parts' origins before forgetting the parts, so `holds_segment` never lapses and no quota is queued for collection.
 
 A file that cannot be had aborts a logged run as `503 TIMEOUT` (`FileError::Unavailable`) and ends a compute run `Unavailable`.
 A read that fails in a logged run aborts it: the call answers `503`, nothing is logged and its key is not spent.

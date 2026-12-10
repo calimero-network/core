@@ -25,6 +25,7 @@ use common::{signed_up, stream, typed, wire, Cluster};
 use serde_json::{json, Value};
 
 mod bytes_bodies;
+mod joins;
 mod streamed_views;
 mod xcall_bytes;
 

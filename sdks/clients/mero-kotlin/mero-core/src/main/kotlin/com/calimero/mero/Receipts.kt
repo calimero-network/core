@@ -178,6 +178,10 @@ data class JobReceipt(
     val usage: JobUsage,
     /** Each job key a proof names, its job node's attestation (version 2 only). */
     val jobAttestations: Map<String, JobAttestation>? = null,
+    /** The job this one resumed. */
+    val resumedFrom: String? = null,
+    /** Proofs of the step runs inherited from the jobs it resumed, by (job id, start position). */
+    val inherited: List<StepRunProof> = emptyList(),
 )
 
 /** Every replica of an app, attested: its receipt key by node id, the governance they all attest, and the cluster name every quote bound. */
@@ -331,7 +335,7 @@ private val jobReceiptSchema =
             "runs" to list(stepRun),
             "usage" to struct(mapOf("fuel" to str, "wallMs" to str)),
         ),
-        mapOf("reason" to str),
+        mapOf("reason" to str, "resumedFrom" to str, "inherited" to list(stepRun)),
         mapOf("jobAttestations" to map(attestationDoc), "submitter" to str, "owner" to str),
     )
 
@@ -437,6 +441,8 @@ internal fun jobReceiptOf(value: JsonElement): JobReceipt {
         runs = (r.getValue("runs") as JsonArray).map { stepRunOf(it as JsonObject) },
         usage = (r.getValue("usage") as JsonObject).let { JobUsage(it.text("fuel"), it.text("wallMs")) },
         jobAttestations = (r["jobAttestations"] as? JsonObject)?.mapValues { jobAttestationOf(it.value as JsonObject) },
+        resumedFrom = r.textOrNull("resumedFrom"),
+        inherited = (r["inherited"] as? JsonArray)?.map { stepRunOf(it as JsonObject) } ?: emptyList(),
     )
 }
 
@@ -1050,32 +1056,81 @@ fun verifyJobRuns(receipt: JobReceipt): Map<String, Long> {
     if (receipt.version != RECEIPT_VERSION_JOBS) {
         refuse("the receipt is version ${receipt.version}; only version $RECEIPT_VERSION_JOBS carries what each job signed")
     }
+    if (receipt.resumedFrom == null && receipt.inherited.isNotEmpty()) {
+        refuse("job ${receipt.job} resumed no job, yet lists inherited runs")
+    }
     val keys = LinkedHashMap<String, Long>()
-    var last: Pair<Long, Long>? = null
     val known =
         HashSet<FileRef>().apply {
             add(receipt.yaml)
             addAll(receipt.inputs)
         }
-    for (p in receipt.runs) {
-        val at = jobRunPosition(receipt.job, p.run) ?: refuse("${p.run} is no run of job ${receipt.job}")
-        if (last != null && compareValuesBy(last, at, { it.first }, { it.second }) >= 0) refuse("${p.run} is listed out of start order or twice")
-        last = at
-        // A tick has no step and its tick number for index; a step's index is its own.
-        val isTick = at.second == 0L
-        if (p.index != (if (isTick) at.first else at.second - 1) || (isTick && p.step.isNotEmpty())) {
-            refuse("the proof of ${p.run} names the wrong step or index")
-        }
-        checkReport(receipt.app, p)?.let { (key, node) ->
-            checkAssignment(receipt, known, p)
-            if ((keys[key] ?: node) != node) refuse("job key $key is named on two nodes")
-            keys[key] = node
-        }
-        known.addAll(p.outputs)
+    // Inherited runs ran first: their outputs are files the job's own runs may read.
+    var last: Seen? = null
+    for (p in receipt.inherited) {
+        val job =
+            p.run.substringBefore(':', "").takeIf { ':' in p.run && it != receipt.job }
+                ?: refuse("${p.run} is no run of a job ${receipt.job} resumed")
+        if (jobRunPosition(job, p.run)?.second == 0L) refuse("${p.run} is a tick; only steps are inherited")
+        val order = drawn(job) ?: refuse("$job is no job id")
+        last = checkRun(receipt, job to order, p, last, known, keys)
     }
+    last = null
+    val own = receipt.job to (drawn(receipt.job) ?: Triple(BigInteger.ZERO, BigInteger.ZERO, BigInteger.ZERO))
+    for (p in receipt.runs) last = checkRun(receipt, own, p, last, known, keys)
     // After the runs, so a run's own refusal is the one reported.
     if ("" in receipt.modules) refuse("the receipt pins a module named empty")
     return keys
+}
+
+/**
+ * Checks [p] is a run of [jobOrder]'s job listed after [last], its report signed for the receipt's
+ * app and its assignment held to the job; adds its outputs to [known] and its job key to [keys].
+ */
+private fun checkRun(
+    receipt: JobReceipt,
+    jobOrder: Pair<String, Triple<BigInteger, BigInteger, BigInteger>>,
+    p: StepRunProof,
+    last: Seen?,
+    known: MutableSet<FileRef>,
+    keys: MutableMap<String, Long>,
+): Seen {
+    val (job, order) = jobOrder
+    val at = jobRunPosition(job, p.run) ?: refuse("${p.run} is no run of job $job")
+    // A tick has no step and its tick number for index; a step's index is its own.
+    val isTick = at.second == 0L
+    if (p.index != (if (isTick) at.first else at.second - 1) || (isTick && p.step.isNotEmpty())) {
+        refuse("the proof of ${p.run} names the wrong step or index")
+    }
+    val here = Seen(order, at)
+    if (last != null && last >= here) refuse("${p.run} is listed out of start order or twice")
+    checkReport(receipt.app, p)?.let { (key, node) ->
+        checkAssignment(receipt, known, p)
+        if ((keys[key] ?: node) != node) refuse("job key $key is named on two nodes")
+        keys[key] = node
+    }
+    known.addAll(p.outputs)
+    return here
+}
+
+/** A run's place in a receipt's order: the job it ran in, by draw, then its start position. */
+private data class Seen(
+    val order: Triple<BigInteger, BigInteger, BigInteger>,
+    val at: Pair<Long, Long>,
+) : Comparable<Seen> {
+    override fun compareTo(other: Seen) =
+        compareValuesBy(
+            this, other, { it.order.first }, { it.order.second }, { it.order.third }, { it.at.first }, { it.at.second },
+        )
+}
+
+/** The (term, seq, n) job id `j<term>-<seq>-<n>` was drawn at, which orders a resume chain's jobs; null if it is not one. */
+private fun drawn(job: String): Triple<BigInteger, BigInteger, BigInteger>? {
+    val parts = job.removePrefix("j").takeIf { job.startsWith("j") }?.split('-') ?: return null
+    if (parts.size < 3) return null
+    val n = parts.take(3).map { part -> part.takeIf { Regex("\\+?[0-9]+").matches(it) }?.let { BigInteger(it) } ?: return null }
+    if (n[0] > U64_MAX || n[1] > U64_MAX || n[2] > BigInteger.valueOf(U32_MAX)) return null
+    return Triple(n[0], n[1], n[2])
 }
 
 /**

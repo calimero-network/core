@@ -27,7 +27,7 @@ use crate::app::{AppMachine, Status};
 use crate::component::blobs::{files_overflow, taint_of, Blobs};
 use crate::component::job_receipts::{Unready, JOB_NOT_ENDED, NO_RECEIPT, RECEIPT_TOO_LARGE};
 use crate::component::job_ticks::{is_tick, named_packages};
-use crate::component::jobs::{pin_for, JobPin};
+use crate::component::jobs::{leader_pins, JobPin};
 use crate::component::xcall::TOO_MANY_ORIGINS;
 use crate::component::{
     Applied, Attempt, AttemptEntry, ComponentCmd, FailedReason, FileMark, FinalEntry, FinalOutcome,
@@ -1027,7 +1027,7 @@ impl Node {
 }
 
 /// The packages a job tick's commands name that its job has not pinned, resolved from this node's
-/// system state; apply takes them as they are, so followers never read their own.
+/// system state, and the refusal of its runner when only the submitter's organization allowed it; apply takes them as they are, so followers never read their own.
 fn tick_pins(
     node: &Node,
     app_id: &str,
@@ -1035,23 +1035,27 @@ fn tick_pins(
     rec: &RunRecord,
     plan: &FinalPlan,
 ) -> Vec<JobPin> {
-    let job = (rec.job.as_ref()).and_then(|id| m.job(id));
-    let tick = job.filter(|j| is_tick(&j.id, &rec.run));
-    let (Some(job), Some(report)) = (tick, plan.report.as_ref()) else {
+    let Some(job) = (rec.job.as_ref()).and_then(|id| m.job(id)) else {
         return Vec::new();
     };
+    // A step's final names only the runner, which its next tick would start.
+    let result = if is_tick(&job.id, &rec.run) {
+        match plan.report.as_ref() {
+            Some(report) => report.result.clone(),
+            None => return Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
     let held = m.job_pins(&job.id);
-    let room = host::MAX_JOB_MODULES.saturating_sub(held.len());
-    let named = named_packages(&report.result);
-    let missing = (named.iter()).filter(|(p, v)| !held.iter().any(|x| x.names(p, v)));
+    let submitter = job.principal.account();
+    let named = named_packages(&result, &job.runner);
+    let orgs: std::collections::BTreeMap<_, _> = (named.iter())
+        .flat_map(|(package, _)| node.release_org_view(package))
+        .collect();
     node.sys(|s| {
         let app = s.apps.records.get(app_id)?;
-        Some(
-            missing
-                .filter_map(|(p, v)| pin_for(s, app, p, v))
-                .take(room)
-                .collect(),
-        )
+        Some(leader_pins(s, app, submitter, &orgs, &held, &named))
     })
     .unwrap_or_default()
 }

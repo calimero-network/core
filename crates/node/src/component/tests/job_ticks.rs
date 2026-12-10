@@ -6,18 +6,19 @@ use calimero_client::receipt::FileRef;
 use serde_json::json;
 
 use super::jobs::{
-    call_with, charging, person, seal_of, submission, submit_of, world, RUNNER_CAPS,
+    call_stating, call_with, charging, person, seal_of, submission, submit_of, world, RUNNER_CAPS,
 };
 use super::runs::{job_key, leader, report, reported_as, signed_timeout, World, INPUT};
 use super::*;
 use crate::api::app_export::{classify, Row};
 use crate::app::rows;
 use crate::component::budget::Units;
+use crate::component::job_deliveries::DeliveryFrom;
 use crate::component::job_receipts::{SealedFile, Unready, FILE_DELIVERY};
 use crate::component::job_ticks::*;
 use crate::component::jobs::{
-    copy_bytes, job_file_id, pin_for, Job, JobChange, JobPin, JobState, StepEnd, StepRow,
-    StepStatus, Submission,
+    copy_bytes, job_file_id, leader_pins, pin_for, Job, JobChange, JobPin, JobState, StepEnd,
+    StepRow, StepStatus, Submission,
 };
 use crate::job_wire::{sign_report, FailReason, ReportStatus};
 use crate::types::AppRecord;
@@ -1172,6 +1173,7 @@ fn pin(n: u8) -> JobPin {
         package: "pkg".into(),
         version: "1.0.0".into(),
         refused: false,
+        by_org: false,
         compute: format!("{n:02x}").repeat(32),
         methods: [("drive".to_owned(), RUNNER_CAPS)].into_iter().collect(),
     }
@@ -1367,29 +1369,37 @@ fn packages(visibility: &str, installed: bool) -> (crate::system::SystemState, A
 #[test]
 fn a_leader_pins_what_the_app_may_use_and_refuses_the_rest() {
     let (s, app) = packages("public", true);
-    let public = pin_for(&s, &app, "other", "2.0.0").unwrap();
+    let public = pin_for(&s, &app, None, &Default::default(), "other", "2.0.0").unwrap();
     assert!(
         !public.refused && public.compute == "cc".repeat(32),
         "{public:?}"
     );
     assert_eq!(public.methods["drive"], RUNNER_CAPS);
-    assert!(pin_for(&s, &app, "other", "2.0.1").is_none());
-    let own = pin_for(&s, &app, "app", "1.0.0").unwrap();
+    assert!(pin_for(&s, &app, None, &Default::default(), "other", "2.0.1").is_none());
+    let own = pin_for(&s, &app, None, &Default::default(), "app", "1.0.0").unwrap();
     assert!(!own.refused, "the app's own release");
 
     let (s, app) = packages("private", true);
-    let private = pin_for(&s, &app, "other", "2.0.0").unwrap();
+    let private = pin_for(&s, &app, None, &Default::default(), "other", "2.0.0").unwrap();
     assert_eq!(
         private,
         refused(other(0)),
         "a private release of another org"
     );
-    assert!(pin_for(&packages("public", false).0, &app, "other", "2.0.0").is_none());
+    assert!(pin_for(
+        &packages("public", false).0,
+        &app,
+        None,
+        &Default::default(),
+        "other",
+        "2.0.0"
+    )
+    .is_none());
 
     // Alice belongs to `o2` too; the app's release is still private to `o1` alone.
     let (mut s, app) = packages("private", true);
     let _prev = s.orgs.records.insert("o2".into(), member_of_o2());
-    let private = pin_for(&s, &app, "other", "2.0.0").unwrap();
+    let private = pin_for(&s, &app, None, &Default::default(), "other", "2.0.0").unwrap();
     assert_eq!(private, refused(other(0)), "the owner's membership in o2");
 }
 
@@ -1400,6 +1410,258 @@ fn member_of_o2() -> crate::types::Org {
     .unwrap()
 }
 
+fn org_of(id: &str, members: &[&str]) -> crate::types::Org {
+    let members: serde_json::Map<String, Value> = (members.iter())
+        .map(|m| ((*m).to_owned(), json!("member")))
+        .collect();
+    serde_json::from_value(json!({ "orgId": id, "name": id, "members": members, "teams": {} }))
+        .unwrap()
+}
+
+/// `packages("private", true)`: `other@2.0.0` private to `o2`, with `dave` in `o2` and `erin` in
+/// `o3`; the app's owner, alice, is in neither.
+fn private_to_o2() -> (crate::system::SystemState, AppRecord) {
+    let (mut s, app) = packages("private", true);
+    let _o2 = s.orgs.records.insert("o2".into(), org_of("o2", &["dave"]));
+    let _o3 = s.orgs.records.insert("o3".into(), org_of("o3", &["erin"]));
+    (s, app)
+}
+
+fn by_org(p: JobPin) -> JobPin {
+    JobPin { by_org: true, ..p }
+}
+
+#[test]
+fn a_start_naming_a_method_with_a_separator_is_never_read_as_another_module() {
+    let j = submitted_job();
+    let held = [pin(0xaa)];
+    for method in [
+        "pkg@1.0.0:drive@1:x",
+        "pkg@1.0.0:dri/ve",
+        "pkg@1.0.0:a:b",
+        "pkg/x@1.0.0:drive",
+    ] {
+        assert_eq!(
+            judge_held(&j, &held, &starting(method), &[], &[]),
+            Err(BAD_COMMANDS),
+            "{method}"
+        );
+    }
+    judge_held(&j, &held, &starting("pkg@1.0.0:drive"), &[], &[]).unwrap();
+}
+
+#[test]
+fn a_member_of_an_org_the_release_was_installed_for_may_pin_it_and_no_one_else() {
+    let (s, app) = private_to_o2();
+    let for_dave = pin_for(
+        &s,
+        &app,
+        Some("dave"),
+        &Default::default(),
+        "other",
+        "2.0.0",
+    )
+    .unwrap();
+    assert_eq!(for_dave, by_org(other(0xcc)));
+    for who in [Some("erin"), Some("alice"), Some("nobody"), None] {
+        let p = pin_for(&s, &app, who, &Default::default(), "other", "2.0.0").unwrap();
+        assert_eq!(p, refused(other(0)), "{who:?}");
+    }
+    let (mut s, app) = private_to_o2();
+    s.orgs.records.get_mut("o2").unwrap().members.clear();
+    let p = pin_for(
+        &s,
+        &app,
+        Some("dave"),
+        &Default::default(),
+        "other",
+        "2.0.0",
+    )
+    .unwrap();
+    assert_eq!(p, refused(other(0)), "dave left o2");
+}
+
+#[test]
+fn a_release_allowed_by_another_rule_is_not_marked_as_the_orgs() {
+    let (mut s, app) = private_to_o2();
+    let _o1 = s.orgs.records.insert("o1".into(), org_of("o1", &["dave"]));
+    let own = pin_for(&s, &app, Some("dave"), &Default::default(), "app", "1.0.0").unwrap();
+    assert!(!own.refused && !own.by_org, "the app's own release");
+    let (mut s, app) = packages("public", true);
+    let _o2 = s.orgs.records.insert("o2".into(), org_of("o2", &["dave"]));
+    let public = pin_for(
+        &s,
+        &app,
+        Some("dave"),
+        &Default::default(),
+        "other",
+        "2.0.0",
+    )
+    .unwrap();
+    assert!(!public.refused && !public.by_org, "a public release");
+}
+
+#[test]
+fn a_submitter_who_left_the_org_is_refused_at_the_next_start() {
+    let (mut s, app) = private_to_o2();
+    let held = [by_org(other(0xcc))];
+    let named = [("other".to_owned(), "2.0.0".to_owned())];
+    assert_eq!(
+        leader_pins(&s, &app, Some("dave"), &Default::default(), &held, &named),
+        []
+    );
+
+    let mut w = world();
+    submit_pinned(&mut w, "other@2.0.0:drive", held.to_vec());
+    assert_eq!(w.r.machine.job_pins("j0-1-0"), held);
+    end_pinned(&mut w, T0, &json!({ "v": 1, "commands": [] }), Vec::new());
+    assert_eq!(job(&w).state, JobState::Running, "dave is still in o2");
+
+    s.orgs.records.get_mut("o2").unwrap().members.clear();
+    let revoked = leader_pins(&s, &app, Some("dave"), &Default::default(), &held, &named);
+    assert_eq!(revoked, [refused(other(0))]);
+    end_pinned(&mut w, "j0-1-0:t1", &starting("other@2.0.0:drive"), revoked);
+    let j = job(&w);
+    assert_eq!(
+        (j.state, j.reason.as_deref()),
+        (JobState::Failed, Some(MODULE_NOT_ALLOWED))
+    );
+    assert_eq!(w.r.machine.job_pins("j0-1-0"), held, "the pin is kept");
+}
+
+#[test]
+fn a_runner_the_org_alone_allowed_stops_the_job_when_the_submitter_leaves() {
+    let (mut s, app) = private_to_o2();
+    let held = [by_org(other(0xcc))];
+    let runner = "other@2.0.0:drive";
+    let idle = json!({ "v": 1, "commands": [] });
+    let named = named_packages(idle.to_string().as_bytes(), runner);
+    assert_eq!(named, [("other".to_owned(), "2.0.0".to_owned())]);
+    let orgs = Default::default();
+    assert_eq!(
+        leader_pins(&s, &app, Some("dave"), &orgs, &held, &named),
+        []
+    );
+
+    s.orgs.records.get_mut("o2").unwrap().members.clear();
+    let revoked = leader_pins(&s, &app, Some("dave"), &orgs, &held, &named);
+    assert_eq!(revoked, [refused(other(0))]);
+    let mut w = world();
+    submit_pinned(&mut w, runner, held.to_vec());
+    end_pinned(&mut w, T0, &idle, revoked);
+    let j = job(&w);
+    assert_eq!(
+        (j.state, j.reason.as_deref()),
+        (JobState::Failed, Some(MODULE_NOT_ALLOWED)),
+        "the runner's next tick never starts"
+    );
+}
+
+#[test]
+fn a_runner_tick_that_follows_the_last_step_is_judged_before_it_starts() {
+    let runner = "other@2.0.0:drive";
+    let held = [by_org(other(0xcc))];
+    let mut w = world();
+    submit_pinned(&mut w, runner, held.to_vec());
+    end_pinned(&mut w, T0, &starting(runner), Vec::new());
+    let step = "j0-1-0:s0.0";
+    let mut ended = tick_final(&mut w, step, b"\"ok\"", Vec::new(), None);
+    ended.pins = vec![refused(other(0))];
+    let a = w.finish(ended);
+    assert!(a.status == Status::Ok, "{a:?}");
+    let j = job(&w);
+    assert_eq!(
+        (j.state, j.reason.as_deref()),
+        (JobState::Failed, Some(MODULE_NOT_ALLOWED))
+    );
+    assert!(w
+        .r
+        .machine
+        .state
+        .component
+        .tables
+        .runs()
+        .get("j0-1-0:t1")
+        .is_none());
+}
+
+#[test]
+fn a_leader_judges_the_runner_when_a_step_ends() {
+    let (mut s, app) = private_to_o2();
+    let held = [by_org(other(0xcc))];
+    let named = named_packages(b"", "other@2.0.0:drive");
+    s.orgs.records.get_mut("o2").unwrap().members.clear();
+    let pins = leader_pins(&s, &app, Some("dave"), &Default::default(), &held, &named);
+    assert_eq!(pins, [refused(other(0))]);
+}
+
+#[test]
+fn an_org_read_from_its_own_shard_overrides_the_roots_copy_of_its_members() {
+    let (s, app) = private_to_o2();
+    let shard: std::collections::BTreeMap<_, _> =
+        [("o2".to_owned(), org_of("o2", &["erin"]))].into();
+    let p = pin_for(&s, &app, Some("dave"), &shard, "other", "2.0.0").unwrap();
+    assert_eq!(
+        p,
+        refused(other(0)),
+        "root still lists dave, the shard does not"
+    );
+    let p = pin_for(&s, &app, Some("erin"), &shard, "other", "2.0.0").unwrap();
+    assert_eq!(
+        p,
+        by_org(other(0xcc)),
+        "the shard lists erin, root does not"
+    );
+}
+
+#[test]
+fn a_leader_revokes_only_a_pin_the_org_alone_allowed_and_apply_takes_no_other_revocation() {
+    let (s, app) = private_to_o2();
+    let named = [("other".to_owned(), "2.0.0".to_owned())];
+    let plain = [other(0xcc)];
+    assert_eq!(
+        leader_pins(&s, &app, Some("erin"), &Default::default(), &plain, &named),
+        []
+    );
+    let held = [by_org(other(0xcc))];
+    let j = submitted_job();
+    let list = starting("other@2.0.0:drive");
+    assert_eq!(
+        judge_held(&j, &plain, &list, &[], &[refused(other(0))]),
+        Ok(judge_held(&j, &plain, &list, &[], &[]).unwrap()),
+        "a pin of another rule cannot be revoked by a tick's list"
+    );
+    assert_eq!(
+        judge_held(&j, &held, &list, &[], &[refused(other(0))]),
+        Err(MODULE_NOT_ALLOWED)
+    );
+    let rebuilt = judge_held(&j, &held, &list, &[], &[other(0xdd)]).unwrap();
+    assert_eq!(rebuilt.starts[0].resolved.bundle, Some("cc".repeat(32)));
+    assert!(
+        rebuilt.pins.is_empty(),
+        "a held pin is never replaced by another build"
+    );
+}
+
+#[test]
+fn a_private_release_the_submitters_org_lacks_is_refused_however_the_module_is_named() {
+    let (s, app) = private_to_o2();
+    for who in [Some("erin"), None] {
+        let p = pin_for(&s, &app, who, &Default::default(), "other", "2.0.0").unwrap();
+        assert!(p.refused, "{who:?}");
+        let j = submitted_job();
+        let own = starting("other@2.0.0:drive");
+        assert_eq!(
+            judge_pinned(&j, &own, &[], std::slice::from_ref(&p)),
+            Err(MODULE_NOT_ALLOWED),
+            "a start naming the release that a pipeline's `self` resolved to"
+        );
+        let mut w = world();
+        submit_pinned(&mut w, "other@2.0.0:drive", vec![p]);
+        assert!(w.r.machine.job("j0-1-0").is_none(), "as the runner");
+    }
+}
+
 #[test]
 fn module_refusals_are_decided_by_the_log_not_by_a_replicas_packages() {
     // The leader's store refuses `other@2.0.0`, or lacks it; a follower's allows it.
@@ -1408,14 +1670,28 @@ fn module_refusals_are_decided_by_the_log_not_by_a_replicas_packages() {
         (packages("public", false), MODULE_UNAVAILABLE),
     ] {
         let follower = packages("public", true);
-        let theirs = pin_for(&follower.0, &follower.1, "other", "2.0.0");
+        let theirs = pin_for(
+            &follower.0,
+            &follower.1,
+            None,
+            &Default::default(),
+            "other",
+            "2.0.0",
+        );
         assert!(
             theirs.is_some_and(|p| !p.refused),
             "the follower would allow it"
         );
-        let pins: Vec<JobPin> = pin_for(&leader.0, &leader.1, "other", "2.0.0")
-            .into_iter()
-            .collect();
+        let pins: Vec<JobPin> = pin_for(
+            &leader.0,
+            &leader.1,
+            None,
+            &Default::default(),
+            "other",
+            "2.0.0",
+        )
+        .into_iter()
+        .collect();
         let outcomes: Vec<(Job, Vec<JobPin>)> = (0..2)
             .map(|_| {
                 let mut w = submitted(None);
@@ -1451,7 +1727,7 @@ fn the_owners_org_membership_never_widens_what_an_app_may_pin() {
             v.visibility = Some(crate::system::Visibility::Public);
         }
         v.orgs.clear();
-        let pin = pin_for(&s, &app, "other", "2.0.0").unwrap();
+        let pin = pin_for(&s, &app, None, &Default::default(), "other", "2.0.0").unwrap();
         assert!(
             pin.refused,
             "{app_vis} app pinned org o2's private release: {pin:?}"
@@ -1465,6 +1741,7 @@ fn wide_pin(n: usize) -> JobPin {
         package: format!("p{n}"),
         version: "1.0.0".into(),
         refused: false,
+        by_org: false,
         compute: format!("{:02x}", n + 1).repeat(32),
         methods: (0..calimero_app_host::MAX_JOB_METHODS)
             .map(|m| (format!("method-{m:03}"), RUNNER_CAPS))
@@ -2455,7 +2732,7 @@ fn an_ended_jobs_runs_and_files_go_at_a_sweep_and_its_slimmed_row_after_the_keep
     assert_eq!(slim.state, JobState::Finished);
     assert!(slim.methods.is_empty() && slim.inputs.is_empty());
 
-    let gone = at + JOB_KEEP_MS;
+    let gone = job(&w).ended_ms + JOB_KEEP_MS;
     assert!(status(&w).is_some(), "the slimmed row still answers");
     sweep_at(&mut w, gone - 1);
     assert!(w.r.machine.job("j0-1-0").is_some());
@@ -2518,6 +2795,7 @@ fn an_ended_jobs_receipt_rows_and_pins_go_with_its_slimmed_row_after_the_keep_wi
         package: "com.test.load".into(),
         version: "1.0.0".into(),
         refused: false,
+        by_org: false,
         compute: "ef".repeat(32),
         methods: BTreeMap::from([("m".to_owned(), RUNNER_CAPS)]),
     };
@@ -2543,7 +2821,7 @@ fn an_ended_jobs_receipt_rows_and_pins_go_with_its_slimmed_row_after_the_keep_wi
         "a pin keeps its hash only"
     );
 
-    let gone = at + JOB_KEEP_MS;
+    let gone = job(&w).ended_ms + JOB_KEEP_MS;
     sweep_at(&mut w, gone - 1);
     assert_eq!(receipt_rows(&w), sealed);
     sweep_at(&mut w, gone);
@@ -2587,15 +2865,16 @@ fn a_jobs_receipt_state_and_reason_stay_ninety_days_released_or_not() {
         }
         assert_eq!(job(&w).released, release_at.is_some(), "{release_at:?}");
         let window = u64::from(w.r.machine.result_days()) * DAY_MS;
+        let ended = job(&w).ended_ms;
         for later in [window + 1, JOB_KEEP_MS - 1] {
-            sweep_at(&mut w, at + later);
+            sweep_at(&mut w, ended + later);
             let kept = status(&w).expect("jobs.status keeps answering");
             assert_eq!(kept.state, calimero_app_host::JobState::Failed);
             assert_eq!(job(&w).reason.as_deref(), Some("RUNNER_FAILED"));
             assert!(w.r.machine.job_receipt_source("j0-1-0", true).is_ok());
             assert_eq!(receipt_rows(&w), sealed, "{release_at:?} {later}");
         }
-        sweep_at(&mut w, at + JOB_KEEP_MS);
+        sweep_at(&mut w, ended + JOB_KEEP_MS);
         assert!(status(&w).is_none(), "{release_at:?}");
         assert_eq!(receipt_rows(&w), 0, "{release_at:?}");
     }
@@ -2637,7 +2916,7 @@ fn a_kept_jobs_drop_time_is_a_row_of_its_own_index_and_the_head_keeps_only_a_cou
     assert_eq!(job(&w).slim_until_ms, 0, "not slimmed yet");
     let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
     sweep_at(&mut w, at);
-    let until = at + JOB_KEEP_MS;
+    let until = job(&w).ended_ms + JOB_KEEP_MS;
     assert_eq!(job(&w).slim_until_ms, until);
     assert_eq!(kept(&w), 1);
     let jobs = w.r.machine.state.component.tables.jobs();
@@ -2745,7 +3024,7 @@ fn ending_a_job_reads_none_of_its_ended_runs() {
         }
         let store = w.r.machine.state.component.tables.store().clone();
         let before = store.reads();
-        w.r.machine.cancel_running("j0-1-0").unwrap();
+        w.r.machine.cancel_running("j0-1-0", 1).unwrap();
         let read = store.reads() - before;
         assert!(rows.get(T0).unwrap().cancel_requested);
         read
@@ -3321,4 +3600,772 @@ fn the_host_reads_why_a_job_ended_from_its_record() {
     let expires = job(&w).expires_ms;
     sweep_at(&mut w, expires);
     assert_eq!(status(&w).unwrap().reason.as_deref(), Some(EXPIRED));
+}
+
+const RESUMED: &str = "j0-9-0";
+
+type Build = Box<dyn Fn() -> World>; // a world a resume case starts from
+
+fn resume_of(of: &str, max_usage: Option<Units>) -> JobChange {
+    resume_as(RESUMED, of, max_usage, false)
+}
+
+fn resume_as(job: &str, of: &str, max_usage: Option<Units>, by_owner: bool) -> JobChange {
+    JobChange::Resume {
+        job: job.into(),
+        of: of.into(),
+        max_usage,
+        by_owner,
+        release: super::jobs::RELEASE.into(),
+        owner: "bob".into(),
+    }
+}
+
+fn failed_job() -> World {
+    let mut w = submitted(None);
+    let list = json!({ "v": 1, "commands": [{ "fail": { "reason": "boom" } }] });
+    end_tick(&mut w, T0, &list, vec![file_mark(4)]);
+    assert_eq!(job(&w).state, JobState::Failed);
+    w
+}
+
+fn resumed(w: &World) -> Option<Job> {
+    w.r.machine.job(RESUMED)
+}
+
+/// Job `j0-1-0`: tick 0 starts `a` and `b`; `a` ends done with file 5, `b` fails, tick 1 fails.
+fn half_done() -> World {
+    half_done_in(submitted(None))
+}
+
+fn half_done_in(mut w: World) -> World {
+    let start = |s: &str| json!({ "start": { "step": s, "method": "step" } });
+    end_tick(
+        &mut w,
+        T0,
+        &json!({ "v": 1, "commands": [start("a"), start("b")] }),
+        vec![],
+    );
+    let _done = end_done(&mut w, "j0-1-0:s0.0", b"\"ok\"", vec![file_mark(5)]);
+    fail_step(&mut w, "j0-1-0:s0.1");
+    let list = json!({ "v": 1, "commands": [{ "fail": { "reason": "b" } }] });
+    end_tick(&mut w, "j0-1-0:t1", &list, vec![]);
+    assert_eq!(job(&w).state, JobState::Failed);
+    w
+}
+
+fn record_of(w: &World, id: &str) -> Option<crate::component::blobs::BlobRecord> {
+    let raw = crate::component::parse_hex32(id)?;
+    w.r.machine.state.component.blobs.records.get(&raw).cloned()
+}
+
+#[test]
+fn a_resume_starts_a_new_job_from_an_ended_one_with_its_runner_pins_and_files() {
+    let lower = Units {
+        fuel: 400,
+        wall_ms: 30_000,
+    };
+    for ended in [failed_job as fn() -> World, || {
+        let mut w = submitted(None);
+        cancel(&mut w, person());
+        w
+    }] {
+        let mut w = ended();
+        edit_job(&mut w, |j| j.expires_ms = 5);
+        let old = job(&w);
+        call_with(
+            &mut w,
+            person(),
+            None,
+            vec![resume_of("j0-1-0", Some(lower))],
+        );
+        let new = resumed(&w).expect("no resumed job");
+        assert_eq!(new.state, JobState::Running);
+        assert_eq!(
+            (new.runner.as_str(), &new.methods),
+            (old.runner.as_str(), &old.methods)
+        );
+        assert_eq!(new.release, old.release);
+        assert_eq!(new.principal, person(), "the resuming caller's");
+        assert_eq!(new.budget.max, lower, "the caller's stated budget, lowered");
+        assert_eq!(new.resumed_from.as_deref(), Some("j0-1-0"));
+        assert_eq!(
+            new.expires_ms,
+            new.created_ts_ms + MAX_JOB_LIFE_MS,
+            "a life of its own, never the old job's"
+        );
+        assert_ne!(new.expires_ms, old.expires_ms);
+        assert_eq!(new.yaml.sha256, old.yaml.sha256);
+        assert_ne!(
+            new.yaml.id, old.yaml.id,
+            "a file of its own, keyed by the new job"
+        );
+        assert_eq!(new.inputs.len(), old.inputs.len());
+        let first = format!("{RESUMED}:t{}", old.ticks + 1);
+        assert_eq!(w.record(&first).inputs, std::slice::from_ref(&new.yaml));
+        assert_eq!(
+            args_of(&w, &first),
+            json!({ "tick": old.ticks + 1, "state": false, "steps": [], "inherited": [] }),
+        );
+        let old_now = job(&w);
+        assert_eq!(old_now.resumed_by.as_deref(), Some(RESUMED));
+        assert_eq!(old_now.state, old.state);
+        let c = &w.r.machine.state.component;
+        assert!(c.head.open_jobs.contains(RESUMED));
+        assert!(
+            c.tables.job_releasing().get("j0-1-0").is_some(),
+            "the old job's release starts"
+        );
+    }
+}
+
+#[test]
+fn a_resume_inherits_the_done_steps_and_their_outputs_and_reruns_the_rest() {
+    let mut w = half_done();
+    let out = file_mark(5);
+    let old_file = job_file_id("j0-1-0", &out.id);
+    let before = record_of(&w, &old_file).expect("a's output");
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    let new = resumed(&w).expect("no resumed job");
+    assert_eq!((new.ticks, new.runs, new.kept_outputs), (4, 2, 1));
+    let rows = w.r.machine.job_steps(RESUMED, 0);
+    assert_eq!(rows.len(), 1, "only the done step");
+    assert_eq!(rows[0].step, "a");
+    assert_eq!(rows[0].run, "j0-1-0:s0.0", "the run that made it");
+    assert_eq!(
+        args_of(&w, "j0-9-0:t3"),
+        json!({ "tick": 3, "state": false, "steps": [], "inherited": ["a"] })
+    );
+    let new_file = job_file_id(RESUMED, &out.id);
+    let moved = record_of(&w, &new_file).expect("the new job's file");
+    assert_eq!(
+        moved.uncharged, before.uncharged,
+        "the charge moves with it"
+    );
+    assert!(
+        record_of(&w, &old_file).unwrap().uncharged,
+        "the old copy gives nothing back"
+    );
+    let selector = json!({ "outputsOf": { "step": "a" } });
+    let list = json!({ "v": 1, "commands": [{ "start": { "step": "c", "method": "step", "inputs": [selector] } }] });
+    end_tick(&mut w, "j0-9-0:t3", &list, vec![]);
+    let ids: Vec<String> = w
+        .record("j0-9-0:s3.0")
+        .inputs
+        .iter()
+        .map(|i| i.id.clone())
+        .collect();
+    assert_eq!(ids, [new_file]);
+}
+
+#[test]
+fn a_resume_of_a_resume_inherits_both_jobs_done_steps_and_its_receipt_lists_them_apart() {
+    let mut w = half_done();
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    let start = json!({ "v": 1, "commands": [{ "start": { "step": "c", "method": "step" } }] });
+    end_tick(&mut w, "j0-9-0:t3", &start, vec![]);
+    let _done = end_done(&mut w, "j0-9-0:s3.0", b"\"ok\"", vec![file_mark(6)]);
+    let fail = json!({ "v": 1, "commands": [{ "fail": { "reason": "d" } }] });
+    end_tick(&mut w, "j0-9-0:t4", &fail, vec![]);
+    let again = resume_as("j0-9-1", RESUMED, None, false);
+    call_with(&mut w, person(), None, vec![again]);
+    let c = w.r.machine.job("j0-9-1").expect("no second resume");
+    assert_eq!(c.resumed_from.as_deref(), Some(RESUMED));
+    assert_eq!(
+        args_of(&w, &format!("j0-9-1:t{}", c.ticks - 1))["inherited"],
+        json!(["a", "c"])
+    );
+    let finish = json!({ "v": 1, "commands": [{ "finish": {} }] });
+    end_tick(&mut w, &format!("j0-9-1:t{}", c.ticks - 1), &finish, vec![]);
+    let source =
+        w.r.machine
+            .job_receipt_source("j0-9-1", false)
+            .expect("a receipt");
+    let runs = |p: &[calimero_client::receipt::StepRunProof]| -> Vec<String> {
+        p.iter().map(|p| p.run.clone()).collect()
+    };
+    assert_eq!(runs(&source.inherited), ["j0-1-0:s0.0", "j0-9-0:s3.0"]);
+    assert_eq!(runs(&source.runs), [format!("j0-9-1:t{}", c.ticks - 1)]);
+    assert_eq!(source.job.resumed_from.as_deref(), Some(RESUMED));
+}
+
+#[test]
+fn a_done_step_whose_output_was_pruned_is_not_inherited() {
+    let mut w = half_done();
+    let old_file = job_file_id("j0-1-0", &file_mark(5).id);
+    let _gone = (w.r.machine.state.component.tables.job_files()).remove(&old_file);
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    let new = resumed(&w).expect("no resumed job");
+    assert!(w.r.machine.job_steps(RESUMED, 0).is_empty(), "a reruns");
+    assert_eq!((new.runs, new.kept_outputs), (1, 0));
+}
+
+#[test]
+fn a_resume_inherits_at_most_its_bound_of_steps_and_outputs_in_start_order() {
+    let mut w = submitted(None);
+    let start = |s: &str| json!({ "start": { "step": s, "method": "step" } });
+    let list = json!({ "v": 1, "commands": [start("a"), start("b"), start("c")] });
+    end_tick(&mut w, T0, &list, vec![]);
+    for (i, files) in [(0u16, vec![5, 6]), (1, vec![7]), (2, vec![8])] {
+        let outs = files.into_iter().map(file_mark).collect();
+        let _done = end_done(&mut w, &format!("j0-1-0:s0.{i}"), b"\"ok\"", outs);
+    }
+    let names = |w: &World, steps, outputs| -> Vec<String> {
+        (w.r.machine
+            .inheritable("j0-1-0", steps, outputs)
+            .into_iter())
+        .map(|(_, row)| row.step)
+        .collect()
+    };
+    assert_eq!(names(&w, 2, 100), ["a", "b"], "by steps");
+    assert_eq!(names(&w, 100, 3), ["a", "b"], "by outputs");
+    assert_eq!(names(&w, 100, 2), ["a"], "stops at the first past it");
+    assert_eq!(names(&w, 100, 100), ["a", "b", "c"]);
+}
+
+#[test]
+fn a_resume_keeps_the_pins_of_the_job_it_resumes() {
+    let mut w = world();
+    submit_pinned(&mut w, PKG, vec![pin(0xaa)]);
+    cancel(&mut w, person());
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    assert_eq!(w.r.machine.job_pins(RESUMED), [pin(0xaa)]);
+    let new = resumed(&w).unwrap();
+    let tick = w.record(&format!("{RESUMED}:t{}", new.ticks - 1));
+    assert_eq!(tick.method, "drive");
+    assert_eq!(tick.compute_bundle, Some("aa".repeat(32)));
+    assert_eq!(new.pin_count, 1);
+}
+
+#[test]
+fn a_resume_is_dropped_unless_its_submitter_or_the_owner_resumes_an_ended_job_with_its_files() {
+    let released = || {
+        let mut w = failed_job();
+        release(&mut w, person());
+        w
+    };
+    let finished = || {
+        let mut w = submitted(None);
+        finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+        w
+    };
+    let resumed_once = || {
+        let mut w = failed_job();
+        let other = resume_as("j0-8-0", "j0-1-0", None, false);
+        call_with(&mut w, person(), None, vec![other]);
+        assert!(w.r.machine.job("j0-8-0").is_some());
+        w
+    };
+    // A delivery left pending holds the job out of release, so only the resume rules refuse it.
+    let delivering = |list: Value, resume: bool| {
+        let mut w = submitted(None);
+        edit_job(&mut w, |j| j.delivery_count = 1);
+        end_tick(&mut w, T0, &list, vec![]);
+        if resume {
+            call_with(
+                &mut w,
+                person(),
+                None,
+                vec![resume_as("j0-8-0", "j0-1-0", None, false)],
+            );
+            assert!(w.r.machine.job("j0-8-0").is_some());
+        }
+        assert!(w
+            .r
+            .machine
+            .state
+            .component
+            .tables
+            .job_releasing()
+            .get("j0-1-0")
+            .is_none());
+        w
+    };
+    let finish = json!({ "v": 1, "commands": [{ "finish": {} }] });
+    let fail = json!({ "v": 1, "commands": [{ "fail": { "reason": "boom" } }] });
+    let root = || Caller::Account {
+        account: "root".into(),
+    };
+    // A release that takes several sweeps has begun but left the job's files listed.
+    let releasing = || {
+        let mut w = failed_job();
+        edit_job(&mut w, |j| j.released = true);
+        let tables = &w.r.machine.state.component.tables;
+        let _new = tables.job_releasing().insert("j0-1-0".into(), 0);
+        w
+    };
+    // A delivery left pending keeps a released job out of `releasing`: only its mark refuses it.
+    let released_delivering = || {
+        let mut w = submitted(None);
+        edit_job(&mut w, |j| j.delivery_count = 1);
+        let list = json!({ "v": 1, "commands": [{ "fail": { "reason": "boom" } }] });
+        end_tick(&mut w, T0, &list, vec![]);
+        release(&mut w, person());
+        let queue = w.r.machine.state.component.tables.job_releasing();
+        assert!(job(&w).released && queue.get("j0-1-0").is_none());
+        w
+    };
+    let cases: [(&str, Caller, Build); 14] = [
+        (
+            "released, delivering",
+            person(),
+            Box::new(released_delivering),
+        ),
+        ("releasing", person(), Box::new(releasing)),
+        (
+            "finished, delivering",
+            person(),
+            Box::new(move || delivering(finish.clone(), false)),
+        ),
+        (
+            "resumed already, delivering",
+            person(),
+            Box::new(move || delivering(fail.clone(), true)),
+        ),
+        ("running", person(), Box::new(|| submitted(None))),
+        ("the owner, not said to be", root(), Box::new(failed_job)),
+        ("finished", person(), Box::new(finished)),
+        ("released", person(), Box::new(released)),
+        ("resumed already", person(), Box::new(resumed_once)),
+        (
+            "another account",
+            Caller::Account {
+                account: "bob".into(),
+            },
+            Box::new(failed_job),
+        ),
+        ("public", Caller::Public, Box::new(failed_job)),
+        (
+            "visitor",
+            Caller::Visitor {
+                link: "l".into(),
+                key: "v".into(),
+            },
+            Box::new(failed_job),
+        ),
+        (
+            "an app",
+            Caller::App {
+                app: "other".into(),
+            },
+            Box::new(failed_job),
+        ),
+        ("the system", Caller::System, Box::new(failed_job)),
+    ];
+    for (case, caller, world) in cases {
+        let mut w = world();
+        call_with(&mut w, caller, None, vec![resume_of("j0-1-0", None)]);
+        assert!(resumed(&w).is_none(), "{case}");
+    }
+    let mut w = failed_job();
+    let by_owner = resume_as(RESUMED, "j0-1-0", None, true);
+    call_with(&mut w, root(), None, vec![by_owner]);
+    assert_eq!(resumed(&w).expect("the owner's").principal, root());
+}
+
+#[test]
+fn a_failed_job_resumes_on_day_thirty_and_its_files_go_ninety_days_after_it_ended() {
+    let mut w = failed_job();
+    let ended = job(&w).ended_ms;
+    sweep_at(&mut w, ended + 30 * DAY_MS);
+    assert!(!job_files(&w).is_empty(), "kept for a resume");
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    assert!(resumed(&w).is_some(), "day 30");
+
+    let mut w = failed_job();
+    sweep_at(&mut w, ended + JOB_KEEP_MS);
+    assert!(job_files(&w).is_empty(), "aged out with its record");
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    assert!(resumed(&w).is_none(), "day 90");
+
+    let mut w = submitted(None);
+    finished_with(&mut w, &json!({ "v": 1, "commands": [{ "finish": {} }] }));
+    assert!(
+        w.r.machine
+            .state
+            .component
+            .tables
+            .job_releasing()
+            .get("j0-1-0")
+            .is_some(),
+        "a finished job's files at once"
+    );
+}
+
+#[test]
+fn a_job_ninety_days_ended_is_not_resumed_before_a_sweep_releases_it() {
+    let mut w = failed_job();
+    let due = job(&w).ended_ms + JOB_KEEP_MS;
+    w.r.machine.state.component.head.last_ts_ms = due;
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    assert!(resumed(&w).is_none());
+}
+
+#[test]
+fn a_sweep_ends_at_most_its_release_step_of_kept_jobs() {
+    let mut w = failed_job();
+    let at = job(&w).ended_ms + JOB_KEEP_MS;
+    let kept = job(&w);
+    let tables = &w.r.machine.state.component.tables;
+    for n in 0..JOB_RELEASE_STEP + 5 {
+        let id = format!("j9-{n}-0");
+        let _new = tables.jobs().insert(id.clone(), Job { id, ..kept.clone() });
+    }
+    sweep_at(&mut w, at);
+    let tables = &w.r.machine.state.component.tables;
+    let left = (tables.jobs().first_n("kept", &[], u32::MAX).into_iter())
+        .filter(|(_, j)| j.kept_until_ms() != u64::MAX)
+        .count();
+    assert_eq!(left, 6);
+}
+
+#[test]
+fn a_released_failed_job_is_never_resumed_and_its_receipt_still_reads() {
+    let mut w = failed_job();
+    let sealed = receipt_rows(&w);
+    release(&mut w, person());
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    assert!(resumed(&w).is_none(), "released, not yet swept");
+    let at = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    sweep_at(&mut w, at);
+    assert!(job_files(&w).is_empty());
+    let mut root = failed_job();
+    release(&mut root, person());
+    let by_owner = resume_as(RESUMED, "j0-1-0", None, true);
+    call_with(
+        &mut root,
+        Caller::Account {
+            account: "root".into(),
+        },
+        None,
+        vec![by_owner],
+    );
+    assert!(resumed(&root).is_none(), "not even by the owner");
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    assert!(resumed(&w).is_none(), "released and swept");
+    assert_eq!(status(&w).unwrap().reason.as_deref(), Some("boom"));
+    assert!(w.r.machine.job_receipt_source("j0-1-0", true).is_ok());
+    assert_eq!(receipt_rows(&w), sealed);
+}
+
+#[test]
+fn a_failed_jobs_files_hold_their_charge_while_kept_and_give_it_back_on_release() {
+    let mut w = world();
+    let charged = copy_bytes(&w.r.machine.state.component.blobs.records, &submission());
+    assert!(charged > 0);
+    let change = charging(submit_of("j0-1-0", submission()), charged);
+    call_with(&mut w, person(), None, vec![change]);
+    let list = json!({ "v": 1, "commands": [{ "fail": { "reason": "boom" } }] });
+    end_tick(&mut w, T0, &list, vec![]);
+    let files = job_files(&w);
+    let at = job(&w).ended_ms + 30 * DAY_MS;
+    sweep_at(&mut w, at);
+    sweep_at(&mut w, at + BLOB_IDLE_MS + SWEEP_EVERY_MS);
+    assert_eq!(refunded(&w, &files), 0, "held while kept");
+    release(&mut w, person());
+    let at = at + BLOB_IDLE_MS + 2 * SWEEP_EVERY_MS;
+    sweep_at(&mut w, at);
+    sweep_at(&mut w, at + BLOB_IDLE_MS + SWEEP_EVERY_MS);
+    assert_eq!(refunded(&w, &files), charged, "given back on release");
+}
+
+#[test]
+fn a_resume_is_dropped_once_the_app_runs_another_release() {
+    let resume_under = |release: &str| {
+        let mut w = failed_job();
+        let mut change = resume_of("j0-1-0", None);
+        if let JobChange::Resume { release: named, .. } = &mut change {
+            release.clone_into(named);
+        }
+        call_with(&mut w, person(), None, vec![change]);
+        resumed(&w)
+    };
+    assert!(resume_under("com.test.app@2.0.0").is_none());
+    let same = resume_under(super::jobs::RELEASE).expect("the release it was submitted under");
+    assert_eq!(same.release, super::jobs::RELEASE);
+}
+
+#[test]
+fn a_call_that_resumes_starts_no_second_job_and_a_resume_needs_the_stated_budget() {
+    let mut w = failed_job();
+    let again = resume_as("j0-9-1", "j0-1-0", None, false);
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![resume_of("j0-1-0", None), again],
+    );
+    assert!(resumed(&w).is_some());
+    assert!(w.r.machine.job("j0-9-1").is_none(), "one job per call");
+
+    let mut w = failed_job();
+    call_stating(
+        &mut w,
+        person(),
+        None,
+        None,
+        vec![resume_of("j0-1-0", None)],
+    );
+    assert!(resumed(&w).is_none(), "no budget stated, no job");
+}
+
+#[test]
+fn an_account_over_its_open_jobs_resumes_none() {
+    let mut w = failed_job();
+    for n in 0..calimero_app_host::MAX_OPEN_JOBS_PER_ACCOUNT {
+        let id = format!("j0-{}-0", 20 + n);
+        call_with(&mut w, person(), None, vec![submit_of(&id, submission())]);
+    }
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    assert!(resumed(&w).is_none());
+}
+
+/// A world whose running release marks `onDelivered` as its job delivery method.
+fn delivering(mut w: World) -> World {
+    let a = w.push(&ComponentCmd::Upgrade {
+        bundle: "b3".into(),
+        compute_bundle: None,
+        job_delivery: Some("onDelivered".into()),
+        base_index: w.last,
+    });
+    assert!(a.status == Status::Ok, "{a:?}");
+    w
+}
+
+/// The final deliveries queued for `job`: the rows that carry an end.
+fn finals(w: &World, job: &str) -> Vec<crate::component::jobs::Delivery> {
+    let rows = w.r.machine.job_deliveries(job);
+    rows.into_iter().filter(|d| d.end.is_some()).collect()
+}
+
+#[test]
+fn every_ending_path_queues_exactly_one_final_delivery() {
+    let attempt = |owner: &str| {
+        let a = serde_json::from_value::<AttemptEntry>(json!({
+            "run": T0, "attempt": 1, "node": 4, "jobKey": "ab".repeat(32),
+            "assignmentDigest": "cd".repeat(32), "tsMs": 1, "owner": owner,
+        }))
+        .unwrap();
+        ComponentCmd::ComputeAttempt(Box::new(a))
+    };
+    let transfer = |w: &World| {
+        let ts = w.r.machine.state.component.head.last_ts_ms + 1;
+        raw_entry(
+            &json!({ "op": "componentJobsTransferred", "args": { "owner": "carol", "ts_ms": ts } }),
+        )
+    };
+    type Ending<'a> = Box<dyn Fn(&mut World) + 'a>;
+    let paths: Vec<(&str, Ending<'_>)> = vec![
+        (
+            "cancel",
+            Box::new(|w| w.r.machine.cancel_running("j0-1-0", 7).unwrap()),
+        ),
+        (
+            "transfer",
+            Box::new(|w| {
+                w.last += 1;
+                let a = w.r.apply(w.last, &transfer(w));
+                assert!(a.status == Status::Ok, "{a:?}");
+            }),
+        ),
+        (
+            "another owner's attempt",
+            Box::new(move |w| {
+                let _ = w.push(&attempt("carol"));
+            }),
+        ),
+        (
+            "no owner on the attempt",
+            Box::new(move |w| {
+                let _ = w.push(&attempt(""));
+            }),
+        ),
+        (
+            "expired",
+            Box::new(|w| {
+                let at = job(w).expires_ms;
+                let a = w.push(&ComponentCmd::Sweep { ts_ms: at });
+                assert!(a.status == Status::Ok, "{a:?}");
+            }),
+        ),
+    ];
+    for (name, end) in paths {
+        let mut w = delivering(submitted(None));
+        end(&mut w);
+        assert_ne!(job(&w).state, JobState::Running, "{name} ended the job");
+        assert_eq!(finals(&w, "j0-1-0").len(), 1, "{name}: one final");
+        let mut j = job(&w);
+        w.r.machine.queue_final(&mut j, 99);
+        assert_eq!(finals(&w, "j0-1-0").len(), 1, "{name}: not queued again");
+    }
+}
+
+#[test]
+fn a_resumed_job_owes_its_own_final_delivery_counting_only_its_own_deliveries() {
+    let mut w = half_done_in(delivering(submitted(None)));
+    let old = finals(&w, "j0-1-0");
+    assert_eq!(old.len(), 1, "the failed job's own final");
+    call_with(&mut w, person(), None, vec![resume_of("j0-1-0", None)]);
+    let new = resumed(&w).expect("no resumed job");
+    assert_eq!(
+        new.final_delivery,
+        Some(crate::component::jobs::FinalDelivery::Owed)
+    );
+    assert_eq!((new.delivery_count, new.delivered), (0, 0));
+    assert!(
+        w.r.machine.job_deliveries(RESUMED).is_empty(),
+        "inherited outputs are not delivered"
+    );
+
+    let mine = file_mark(6);
+    let list = json!({ "v": 1, "commands": [
+        { "deliver": { "file": mine.id, "name": "f" } }, { "finish": {} }] });
+    end_tick(&mut w, "j0-9-0:t3", &list, vec![mine]);
+    let from = |index| DeliveryFrom {
+        job: RESUMED.into(),
+        index,
+    };
+    assert!(
+        finals(&w, RESUMED).is_empty(),
+        "no final while its file is pending"
+    );
+    assert!(w.r.machine.end_delivery(&from(0), None, 9));
+    let own = finals(&w, RESUMED);
+    assert_eq!(own.len(), 1);
+    let end = own[0].end.as_ref().unwrap();
+    assert_eq!(
+        (end.state, end.delivered, end.dropped),
+        (JobState::Finished, 1, 0)
+    );
+    assert_eq!(
+        finals(&w, "j0-1-0").len(),
+        1,
+        "the old job's final is untouched"
+    );
+}
+
+#[test]
+fn a_job_ends_at_the_ending_entrys_time_whichever_entry_ends_it() {
+    let mut w = submitted(None);
+    let list = json!({ "v": 1, "commands": [{ "finish": {} }] });
+    let mut entry = tick_final(&mut w, T0, list.to_string().as_bytes(), vec![], None);
+    entry.ts_ms = 5_000_000;
+    let a = w.finish(entry);
+    assert!(a.status == Status::Ok, "{a:?}");
+    assert_eq!(job(&w).state, JobState::Finished);
+    assert_eq!(job(&w).ended_ms, 5_000_000);
+    assert_eq!(w.r.machine.state.component.head.last_ts_ms, 5_000_000);
+}
+
+#[test]
+fn an_ended_job_counts_toward_its_submitters_kept_cap_from_its_end_and_once() {
+    let mut w = world();
+    let ids: Vec<String> = (0..3).map(|i| format!("j0-1-{i}")).collect();
+    for id in &ids {
+        call_with(&mut w, person(), None, vec![submit_of(id, submission())]);
+        w.r.machine.cancel_running(id, 5).unwrap();
+    }
+    assert_eq!(kept(&w), 3, "held for a resume, unslimmed, and counted");
+    let id = &ids[0];
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![JobChange::Release { job: id.clone() }],
+    );
+    assert!(w.r.machine.job(id).unwrap().released);
+    assert_eq!(kept(&w), 3, "a release counts nothing twice");
+}
+
+#[test]
+fn a_submit_past_the_kept_cap_is_refused_and_one_below_it_is_not() {
+    let cap = u32::try_from(calimero_app_host::MAX_KEPT_JOBS_PER_SUBMITTER).unwrap();
+    let mut w = world();
+    let account = person().account().unwrap().to_owned();
+    let set = |w: &mut World, n: u32| {
+        let rows = &mut w.r.machine.state.component.tables.kept_jobs();
+        let _old = rows.insert(account.clone(), n);
+    };
+    set(&mut w, cap - 1);
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![submit_of("j0-1-0", submission())],
+    );
+    assert!(w.r.machine.job("j0-1-0").is_some(), "one below the cap");
+    w.r.machine.cancel_running("j0-1-0", 5).unwrap();
+    assert_eq!(kept(&w), cap);
+    let id = "j0-9-9";
+    call_with(&mut w, person(), None, vec![submit_of(id, submission())]);
+    assert!(w.r.machine.job(id).is_none(), "at the cap");
+    // The cap alone refused it: one job fewer kept and the same submit goes through.
+    set(&mut w, cap - 1);
+    call_with(&mut w, person(), None, vec![submit_of(id, submission())]);
+    assert!(w.r.machine.job(id).is_some(), "below the cap again");
+}
+
+#[test]
+fn dropping_a_job_that_was_never_counted_leaves_the_kept_count_at_zero() {
+    let mut w = world();
+    ada_ends_jobs(&mut w, 2);
+    let account = person().account().unwrap().to_owned();
+    let _old =
+        w.r.machine
+            .state
+            .component
+            .tables
+            .kept_jobs()
+            .remove(&account);
+    for id in ["j0-1-0", "j0-2-0"] {
+        let release = JobChange::Release { job: id.into() };
+        call_with(&mut w, person(), None, vec![release]);
+    }
+    let start = w.r.machine.state.component.head.last_ts_ms + SWEEP_EVERY_MS;
+    for k in 0..12 {
+        sweep_at(&mut w, start + JOB_KEEP_MS + k * RELEASE_EVERY_MS);
+    }
+    assert_eq!(kept_of(&w, &person()), 0, "never wrapped");
+    let rows = w.r.machine.state.component.tables.kept_jobs().under(&[]);
+    assert!(rows.is_empty(), "no keptJobs row is left");
+}
+
+/// A resume judges each pin again, because a pin an earlier owner's rights allowed can be
+/// refused once the app changed hands.
+#[test]
+fn a_pin_the_old_owner_alone_allowed_is_refused_after_a_transfer() {
+    let (mut s, mut app) = packages("private", true);
+    let rec = s.packages.records.get_mut("other").unwrap();
+    rec.versions.get_mut("2.0.0").unwrap().orgs = ["o1".to_owned()].into();
+    let _o1 = s.orgs.records.insert("o1".into(), org_of("o1", &["alice"]));
+    let held = pin_for(&s, &app, Some("zed"), &Default::default(), "other", "2.0.0").unwrap();
+    assert!(
+        !held.refused && !held.by_org,
+        "allowed by the owner: {held:?}"
+    );
+    app.owner = "carol".into();
+    let now = pin_for(&s, &app, Some("zed"), &Default::default(), "other", "2.0.0").unwrap();
+    assert!(now.refused, "carol may not pin it: {now:?}");
+}
+
+#[test]
+fn the_host_is_given_the_pins_a_job_holds_but_not_a_refused_one() {
+    let mut w = world();
+    submit_pinned(&mut w, PKG, vec![pin(0xaa)]);
+    let refused = JobPin {
+        refused: true,
+        ..other(0)
+    };
+    let key = ("j0-1-0".to_owned(), "other".to_owned(), "2.0.0".to_owned());
+    let _new =
+        w.r.machine
+            .state
+            .component
+            .tables
+            .job_pins()
+            .insert(key, refused);
+    let runs = w.r.machine.runs_provider(None);
+    let pins = runs.job_pins("j0-1-0").unwrap();
+    assert_eq!(pins, [("pkg".to_owned(), "1.0.0".to_owned())]);
+    assert!(runs.job_pins("nope").unwrap().is_empty());
 }

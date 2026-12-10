@@ -112,6 +112,10 @@ impl DocIndex {
 A call, timer or `init` may also write a file with `files::create()` (a
 `std::io::Write`; `finish()` answers the `BlobRef`), at most 64 MiB per run.
 
+`files::join(&[BlobRef])` makes one file of files the app holds, in the order given and without reading a byte, so a large upload sent in 16 MiB parts becomes one file a job can take as an input.
+Every part but the last must be a multiple of 16 MiB, and the parts are consumed when the call commits: drop their references in the same call.
+See [Joining files](/protocol/blobs/#joining-files).
+
 ## Process it in a compute run
 
 ```rust

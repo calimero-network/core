@@ -259,6 +259,55 @@ fn a_final_is_charged_for_its_result_methods_files_only() {
     assert_eq!(new_file_bytes(&attempt), Some(0));
 }
 
+#[test]
+fn a_joined_file_is_charged_as_the_parts_it_consumes_were() {
+    use crate::component::{FileMark, FinalEntry, FinalOutcome, JoinMark};
+    use crate::job_wire::ReportUsage;
+    let file = |id: &str, size| FileMark {
+        content_type: None,
+        id: id.repeat(32),
+        size,
+        sha256: calimero_log::Bytes(vec![1; 32]),
+        segments: vec!["cd".repeat(32)],
+    };
+    let result = |joins| Outcome {
+        files: vec![file("ab", 30), file("ef", 4)],
+        joins,
+        ..Outcome::default()
+    };
+    let charged = |joins| {
+        let entry = FinalEntry {
+            run: "r".into(),
+            attempt: 1,
+            outcome: FinalOutcome::Done,
+            report: None,
+            signature: None,
+            outputs: Vec::new(),
+            log: None,
+            usage: ReportUsage::default(),
+            result: result(joins),
+            base_index: 0,
+            ts_ms: 0,
+            id_term: 0,
+            id_seq: 0,
+            origins: Default::default(),
+            pins: Vec::new(),
+            charged: 0,
+        };
+        new_file_bytes(&ComponentCmd::ComputeFinal(Box::new(entry)))
+    };
+    assert_eq!(charged(Vec::new()), Some(34));
+    let join = JoinMark {
+        id: "ab".repeat(32),
+        parts: vec!["01".repeat(32), "02".repeat(32)],
+    };
+    assert_eq!(
+        charged(vec![join]),
+        Some(4),
+        "the 30 are the parts' already"
+    );
+}
+
 fn big_final(result_bytes: usize, outputs: usize) -> ComponentCmd {
     use crate::component::{FileMark, FinalEntry, FinalOutcome};
     use crate::job_wire::ReportUsage;
@@ -636,4 +685,46 @@ fn an_egress_row_needs_the_logged_version() {
     assert!(require_row_logged(true, false).is_err_and(|e| e.code == "FEATURE_NOT_ACTIVE"));
     assert!(require_row_logged(true, true).is_ok());
     assert!(require_row_logged(false, false).is_ok());
+}
+
+#[test]
+fn a_resume_charges_nothing_as_its_files_move_with_their_charge() {
+    let resume = JobChange::Resume {
+        job: "j1-1-0".into(),
+        of: "j0-1-0".into(),
+        max_usage: None,
+        by_owner: false,
+        release: String::new(),
+        owner: String::new(),
+    };
+    let cmd = ComponentCmd::Call(Box::new(crate::component::CallEntry {
+        base_digest: None,
+        body: None,
+        received: Vec::new(),
+        body_hash: None,
+        via: None,
+        max_usage: None,
+        method: "m".into(),
+        args: serde_json::Value::Null,
+        caller: Caller::Account {
+            account: "a".into(),
+        },
+        idempotency_key: None,
+        consent: None,
+        ts_ms: 1,
+        base_index: 0,
+        id_term: 1,
+        id_seq: 1,
+        outcome: Outcome {
+            job_changes: vec![resume],
+            ..Outcome::default()
+        },
+        xcall: None,
+        delivery: None,
+        egressed: None,
+        opened: None,
+        page_key: false,
+        judged: false,
+    }));
+    assert_eq!(new_file_bytes(&cmd), Some(0));
 }

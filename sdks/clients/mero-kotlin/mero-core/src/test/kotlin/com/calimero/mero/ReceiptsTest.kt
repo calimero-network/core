@@ -778,6 +778,14 @@ class ReceiptsTest {
     private val held = expectOf(jobRun)
 
     @Test
+    fun `verifies a resumed receipt whose inherited runs are of earlier jobs`() {
+        val receipt = verifySignedJobReceipt(jobAnswer, keyOf("1"), held)
+        assertEquals("j7-10-0", receipt.resumedFrom)
+        assertEquals(listOf("j7-9-0:s0.0", "j7-10-0:s3.1"), receipt.inherited.map { it.run })
+        assertTrue(verifyJobRuns(receipt).isNotEmpty())
+    }
+
+    @Test
     fun `verifies a job receipt - its signature, its runs, and each job key attestation`() {
         val receipt = verifySignedJobReceipt(jobAnswer, keyOf("1"), held)
         val keys = verifyJobRuns(receipt)

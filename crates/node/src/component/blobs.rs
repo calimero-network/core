@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::rows;
 use crate::component::{parse_hex32, FileMark, RunInputRef};
+use crate::files::SEGMENT_BYTES;
 
 /// How long a blob nothing refers to is held: after its upload, or after the last value
 /// referring to it was overwritten or deleted.
@@ -162,6 +163,23 @@ pub struct BlobRecord {
     /// A job's copy its submit's entry did not pay for: forgetting it gives back nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub uncharged: bool,
+}
+
+impl BlobRecord {
+    /// Whether this file may be a part of a join: segments are listed as they are, so all but
+    /// the joined file's `last` must be whole.
+    #[must_use]
+    pub fn whole_part(&self, last: bool) -> bool {
+        self.size > 0 && (last || self.size.is_multiple_of(SEGMENT_BYTES as u64))
+    }
+
+    /// Whether a run, a job or a log holds this file beyond its references: a join never
+    /// consumes it.
+    #[must_use]
+    pub fn pinned(&self) -> bool {
+        let seal = &self.file;
+        seal.held || seal.log || seal.final_refs != 0 || self.uncharged
+    }
 }
 
 /// Whether recording a ref that names `sources` would give the file in `records` more origins
@@ -547,6 +565,14 @@ impl BlobTable {
         true
     }
 
+    /// Marks file `id` as one forgetting gives nothing back for: its charge moved to another.
+    pub fn waive_charge(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32]) {
+        if let Some(mut r) = self.records.get(id).cloned().filter(|r| !r.uncharged) {
+            r.uncharged = true;
+            self.put(tx, *id, r);
+        }
+    }
+
     /// Holds the unreferenced file `id` from `ts_ms` on, as a new mark of it would: an xcall
     /// queued with it keeps it at least as long as the message may be delivered.
     pub fn retain_idle(&mut self, tx: &mut StateTx<'_>, id: &[u8; 32], ts_ms: u64) {
@@ -658,6 +684,80 @@ impl BlobTable {
         self.visible_changes = self.visible_changes.wrapping_add(1);
         tx.delete_hidden(rows::CBLOB, id);
         true
+    }
+
+    /// The apps the bytes of the files `parts` were received from, with `taint`, each once.
+    #[must_use]
+    pub fn join_sources(&self, parts: &[String], taint: &[String]) -> Vec<String> {
+        let held = (parts.iter())
+            .filter_map(|p| self.records.get(&parse_hex32(p)?))
+            .flat_map(|r| r.file.sources.iter());
+        let all: BTreeSet<&String> = held.chain(taint).collect();
+        all.into_iter().cloned().collect()
+    }
+
+    /// Why a join of `parts` into `mark` is refused, if it is: a part the app does not hold,
+    /// one a run or job holds, or one a value still refers to once the entry's `deltas` apply,
+    /// or a mark that is not the parts in order.
+    #[must_use]
+    pub fn join_refusal(
+        &self,
+        mark: &FileMark,
+        parts: &[String],
+        deltas: &BTreeMap<[u8; 32], i64>,
+    ) -> Option<&'static str> {
+        let (mut segments, mut size) = (Vec::new(), 0u64);
+        let mut seen = BTreeSet::new();
+        let last = parts.len().saturating_sub(1);
+        if parts.is_empty() {
+            return Some("conflict: a join without parts");
+        }
+        for (at, part) in parts.iter().enumerate() {
+            let raw = parse_hex32(part);
+            let record = raw.and_then(|raw| self.records.get(&raw));
+            let record = record.filter(|_| seen.insert(part));
+            let (Some(raw), Some(record)) = (raw, record) else {
+                return Some("conflict: a join part is missing or repeated");
+            };
+            let refs = i64::try_from(record.refs)
+                .unwrap_or(i64::MAX)
+                .saturating_add(deltas.get(&raw).copied().unwrap_or(0));
+            if *part != mark.id && (record.pinned() || refs > 0) {
+                return Some("conflict: a join part is in use");
+            }
+            if !record.whole_part(at == last) {
+                return Some("conflict: a join part is not whole segments");
+            }
+            segments.extend(record.file.segments.iter());
+            size = size.saturating_add(record.size);
+        }
+        let listed = mark.segments.iter().eq(segments);
+        (!listed || size != mark.size).then_some("conflict: the join is not its parts")
+    }
+
+    /// Forgets the `parts` a join of file `id` consumed, with each one's charge; a part that is
+    /// `id` itself stays, and so does one a value still refers to. The segments stay, listed by
+    /// the joined file.
+    pub fn consume_parts(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        id: &str,
+        parts: &[String],
+    ) -> Vec<Expired> {
+        let mut gone = Vec::new();
+        for part in parts.iter().filter(|p| *p != id) {
+            let Some(raw) = parse_hex32(part) else {
+                continue;
+            };
+            let Some(record) = self.records.get(&raw).filter(|r| r.refs == 0) else {
+                continue;
+            };
+            let size = (!record.uncharged).then_some(record.size);
+            if self.forget(tx, &raw) {
+                gone.push((raw, size));
+            }
+        }
+        gone
     }
 
     /// Change the reference counts by `deltas` (from one applied diff). References to a blob
@@ -835,6 +935,24 @@ fn log_key(prefix: &[u8], seq: u64) -> Vec<u8> {
     let mut key = prefix.to_vec();
     key.extend_from_slice(&seq.to_be_bytes());
     key
+}
+
+/// The reference counts `diff` moves on `kv`, a key written twice counted from its last value.
+#[must_use]
+pub fn diff_deltas(kv: &super::Kv, diff: &[crate::app::Write]) -> BTreeMap<[u8; 32], i64> {
+    let mut deltas = BTreeMap::new();
+    let mut latest: BTreeMap<&[u8], Option<&[u8]>> = BTreeMap::new();
+    for w in diff {
+        let key = w.key.0.as_slice();
+        let prev = latest
+            .get(key)
+            .copied()
+            .unwrap_or_else(|| kv.get(key).map(Vec::as_slice));
+        let new = w.value.as_ref().map(|v| v.0.as_slice());
+        ref_deltas(&mut deltas, prev, new);
+        let _old = latest.insert(key, new);
+    }
+    deltas
 }
 
 /// The reference-count changes of replacing `old` with `new` in one stored value.

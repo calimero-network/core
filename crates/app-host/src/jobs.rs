@@ -16,7 +16,7 @@ pub const MAX_MODULE_REF_BYTES: usize = 256; // a runner or a step's method, as 
 pub const MAX_JOB_METHODS: usize = 256; // compute methods a job records the caps of, per module
 pub const MAX_JOB_MODULES: usize = 16; // packages one job pins
 
-/// The soft errors of `jobs.submit`, `jobs.status`, `jobs.cancel` and `jobs.release`, fixed so every engine and SDK matches the
+/// The soft errors of `jobs.submit`, `jobs.status`, `jobs.cancel` `jobs.release` and `jobs.resume`, fixed so every engine and SDK matches the
 /// same strings.
 pub const MAX_USAGE_REQUIRED: &str = "MAX_USAGE_REQUIRED";
 pub const BAD_MAX_USAGE: &str = "BAD_MAX_USAGE";
@@ -37,6 +37,9 @@ pub const NOT_THE_SUBMITTER: &str = "NOT_THE_SUBMITTER";
 pub const JOB_ENDED: &str = "JOB_ENDED";
 pub const TOO_MANY_JOB_ENDINGS: &str = "TOO_MANY_JOB_ENDINGS"; // a call past its cancels and releases
 pub const JOB_RUNNING: &str = "JOB_RUNNING"; // `jobs.release` of a job that has not ended
+pub const JOB_NOT_RESUMABLE: &str = "JOB_NOT_RESUMABLE"; // `jobs.resume` of a job running, finished or resumed already
+pub const INPUTS_RELEASED: &str = "INPUTS_RELEASED"; // `jobs.resume` of a job whose files were released
+pub const RELEASE_CHANGED: &str = "RELEASE_CHANGED"; // `jobs.resume` of a job submitted under another release of the app
 pub const RECEIPT_VIEW_ONLY: &str = "RECEIPT_VIEW_ONLY"; // `jobs.receipt` outside a view
 pub const REASON_VIEW_ONLY: &str = "REASON_VIEW_ONLY"; // `jobs.reason` outside a view
 pub const RECEIPT_TOO_LARGE: &str = "RECEIPT_TOO_LARGE"; // more runs or bytes than one receipt carries
@@ -76,6 +79,14 @@ pub enum JobChange {
     Cancel { job: String },
     /// The submitter lets go of its ended job's held files and state.
     Release { job: String },
+    /// The submitter, or the app's owner (`by_owner`), resumes its failed or cancelled job `of` as
+    /// the new job `job`, under the budget the caller stated lowered by `max_usage`.
+    Resume {
+        job: String,
+        of: String,
+        max_usage: Option<Units>,
+        by_owner: bool,
+    },
 }
 
 /// A package release a job pins for its life: its compute component and that component's methods.
@@ -86,6 +97,8 @@ pub struct JobModule {
     /// The compute component, as a bundle hash.
     pub compute: String,
     pub methods: BTreeMap<String, ComputeCaps>,
+    /// Allowed only because the submitter belongs to an organization the release was installed for.
+    pub by_org: bool,
 }
 
 /// A compute method as a runner or a step names it.
@@ -117,6 +130,16 @@ pub struct JobStatus {
     pub delivered: u32,
     /// The account that submitted it: the host's alone, never app code's to read.
     pub submitter: Option<String>,
+    /// Its files were released, so it can no longer be resumed: the host's alone.
+    pub released: bool,
+    /// It was resumed already, so its files moved to that job: the host's alone.
+    pub resumed: bool,
+    /// The runs and kept outputs a resume of it reads and copies: the host's alone.
+    pub inherits: u32,
+    /// The app release it was submitted under, which a resume keeps: the host's alone.
+    pub release: String,
+    /// Its runner, which a resume judges again for its caller: the host's alone.
+    pub runner: String,
     /// Why it failed or was cancelled: a node code or the runner's own reason.
     pub reason: Option<String>,
 }
@@ -131,10 +154,10 @@ pub struct OpenJobs {
 }
 
 /// What `reference` names: `<method>`, or `<package>@<version>:<method>` with an exact semver
-/// version (so a 64-hex-digit hash form stays free to add).
+/// version (so a 64-hex-digit hash form stays free to add). A name holding `:`, `@` or `/` is none.
 #[must_use]
 pub fn module_ref(reference: &str) -> Option<ModuleRef<'_>> {
-    let bare = |s: &str| !s.is_empty() && !s.contains([':', '@']);
+    let bare = |s: &str| !s.is_empty() && !s.contains([':', '@', '/']);
     if reference.len() > MAX_MODULE_REF_BYTES {
         return None;
     }
