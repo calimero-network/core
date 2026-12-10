@@ -102,10 +102,24 @@ table!(
     /// account; a row is gone at zero.
     KeptJobs, "keptJobs", String, u32
 );
-table!(
-    /// The ended jobs whose rows sweeps are releasing, by job id, with when each was queued.
-    JobReleasing, "jobReleasing", String, u64
-);
+/// The ended jobs whose rows sweeps are releasing, by job id, with when each was queued or last
+/// passed over unfinished; its `queued` index lists them in that order, so a sweep takes the
+/// longest waiting first.
+pub struct JobReleasing;
+
+impl Collection for JobReleasing {
+    const NAME: &'static str = "jobReleasing";
+    type Key = String;
+    type Value = u64;
+    const INDEXES: &'static [FieldSet] = &[("queued", &["queuedMs"])];
+
+    fn field(value: &u64, field: &str) -> KeyPart {
+        match field {
+            "queuedMs" => KeyPart::Int(i128::from(*value)),
+            _ => KeyPart::None,
+        }
+    }
+}
 table!(
     /// The packages each job pinned, by `(job, package, version)`.
     JobPins, "jobPins", (String, String, String), JobPin

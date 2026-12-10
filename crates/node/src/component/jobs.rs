@@ -622,22 +622,15 @@ impl AppMachine {
     pub(super) fn release_when_done(&mut self, job: &Job) {
         let ended = job.delivered + job.dead_deliveries >= job.delivery_count;
         if job.state != JobState::Running && ended {
-            let _new = (self.state.component.tables.job_releasing()).insert(job.id.clone(), 0);
+            let at = self.state.component.head.last_ts_ms;
+            let _new = (self.state.component.tables.job_releasing()).insert(job.id.clone(), at);
         }
     }
 
     /// Whether an ended job is queued for release.
     pub(super) fn has_releasing(&self) -> bool {
-        let mut any = false;
-        self.state
-            .component
-            .tables
-            .job_releasing()
-            .under_while(&[], |_, _| {
-                any = true;
-                false
-            });
-        any
+        let queue = self.state.component.tables.job_releasing();
+        !queue.first_n("queued", &[], 1).is_empty()
     }
 
     /// Releases the queued jobs' rows, [`JOB_RELEASE_STEP`] at most, each slimmed job counted as
@@ -645,24 +638,29 @@ impl AppMachine {
     /// pins, then its row slimmed to keep `JOB_KEEP_MS`. Slimmed rows whose time came go too.
     pub(super) fn release_jobs(&mut self, tx: &mut StateTx<'_>, now_ms: u64) {
         let mut left = JOB_RELEASE_STEP;
-        // A job that does not finish takes what is left, one that does takes `JOB_SLIM_ROWS`.
-        let most = left / JOB_SLIM_ROWS + 1;
-        let mut queued = Vec::new();
-        self.state
-            .component
-            .tables
-            .job_releasing()
-            .under_while(&[], |id, _| {
-                queued.push(id);
-                queued.len() < most
-            });
-        for job in queued {
-            if left == 0 {
+        // A page of the queue at a time, the longest waiting first; a job passed over is stamped
+        // `now_ms`, which ends the pass at the first one stamped so. Each job read costs a row.
+        let page = u32::try_from(left / JOB_SLIM_ROWS + 1).unwrap_or(u32::MAX);
+        while left > 0 {
+            let queue = self.state.component.tables.job_releasing();
+            let queued: Vec<String> = (queue.first_n("queued", &[], page).into_iter())
+                .take_while(|(_, at)| *at < now_ms)
+                .map(|(job, _)| job)
+                .collect();
+            if queued.is_empty() {
                 break;
             }
-            if self.release_some(tx, &job, &mut left, now_ms) && self.slim_some(&job, &mut left) {
-                self.slim_job(&job, now_ms);
-                left = left.saturating_sub(JOB_SLIM_ROWS);
+            for job in queued {
+                if left == 0 {
+                    break;
+                }
+                if self.release_some(tx, &job, &mut left, now_ms) && self.slim_some(&job, &mut left)
+                {
+                    self.slim_job(&job, now_ms);
+                    left = left.saturating_sub(JOB_SLIM_ROWS);
+                } else {
+                    let _new = (self.state.component.tables.job_releasing()).insert(job, now_ms);
+                }
             }
         }
         while left > 0 {

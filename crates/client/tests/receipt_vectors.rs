@@ -1219,10 +1219,12 @@ async fn build() -> Value {
     let parsed = verify_signed_job_receipt(&handed_on, &node1, &held).unwrap();
     assert_eq!(parsed.owner, "former-owner-account");
     verify_job_runs(&parsed).unwrap();
-    // A delivered file of 2^63 bytes is a u64 like any other: every SDK reads it.
+    // A delivered file of 2^63 bytes and a creation time of 2^63 ms are u64s like any other:
+    // every SDK reads them.
     let large_file = sign_job(
         &edited(&run_receipt, |r| {
             r["deliveries"][0]["file"]["size"] = json!(1u64 << 63);
+            r["createdTsMs"] = json!(1u64 << 63);
         }),
         1,
         NODE_1_SEED,

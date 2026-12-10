@@ -272,10 +272,8 @@ private fun uint(max: BigInteger): Check =
 
 private val u32: Check = uint(BigInteger.valueOf(U32_MAX))
 
+// A u64 held in a Long keeps its bit pattern: read it with toULong() when it can pass 2^63-1.
 private val u64: Check = uint(U64_MAX)
-
-// Fields the data classes hold as a Long: a value past 2^63-1, which no receipt holds, is refused.
-private val u63: Check = uint(BigInteger.valueOf(Long.MAX_VALUE))
 
 private fun list(item: Check): Check =
     { v, p ->
@@ -342,7 +340,7 @@ private val attestationDoc =
             "nonce" to str,
             "release" to struct(mapOf("version" to str, "profile" to str), open = true),
             "cluster" to str,
-            "node" to u63,
+            "node" to u64,
             "mock" to bool,
         ),
         mapOf("receiptKey" to str, "governance" to obj, "kms" to obj, "jobKey" to str, "clusterIdentity" to str),
@@ -359,7 +357,7 @@ private val stepRun =
             "outputs" to list(fileRef),
             "usage" to struct(mapOf("cpuMicros" to str, "gibMicros" to str, "fuel" to str)),
         ),
-        mapOf("node" to u63, "jobKey" to str, "assignmentDigest" to str, "reportSha256" to str, "signature" to str, "job" to jobEvidence),
+        mapOf("node" to u64, "jobKey" to str, "assignmentDigest" to str, "reportSha256" to str, "signature" to str, "job" to jobEvidence),
     )
 private val cachedRun = struct(mapOf("index" to u32, "cached" to bool, "cacheKey" to str))
 
@@ -385,8 +383,8 @@ private val pipelineReceiptSchema =
             "inputs" to map(list(fileRef)),
             "params" to map(any),
             "state" to str,
-            "startTsMs" to u63,
-            "endTsMs" to u63,
+            "startTsMs" to u64,
+            "endTsMs" to u64,
             "steps" to map(struct(mapOf("status" to str, "runs" to list(runEntry)), mapOf("reason" to str))),
         ),
         mapOf("costSoFar" to str),
@@ -403,7 +401,7 @@ private val jobReceiptSchema =
             "release" to str,
             "runner" to str,
             "state" to str,
-            "createdTsMs" to u63,
+            "createdTsMs" to u64,
             "yaml" to fileRef,
             "inputs" to list(fileRef),
             "modules" to map(str),
