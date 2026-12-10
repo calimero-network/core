@@ -1,6 +1,6 @@
 //! Jobs through a cluster: the budget a call states over HTTP reaches the call's entry and the job
-//! app code submits, every bad budget is refused before anything runs, and a job's ticks run on
-//! job nodes until the runner finishes.
+//! app code submits, every bad budget is refused before anything runs, and a job's ticks and steps
+//! run on job nodes until the runner finishes.
 
 #![allow(
     clippy::result_large_err,
@@ -11,14 +11,16 @@ use std::time::Duration;
 
 use calimero_client::types::ViewsRequestConsistency;
 use calimero_client::{Client, Request};
-use calimero_node::component::jobs::{job_file_id, JobState};
+use calimero_node::component::jobs::{job_file_id, Job, JobState};
 use calimero_node::node::ComputeLimits;
 use calimero_node::Node;
 use serde_json::{json, Value};
 
 use crate::common;
 use common::UploadBytes as _;
-use common::{home_org, mpk_with, signed_up, typed, wire, Cluster, PUBLISHER};
+use common::{
+    home_org, mpk_parts, mpk_with, sha256_hex, signed_up, typed, wire, Cluster, PUBLISHER,
+};
 
 async fn cluster_with_app() -> (Cluster, Client, String) {
     let both = common::components("fixture-compute");
@@ -176,10 +178,14 @@ async fn a_jobs_ticks_run_on_job_nodes_carrying_the_runners_state_until_it_finis
     let tick0 = node
         .hosted(&app)
         .unwrap()
-        .read_local(|m, _| m.run_record(&format!("{job}.t0")));
+        .read_local(|m, _| m.run_record(&format!("{job}:t0")));
     let kept = &tick0.unwrap().final_.unwrap().outputs[0];
-    let [delivered] = &record.deliveries[..] else {
-        panic!("{:?}", record.deliveries)
+    let deliveries = node
+        .hosted(&app)
+        .unwrap()
+        .read_local(|m, _| m.job_deliveries(&job));
+    let [delivered] = &deliveries[..] else {
+        panic!("{deliveries:?}")
     };
     assert_eq!(
         delivered.file.id,
@@ -202,7 +208,7 @@ async fn a_jobs_ticks_run_on_job_nodes_carrying_the_runners_state_until_it_finis
         .await
         .unwrap();
     assert_eq!(status.result, "finished");
-    let t0 = format!("{job}.t0");
+    let t0 = format!("{job}:t0");
     let listed = owner.apps().runs(&app, None, None).await.unwrap();
     assert!(
         listed.runs.iter().all(|r| r.run != t0),
@@ -215,6 +221,155 @@ async fn a_jobs_ticks_run_on_job_nodes_carrying_the_runners_state_until_it_finis
         "a job is seen only through jobs.status"
     );
     drop(job_node);
+}
+
+/// A registered job node with a fast poll on every cluster node; dropping it stops it.
+async fn with_job_node(c: &Cluster) -> impl Sized {
+    for n in c.nodes.iter().flatten() {
+        n.node.set_compute_limits(ComputeLimits {
+            poll: Duration::from_millis(200),
+            ..ComputeLimits::default()
+        });
+    }
+    let job_node = c.start_job_node(4, |_| {}).await;
+    c.register_job_node(4, &job_node.url).await;
+    job_node
+}
+
+/// Submits a job of `runner` over `yaml` through `app` and waits for it to end: its id, and the
+/// app's leader node.
+async fn ended_job<'c>(
+    c: &'c Cluster,
+    owner: &Client,
+    app: &str,
+    runner: &str,
+    yaml: &[u8],
+) -> (String, &'c Node) {
+    let yaml = owner.upload_bytes(app, yaml.to_vec()).await.unwrap();
+    let args = json!({ "runner": runner, "yaml": yaml["id"], "inputs": [] });
+    let stated = json!({ "fuel": "100000000000", "wallMs": "900000" });
+    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
+    let answer = intent(owner, app, body).await.unwrap();
+    let job = answer["result"].as_str().unwrap().to_owned();
+    let node: &Node = &c.nodes[c.app_leader(app).unwrap()].as_ref().unwrap().node;
+    let read = || job_of(node, app, &job);
+    crate::harness::poll::until(WAIT, "the job ended", || read().state != JobState::Running).await;
+    (job, node)
+}
+
+fn job_of(node: &Node, app: &str, job: &str) -> Job {
+    node.hosted(app)
+        .unwrap()
+        .read_local(|m, _| m.job(job).unwrap())
+}
+
+fn run_of(node: &Node, app: &str, run: &str) -> calimero_node::component::RunRecord {
+    node.hosted(app)
+        .unwrap()
+        .read_local(|m, _| m.run_record(run))
+        .unwrap_or_else(|| panic!("no run {run}"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_jobs_second_step_reads_what_its_first_made_on_a_job_node() {
+    let (c, owner, app) = cluster_with_app().await;
+    let _job_node = with_job_node(&c).await;
+    let yaml = b"two steps";
+    let (job, node) = ended_job(&c, &owner, &app, "chain", yaml).await;
+    let record = job_of(node, &app, &job);
+    assert_eq!(
+        (record.state, record.reason.as_deref()),
+        (JobState::Finished, None)
+    );
+    assert_eq!((record.ticks, record.runs), (3, 5));
+    let b = run_of(node, &app, &format!("{job}:s1.0"));
+    assert_eq!(b.inputs.len(), 1, "step b reads one file, step a's");
+    let gone = node
+        .hosted(&app)
+        .unwrap()
+        .read_local(|m, _| m.run_record(&format!("{job}:s0.0")));
+    assert!(gone.is_none(), "tick 0's runs go once tick 2 starts");
+    let delivered = node
+        .hosted(&app)
+        .unwrap()
+        .read_local(|m, _| m.job_deliveries(&job));
+    let [out] = &delivered[..] else {
+        panic!("{delivered:?}")
+    };
+    let want = [&yaml[..], b"!!"].concat();
+    assert_eq!(
+        (out.name.as_str(), out.file.size),
+        ("out.txt", want.len() as u64)
+    );
+    assert_eq!(
+        out.file.sha256,
+        sha256_hex(&want),
+        "each step appended once"
+    );
+    assert_eq!(record.budget.held.fuel, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_jobs_step_runs_the_package_release_it_pinned_on_a_job_node() {
+    let (c, owner, app) = cluster_with_app().await;
+    let redact = common::components("compute-redact").compute.unwrap();
+    let key = ed25519_dalek::SigningKey::from_bytes(&PUBLISHER);
+    let _installed = owner
+        .packages()
+        .upload(
+            mpk_parts(
+                "com.test.redact",
+                "1.0.0",
+                None,
+                Some(&redact),
+                "0.1.0",
+                &key,
+            ),
+            Some(&home_org(&owner).await),
+        )
+        .await
+        .unwrap();
+    let _job_node = with_job_node(&c).await;
+    let csv = b"name,secret\nann,s1\n";
+    let (job, node) = ended_job(&c, &owner, &app, "redacting", csv).await;
+    let record = job_of(node, &app, &job);
+    assert_eq!(
+        (record.state, record.reason.as_deref()),
+        (JobState::Finished, None)
+    );
+    let step = run_of(node, &app, &format!("{job}:s0.0"));
+    assert_eq!(step.method, "redact");
+    assert_eq!(
+        step.compute_bundle,
+        Some(sha256_hex(&redact)),
+        "the pinned release's bundle"
+    );
+    assert_ne!(
+        step.compute_bundle, record.compute_bundle,
+        "not the app's own component"
+    );
+    let pins = node
+        .hosted(&app)
+        .unwrap()
+        .read_local(|m, _| m.job_pins(&job));
+    assert_eq!(pins.len(), 1);
+    assert_eq!(
+        (pins[0].package.as_str(), pins[0].version.as_str()),
+        ("com.test.redact", "1.0.0")
+    );
+    let delivered = node
+        .hosted(&app)
+        .unwrap()
+        .read_local(|m, _| m.job_deliveries(&job));
+    let [out] = &delivered[..] else {
+        panic!("{delivered:?}")
+    };
+    assert_eq!(out.name, "redacted.csv");
+    assert_eq!(
+        out.file.sha256,
+        sha256_hex(b"name,secret\nann,\n"),
+        "the secret cells are dropped"
+    );
 }
 
 /// The `(term, seq)` the id of job `job` was drawn at.

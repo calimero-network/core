@@ -27,7 +27,7 @@ use super::files::{holds_file, Blob, Stored};
 use super::{entry_bytes, LoggedRun, Node, Ran, RunExtras};
 use crate::app::{AppMachine, Status};
 use crate::component::blobs::{files_overflow, taint_of, Blobs};
-use crate::component::job_ticks::named_packages;
+use crate::component::job_ticks::{is_tick, named_packages};
 use crate::component::jobs::{pin_for, JobPin};
 use crate::component::xcall::TOO_MANY_ORIGINS;
 use crate::component::{
@@ -769,7 +769,8 @@ impl Node {
             return;
         }
         self.release_strays(g, &app_id).await;
-        for run in g.read_local(|m, _| m.active_runs()) {
+        let active = g.read_local(|m, _| [m.active_runs(), m.active_job_runs()].concat());
+        for run in active {
             let key = (app_id.clone(), run.clone());
             if !locked(&self.compute.stepping).insert(key.clone()) {
                 continue;
@@ -798,7 +799,8 @@ impl Node {
             let stray = g.read_local(|m, _| {
                 let known = m.run_record(&run).is_some();
                 let caught_up = status.last_log.is_none_or(|last| status.applied >= last);
-                !m.active_runs().contains(&run) && (known || caught_up)
+                let active = m.active_runs().contains(&run) || m.active_job_runs().contains(&run);
+                !active && (known || caught_up)
             });
             if stray {
                 self.release_slot(app_id, &run).await;
@@ -979,16 +981,14 @@ fn tick_pins(
     plan: &FinalPlan,
 ) -> Vec<JobPin> {
     let job = (rec.job.as_ref()).and_then(|id| m.job(id));
-    let tick = job.filter(|j| {
-        let n = rec.run.strip_prefix(j.id.as_str());
-        n.is_some_and(|n| n.starts_with(".t"))
-    });
+    let tick = job.filter(|j| is_tick(&j.id, &rec.run));
     let (Some(job), Some(report)) = (tick, plan.report.as_ref()) else {
         return Vec::new();
     };
-    let room = host::MAX_JOB_MODULES.saturating_sub(job.pins.len());
+    let held = m.job_pins(&job.id);
+    let room = host::MAX_JOB_MODULES.saturating_sub(held.len());
     let named = named_packages(&report.result);
-    let missing = (named.iter()).filter(|(p, v)| !job.pins.iter().any(|x| x.names(p, v)));
+    let missing = (named.iter()).filter(|(p, v)| !held.iter().any(|x| x.names(p, v)));
     node.sys(|s| {
         let app = s.apps.records.get(app_id)?;
         Some(

@@ -21,9 +21,9 @@
 //! notes it, so its attempt is counted as unaccounted like a silent one.
 //!
 //! Not covered, so neither charged nor counted: a ledger whose run record is gone when it is
-//! settled (pruned past the finished runs kept, or the app no longer hosted here), which is
-//! dropped; and an attempt whose committed digest was pushed out past [`MAX_KEPT`] digests this
-//! node proposed for the same attempt number.
+//! settled (pruned past the finished or ended job runs kept, or the app no longer hosted here),
+//! which is dropped; and an attempt whose committed digest was pushed out past [`MAX_KEPT`]
+//! digests this node proposed for the same attempt number.
 
 use std::collections::{BTreeMap, BTreeSet};
 
