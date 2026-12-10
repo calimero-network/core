@@ -37,6 +37,11 @@ impl World {
             .apply(self.last, &crate::component::encode_entry(cmd))
     }
 
+    pub(super) fn push_bytes(&mut self, bytes: &[u8]) -> Applied {
+        self.last += 1;
+        self.r.apply(self.last, bytes)
+    }
+
     pub(super) fn record(&self, run: &str) -> RunRecord {
         self.r.machine.run_record(run).expect("no record")
     }
@@ -2613,4 +2618,73 @@ fn an_output_two_app_runs_both_charged_for_is_kept_once_and_the_other_charge_giv
         0,
         "staged once the app held the bytes: never charged, nothing back"
     );
+}
+
+#[test]
+fn a_join_refuses_an_input_an_active_run_pins() {
+    let mut w = World::new();
+    w.start("r1");
+    let b = &w.r.machine.state.component.blobs.records;
+    assert_eq!(b[&FileMark::fixture_id(INPUT)].refs, 1, "the run pins it");
+    let made = file_call(w.last, 1, Status::Ok, vec![mark(2)], vec![]);
+    let _ = w.push_bytes(&made);
+    let join = join_call(w.last, 2, &[INPUT, 2]);
+    let a = w.push_bytes(&join);
+    assert!(a.conflict, "{a:?}");
+    let b = &w.r.machine.state.component.blobs.records;
+    assert!(
+        b.contains_key(&FileMark::fixture_id(INPUT)),
+        "an active run's input was consumed by a join"
+    );
+}
+
+#[test]
+fn a_join_of_content_the_app_already_holds_gives_the_parts_charge_back() {
+    let mut w = World::new();
+    let made = file_call(w.last, 1, Status::Ok, vec![mark(1), mark(2)], vec![]);
+    let _ = w.push_bytes(&made);
+    let (_, joined) = joined_mark(&[1, 2]);
+    let _ = w.push(&ComponentCmd::File {
+        mark: joined,
+        ts_ms: 2,
+        key: None,
+        uploader: None,
+    });
+    let a = w.push_bytes(&join_call(w.last, 3, &[1, 2]));
+    assert!(!a.conflict, "{a:?}");
+    let (jid, _) = joined_mark(&[1, 2]);
+    let records = &w.r.machine.state.component.blobs.records;
+    assert!(records.contains_key(&jid) && !records.contains_key(&FileMark::fixture_id(1)));
+    let head = &w.r.machine.state.component.head;
+    assert_eq!(
+        head.collect_files.values().sum::<u64>(),
+        10,
+        "both parts' charges"
+    );
+    assert_eq!(queued(&w.r), sorted(vec![fid(1), fid(2)]));
+}
+
+#[test]
+fn a_join_whose_mark_is_not_its_parts_is_refused() {
+    let forge = |edit: &dyn Fn(&mut FileMark)| {
+        let mut w = World::new();
+        let made = file_call(w.last, 1, Status::Ok, vec![mark(1), mark(2)], vec![]);
+        let _ = w.push_bytes(&made);
+        let (_, mut forged) = joined_mark(&[1, 2]);
+        edit(&mut forged);
+        let mut cmd: ComponentCmd = decode_entry(&join_call(w.last, 2, &[1, 2])).unwrap();
+        if let ComponentCmd::Call(c) = &mut cmd {
+            c.outcome.joins[0].id = forged.id.clone();
+            c.outcome.files = vec![forged];
+        }
+        let before = held(&w.r);
+        let a = w.push_bytes(&encode_entry(&cmd));
+        (a.conflict, held(&w.r) == before)
+    };
+    let (c, h) = forge(&|m| m.segments.reverse());
+    assert!(c && h, "segments out of order");
+    let (c, h) = forge(&|m| m.size += 1);
+    assert!(c && h, "a size that is not the sum");
+    let (c, h) = forge(&|m| m.segments = vec!["07".repeat(32)]);
+    assert!(c && h, "segments the parts do not list");
 }

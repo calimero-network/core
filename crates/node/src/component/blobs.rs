@@ -164,6 +164,15 @@ pub struct BlobRecord {
     pub uncharged: bool,
 }
 
+impl BlobRecord {
+    /// Whether a join may consume this file: nothing refers to it, no run or job holds it.
+    #[must_use]
+    pub fn joinable(&self) -> bool {
+        let seal = &self.file;
+        self.refs == 0 && !seal.held && !seal.log && seal.final_refs == 0 && !self.uncharged
+    }
+}
+
 /// Whether recording a ref that names `sources` would give the file in `records` more origins
 /// than [`MAX_REF_SOURCES`].
 #[must_use]
@@ -678,14 +687,51 @@ impl BlobTable {
         all.into_iter().cloned().collect()
     }
 
-    /// Forgets the `parts` a join of file `id` consumed. Their quota is the joined file's now
-    /// and their segments stay, listed by it; a part that is `id` itself stays.
-    pub fn consume_parts(&mut self, tx: &mut StateTx<'_>, id: &str, parts: &[String]) {
+    /// Why a join of `parts` into `mark` is refused, if it is: a part the app does not hold,
+    /// one a run, a job or a value still holds, or a mark that is not the parts in order.
+    #[must_use]
+    pub fn join_refusal(&self, mark: &FileMark, parts: &[String]) -> Option<&'static str> {
+        let (mut segments, mut size) = (Vec::new(), 0u64);
+        let mut seen = BTreeSet::new();
+        for part in parts {
+            let record = parse_hex32(part).and_then(|raw| self.records.get(&raw));
+            let record = record.filter(|_| seen.insert(part));
+            let Some(record) = record else {
+                return Some("conflict: a join part is missing or repeated");
+            };
+            if *part != mark.id && !record.joinable() {
+                return Some("conflict: a join part is in use");
+            }
+            segments.extend(record.file.segments.iter());
+            size = size.saturating_add(record.size);
+        }
+        let listed = mark.segments.iter().eq(segments);
+        (!listed || size != mark.size).then_some("conflict: the join is not its parts")
+    }
+
+    /// Forgets the `parts` a join of file `id` consumed, with each one's charge; a part that is
+    /// `id` itself stays, and so does one a value still refers to. The segments stay, listed by
+    /// the joined file.
+    pub fn consume_parts(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        id: &str,
+        parts: &[String],
+    ) -> Vec<Expired> {
+        let mut gone = Vec::new();
         for part in parts.iter().filter(|p| *p != id) {
-            if let Some(raw) = parse_hex32(part) {
-                let _held = self.forget(tx, &raw);
+            let Some(raw) = parse_hex32(part) else {
+                continue;
+            };
+            let Some(record) = self.records.get(&raw).filter(|r| r.refs == 0) else {
+                continue;
+            };
+            let size = (!record.uncharged).then_some(record.size);
+            if self.forget(tx, &raw) {
+                gone.push((raw, size));
             }
         }
+        gone
     }
 
     /// Change the reference counts by `deltas` (from one applied diff). References to a blob

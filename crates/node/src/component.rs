@@ -1529,6 +1529,18 @@ impl AppMachine {
         if base_index != self.state.last_index {
             return Applied::conflict(index, "conflict: retry");
         }
+        if outcome.status == Status::Ok {
+            let blobs = &self.state.component.blobs;
+            let refused = outcome.joins.iter().find_map(|j| {
+                let mark = outcome.files.iter().find(|f| f.id == j.id);
+                mark.map_or(Some("conflict: a join without its file"), |m| {
+                    blobs.join_refusal(m, &j.parts)
+                })
+            });
+            if let Some(why) = refused {
+                return Applied::conflict(index, why);
+            }
+        }
         let c = &mut self.state.component;
         c.head.last_ts_ms = c.head.last_ts_ms.max(ts_ms);
         if outcome.status == Status::Ok {
@@ -1537,8 +1549,15 @@ impl AppMachine {
                 match outcome.joins.iter().find(|j| j.id == mark.id) {
                     Some(j) => {
                         let sources = c.blobs.join_sources(&j.parts, taint);
+                        let held =
+                            parse_hex32(&j.id).is_some_and(|id| c.blobs.records.contains_key(&id));
                         c.blobs.add_file(tx, mark, ts_ms, &sources);
-                        c.blobs.consume_parts(tx, &j.id, &j.parts);
+                        // The app already held this content: it pays once, for that file.
+                        for (id, charged) in c.blobs.consume_parts(tx, &j.id, &j.parts) {
+                            if held {
+                                c.queue_collect(hex::encode(id), charged);
+                            }
+                        }
                     }
                     None => c.blobs.add_file(tx, mark, ts_ms, taint),
                 }
@@ -3809,7 +3828,7 @@ mod tests {
     }
 
     #[test]
-    fn a_join_replaces_its_parts_with_a_file_that_lists_their_segments() {
+    fn a_join_refuses_a_part_a_stored_value_refers_to() {
         let mut r = Rig::new();
         let _i = r.apply(1, &init(0));
         let made = file_call(
@@ -3817,8 +3836,19 @@ mod tests {
             1,
             Status::Ok,
             vec![mark(1), mark(2)],
-            vec![store_ref("a", 1), store_ref("b", 2)],
+            vec![store_ref("a", 1)],
         );
+        let _a = r.apply(2, &made);
+        let before = held(&r);
+        assert!(r.apply(3, &join_call(2, 2, &[1, 2])).conflict);
+        assert_eq!(held(&r), before);
+    }
+
+    #[test]
+    fn a_join_replaces_its_parts_with_a_file_that_lists_their_segments() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let made = file_call(1, 1, Status::Ok, vec![mark(1), mark(2)], vec![]);
         let _a = r.apply(2, &made);
         let (joined, mark) = joined_mark(&[2, 1]);
         let _j = r.apply(3, &join_call(2, 2, &[2, 1]));
