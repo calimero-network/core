@@ -1382,6 +1382,85 @@ esac
 expect_file "$D/Cargo.toml" 'tag = "0.11.0-rc.2"' "  ...onto the committed pins"
 
 # ─────────────────────────────────────────────────────────────────────────────
+echo "--mode: the apps release line's mobile set (pins/staging/mobile.toml)"
+# ─────────────────────────────────────────────────────────────────────────────
+# apps' pins.toml leaves the native files out, so a cut stages the mobile SDK
+# version in pins/staging/mobile.toml and the native pins stay at production's;
+# a promotion moves them to that version, and to no other.
+mkmobileline() {
+  local d; d=$(mkfixture "$1"); mkdir -p "$d/pins/staging" "$d/apps/chat/mobile/ios" "$d/apps/chat/mobile/android/gradle"
+  printf '"Cargo.toml:workspace.dependencies.calimero-sdk" = "1.0.0-rc.35"\n' > "$d/pins/staging/pins.toml"
+  cat > "$d/apps/chat/mobile/ios/project.yml" <<'YAML'
+packages:
+  MeroSwift:
+    url: https://github.com/calimero-network/core
+    exactVersion: 1.0.0-rc.35
+YAML
+  cat > "$d/apps/chat/mobile/android/gradle/libs.versions.toml" <<'TOML'
+[versions]
+meroSdk = "1.0.0-rc.35"
+
+[libraries]
+mero-kotlin = { module = "network.calimero:mero-kotlin", version.ref = "meroSdk" }
+TOML
+  printf '%s\n' "$d"
+}
+
+D=$(mkmobileline mobile-line-cut); commit "$D"
+CH="$ROOT/mobile-line-cut.changed"
+expect_exit 0 "a mobile cut stages the release" env CHANGED_FILES_OUT="$CH" \
+  bash "$BUMP" --surface mobile --version 1.0.0-rc.36 --dir "$D"
+expect_file "$D/pins/staging/mobile.toml" 'version = "1.0.0-rc.36"' "  pins/staging/mobile.toml names it"
+expect_file "$D/apps/chat/mobile/ios/project.yml" 'exactVersion: 1.0.0-rc.35' "  the native pins stay at production's"
+expect_file "$D/apps/chat/mobile/android/gradle/libs.versions.toml" 'meroSdk = "1.0.0-rc.35"' "  ...the Kotlin one too"
+if [ "$(cat "$CH")" = "pins/staging/mobile.toml" ]; then ok "  the caller stages pins/staging/mobile.toml only"
+else bad "  the caller stages pins/staging/mobile.toml only" "$(tr '\n' ' ' < "$CH")"; fi
+commit "$D"
+expect_exit 4 "a second cut finds the release already staged" \
+  bash "$BUMP" --surface mobile --version 1.0.0-rc.36 --dir "$D"
+expect_exit 0 "the next cut moves the staged version" \
+  bash "$BUMP" --surface mobile --version 1.0.0-rc.37 --dir "$D"
+expect_file "$D/pins/staging/mobile.toml" 'version = "1.0.0-rc.37"' "  ...to the new candidate"
+expect_file "$D/pins/staging/mobile.toml" '# The core release the native apps' "  ...and keeps the header"
+commit "$D"
+
+expect_exit 1 "promoting a version staging does not hold is refused" \
+  bash "$BUMP" --mode promotion --surface mobile --version 1.0.0-rc.36 --dir "$D"
+if [ -z "$(cd "$D" && git status --porcelain)" ]; then ok "  ...with nothing written"
+else bad "  ...with nothing written" "$(cd "$D" && git status --porcelain | tr '\n' ' ')"; fi
+CH="$ROOT/mobile-line-promotion.changed"
+expect_exit 0 "a mobile promotion moves the native pins to the staged version" env CHANGED_FILES_OUT="$CH" \
+  bash "$BUMP" --mode promotion --surface mobile --version 1.0.0-rc.37 --dir "$D"
+expect_file "$D/apps/chat/mobile/ios/project.yml" 'exactVersion: 1.0.0-rc.37' "  project.yml takes it"
+expect_file "$D/apps/chat/mobile/android/gradle/libs.versions.toml" 'meroSdk = "1.0.0-rc.37"' "  libs.versions.toml takes it"
+expect_absent "$CH" 'pins/staging/mobile.toml' "  pins/staging/mobile.toml is not touched"
+commit "$D"
+expect_exit 4 "a second promotion finds main already on it" \
+  bash "$BUMP" --mode promotion --surface mobile --version 1.0.0-rc.37 --dir "$D"
+
+D=$(mkmobileline mobile-line-older)
+sed -i.bak 's/1.0.0-rc.35/1.0.0-rc.38/' "$D/apps/chat/mobile/ios/project.yml" && rm "$D/apps/chat/mobile/ios/project.yml.bak"
+printf 'version = "1.0.0-rc.37"\n' > "$D/pins/staging/mobile.toml"; commit "$D"
+expect_exit 1 "a mobile promotion older than a native pin is refused (a rollback is a revert)" \
+  bash "$BUMP" --mode promotion --surface mobile --version 1.0.0-rc.37 --dir "$D"
+if [ -z "$(cd "$D" && git status --porcelain)" ]; then ok "  ...with nothing written"
+else bad "  ...with nothing written" "$(cd "$D" && git status --porcelain | tr '\n' ' ')"; fi
+
+D=$(mkmobileline mobile-line-unstaged); commit "$D"
+expect_exit 1 "a mobile promotion with nothing staged is refused" \
+  bash "$BUMP" --mode promotion --surface mobile --version 1.0.0-rc.36 --dir "$D"
+
+D=$(mkmobileline mobile-line-dry); commit "$D"
+expect_exit 0 "a dry-run mobile cut" bash "$BUMP" --surface mobile --version 1.0.0-rc.36 --dir "$D" --dry-run
+if [ -z "$(cd "$D" && git status --porcelain --untracked-files=all)" ]; then ok "  ...writes nothing"
+else bad "  ...writes nothing" "$(cd "$D" && git status --porcelain --untracked-files=all | tr '\n' ' ')"; fi
+
+D=$(mkfixture mobile-line-none); mkdir -p "$D/pins/staging"
+printf '"Cargo.toml:workspace.dependencies.calimero-sdk" = "1.0.0-rc.35"\n' > "$D/pins/staging/pins.toml"; commit "$D"
+expect_exit 3 "a mobile cut on a release line with no native app does not apply" \
+  bash "$BUMP" --surface mobile --version 1.0.0-rc.36 --dir "$D"
+
+# ─────────────────────────────────────────────────────────────────────────────
 echo "a major is crossed, and written to MAJORS_OUT for the breaking flag"
 # ─────────────────────────────────────────────────────────────────────────────
 D=$(mkfixture major-cargo); mkdir -p "$D/logic"

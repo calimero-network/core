@@ -31,6 +31,16 @@ on:
         type: boolean
         required: false
         default: true
+      dist-tag:
+        description: "The npm dist-tag to publish under; empty: the cut's (scripts/sdks.py dist-tag). A promotion passes `latest`, or `latest-X.Y` for an older line"
+        type: string
+        required: false
+        default: ""
+      candidate:
+        description: "A promotion: the candidate X.Y.Z-rc.N this rebuild of the final must match, the version aside (scripts/release-diff.py); empty: a cut"
+        type: string
+        required: false
+        default: ""
 
 jobs:
   test:
@@ -154,15 +164,20 @@ jobs:
         working-directory: sdks/components/mero-react
         env:
           DRY_RUN: ${{ inputs.dry-run }}
+          DIST_TAG: ${{ inputs.dist-tag }}
+          CANDIDATE: ${{ inputs.candidate }}
         run: |
           set -euo pipefail
           name=$(node -p "require('./package.json').name")
           version=$(node -p "require('./package.json').version")
           # A cut publishes candidates, never `latest`: master -> `next`,
-          # release/X.Y -> `next-X.Y` (a promotion sets `latest`). A dry run on a
-          # PR (ref is not master or release/X.Y) uploads nothing, so it falls
-          # back to `next`; a real publish that gets no tag stops here.
-          if ! tag=$(python3 "$GITHUB_WORKSPACE/scripts/sdks.py" dist-tag "$version" "$GITHUB_REF"); then
+          # release/X.Y -> `next-X.Y`. A promotion names its tag (`latest`, or
+          # `latest-X.Y` for an older line). A dry run on a PR (ref is not
+          # master or release/X.Y) uploads nothing, so it falls back to `next`;
+          # a real publish that gets no tag stops here.
+          if [ -n "$DIST_TAG" ]; then
+            tag="$DIST_TAG"
+          elif ! tag=$(python3 "$GITHUB_WORKSPACE/scripts/sdks.py" dist-tag "$version" "$GITHUB_REF"); then
             [ "$DRY_RUN" = "true" ] || exit 1
             echo "::warning::dist-tag failed for $version at $GITHUB_REF; this dry run uses \`next\`"
             tag=next
@@ -177,6 +192,11 @@ jobs:
           rm -rf "$RUNNER_TEMP/pack" && mkdir -p "$RUNNER_TEMP/pack"
           pnpm pack --pack-destination "$RUNNER_TEMP/pack"
           tarball=$(ls "$RUNNER_TEMP"/pack/*.tgz)
+          # A promotion's rebuild of the final must be the candidate npm already
+          # serves, the version and the internal pins aside, before it uploads.
+          if [ -n "$CANDIDATE" ]; then
+            python3 "$GITHUB_WORKSPACE/scripts/release-diff.py" npm --candidate "$CANDIDATE" --final "$version" "$tarball"
+          fi
           if [ "$DRY_RUN" = "true" ]; then
             npm publish "$tarball" --access public --tag "$tag" --dry-run
             echo "::notice::dry run: would publish $name@$version (tag $tag)"

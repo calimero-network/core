@@ -114,6 +114,8 @@ WORKFLOWS = {
             "scripts/tests/fetch-release-app-test.py",
             "scripts/release-cut.py",
             "scripts/tests/release-cut-test.py",
+            "scripts/release-diff.py",
+            "scripts/tests/release-diff-test.py",
             ".github/upgrade-from",
             "scripts/fetch-release.sh",
             "scripts/build-release-fixtures.sh",

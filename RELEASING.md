@@ -267,17 +267,25 @@ clusters with no data carried over, and the 1.0.0 notice names the customers aff
 
 ### What a release publishes
 
-All from `release.yml`, on a cut (master only):
+All from `release.yml`. A cut (master only) publishes the candidate `X` =
+`X.Y.Z-rc.N`; a promotion (below) makes the final `X.Y.Z`. What each channel gets
+follows who installs it: what only Calimero runs (the binaries, the image) is
+built once and promoted unchanged; what developers install through a package
+manager (crates, npm, PyPI, Maven Central) is published as the candidate, then
+rebuilt as the clean `X.Y.Z` from the same tag at promotion.
 
-| What | Where |
-| --- | --- |
-| `merod` and `meroctl` (Linux x86_64 and aarch64), `meroctl` (macOS aarch64), `calimero-tee-verify` (Linux), `SHA256SUMS` with build provenance; `scripts/install.sh` installs them | the GitHub Release `X` |
-| `kv-store-test-fixture.mpk`, the kv app bundle the upgrade path and clients test with | the GitHub Release `X` |
-| the public crates (`cargo ws publish`) | crates.io |
-| the `merod` image, multi-arch: `X`, plus `latest` for a final or `prerelease` for a pre-release | `ghcr.io/calimero-network/merod` |
-| a `meroctl` formula bump | a pull request in `calimero-network/homebrew-tap` |
-| the SDKs under `sdks/`, all at `X`: mero-js and mero-react (npm, `next` for a pre-release), mero-py (PyPI), mero-kotlin (Maven Central); mero-swift needs no upload: SwiftPM installs it from this repository at the tag `X` (the root `Package.swift`) | npm, PyPI, Maven Central |
-| SDK pin bumps for consumers (cargo, tee; npm once the JS SDKs are out; mobile once mero-kotlin is on Maven Central) | pull requests opened by `fleet-bump.yml` (below) |
+| What | Cut (`X.Y.Z-rc.N`) | Promotion (`X.Y.Z`) |
+| --- | --- | --- |
+| `merod` and `meroctl` (Linux x86_64 and aarch64), `meroctl` (macOS aarch64), `calimero-tee-verify` (Linux), `SHA256SUMS` with build provenance; `scripts/install.sh` installs them | the GitHub pre-release `X.Y.Z-rc.N` | the same files on the GitHub release `X.Y.Z`, marked Latest when it is the highest final |
+| `kv-store-test-fixture.mpk`, the kv app bundle the upgrade path and clients test with | the GitHub pre-release | the same file |
+| the `merod` image, multi-arch (`ghcr.io/calimero-network/merod`) | `X.Y.Z-rc.N` and `prerelease` | the same digest as `X.Y.Z`, and `latest` when it is the highest final |
+| the `merod` and `meroctl` Homebrew formulas (`calimero-network/homebrew-tap`) | nothing | a pull request moving them to the final's files, when it is the highest final |
+| the public crates (`cargo ws publish`) | crates.io `X.Y.Z-rc.N` | crates.io `X.Y.Z`, rebuilt and diffed against the candidate |
+| mero-py | PyPI `X.Y.ZrcN` | PyPI `X.Y.Z`, rebuilt and diffed against the candidate |
+| mero-kotlin | Maven Central `X.Y.Z-rc.N` | Maven Central `X.Y.Z`, rebuilt (not diffed yet, below) |
+| mero-js, mero-react, mero-design, mero-icons, mero-tokens, mero-charts | npm `X.Y.Z-rc.N` under `next` | npm `X.Y.Z` under `latest` (`latest-X.Y` for an older line), rebuilt and diffed, once production's apps have moved (below) |
+| mero-swift: SwiftPM installs it from this repository's root `Package.swift` | the tag `X.Y.Z-rc.N` | the tag `X.Y.Z` on the same commit |
+| SDK pin bumps for consumers (cargo, tee; npm once the JS SDKs are out; mobile once mero-kotlin is on Maven Central) | pull requests opened by `fleet-bump.yml`; the apps repository takes them in `pins/staging/` (below) | the apps repository's `main` moves with `fleet-bump.yml` `mode: promotion`, dispatched apart (below) |
 
 Each binary is `<binary>_<target triple>.tar.gz`, e.g.
 `meroctl_x86_64-unknown-linux-gnu.tar.gz`. `meroctl` builds, packs, signs and
@@ -293,14 +301,21 @@ above. No other image tags are pushed: there is no `edge` or per-commit image.
 ### Pre-releases
 
 - Every cut is a candidate, `X.Y.Z-rc.N`: a GitHub pre-release, the
-  `prerelease` image tag, and pre-release crate and SDK versions.
+  `prerelease` image tag, and pre-release crate and SDK versions (npm under
+  `next`, never `latest`). Homebrew does not move.
   Only a promotion makes a final `X.Y.Z`.
 
 ### Promoting a candidate
 
-A promotion makes the candidate `X.Y.Z-rc.N` the final `X.Y.Z` without rebuilding
-it: `release.yml` dispatched from the candidate's tag with `promote`
-(`gh workflow run release.yml --ref X.Y.Z-rc.N -f promote=true`).
+A promotion makes the candidate `X.Y.Z-rc.N` the final `X.Y.Z`: `release.yml`
+dispatched from the candidate's tag with `promote`
+(`gh workflow run release.yml --ref X.Y.Z-rc.N -f promote=true`). Production only
+runs what staging ran: the binaries and the image are not rebuilt; only the
+packages are, as the clean `X.Y.Z`, and each must match its candidate.
+
+The run uses the workflow file at the candidate's tag, so a candidate is promoted
+by the jobs its own tag carries: one cut before the package jobs below landed
+gets the release, the image and nothing else.
 
 - **Checks** (`Promote - check the candidate`, `scripts/release-cut.py promotion`):
   the run's ref is a candidate tag that its commit carries; the commit is on master
@@ -313,14 +328,55 @@ it: `release.yml` dispatched from the candidate's tag with `promote`
   still print `X.Y.Z+rc.N`); and the image tag `X.Y.Z` on the candidate image's digest.
   Only a final higher than every other final is marked Latest and moves the `latest`
   image tag, so a hotfix of an older line never does. A re-run skips what exists.
-- **Not here yet:** the SDKs' clean `X.Y.Z` rebuild and npm `latest`, the Homebrew
-  formula and the apps' `promotion` bump (below) are later steps of the release
-  process, and the pin in mdma is its promotion job's.
+- **Homebrew** (`Promote - Homebrew tap`): a pull request in
+  `calimero-network/homebrew-tap` moving the `merod` and `meroctl` formulas to the
+  release `X.Y.Z`, whose files are the candidate's; only for the highest final.
+- **The packages**, after the release `X.Y.Z` exists: each is rebuilt from the
+  candidate's commit with `scripts/release-cut.py stamp X.Y.Z`, then, before
+  anything is uploaded, compared with the candidate the registry serves
+  (`scripts/release-diff.py`): every spelling of the candidate's version
+  (`X.Y.Z-rc.N`, PyPI's `X.Y.ZrcN`) reads as `X.Y.Z`, in paths and contents, which
+  covers each package's version and its internal pins; any other difference, or a
+  file one side lacks, stops that package. Per registry:
+  - crates (`Promote - crates`, `.github/actions/publish-crates`): every
+    publishable crate is packaged and compared, the checksums of this release's own
+    crates in a packaged `Cargo.lock` aside (each is the hash of a package that
+    holds the version), then published as a cut publishes them.
+  - mero-py (`Promote - mero-py`, environment `pypi`): every wheel and the sdist
+    has its twin, the `.dist-info` name, `METADATA`, `RECORD` and the sdist's
+    `PKG-INFO` aside. The compiled extension module is not compared: it compiles
+    its version in (`m.add("VERSION", ...)` in `src/lib.rs`), so its bytes move with
+    the version's length; the sdist it is built from is compared in full.
+  - mero-kotlin (`Promote - mero-kotlin`, environment `maven-central`): rebuilt and
+    published, not compared yet: the comparison waits for a reproducible Gradle
+    build (`preserveFileTimestamps=false`, `reproducibleFileOrder=true`).
+  - npm (`Promote - mero-js` and the five others, in the cut's order): `latest` is
+    what production runs, and it moves 48 hours after Calimero's own apps in rings
+    0 and 1 have moved to this release, if none of them has had an incident. The
+    job `Promote - npm latest` waits in the `npm-latest` environment until a release
+    owner approves it on that condition; then each package is rebuilt, compared
+    and published under `latest` (`latest-X.Y` for a final of an older line; npm
+    refuses a tag that is a semver range). GitHub keeps a pending approval for 30
+    days; after that, dispatch the promotion again.
+  - mero-swift needs nothing: the tag `X.Y.Z` is on the candidate's commit.
+
+  Each skips what is already there (crates.io, npm, PyPI and Maven Central keep
+  every version forever), so dispatching the promotion again resumes it.
+  `Promote - install the finals as a set` then installs every npm package at
+  `X.Y.Z` under its tag, imports mero-py `X.Y.Z`, resolves every crate at `=X.Y.Z`
+  and waits for Maven Central to serve mero-kotlin `X.Y.Z`. A failure there is
+  fixed forward.
+- **Not here:** the apps repository's production pins move with `fleet-bump.yml`
+  `mode: promotion` (below), dispatched once the production cluster runs the
+  release, and the pin in mdma is the release process's promotion job's.
 
 ### Manual steps that need a human
 
 - Opening and merging the release pull request, and the upgrade path follow-up.
-- Dispatching a promotion, and approving it in the `release-promotion` environment.
+- Dispatching a promotion, and approving it in the `release-promotion` environment;
+  then mero-py in `pypi` and mero-kotlin in `maven-central`; then, 48 hours after
+  Calimero's apps in rings 0 and 1 have moved with no incident, npm in
+  `npm-latest`.
 - A failed release build is fixed by re-running that same run (the tag points
   at its commit, and the re-run reuses its name), not by a new tag. A cut whose run
   was cancelled while it waited for the lock (a third cut arriving while one ran and
@@ -341,8 +397,13 @@ it: `release.yml` dispatched from the candidate's tag with `promote`
 - `docker pull ghcr.io/calimero-network/merod:X` works.
 - crates.io lists the crates at `X`: `Release Crates` fails unless it serves every
   publishable crate at `X` (`scripts/check-publishable-crates.py --published X`).
-- The homebrew-tap pull request and the fleet-bump pull requests are open, and
-  the `Release` run on the merge commit is green.
+- The fleet-bump pull requests are open, and the `Release` run on the merge commit
+  is green.
+- After a promotion: the release `X.Y.Z` carries the candidate's `SHA256SUMS`;
+  `merod:X.Y.Z` has the candidate image's digest; the homebrew-tap pull request is
+  open (highest final only); crates.io, PyPI and Maven Central serve `X.Y.Z`; and,
+  once `npm-latest` is approved, `npm view @calimero-network/mero-js dist-tags`
+  shows `latest: X.Y.Z` and `Promote - install the finals as a set` is green.
 
 ### How consumers are bumped
 
@@ -392,6 +453,18 @@ changes.
   `pins/staging/` stays as it is. The pull request is
   `chore/core-X` (`chore(pins): promote core X: main takes the staged pins and
   lockfiles`), and merging it publishes the apps.
+- The `mobile` surface on the apps repository has its own staged set, because
+  apps' `pins.toml` does not cover the native files: `pins/staging/mobile.toml`,
+  one `version`. A `cut` writes `X` there and leaves every native pin at
+  production's (branch `chore/core-staging-mobile-X`, `chore(pins): stage the
+  Calimero mobile SDKs X as the candidate pins`), so a store build never takes a
+  candidate. Dispatch `mode: promotion`, `surfaces: mobile`, `only: apps` with the
+  promoted `X` to move `main`'s native pins: it refuses, writing nothing, unless
+  `pins/staging/mobile.toml` names `X` and no native pin is already newer, then
+  rewrites them as the `mobile` bullet below describes (`chore/core-mobile-X`,
+  `chore(pins): promote core X: the mobile apps take the staged SDK pins`). A
+  candidate whose cut moved `main`'s native pins directly (before this) is
+  promoted by merging that pull request.
 - When to merge, by cluster. A `cut` pull request on apps may merge at any
   time: it affects only staging builds. Those builds are only meaningful once
   the staging cluster (`eu-shared-staging-1`) runs `X`. Dispatch a `promotion`
@@ -406,9 +479,9 @@ changes.
     node must be on `X`.
   - staging: the same with
     `https://manager.staging.cloud.calimero.network/api/directory/eu-shared-staging-1`.
-- Every other repository, and apps' `mobile` surface, is bumped the same in both
-  modes, as described below. An apps `main` without `pins/staging/` gets that
-  committed-pin rewrite in both modes, with a warning.
+- Every other repository is bumped the same in both modes, as described below.
+  An apps `main` without `pins/staging/` gets that committed-pin rewrite in both
+  modes, with a warning.
 
 - `cargo` surface (calimero-studio, and apps before its release line): pins
   `calimero-network/core` to the tag `X` (`chore(deps): pin the Calimero SDK to X`).
@@ -433,7 +506,8 @@ changes.
   `Package.swift`, the core pin in `Package.resolved` (to the commit `X` is tagged
   at), and the `libs.versions.toml` version the `network.calimero:mero-kotlin`
   entries read (`chore(deps): pin the Calimero mobile SDKs to X`). A line marked
-  `fleet-bump: hold` stays.
+  `fleet-bump: hold` stays. On the apps release line a cut stages `X` instead and
+  a promotion does this rewrite (above).
 - `npm` entries in `fleet.json` are read by mero-js, mero-react and
   design-system, whose own fleet bumps move the npm packages.
 

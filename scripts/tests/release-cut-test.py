@@ -62,12 +62,16 @@ class Plan(unittest.TestCase):
 class Promotion(unittest.TestCase):
     def test_promotes_the_candidate_its_tag_names(self):
         out = rc.promotion("refs/tags/1.0.0-rc.45", TAGS + ["1.0.0-rc.45"], ["1.0.0-rc.45"])
-        self.assertEqual(out, {"candidate": "1.0.0-rc.45", "final": "1.0.0", "latest": "true"})
+        self.assertEqual(
+            out, {"candidate": "1.0.0-rc.45", "final": "1.0.0", "latest": "true", "npm_tag": "latest"}
+        )
 
     def test_a_hotfix_of_an_older_line_does_not_take_latest(self):
         tags = ["1.0.0", "1.1.0", "1.0.1-rc.60"]
         out = rc.promotion("refs/tags/1.0.1-rc.60", tags, ["1.0.1-rc.60"])
         self.assertEqual((out["final"], out["latest"]), ("1.0.1", "false"))
+        # Its JavaScript SDKs take a line tag, never `latest` (and never `1.0`, a semver range).
+        self.assertEqual(out["npm_tag"], "latest-1.0")
         # Re-running the promotion of the newest final keeps it latest; 0.x finals do not count.
         out = rc.promotion("refs/tags/1.1.0-rc.58", tags + ["0.9.9"], ["1.1.0-rc.58", "1.1.0"])
         self.assertEqual(out["latest"], "true")

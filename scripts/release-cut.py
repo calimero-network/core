@@ -19,12 +19,15 @@ under a lock, so two cuts never take the same number.
         another release, or the branch is not master).
 
     release-cut.py promotion --ref REF --tags FILE --here FILE
-        Prints `candidate=`, `final=` and `latest=` lines for $GITHUB_OUTPUT: a
-        promotion runs from the candidate tag X.Y.Z-rc.N (REF), whose commit must
-        carry it (--here), and makes the final X.Y.Z; `latest` is whether X.Y.Z
-        is the highest final of all (--tags), so a hotfix of an older line never
-        takes `latest`. Exit 2 when REF is not a candidate tag on its commit.
-        The caller checks that the commit is on master.
+        Prints `candidate=`, `final=`, `latest=` and `npm_tag=` lines for
+        $GITHUB_OUTPUT: a promotion runs from the candidate tag X.Y.Z-rc.N (REF),
+        whose commit must carry it (--here), and makes the final X.Y.Z; `latest`
+        is whether X.Y.Z is the highest final of all (--tags), so a hotfix of an
+        older line never takes `latest`. `npm_tag` is the dist-tag the final's
+        JavaScript SDKs publish under: `latest`, or `latest-X.Y` for an older
+        line (npm refuses a tag that is a semver range, such as `X.Y`). Exit 2
+        when REF is not a candidate tag on its commit. The caller checks that
+        the commit is on master.
 
     release-cut.py stamp NAME
         Writes NAME into the root Cargo.toml's release version and, through
@@ -122,7 +125,8 @@ def promotion(ref: str, tags: list[str], here: list[str]) -> dict[str, str]:
     key = tuple(int(x) for x in final.split("."))
     finals = [tuple(int(x) for x in f.groups()) for t in tags if (f := FINAL_TAG_RE.match(t.strip()))]
     latest = all(key >= f for f in finals if f[0] >= FIRST_COUNTED_MAJOR)
-    return {"candidate": candidate, "final": final, "latest": "true" if latest else "false"}
+    npm_tag = "latest" if latest else "latest-{}.{}".format(*key[:2])
+    return {"candidate": candidate, "final": final, "latest": "true" if latest else "false", "npm_tag": npm_tag}
 
 
 def stamp_cargo(text: str, name: str) -> str:

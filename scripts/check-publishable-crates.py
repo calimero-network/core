@@ -5,9 +5,11 @@ Without arguments, check that crates.io would accept each one: a description and
 license, no dependency it could not publish with (a git source, or a path to a crate
 that is not published), and `cargo package --list` succeeding. With `--published X`,
 check that crates.io serves each one at version X, waiting a bounded time for its index.
+With `--list`, print their names, one per line (a promotion packages exactly these).
 
     python3 scripts/check-publishable-crates.py
     python3 scripts/check-publishable-crates.py --published 1.0.0-rc.38
+    python3 scripts/check-publishable-crates.py --list
 """
 
 import argparse
@@ -106,8 +108,12 @@ def check_published(crates, version):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--published", metavar="VERSION", help="check crates.io serves every crate at VERSION")
+    parser.add_argument("--list", action="store_true", help="print the publishable crates, one per line")
     args = parser.parse_args()
     crates = workspace_crates()
+    if args.list:
+        print("\n".join(publishable(crates)))
+        return 0
     return check_published(crates, args.published) if args.published else check_packaging(crates)
 
 
