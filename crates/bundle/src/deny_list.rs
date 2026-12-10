@@ -7,8 +7,8 @@
 //! entry: the list is signed, and a node keeps the highest sequence it accepted from each signer
 //! and refuses an older one.
 //!
-//! Document (one per signer), as the registry checks it (https://github.com/calimero-network/app-registry/pull/506)
-//! and the apps repository signs it (https://github.com/calimero-network/apps/pull/1138):
+//! Document (one per signer), as the registry checks it ([app-registry#506](https://github.com/calimero-network/app-registry/pull/506))
+//! and the apps repository signs it ([apps#1138](https://github.com/calimero-network/apps/pull/1138)):
 //!
 //! ```json
 //! {

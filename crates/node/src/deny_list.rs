@@ -23,7 +23,7 @@
 //! nowhere to fetch a list from and judges uploads only by a list it already holds.
 //!
 //! Spec: [Denied versions](https://calimero-network.github.io/core/protocol/applications/#denied-versions).
-//! The registry's side: https://github.com/calimero-network/app-registry/pull/506; the signer's: https://github.com/calimero-network/apps/pull/1138.
+//! The registry's side: [app-registry#506](https://github.com/calimero-network/app-registry/pull/506); the signer's: [apps#1138](https://github.com/calimero-network/apps/pull/1138).
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
