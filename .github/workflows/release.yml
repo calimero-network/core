@@ -1008,9 +1008,9 @@ jobs:
         with:
           persist-credentials: false
 
-      # Runs only from a candidate tag its commit carries, on master, whose
-      # pre-release a cut published.
-      - name: The tag is a published candidate on master
+      # Runs only from a candidate tag its commit carries, on master or a release/X.Y
+      # branch, whose pre-release a cut published.
+      - name: The tag is a published candidate on master or a release branch
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1026,13 +1026,22 @@ jobs:
           candidate=$(sed -n 's/^candidate=//p' <<<"$plan")
           final=$(sed -n 's/^final=//p' <<<"$plan")
 
-          # On master: master's head, or behind it.
-          status=$(gh api "repos/${GITHUB_REPOSITORY}/compare/master...${GITHUB_SHA}" --jq .status 2>/dev/null || true)
-          if [ "$status" != "identical" ] && [ "$status" != "behind" ]; then
-            echo "::error::$candidate ($GITHUB_SHA) is not on master"
+          # On master or a release branch: the branch's head, or behind it.
+          on=""
+          branches=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/branches?per_page=100" \
+            --jq '.[].name | select(test("^release/[0-9]+\\.[0-9]+$"))')
+          for branch in master $branches; do
+            status=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${branch}...${GITHUB_SHA}" --jq .status 2>/dev/null || true)
+            if [ "$status" = "identical" ] || [ "$status" = "behind" ]; then
+              on=$branch
+              break
+            fi
+          done
+          if [ -z "$on" ]; then
+            echo "::error::$candidate ($GITHUB_SHA) is on neither master nor a release/X.Y branch"
             exit 1
           fi
-          echo "$candidate is on master"
+          echo "$candidate is on $on"
 
           # Published by a cut: its pre-release exists, with the checksums release.yml wrote.
           if ! gh release view "$candidate" --repo "$GITHUB_REPOSITORY" --json assets \
