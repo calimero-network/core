@@ -4,9 +4,10 @@
 //!
 //! A build script calls one function:
 //!
-//! - [`emit_release_version`] sets `CALIMERO_RELEASE_VERSION` (`calimero-node`).
-//! - [`emit_build_info`] sets that plus `CALIMERO_BUILD_DESCRIBE` and
-//!   `CALIMERO_BUILD_COMMIT` (`meroctl`, `calimero-app-build`).
+//! - [`emit_release_version`] sets `CALIMERO_RELEASE_VERSION` and `CALIMERO_BUILD_VERSION`
+//!   (`calimero-node`).
+//! - [`emit_build_info`] sets those plus `CALIMERO_BUILD_DESCRIBE` and
+//!   `CALIMERO_BUILD_COMMIT` (`meroctl`).
 //!
 //! The crate reads them with `env!("CALIMERO_RELEASE_VERSION")` and so on.
 //!
@@ -18,14 +19,26 @@ use std::path::PathBuf;
 
 mod command;
 mod git;
+mod release;
 mod workspace;
 
-/// Sets `CALIMERO_RELEASE_VERSION` to the workspace release version.
+/// Sets `CALIMERO_RELEASE_VERSION` to the release this build is, and
+/// `CALIMERO_BUILD_VERSION` to how `--version` prints it.
+///
+/// The release is the workspace release version, unless a release build names its cut
+/// in `CALIMERO_RELEASE` (`1.0.0-rc.45`, set by `release.yml`), which must be a cut of
+/// that version's `MAJOR.MINOR.PATCH`. `CALIMERO_BUILD_VERSION` carries the cut as
+/// SemVer build metadata: `1.0.0+rc.45`.
 ///
 /// Built from a published crate tarball there is no workspace to read, so it falls back
 /// to `CARGO_PKG_VERSION` and says so with a `cargo:warning`.
+///
+/// # Panics
+///
+/// When `CALIMERO_RELEASE` is set to something that is not a cut of the workspace
+/// version: a release build must never stamp a binary with a release it is not.
 pub fn emit_release_version() {
-    let version = workspace::release_version(&manifest_dir()).unwrap_or_else(|| {
+    let workspace = workspace::release_version(&manifest_dir()).unwrap_or_else(|| {
         let pkg_version = env::var("CARGO_PKG_VERSION").expect("Cargo sets CARGO_PKG_VERSION");
         println!(
             "cargo:warning=no [workspace.metadata.workspaces].version found; \
@@ -33,10 +46,18 @@ pub fn emit_release_version() {
         );
         pkg_version
     });
+    println!("cargo:rerun-if-env-changed={}", release::RELEASE_ENV);
+    let named = env::var(release::RELEASE_ENV).ok();
+    let version = release::resolve(&workspace, named.as_deref()).unwrap_or_else(|e| panic!("{e}"));
     println!("cargo:rustc-env=CALIMERO_RELEASE_VERSION={version}");
+    println!(
+        "cargo:rustc-env=CALIMERO_BUILD_VERSION={}",
+        release::build_version(&version)
+    );
 }
 
-/// Sets `CALIMERO_RELEASE_VERSION`, and beside it the source the binary was built from:
+/// Sets `CALIMERO_RELEASE_VERSION` and `CALIMERO_BUILD_VERSION`
+/// ([`emit_release_version`]), and beside them the source the binary was built from:
 /// `CALIMERO_BUILD_DESCRIBE` (`git describe`, `-modified` for uncommitted changes) and
 /// `CALIMERO_BUILD_COMMIT` (the short hash). Both are `unknown` outside a git checkout.
 pub fn emit_build_info() {

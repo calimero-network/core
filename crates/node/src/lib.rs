@@ -78,6 +78,12 @@ const _: () =
 /// `0.0.0` for every crate.
 pub const RELEASE_VERSION: &str = env!("CALIMERO_RELEASE_VERSION");
 
+/// How `merod --version` prints [`RELEASE_VERSION`]: its pre-release as SemVer build
+/// metadata, `1.0.0+rc.45` for `1.0.0-rc.45` (`build.rs`). The same binary is promoted to
+/// the plain release `1.0.0` and still names its cut. Versions are ordered and compared by
+/// [`RELEASE_VERSION`], never by this.
+pub const BUILD_VERSION: &str = env!("CALIMERO_BUILD_VERSION");
+
 /// How long [`Running::stop`] waits for the node's store to close.
 pub const STOP_WAIT: Duration = Duration::from_secs(10);
 

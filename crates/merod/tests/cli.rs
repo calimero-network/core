@@ -46,7 +46,14 @@ fn version_names_the_release() {
         .arg("--version")
         .output()
         .unwrap());
-    assert_eq!(out.trim(), format!("merod {}", workspace_release()));
+    // The cut is SemVer build metadata: `1.0.0-rc.45` prints as `1.0.0+rc.45`.
+    let release = workspace_release();
+    let printed = match release.split_once('-') {
+        Some((core, cut)) => format!("{core}+{cut}"),
+        None => release,
+    };
+    assert_eq!(out.trim(), format!("merod {printed}"));
+    assert_eq!(calimero_node::BUILD_VERSION, printed);
     assert!(!out.contains("0.0.0"), "{out}");
 }
 

@@ -24,8 +24,9 @@ use node_config::NodeArgs;
 #[derive(Debug, Parser)]
 #[command(
     name = "merod",
-    // The release, not `CARGO_PKG_VERSION`: that is the workspace placeholder `0.0.0`.
-    version = calimero_node::RELEASE_VERSION,
+    // The release with its cut as build metadata (`1.0.0+rc.45`), not `CARGO_PKG_VERSION`:
+    // that is the workspace placeholder `0.0.0`.
+    version = calimero_node::BUILD_VERSION,
     about = "Calimero node: attested, one Raft log per app"
 )]
 struct Cli {

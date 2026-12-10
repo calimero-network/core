@@ -47,9 +47,10 @@ use env::{json_arg, load_dev_passkey, save_passkey, to_json, write_private, Env,
 #[derive(Debug, Parser)]
 #[command(
     name = "meroctl",
-    // The release, not `CARGO_PKG_VERSION`: that is the workspace placeholder `0.0.0`.
+    // The release with its cut as build metadata (`1.0.0+rc.45`), not `CARGO_PKG_VERSION`:
+    // that is the workspace placeholder `0.0.0`.
     version = concat!(
-        env!("CALIMERO_RELEASE_VERSION"),
+        env!("CALIMERO_BUILD_VERSION"),
         " (",
         env!("CALIMERO_BUILD_DESCRIBE"),
         ", ",

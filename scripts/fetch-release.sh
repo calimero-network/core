@@ -59,8 +59,11 @@ for bin in $bins; do
 done
 cp "$DL/kv-store-test-fixture.mpk" "$DL/SHA256SUMS" "$OUT/"
 
+# A release from 1.0.0-rc.45 on prints its cut as build metadata (`1.0.0+rc.45`),
+# which is the candidate tag `1.0.0-rc.45`, or, promoted unchanged, the plain tag
+# `1.0.0`; an older one prints its tag as it is.
 got=$("$OUT/merod" --version | awk '{print $2}')
-if [ "$got" != "$TAG" ]; then
+if [ "$got" != "$TAG" ] && [ "${got/+/-}" != "$TAG" ] && [ "${got%%+*}" != "$TAG" ]; then
   echo "::error::fetch-release: the merod of release $TAG reports version $got" >&2
   exit 1
 fi

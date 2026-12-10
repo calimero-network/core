@@ -231,8 +231,13 @@ fn version_prints_the_release() {
         let rest = text.strip_prefix("meroctl ").unwrap_or_default().trim();
         let (version, build) = rest.split_once(' ').unwrap_or((rest, ""));
         // The release (`[workspace.metadata.workspaces].version`), not the `0.0.0` placeholder,
-        // then what it was built from: `(<git describe>, <commit>)`.
+        // with its cut as build metadata (`1.0.0+rc.45`), then what it was built from:
+        // `(<git describe>, <commit>)`.
         assert!(!version.is_empty() && version != "0.0.0", "{flag}: {text}");
+        assert!(
+            !version.contains('-'),
+            "{flag}: the cut is `+` metadata: {text}"
+        );
         let build = build
             .strip_prefix('(')
             .and_then(|b| b.strip_suffix(')'))
