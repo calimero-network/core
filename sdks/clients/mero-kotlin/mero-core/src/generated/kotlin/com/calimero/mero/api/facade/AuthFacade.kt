@@ -37,19 +37,23 @@ class AuthFacade internal constructor(
     /**
      * Prove the account to another party
      *
-     * A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`.
+     * A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`. With `org`, the statement also names that organization, signed only for its owner or an admin (a member gets `403`, anyone else `404`) after a fresh passkey assertion (`412` first); without it the statement has no `org`.
      *
-     * **Who:** a passkey session (an API key is refused).
+     * **Who:** a passkey session (an API key is refused). **Step-up:** when the body names `org`, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
      * `POST /auth/account-proof` (`account_proof_prove`).
+     *
+     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
      *
      * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
      */
     suspend fun accountProofProve(
         nonce: kotlin.String,
         audience: kotlin.String,
+        org: kotlin.String? = null,
+        passkey: PasskeyProvider? = null,
     ): AccountProof =
-        api(null, null, emptySet()).accounts.accountProofProve(accountProofProveRequest = AccountProofProveRequest(nonce = nonce, audience = audience))
+        api(passkey, null, emptySet()).accounts.accountProofProve(accountProofProveRequest = AccountProofProveRequest(nonce = nonce, audience = audience, org = org))
 
     /**
      * Start an account recovery

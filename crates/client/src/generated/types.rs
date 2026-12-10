@@ -6002,7 +6002,7 @@ pub struct AccountProof {
     pub extra: Map<String, Value>,
 }
 
-/// What an account proof states: the cluster and node, the account, the nonce and audience it binds, and when it was issued and expires (Unix seconds).
+/// What an account proof states: the cluster and node, the account, the nonce and audience it binds, when it was issued and expires (Unix seconds), and `org` when the account proved it administers that organization.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AccountStatement {
     pub cluster: String,
@@ -6014,6 +6014,8 @@ pub struct AccountStatement {
     pub issued_at: u64,
     #[serde(rename = "expiresAt")]
     pub expires_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
     /// The fields this client does not name, as the node sent them.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

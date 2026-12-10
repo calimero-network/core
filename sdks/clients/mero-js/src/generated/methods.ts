@@ -634,10 +634,11 @@ export function createRoutes(api: RouteClient) {
        * Prove the account to another party.
        *
        * `POST /auth/account-proof` (`account_proof_prove`). **Who:** a passkey session (an API key is refused).
+       * Answers `412 CONFIRM_REQUIRED` first when the body names `org`: give `confirm` (here or on the client); the passkey must verify the user `required`.
        * A `421 WRONG_NODE` moves the client to the next node of the cluster.
        */
       accountProofProve: (args: operations['account_proof_prove']['requestBody']['content']['application/json'], options?: MethodOptions): Promise<operations['account_proof_prove']['responses'][200]['content']['application/json']> =>
-        route(api, {"method":"POST","path":"/auth/account-proof","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['account_proof_prove']['responses'][200]['content']['application/json']>,
+        route(api, {"method":"POST","path":"/auth/account-proof","pathParams":[],"query":[],"body":"fields","optionalBody":false,"reply":"json","stepUp":true,"userVerification":"required"}, args as unknown as Record<string, unknown>, options) as Promise<operations['account_proof_prove']['responses'][200]['content']['application/json']>,
       /**
        * Start an account recovery.
        *

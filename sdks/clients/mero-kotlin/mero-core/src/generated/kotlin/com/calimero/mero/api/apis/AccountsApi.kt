@@ -174,7 +174,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /auth/account-proof
      * Prove the account to another party
-     * A statement signed with this node&#39;s receipt key that the caller&#39;s passkey session asked to bind &#x60;nonce&#x60; for &#x60;audience&#x60;.  **Who:** a passkey session (an API key is refused).
+     * A statement signed with this node&#39;s receipt key that the caller&#39;s passkey session asked to bind &#x60;nonce&#x60; for &#x60;audience&#x60;. With &#x60;org&#x60;, the statement also names that organization, signed only for its owner or an admin (a member gets &#x60;403&#x60;, anyone else &#x60;404&#x60;) after a fresh passkey assertion (&#x60;412&#x60; first); without it the statement has no &#x60;org&#x60;.  **Who:** a passkey session (an API key is refused). **Step-up:** when the body names &#x60;org&#x60;, answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param accountProofProveRequest 
      * @return AccountProof
      * @throws IllegalStateException If the request is not correctly configured
@@ -206,7 +206,7 @@ open class AccountsApi(basePath: kotlin.String = defaultBasePath, client: Call.F
     /**
      * POST /auth/account-proof
      * Prove the account to another party
-     * A statement signed with this node&#39;s receipt key that the caller&#39;s passkey session asked to bind &#x60;nonce&#x60; for &#x60;audience&#x60;.  **Who:** a passkey session (an API key is refused).
+     * A statement signed with this node&#39;s receipt key that the caller&#39;s passkey session asked to bind &#x60;nonce&#x60; for &#x60;audience&#x60;. With &#x60;org&#x60;, the statement also names that organization, signed only for its owner or an admin (a member gets &#x60;403&#x60;, anyone else &#x60;404&#x60;) after a fresh passkey assertion (&#x60;412&#x60; first); without it the statement has no &#x60;org&#x60;.  **Who:** a passkey session (an API key is refused). **Step-up:** when the body names &#x60;org&#x60;, answers &#x60;412 CONFIRM_REQUIRED&#x60; first; send the same request again with &#x60;confirm&#x60;, a passkey assertion over &#x60;details.challenge&#x60;.
      * @param accountProofProveRequest 
      * @return ApiResponse<AccountProof?>
      * @throws IllegalStateException If the request is not correctly configured

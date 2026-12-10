@@ -1301,13 +1301,22 @@ impl Auth<'_> {
     /// Prove the account to another party.
     ///
     /// `POST /auth/account-proof` (`account_proof_prove`). Who: a passkey session (an API key is refused).
-    pub async fn account_proof_prove(self, nonce: &str, audience: &str) -> Result<AccountProof> {
+    ///
+    /// Step-up: answers `412 CONFIRM_REQUIRED` first when the body names `org`; `passkey` answers it (user verification `required`), without one the refusal is returned.
+    pub async fn account_proof_prove(
+        self,
+        nonce: &str,
+        audience: &str,
+        org: Option<&str>,
+        passkey: Option<&mut dyn Passkey>,
+    ) -> Result<AccountProof> {
         let mut fields = Map::new();
         route::put(&mut fields, "nonce", &nonce)?;
         route::put(&mut fields, "audience", &audience)?;
+        route::put_some(&mut fields, "org", org)?;
         let body = Value::Object(fields);
         let req = Request::new(Method::POST, "auth/account-proof").json(body);
-        route::json(self.client.transport(), req, None, None, false).await
+        route::json(self.client.transport(), req, passkey, None, false).await
     }
 
     /// Start an account recovery.

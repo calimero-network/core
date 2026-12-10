@@ -11639,7 +11639,7 @@
         ],
         "x-calimero-group": "auth",
         "summary": "Prove the account to another party",
-        "description": "A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`.\n\n**Who:** a passkey session (an API key is refused).",
+        "description": "A statement signed with this node's receipt key that the caller's passkey session asked to bind `nonce` for `audience`. With `org`, the statement also names that organization, signed only for its owner or an admin (a member gets `403`, anyone else `404`) after a fresh passkey assertion (`412` first); without it the statement has no `org`.\n\n**Who:** a passkey session (an API key is refused). **Step-up:** when the body names `org`, answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.",
         "security": [
           {
             "session": []
@@ -11647,6 +11647,9 @@
         ],
         "x-calimero-who": "a passkey session (an API key is refused)",
         "x-calimero-sealed": true,
+        "x-calimero-step-up": true,
+        "x-calimero-user-verification": "required",
+        "x-calimero-step-up-when": "the body names `org`",
         "requestBody": {
           "required": true,
           "content": {
@@ -11659,6 +11662,12 @@
                   },
                   "audience": {
                     "type": "string"
+                  },
+                  "org": {
+                    "type": "string"
+                  },
+                  "confirm": {
+                    "$ref": "#/components/schemas/Confirm"
                   }
                 },
                 "required": [
@@ -11682,7 +11691,7 @@
             }
           },
           "400": {
-            "description": "`BAD_AUDIENCE`; `BAD_NONCE`; `BAD_REQUEST`: the request is malformed",
+            "description": "`BAD_AUDIENCE`; `BAD_NONCE`; `BAD_ORG`; `BAD_REQUEST`: the request is malformed; `EXPIRED_CHALLENGE`; `UNKNOWN_CHALLENGE`; `WRONG_CHALLENGE`",
             "content": {
               "application/json": {
                 "schema": {
@@ -11693,7 +11702,11 @@
             "x-calimero-codes": [
               "BAD_AUDIENCE",
               "BAD_NONCE",
-              "BAD_REQUEST"
+              "BAD_ORG",
+              "BAD_REQUEST",
+              "EXPIRED_CHALLENGE",
+              "UNKNOWN_CHALLENGE",
+              "WRONG_CHALLENGE"
             ]
           },
           "401": {
@@ -11710,7 +11723,7 @@
             ]
           },
           "403": {
-            "description": "`FORBIDDEN`: the credential may not do this (scope, role, governance, read-only)",
+            "description": "`ASSERTION_REFUSED`; `FORBIDDEN`: the credential may not do this (scope, role, governance, read-only); `SIGN_COUNT_REPLAYED`",
             "content": {
               "application/json": {
                 "schema": {
@@ -11719,8 +11732,41 @@
               }
             },
             "x-calimero-codes": [
-              "FORBIDDEN"
+              "ASSERTION_REFUSED",
+              "FORBIDDEN",
+              "SIGN_COUNT_REPLAYED"
             ]
+          },
+          "404": {
+            "description": "`NOT_FOUND`: no such object, or one the caller may not see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "NOT_FOUND"
+            ]
+          },
+          "412": {
+            "description": "`CONFIRM_REQUIRED`: a passkey assertion is needed; `details` carries the challenge. `details` of `CONFIRM_REQUIRED`: a `ConfirmRequired`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-calimero-codes": [
+              "CONFIRM_REQUIRED"
+            ],
+            "x-calimero-details": {
+              "CONFIRM_REQUIRED": {
+                "$ref": "#/components/schemas/ConfirmRequired"
+              }
+            }
           },
           "413": {
             "description": "`TOO_LARGE`: the body is past its limit (a JSON body 4 MiB, any body 64 MiB, or the route's own)",
@@ -44417,6 +44463,9 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "org": {
+            "type": "string"
           }
         },
         "required": [
@@ -44428,7 +44477,7 @@
           "issuedAt",
           "expiresAt"
         ],
-        "description": "What an account proof states: the cluster and node, the account, the nonce and audience it binds, and when it was issued and expires (Unix seconds)."
+        "description": "What an account proof states: the cluster and node, the account, the nonce and audience it binds, when it was issued and expires (Unix seconds), and `org` when the account proved it administers that organization."
       },
       "PackageOrigin": {
         "type": "object",
