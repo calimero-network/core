@@ -120,6 +120,7 @@ impl Runs for Jobs {
                 runner: "com.test.load@1.0.0:run".to_owned(),
                 ..self::ended(JobState::Failed, false)
             }),
+            "pinned" | "pinned_ok" => Some(self::ended(JobState::Failed, false)),
             "orgrun" => Some(JobStatus {
                 submitter: Some("dave".to_owned()),
                 runner: "org@1.0.0:drive".to_owned(),
@@ -130,6 +131,15 @@ impl Runs for Jobs {
                 ..self::ended(JobState::Failed, false)
             }),
             _ => None,
+        })
+    }
+
+    fn job_pins(&self, id: &str) -> Result<Vec<(String, String)>, String> {
+        let pin = |p: &str| (p.to_owned(), "1.0.0".to_owned());
+        Ok(match id {
+            "pinned" => vec![pin("pkg"), pin("priv")],
+            "pinned_ok" => vec![pin("pkg")],
+            _ => Vec::new(),
         })
     }
 
@@ -1083,6 +1093,35 @@ fn a_resume_of_an_org_private_runner_is_judged_for_the_resuming_account() {
         resume("owner"),
         Err(MODULE_NOT_ALLOWED.to_owned()),
         "the owner resuming it is no member"
+    );
+}
+
+#[test]
+fn a_resume_judges_every_pin_the_job_holds_for_its_caller_and_names_the_one_refused() {
+    let resume = |id: &str| {
+        let mut h = host_in(
+            InvocationKind::Call,
+            person(),
+            Ok(OpenJobs::default()),
+            Arc::new(Packages),
+        );
+        let answer = h.job_resume(id, None).unwrap();
+        (answer, h.take_host_fuel())
+    };
+    let (refused, _) = resume("pinned");
+    assert_eq!(
+        refused,
+        Err(format!("{MODULE_NOT_ALLOWED}: priv@1.0.0")),
+        "a pin the caller may not use now"
+    );
+    let (ok, with_pin) = resume("pinned_ok");
+    assert!(ok.is_ok(), "pins still allowed: {ok:?}");
+    let (_none, without) = resume("failed");
+    let longer_id = u64::try_from("pinned_ok".len() - "failed".len()).unwrap();
+    assert_eq!(
+        with_pin,
+        without + longer_id + FUEL_STATE_ACCESS,
+        "each pin's lookup is charged"
     );
 }
 

@@ -524,6 +524,15 @@ impl host::Runs for NodeRuns {
         }))
     }
 
+    fn job_pins(&self, id: &str) -> Result<Vec<(String, String)>, String> {
+        let pins = self.tables.job_pins().under(&[KeyPart::Str(id.to_owned())]);
+        self.tables.take_fault().map_or(Ok(()), Err)?;
+        Ok((pins.into_iter())
+            .filter(|(_, p)| !p.refused)
+            .map(|(_, p)| (p.package, p.version))
+            .collect())
+    }
+
     fn job_receipt(&self, id: &str, evidence: bool) -> Result<Result<String, String>, String> {
         let source = match receipt_source(&self.tables, id, evidence) {
             Ok(source) => source,

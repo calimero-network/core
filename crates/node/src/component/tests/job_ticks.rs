@@ -4243,3 +4243,104 @@ fn a_resumed_job_owes_its_own_final_delivery_counting_only_its_own_deliveries() 
         "the old job's final is untouched"
     );
 }
+
+#[test]
+fn a_job_ends_at_the_ending_entrys_time_whichever_entry_ends_it() {
+    let mut w = submitted(None);
+    let list = json!({ "v": 1, "commands": [{ "finish": {} }] });
+    let mut entry = tick_final(&mut w, T0, list.to_string().as_bytes(), vec![], None);
+    entry.ts_ms = 5_000_000;
+    let a = w.finish(entry);
+    assert!(a.status == Status::Ok, "{a:?}");
+    assert_eq!(job(&w).state, JobState::Finished);
+    assert_eq!(job(&w).ended_ms, 5_000_000);
+    assert_eq!(w.r.machine.state.component.head.last_ts_ms, 5_000_000);
+}
+
+#[test]
+fn an_ended_job_counts_toward_its_submitters_kept_cap_from_its_end_and_once() {
+    let mut w = world();
+    let ids: Vec<String> = (0..3).map(|i| format!("j0-1-{i}")).collect();
+    for id in &ids {
+        call_with(&mut w, person(), None, vec![submit_of(id, submission())]);
+        w.r.machine.cancel_running(id, 5).unwrap();
+    }
+    assert_eq!(kept(&w), 3, "held for a resume, unslimmed, and counted");
+    let id = &ids[0];
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![JobChange::Release { job: id.clone() }],
+    );
+    assert!(w.r.machine.job(id).unwrap().released);
+    assert_eq!(kept(&w), 3, "a release counts nothing twice");
+}
+
+#[test]
+fn a_submit_past_the_kept_cap_is_refused_and_one_below_it_is_not() {
+    let cap = u32::try_from(calimero_app_host::MAX_KEPT_JOBS_PER_SUBMITTER).unwrap();
+    let mut w = world();
+    let account = person().account().unwrap().to_owned();
+    let set = |w: &mut World, n: u32| {
+        let rows = &mut w.r.machine.state.component.tables.kept_jobs();
+        let _old = rows.insert(account.clone(), n);
+    };
+    set(&mut w, cap - 1);
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![submit_of("j0-1-0", submission())],
+    );
+    assert!(w.r.machine.job("j0-1-0").is_some(), "one below the cap");
+    w.r.machine.cancel_running("j0-1-0", 5).unwrap();
+    assert_eq!(kept(&w), cap);
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![submit_of("j0-1-1", submission())],
+    );
+    assert!(w.r.machine.job("j0-1-1").is_none(), "at the cap");
+}
+
+/// A resume judges each pin again, because a pin an earlier owner's rights allowed can be
+/// refused once the app changed hands.
+#[test]
+fn a_pin_the_old_owner_alone_allowed_is_refused_after_a_transfer() {
+    let (mut s, mut app) = packages("private", true);
+    let rec = s.packages.records.get_mut("other").unwrap();
+    rec.versions.get_mut("2.0.0").unwrap().orgs = ["o1".to_owned()].into();
+    let _o1 = s.orgs.records.insert("o1".into(), org_of("o1", &["alice"]));
+    let held = pin_for(&s, &app, Some("zed"), &Default::default(), "other", "2.0.0").unwrap();
+    assert!(
+        !held.refused && !held.by_org,
+        "allowed by the owner: {held:?}"
+    );
+    app.owner = "carol".into();
+    let now = pin_for(&s, &app, Some("zed"), &Default::default(), "other", "2.0.0").unwrap();
+    assert!(now.refused, "carol may not pin it: {now:?}");
+}
+
+#[test]
+fn the_host_is_given_the_pins_a_job_holds_but_not_a_refused_one() {
+    let mut w = world();
+    submit_pinned(&mut w, PKG, vec![pin(0xaa)]);
+    let refused = JobPin {
+        refused: true,
+        ..other(0)
+    };
+    let key = ("j0-1-0".to_owned(), "other".to_owned(), "2.0.0".to_owned());
+    let _new =
+        w.r.machine
+            .state
+            .component
+            .tables
+            .job_pins()
+            .insert(key, refused);
+    let runs = w.r.machine.runs_provider(None);
+    let pins = runs.job_pins("j0-1-0").unwrap();
+    assert_eq!(pins, [("pkg".to_owned(), "1.0.0".to_owned())]);
+    assert!(runs.job_pins("nope").unwrap().is_empty());
+}

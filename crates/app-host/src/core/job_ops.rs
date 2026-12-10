@@ -127,9 +127,18 @@ impl HostCore {
             Ok(by_owner) => by_owner,
             Err(refused) => return Ok(Err(refused.to_owned())),
         };
-        // The job keeps its pins; the lookup only judges the resuming caller's access.
+        // The job keeps its pins; each is judged again for the resuming caller, as the app's
+        // owner now stands, since a pin allowed under an earlier owner's rights may not be now.
         if let Err(refused) = self.runner_module(&status.runner) {
             return Ok(Err(refused.to_owned()));
+        }
+        let pins = (self.runs.job_pins(id)).map_err(|_| HostDenied::new(JOB_RECORDS_UNREADABLE))?;
+        for (package, version) in pins {
+            self.burn(FUEL_STATE_ACCESS);
+            let caller = self.inv.caller.account();
+            if let Err(refused) = self.dir.job_module(caller, &package, &version) {
+                return Ok(Err(format!("{refused}: {package}@{version}")));
+            }
         }
         // Apply reads each of the job's runs and copies its kept outputs.
         self.burn(FUEL_STATE_ACCESS.saturating_mul(u64::from(status.inherits)));

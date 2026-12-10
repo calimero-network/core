@@ -935,8 +935,11 @@ impl AppMachine {
         code: Option<&str>,
         ts_ms: u64,
     ) {
+        let was_running = job.state == JobState::Running;
         job.state = state;
-        job.ended_ms = self.state.component.head.last_ts_ms;
+        job.ended_ms = ts_ms;
+        let head = &mut self.state.component.head;
+        head.last_ts_ms = head.last_ts_ms.max(ts_ms);
         if let Some(code) = code {
             job.reason = Some(code.to_owned());
         }
@@ -944,6 +947,9 @@ impl AppMachine {
         let _was = self.state.component.head.open_jobs.remove(&job.id);
         self.queue_final(&mut job, ts_ms);
         self.release_when_done(&job);
+        if was_running {
+            self.count_kept(&job, true);
+        }
         let _new = (self.state.component.tables.jobs()).insert(job.id.clone(), job);
     }
 

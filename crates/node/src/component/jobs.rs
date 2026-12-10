@@ -1084,7 +1084,7 @@ impl AppMachine {
     }
 
     /// Counts `job` among its submitter's kept jobs, or off them.
-    fn count_kept(&mut self, job: &Job, kept: bool) {
+    pub(super) fn count_kept(&mut self, job: &Job, kept: bool) {
         let Some(account) = job.principal.account() else {
             return;
         };
@@ -1165,8 +1165,7 @@ impl AppMachine {
         n == todo.len()
     }
 
-    /// Slims `job`'s row, its steps and pins gone: it keeps `JOB_KEEP_MS`, counted among its
-    /// submitter's kept jobs.
+    /// Slims `job`'s row, its steps and pins gone: it keeps `JOB_KEEP_MS`.
     fn slim_job(&mut self, job: &str, now_ms: u64) {
         let c = &mut self.state.component;
         let _was = c.tables.job_releasing().remove(job);
@@ -1181,8 +1180,7 @@ impl AppMachine {
             .saturating_add(JOB_KEEP_MS)
             .max(now_ms)
             .max(1);
-        let _new = c.tables.jobs().insert(job.to_owned(), record.clone());
-        self.count_kept(&record, true);
+        let _new = c.tables.jobs().insert(job.to_owned(), record);
     }
 
     /// Ends running `job` cancelled; the cancel route's owner check is the API's. Refused with
