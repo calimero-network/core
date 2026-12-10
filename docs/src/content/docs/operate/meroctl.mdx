@@ -52,11 +52,12 @@ diff`, `app check` and `app signer`. The commands that need no node (`app new`, 
 | Flag | Environment | Default | Meaning |
 | --- | --- | --- | --- |
 | `--home PATH` | `CALIMERO_HOME` | `~/.calimero` | Directory for meroctl's saved nodes and sessions (`{home}/meroctl/`). |
+| `--profile NAME` | `CALIMERO_PROFILE` | `production` | Which Calimero Cloud: `production` or `staging` ([endpoint profiles](#endpoint-profiles)). Not the TEE image profiles (`--tee-profiles`). |
 | `--api URL` | `CALIMERO_API` | none | The node's URL (any node of the cluster). |
 | `--node ALIAS` | | the default saved node | A node saved with `node add`, or a node's URL (`http://` or `https://`, as `--api`). Conflicts with `--api`. |
 | `--allow-mock` | | off | Trust mock quotes (development clusters such as `merod local`). A flag only, never read from the environment; `node add --allow-mock` remembers it for one saved node. |
 | `--allow-debug-profiles` | | off | Trust a release's debug profiles (the host can read a debug image's memory). |
-| `--tee-profiles NAME,...` | `CALIMERO_TEE_PROFILES` | none | Image profiles a real node's signed mero-tee release must list it under. Without any, every real quote is refused. |
+| `--tee-profiles NAME,...` | `CALIMERO_TEE_PROFILES` | none | Image profiles a real node's signed mero-tee release must list it under. Without any, every real quote is refused. Unrelated to `--profile`. |
 | `--min-release VERSION` | `CALIMERO_MIN_RELEASE` | `2.3.109` | The oldest mero-tee release to trust. |
 | `--api-key KEY` | `CALIMERO_API_KEY` | none | Authenticate with this API key instead of a saved session. |
 | `--ops-token TOKEN` | `CALIMERO_OPS_TOKEN` | none | The operator's token, for `ops` commands. |
@@ -67,6 +68,27 @@ credential: `--api-key`, else the session saved for that node's URL (refreshed
 when it is within 30 seconds of expiring), else none, and the node says what
 the request needs. A session is saved per node URL: one made through one node of
 a cluster is not used for another node's URL, so sign in there too.
+
+### Endpoint profiles
+
+`--profile` (`CALIMERO_PROFILE`) names the Calimero Cloud meroctl talks to
+outside a node, and the saved state it uses:
+
+| | `production` (default) | `staging` |
+| --- | --- | --- |
+| App registry (`registry`, `app publish`, `app release --publish`, a version-less `package install`, `local up`'s `--registry-url`) | `https://apps.calimero.network` | `https://apps.staging.cloud.calimero.network` |
+| Cloud manager API (`cloud`, `app publish --org`) | `https://manager.cloud.calimero.network` | `https://manager.staging.cloud.calimero.network` |
+| Saved nodes, sessions, registry keys, Cloud credential | `{home}/meroctl/` | `{home}/meroctl/profiles/staging/` |
+
+A flag or variable naming one endpoint wins over the profile: `--registry`
+(`CALIMERO_REGISTRY_URL`), `--cloud` and `cloud login --url`
+(`CALIMERO_CLOUD_URL`), `local up --registry-url` (`MEROD_REGISTRY_URL`). A
+credential saved under one profile is never read under the other, so a
+staging login is not sent to production. The profile changes no trust: a
+node is judged by `--tee-profiles`, `--min-release` and
+`--allow-debug-profiles` whichever Cloud it belongs to. `local up`'s cluster
+state (`{home}/meroctl/local/`) is shared by both. A guide:
+[Run your app on staging](/cloud/staging/).
 
 An `INSTANCE` argument is an alias of the signed-in account or an app id (the
 instance's context id, `hex(SHA-256(app_id))`, works too). With no credential, it is used as given.
@@ -130,7 +152,7 @@ release. None of these needs a node but `app release` and `app check
 | `app check [DIR \| --mpk FILE] --against VERSION\|FILE.mpk [app pack's flags] [--uses-mpk FILE]... [--of-service S] [--json] [--fail-on red\|egress] [--allow-egress PREFIX]...` | What the people running the app will see when this release replaces an earlier one, judged by the classifier the node judges updates with (`calimero_bundle::update`): where data can go (`Data: stays in Calimero`, or `Data can go to:` and every destination of the app and the apps it creates; an external endpoint, a TEE included, is listed like any other), green (applies on its own under an automatic policy, unless it sends data out, removes a method or moves the apps the release creates) or red with each reason in plain words (another signer, a new destination, another state version, a member with egress joining or leaving, a new method called as the person), egress added and removed, new and removed methods, the state version, the members and the signer; `--json` prints the full classification, both units and the gate. The candidate is packed from `DIR` (default `.`) with `app pack`'s flags (pass the release's `--key`: the signer is judged), or read from `--mpk`. `--against FILE.mpk` needs no node; `--against VERSION` reads that installed release of the same package from the node's card (`GET /packages/{p}/{v}/capabilities`). Both sides are units: each app a release creates with `uses` (mode `create`, at most 3 deep) at its pinned release, else the newest at hand inside its range, read from `--uses-mpk` files first, then the node. `--fail-on red` fails on any red reason, `--fail-on egress` only on new egress (`egressAdded`, `memberAdded`); `--allow-egress` waives a new destination it covers and a joining member whose destinations it all covers. Exit codes: `0` judged (and the gate passed), `1` the gate failed, `2` it could not judge (a file that does not open, a release not at hand, another package, a usage error). |
 | `app sign MANIFEST (--key FILE \| --dev) [--previous OLD]` | Sign a `manifest.json` in place. |
 | `app inspect FILE.mpk` | Open the bundle as a node does (signature, every artifact's hash) and print `verified`, `signerId`, `bundleHash` and the manifest. |
-| `app publish FILE.mpk [--registry URL] [--api-key KEY] [--org ORG] [--cloud URL] [--public]` | Publish to the app registry (`CALIMERO_REGISTRY_URL`, default `https://apps.calimero.network`; `POST /api/bundles/push` with the signed manifest and the bundle, the key `CALIMERO_REGISTRY_API_KEY`, else the one `registry login` saved, as a bearer token, over `https` only). With `--org`, the key is a Calimero Cloud organization's (`ck_live_…`, scope `registry:publish`), traded at the Cloud (`CALIMERO_CLOUD_URL`) for a short publish token first. Without `--public` the registry decides a new package's visibility: private for an `--org` (Cloud) publish, public for a registry account's key; a publish never changes an existing package's. A bundle whose hex body would pass the registry's 4.5 MB request cap (an `.mpk` over about 2 MB) is staged first: `POST /api/bundles/upload-url`, the `.mpk` sent to the storage URL it answers, then the push with `_upload: { object }` in place of the bundle; a registry without that route gets the bundle inline. The registry's refusal comes back with its code (`version_not_allowed`, `invalid_signature`, ...). |
+| `app publish FILE.mpk [--registry URL] [--api-key KEY] [--org ORG] [--cloud URL] [--public]` | Publish to the app registry (`CALIMERO_REGISTRY_URL`, default the `--profile`'s, `https://apps.calimero.network` for production; `POST /api/bundles/push` with the signed manifest and the bundle, the key `CALIMERO_REGISTRY_API_KEY`, else the one `registry login` saved, as a bearer token, over `https` only). With `--org`, the key is a Calimero Cloud organization's (`ck_live_…`, scope `registry:publish`), traded at the Cloud (`--cloud`, `CALIMERO_CLOUD_URL`, default the `--profile`'s manager) for a short publish token first. Without `--public` the registry decides a new package's visibility: private for an `--org` (Cloud) publish, public for a registry account's key; a publish never changes an existing package's. A bundle whose hex body would pass the registry's 4.5 MB request cap (an `.mpk` over about 2 MB) is staged first: `POST /api/bundles/upload-url`, the `.mpk` sent to the storage URL it answers, then the push with `_upload: { object }` in place of the bundle; a registry without that route gets the bundle inline. The registry's refusal comes back with its code (`version_not_allowed`, `invalid_signature`, ...). |
 
 `app release` (below, under `package`) packs and installs in one step.
 
@@ -171,7 +193,8 @@ bundle needs no origin here.
 ## cloud
 
 Calimero Cloud's manager API (mdma). It takes one of two credentials, which
-`cloud login` checks and keeps in `{home}/meroctl/cloud.json` (mode `0600`):
+`cloud login` checks and keeps in `cloud.json` in the profile's state
+directory (`{home}/meroctl/cloud.json` for production, mode `0600`):
 
 - a **console session** (Google sign-in), the token a signed-in console sends;
   meroctl saves the fresh one the manager sends back on each answer
@@ -188,7 +211,7 @@ registry) is called at `/api/...` only; one that serves nothing but
 
 | Command | Route | Meaning |
 | --- | --- | --- |
-| `cloud login --token TOKEN [--url URL]` | `GET /api/orgs` | Check and keep the session. `CALIMERO_CLOUD_TOKEN` and `CALIMERO_CLOUD_URL` (default `https://cloud.calimero.network`) work too. |
+| `cloud login --token TOKEN [--url URL]` | `GET /api/orgs` | Check and keep the session. `CALIMERO_CLOUD_TOKEN` and `CALIMERO_CLOUD_URL` (default the `--profile`'s manager, `https://manager.cloud.calimero.network` for production; the console at `cloud.calimero.network` serves no API) work too. |
 | `cloud login --api-key KEY [--url URL]` | `GET /api/clusters` | Check and keep an organization's API key instead (it needs `clusters:read`). |
 | `cloud logout` | | Forget the saved credential. |
 | `cloud keys list [--org ORG]` (`ls`) | `GET /api/orgs/{org}/api-keys` | The organization's live keys (default: your personal one): name, prefix, scopes, creator, last use. Never the secret. |
@@ -439,8 +462,8 @@ cluster; without it the node answers `412 CONFIRM_REQUIRED` and nothing changes.
 ## registry
 
 The app registry `app publish` publishes to (`--registry`, `CALIMERO_REGISTRY_URL`,
-default `https://apps.calimero.network`; `https://`, or `http://` to loopback
-only). Every read is the registry's `GET /api/bundles`, the listing its website
+default the `--profile`'s, `https://apps.calimero.network` for production;
+`https://`, or `http://` to loopback only). Every read is the registry's `GET /api/bundles`, the listing its website
 browses, asked `fresh=1` so a release just published is seen. The registry has
 no search route: `search` filters the listing here, as the website does. With
 an API key (`--api-key`, `CALIMERO_REGISTRY_API_KEY`, else the one `registry
@@ -450,7 +473,7 @@ too; without one, they are hidden. No node.
 
 | Command | Route | Meaning |
 | --- | --- | --- |
-| `registry login [--api-key KEY]` | `GET /api/bundles?mine=1` | Check a registry API key (the registry's Organizations page, CLI Access; from `--api-key`, stdin, or a prompt that does not echo it) and save it for this registry in `{home}/meroctl/registry.json` (mode `0600`). The registry commands, `app publish`, `app release --publish` and a version-less `package install` then use it. A key the registry refuses is not saved. |
+| `registry login [--api-key KEY]` | `GET /api/bundles?mine=1` | Check a registry API key (the registry's Organizations page, CLI Access; from `--api-key`, stdin, or a prompt that does not echo it) and save it for this registry in `registry.json` in the profile's state directory (`{home}/meroctl/registry.json` for production, mode `0600`). The registry commands, `app publish`, `app release --publish` and a version-less `package install` then use it. A key the registry refuses is not saved. |
 | `registry logout` | | Forget the saved key for this registry. |
 | `registry list [--mine]` (`ls`) | `GET /api/bundles` | Every package with its latest version that is not yanked: `package`, `version`, `name`, `description`, `author`, `category`, `tags`, `downloads`, `verified`, `visibility`, `publishedAt`. `--mine` (`?mine=1`) only the packages you own, which needs a key. |
 | `registry search TERM... [--category C] [--mine]` | `GET /api/bundles` | The packages whose id, name, tags, category, author or description hold every word of TERM, case-insensitive; the package id ranks first, then the name, the tags and category, the author and description. |
@@ -467,7 +490,7 @@ cluster an older `meroctl` started in `./.merod-local`.
 
 | Command | Meaning |
 | --- | --- |
-| `local up [--nodes N] [--base-port P] [--dir DIR] [--fresh] [--local] [--image IMG] [--registry-url URL] [--origins URL,...] [--rp-id ID] [--apps-domain DOMAIN]` | Start the cluster (one node unless `--nodes`; node `i` on `127.0.0.1:P+i`, from `2501`) and wait until it serves, then save it as the node `local` (mock quotes trusted), the default when there is none. It runs in the release's image (`ghcr.io/calimero-network/merod:<release>`, `merod local --bind 0.0.0.0` with its ports published on `127.0.0.1` and its state in a Docker volume named after `DIR`; macOS and Linux), so Docker must be installed and running; `--local` (or `MEROD`) runs the `merod` on `PATH` (or in `MEROD`) instead. Its log is `DIR/merod.log`; it prints the URLs and the ops token. A cluster already running from `DIR` is answered as is. The cluster installs packages from `--registry-url` (`MEROD_REGISTRY_URL`; default the public registry, `https://apps.calimero.network`; empty for none), so `package install PACKAGE@VERSION` works on it. `--origins` names the origins allowed to call the cluster from a browser (CORS) and to run passkey ceremonies, replacing the defaults `http://localhost:3000,http://localhost:5173` (`local dev` serves its frontend on the second); `--rp-id` is the relying-party id passkeys are bound to and `--apps-domain` the domain frontends are served under (both `localhost` by default; every origin host and the apps domain must equal the rp id or be a subdomain of it, as [`merod local`](/operate/merod/#local) checks). Each is kept in `DIR`, so a later `up` without it starts the cluster with the same; `--fresh` forgets them, and a cluster already running with others is refused (`local down` first). |
+| `local up [--nodes N] [--base-port P] [--dir DIR] [--fresh] [--local] [--image IMG] [--registry-url URL] [--origins URL,...] [--rp-id ID] [--apps-domain DOMAIN]` | Start the cluster (one node unless `--nodes`; node `i` on `127.0.0.1:P+i`, from `2501`) and wait until it serves, then save it as the node `local` (mock quotes trusted), the default when there is none. It runs in the release's image (`ghcr.io/calimero-network/merod:<release>`, `merod local --bind 0.0.0.0` with its ports published on `127.0.0.1` and its state in a Docker volume named after `DIR`; macOS and Linux), so Docker must be installed and running; `--local` (or `MEROD`) runs the `merod` on `PATH` (or in `MEROD`) instead. Its log is `DIR/merod.log`; it prints the URLs and the ops token. A cluster already running from `DIR` is answered as is. The cluster installs packages from `--registry-url` (`MEROD_REGISTRY_URL`; default the `--profile`'s registry, `https://apps.calimero.network` for production; empty for none), so `package install PACKAGE@VERSION` works on it. `--origins` names the origins allowed to call the cluster from a browser (CORS) and to run passkey ceremonies, replacing the defaults `http://localhost:3000,http://localhost:5173` (`local dev` serves its frontend on the second); `--rp-id` is the relying-party id passkeys are bound to and `--apps-domain` the domain frontends are served under (both `localhost` by default; every origin host and the apps domain must equal the rp id or be a subdomain of it, as [`merod local`](/operate/merod/#local) checks). Each is kept in `DIR`, so a later `up` without it starts the cluster with the same; `--fresh` forgets them, and a cluster already running with others is refused (`local down` first). |
 | `local down [--dir DIR]` | Stop it; its state stays for the next `up`. |
 | `local status [--dir DIR]` | Whether it runs, its URLs and ops token. |
 | `local dev [DIR] [--no-frontend] [cluster flags]` | Develop an app (`DIR` holds `logic/` and `app/`, as `app new` lays it out, or is the crate): start the cluster unless it runs, sign up a deployer, build the crate and upload it as a raw bundle, write `DIR/app/.env.development.local` (`VITE_CALIMERO_TARGET`, `VITE_CALIMERO_NODES`, `VITE_CALIMERO_BUNDLE`), run the frontend's dev server on `http://localhost:5173` (`pnpm dev`, the origin the cluster trusts), then rebuild and upload on every save. Ctrl-C stops the frontend, and the cluster when `dev` started it. |

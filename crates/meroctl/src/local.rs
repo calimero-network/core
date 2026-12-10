@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::env::{write_private, Env, Home, SavedNode, Trust};
-use crate::registry::DEFAULT_REGISTRY;
 
 /// The node name `up` saves the cluster as.
 pub const NODE: &str = "local";
@@ -64,9 +63,10 @@ pub struct ClusterArgs {
     #[arg(long, default_value_t = default_image())]
     pub image: String,
     /// The package registry the cluster installs from, so `meroctl package install
-    /// PACKAGE@VERSION` works on it (empty: none; `package install --path` still does).
-    #[arg(long, env = "MEROD_REGISTRY_URL", default_value = DEFAULT_REGISTRY)]
-    pub registry_url: String,
+    /// PACKAGE@VERSION` works on it (default: the `--profile`'s; empty: none;
+    /// `package install --path` still does).
+    #[arg(long, env = "MEROD_REGISTRY_URL")]
+    pub registry_url: Option<String>,
     /// Origins allowed to call the cluster from a browser (CORS) and to run
     /// passkey ceremonies; they replace the defaults
     /// (http://localhost:3000,http://localhost:5173; `local dev` serves on the
@@ -392,7 +392,8 @@ pub fn up(a: &ClusterArgs, home: &Home, own: bool) -> eyre::Result<(Value, Optio
     let token = hex::encode(calimero_identity::random::<16>());
     let log = dir.join("merod.log");
     let web = web(a, &dir);
-    let mut local = merod_local_args(a, nodes, &token, &web);
+    let registry = home.registry_url(a.registry_url.as_deref());
+    let mut local = merod_local_args(a, &registry, nodes, &token, &web);
     // The release's image unless `--local` (or MEROD) asks for a `merod` binary:
     // only Docker is needed, on Linux and macOS alike.
     let docker = !a.local && std::env::var_os("MEROD").is_none();
@@ -681,6 +682,7 @@ async fn dev(a: DevArgs, home: Home) -> eyre::Result<Value> {
     let env = Env::connect(
         Home {
             dir: home.dir.clone(),
+            profile: home.profile,
         },
         url.clone(),
         Trust {
@@ -807,7 +809,13 @@ impl Deploy {
 
 /// `merod local`'s arguments for `up`, before where it keeps its state and
 /// what it binds (those differ between the image and a binary).
-fn merod_local_args(a: &ClusterArgs, nodes: u16, token: &str, web: &Web) -> Vec<String> {
+fn merod_local_args(
+    a: &ClusterArgs,
+    registry: &str,
+    nodes: u16,
+    token: &str,
+    web: &Web,
+) -> Vec<String> {
     let mut local = vec![
         "local".to_owned(),
         "--nodes".into(),
@@ -820,8 +828,8 @@ fn merod_local_args(a: &ClusterArgs, nodes: u16, token: &str, web: &Web) -> Vec<
     if a.fresh {
         local.push("--fresh".into());
     }
-    if !a.registry_url.is_empty() {
-        local.extend(["--registry-url".into(), a.registry_url.clone()]);
+    if !registry.is_empty() {
+        local.extend(["--registry-url".into(), registry.to_owned()]);
     }
     if !web.origins.is_empty() {
         local.extend(["--origins".into(), web.origins.join(",")]);
@@ -860,6 +868,7 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+    use crate::endpoints::{EndpointProfile, PRODUCTION, STAGING};
 
     #[derive(Parser)]
     struct Cli {
@@ -868,9 +877,24 @@ mod tests {
     }
 
     fn args(argv: &[&str]) -> Vec<String> {
+        args_for(EndpointProfile::Production, argv)
+    }
+
+    fn args_for(profile: EndpointProfile, argv: &[&str]) -> Vec<String> {
         let cli = Cli::try_parse_from(std::iter::once("up").chain(argv.iter().copied())).unwrap();
         let cluster = cli.cluster;
-        merod_local_args(&cluster, 1, "t", &web(&cluster, Path::new("/nonexistent")))
+        let home = Home {
+            dir: PathBuf::from("/nonexistent"),
+            profile,
+        };
+        let registry = home.registry_url(cluster.registry_url.as_deref());
+        merod_local_args(
+            &cluster,
+            &registry,
+            1,
+            "t",
+            &web(&cluster, Path::new("/nonexistent")),
+        )
     }
 
     fn cluster(argv: &[&str]) -> ClusterArgs {
@@ -1029,11 +1053,28 @@ mod tests {
     fn the_cluster_installs_from_the_public_registry_unless_told_otherwise() {
         let default = args(&[]);
         let at = default.iter().position(|a| a == "--registry-url").unwrap();
-        assert_eq!(default[at + 1], DEFAULT_REGISTRY);
+        assert_eq!(default[at + 1], PRODUCTION.registry);
         let other = args(&["--registry-url", "http://127.0.0.1:8080"]);
         assert!(other
             .windows(2)
             .any(|w| w == ["--registry-url", "http://127.0.0.1:8080"]));
         assert!(!args(&["--registry-url", ""]).contains(&"--registry-url".to_owned()));
+    }
+
+    /// `--profile staging local up`: the cluster installs from staging's
+    /// registry, unless `--registry-url` names another.
+    #[test]
+    fn a_staging_cluster_installs_from_the_staging_registry() {
+        let staging = args_for(EndpointProfile::Staging, &[]);
+        assert!(staging
+            .windows(2)
+            .any(|w| w == ["--registry-url", STAGING.registry]));
+        let other = args_for(
+            EndpointProfile::Staging,
+            &["--registry-url", "http://127.0.0.1:8080"],
+        );
+        assert!(other
+            .windows(2)
+            .any(|w| w == ["--registry-url", "http://127.0.0.1:8080"]));
     }
 }

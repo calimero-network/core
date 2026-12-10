@@ -1,0 +1,156 @@
+---
+title: Run your app on staging in ten minutes
+description: From an app crate to a running instance on Calimero's staging cloud with `meroctl --profile staging`, without touching production.
+sidebar:
+  label: Run your app on staging
+  order: 4
+---
+
+Staging is Calimero's pre-production cloud. It has its own console, its own
+app registry and its own shared cluster, and it runs the release before
+production does. `meroctl --profile staging` (or `CALIMERO_PROFILE=staging`)
+points meroctl at it:
+
+| | Production (the default) | Staging |
+| --- | --- | --- |
+| Console | `https://cloud.calimero.network` | `https://staging.cloud.calimero.network` |
+| Cloud API | `https://manager.cloud.calimero.network` | `https://manager.staging.cloud.calimero.network` |
+| App registry | `https://apps.calimero.network` | `https://apps.staging.cloud.calimero.network` |
+| Shared cluster | `eu-shared-1` | `eu-shared-staging-1` |
+| meroctl's saved state | `~/.calimero/meroctl/` | `~/.calimero/meroctl/profiles/staging/` |
+
+Each profile keeps its own saved nodes, sessions, registry keys and Cloud
+credential, so a staging login is never sent to production. A flag that names
+an endpoint (`--registry`, `--cloud`, `cloud login --url`) or its variable
+(`CALIMERO_REGISTRY_URL`, `CALIMERO_CLOUD_URL`) still wins over the profile.
+The [reference](/operate/meroctl/#endpoint-profiles) has every detail.
+
+:::note
+The staging registry is not a place to keep anything: it was wiped once before
+`--profile staging` shipped, restarting from production's version numbers,
+and a version published there may be yanked.
+:::
+
+## Before you start
+
+- **meroctl** from this release: in core, `cargo install --locked --path crates/meroctl`.
+- **A staging Cloud account**: sign in at `https://staging.cloud.calimero.network`
+  with Google. Staging admits `calimero.network` Google accounts only for now.
+- **An app**: your own crate, or a new one from a template:
+
+  ```bash
+  meroctl app new my-app && cd my-app
+  ```
+
+  Give it a package id of your own (`[package.metadata.calimero] package` in
+  `apps/kv-store/logic/Cargo.toml`): the registry refuses a package someone
+  else owns.
+
+## 1. Switch to staging (1 minute)
+
+```bash
+export CALIMERO_PROFILE=staging
+export CALIMERO_TEE_PROFILES=debug
+```
+
+The first line picks staging's endpoints and saved state for every command in
+this shell. The second is separate: it names the TD images a node must run
+before meroctl sends it anything. `--profile` never changes that check.
+
+Staging's nodes run the `debug` image, whose memory the host can read, so
+every command that talks to a node also takes `--allow-debug-profiles`. It is
+a flag only, never read from the environment, so it cannot carry over into a
+production shell. Production's nodes are refused under this setting. Never put
+anything secret on staging.
+
+## 2. Sign in to the staging Cloud (1 minute)
+
+Copy the session token from the signed-in staging console, then:
+
+```bash
+meroctl cloud login --token <session-token>
+meroctl cloud orgs
+```
+
+`cloud orgs` lists your staging organizations, your personal one first; note
+the `id` of the one you publish as. The credential is saved under
+`profiles/staging/`; a production login, if you have one, is untouched.
+
+## 3. Pick a node (1 minute)
+
+The staging directory lists the shared cluster's nodes:
+
+```bash
+curl -s https://manager.staging.cloud.calimero.network/api/directory/eu-shared-staging-1
+meroctl node add staging https://eu-shared-staging-1-n1.relay.staging.cloud.calimero.network
+meroctl --allow-debug-profiles attest
+```
+
+The first node you save becomes the default, for the staging profile only.
+`attest` verifies the node's quote against its signed release and prints it:
+`"profile": "debug"`. For a dedicated staging cluster, `meroctl cloud use <cluster>` saves
+its node instead.
+
+## 4. Sign in to the cluster (1 minute)
+
+Commands on the cluster run as your account there. Make an API key in the
+staging console and use it for this shell:
+
+```bash
+export CALIMERO_API_KEY=<cal-key>
+meroctl --allow-debug-profiles whoami
+```
+
+## 5. Release the app (4 minutes)
+
+A release is signed with your package's key and published to staging's
+registry as your organization, then installed on the cluster from that
+registry:
+
+```bash
+meroctl app signer new release.key
+meroctl cloud keys create publisher --scope registry:publish --org <org-id>
+export CALIMERO_REGISTRY_API_KEY=<ck-live-key>
+meroctl --allow-debug-profiles app release apps/kv-store/logic --version 0.1.0 --key release.key --publish --org <org-id>
+```
+
+`cloud keys create` answers the organization key (`ck_live_…`) once; `app
+release --publish --org` trades it at the staging Cloud for a short publish
+token, so it is never sent to a registry. Keep `release.key`: every later
+release of the package is signed with it. Without `--org`, `meroctl registry
+login` saves a key from the staging registry's own Organizations page instead.
+
+`meroctl registry versions <package>` shows the release on the staging
+registry.
+
+## 6. Create an instance and call it (2 minutes)
+
+```bash
+meroctl --allow-debug-profiles instance create --package <package> --name notes --alias notes
+meroctl --allow-debug-profiles call -i notes set --args '{"key":"a","value":"1"}'
+meroctl --allow-debug-profiles call -i notes get --args '{"key":"a"}' --view
+```
+
+The app now runs on staging's cluster, replicated across its nodes.
+
+## Back to production
+
+```bash
+unset CALIMERO_PROFILE
+meroctl node list
+```
+
+Production's saved nodes and logins are where you left them; staging's stay
+under `profiles/staging/` for next time. For a single command, pass the flag
+instead of the variable: `meroctl --profile staging registry list`.
+
+## When something is refused
+
+| Answer | What to do |
+| --- | --- |
+| `not signed in to the Cloud` under staging, though you are signed in to production | By design: sign in to staging too (step 2). |
+| A command reaches the other Cloud | An endpoint variable wins over the profile: unset `CALIMERO_REGISTRY_URL` and `CALIMERO_CLOUD_URL`. |
+| `real quote refused: this client trusts no TD image` | Set `CALIMERO_TEE_PROFILES` (step 1). |
+| `every allowed profile (debug) is a debug image, which this policy does not trust` | Add `--allow-debug-profiles` to the command (step 1). |
+| `which node?` | Save a node under the staging profile (step 3): production's are not used. |
+| `version_not_allowed` from the registry | The version is already published, or the package belongs to someone else. |

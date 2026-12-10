@@ -27,6 +27,7 @@ fn meroctl(home: &Path, args: &[String]) -> Output {
         .env_remove("CALIMERO_CLOUD_TOKEN")
         .env_remove("CALIMERO_CLOUD_API_KEY")
         .env_remove("CALIMERO_CLOUD_URL")
+        .env_remove("CALIMERO_PROFILE")
         .args(args)
         .output()
         .unwrap()
@@ -146,6 +147,104 @@ async fn cloud_signs_in_lists_and_uses_a_cluster() {
     assert!(!home.join("meroctl/cloud.json").exists());
 }
 
+/// A stand-in manager for one Cloud: its orgs and clusters, and the bearers
+/// it was sent.
+async fn manager(seen: Tokens) -> String {
+    let app = axum::Router::new()
+        .route("/api/orgs", get(orgs))
+        .route("/api/clusters", get(clusters))
+        .with_state(seen);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let _server = tokio::spawn(async move { axum::serve(listener, app).await });
+    url
+}
+
+/// `--profile staging` (or `CALIMERO_PROFILE=staging`) keeps its own Cloud
+/// credential and saved nodes: a login to one Cloud is never sent to the
+/// other, and `cloud use` on staging leaves production's default node alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_profile_keeps_its_own_cloud_credential_and_nodes() {
+    let (prod_seen, staging_seen): (Tokens, Tokens) = (Arc::default(), Arc::default());
+    let prod = manager(Arc::clone(&prod_seen)).await;
+    let staging = manager(Arc::clone(&staging_seen)).await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().to_owned();
+    let run = |env: Vec<(&'static str, String)>, args: Vec<String>| {
+        let home = home.clone();
+        tokio::task::spawn_blocking(move || {
+            let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            env_run(&home, &env, &args)
+        })
+    };
+    let argv = |args: &[&str]| args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+    let _ = ok(&run(
+        vec![],
+        argv(&["cloud", "login", "--token", "p", "--url", &prod]),
+    )
+    .await
+    .unwrap());
+    assert!(home.join("meroctl/cloud.json").exists());
+
+    // Staging has no credential yet: production's is not offered to it.
+    let out = run(vec![], argv(&["--profile", "staging", "cloud", "orgs"]))
+        .await
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("meroctl cloud login"));
+
+    let _ = ok(&run(
+        vec![],
+        argv(&[
+            "--profile",
+            "staging",
+            "cloud",
+            "login",
+            "--token",
+            "s",
+            "--url",
+            &staging,
+        ]),
+    )
+    .await
+    .unwrap());
+    assert!(home.join("meroctl/profiles/staging/cloud.json").exists());
+
+    // The variable selects the profile as the flag does.
+    let used = ok(&run(
+        vec![("CALIMERO_PROFILE", "staging".to_owned())],
+        argv(&["cloud", "use", "prod eu", "--as", "stg"]),
+    )
+    .await
+    .unwrap());
+    assert_eq!(used["node"], "stg");
+    let _ = ok(&run(vec![], argv(&["cloud", "orgs"])).await.unwrap());
+
+    // Each Cloud saw only its own login, rolled.
+    assert_eq!(*prod_seen.lock().unwrap(), ["p", "p+"]);
+    assert_eq!(*staging_seen.lock().unwrap(), ["s", "s+"]);
+
+    // Staging's `use` set staging's default node, not production's.
+    let staging_nodes = ok(
+        &run(vec![], argv(&["--profile", "staging", "node", "list"]))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(staging_nodes["default"], "stg");
+    let prod_nodes = ok(&run(vec![], argv(&["node", "list"])).await.unwrap());
+    assert!(prod_nodes["default"].is_null(), "{prod_nodes}");
+
+    // Logging out of staging leaves production signed in.
+    let _ = run(vec![], argv(&["--profile", "staging", "cloud", "logout"]))
+        .await
+        .unwrap();
+    assert!(!home.join("meroctl/profiles/staging/cloud.json").exists());
+    assert!(home.join("meroctl/cloud.json").exists());
+}
+
 /// What the stand-in saw: each request's method, path and bearer.
 type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
 
@@ -231,7 +330,8 @@ fn env_run(home: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
         .env("CALIMERO_HOME", home)
         .env_remove("CALIMERO_CLOUD_TOKEN")
         .env_remove("CALIMERO_CLOUD_API_KEY")
-        .env_remove("CALIMERO_CLOUD_URL");
+        .env_remove("CALIMERO_CLOUD_URL")
+        .env_remove("CALIMERO_PROFILE");
     for (k, v) in env {
         let _ = cmd.env(k, v);
     }
