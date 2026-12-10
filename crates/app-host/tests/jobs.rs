@@ -120,6 +120,11 @@ impl Runs for Jobs {
                 runner: "com.test.load@1.0.0:run".to_owned(),
                 ..self::ended(JobState::Failed, false)
             }),
+            "orgrun" => Some(JobStatus {
+                submitter: Some("dave".to_owned()),
+                runner: "org@1.0.0:drive".to_owned(),
+                ..self::ended(JobState::Failed, false)
+            }),
             "resumed" => Some(JobStatus {
                 resumed: true,
                 ..self::ended(JobState::Failed, false)
@@ -1059,6 +1064,26 @@ fn a_resume_judges_its_runner_module_for_the_resuming_caller_as_a_submit_does() 
     let mut h = host(InvocationKind::Call, person(), Ok(0));
     let refused = h.job_resume("packaged", None).unwrap().unwrap_err();
     assert_eq!(refused, MODULE_UNAVAILABLE);
+}
+
+#[test]
+fn a_resume_of_an_org_private_runner_is_judged_for_the_resuming_account() {
+    let resume = |account: &str| {
+        let caller = Caller::Account(account.to_owned());
+        let mut h = host_in(
+            InvocationKind::Call,
+            caller,
+            Ok(OpenJobs::default()),
+            Arc::new(Packages),
+        );
+        h.job_resume("orgrun", None).unwrap()
+    };
+    assert!(resume("dave").is_ok(), "the submitter, a member of the org");
+    assert_eq!(
+        resume("owner"),
+        Err(MODULE_NOT_ALLOWED.to_owned()),
+        "the owner resuming it is no member"
+    );
 }
 
 #[test]
