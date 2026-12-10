@@ -42,6 +42,8 @@ pub const RESULT_DAYS_RANGE: std::ops::RangeInclusive<u32> = 1..=90;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 /// The least time between two sweeps of an app.
 pub const SWEEP_EVERY_MS: u64 = 15 * 60 * 1000;
+/// The least time between two sweeps while ended jobs are left to release.
+pub const RELEASE_EVERY_MS: u64 = 60 * 1000;
 /// The most of one run's result a record keeps.
 pub const MAX_STEP_RESULT_BYTES: usize = 64 * 1024;
 /// The most results a step keeps in all; past it a reference to `<step>.results` fails.
@@ -1719,12 +1721,13 @@ impl AppMachine {
         Some(files)
     }
 
-    /// Whether a sweep at `now_ms` would release something: an idle blob, a cache entry or a
-    /// finished run's hold whose time came, and the last sweep was [`SWEEP_EVERY_MS`] ago.
+    /// Whether a sweep at `now_ms` would release something: an idle blob, a cache entry, a
+    /// finished run's hold or an open job's life whose time came, and the last sweep was
+    /// [`SWEEP_EVERY_MS`] ago, or [`RELEASE_EVERY_MS`] while ended jobs are left to release.
     #[must_use]
     pub fn sweep_due(&self, now_ms: u64) -> bool {
         let c = &self.state.component;
-        if c.head.last_sweep_ms.saturating_add(SWEEP_EVERY_MS) > now_ms {
+        if c.head.last_sweep_ms.saturating_add(self.sweep_every_ms()) > now_ms {
             return false;
         }
         let final_ms = u64::from(self.result_days()) * DAY_MS;
@@ -1733,6 +1736,9 @@ impl AppMachine {
         });
         cache_due
             || c.blobs.idle_due(now_ms)
+            || self.job_expiry_due(now_ms)
+            || self.has_releasing()
+            || (c.tables.jobs().first("slim", &[])).is_some_and(|(_, j)| j.slim_due(now_ms))
             || c.head.finished_pipelines.iter().any(|id| {
                 let Some(run) = self.pipeline_head(id) else {
                     return false;
@@ -1743,6 +1749,16 @@ impl AppMachine {
                 (!r.inputs_released && end.saturating_add(INPUT_RETRY_WINDOW_MS) <= now_ms)
                     || (!r.finals_released && end.saturating_add(final_ms) <= now_ms)
             })
+    }
+
+    /// The least time from the last sweep to the next.
+    #[must_use]
+    pub fn sweep_every_ms(&self) -> u64 {
+        if !self.has_releasing() {
+            SWEEP_EVERY_MS
+        } else {
+            RELEASE_EVERY_MS
+        }
     }
 
     /// Releases the holds of the finished runs whose time came at `now_ms`: the inputs

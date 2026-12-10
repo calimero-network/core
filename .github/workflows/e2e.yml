@@ -888,14 +888,12 @@ jobs:
           # restored here could be poisoned by another branch (zizmor cache-poisoning).
           package-manager-cache: false
 
-      # mero-js keeps a copy of core's receipt and stream vectors (its `generate` refreshes them).
+      # mero-js keeps a copy of core's stream vectors (its `generate` refreshes it); its receipt tests read core's file in place.
       - name: mero-js vectors are the ones core produces
         if: matrix.client == 'mero-js'
         run: |
-          for name in receipt-vectors stream-vectors; do
-            cmp crates/client/tests/fixtures/$name.json sdks/clients/mero-js/src/client/fixtures/$name.json \
-              || { echo "::error::run python3 scripts/sdks.py generate mero-js: mero-js's $name differ from crates/client's"; exit 1; }
-          done
+          cmp crates/client/tests/fixtures/stream-vectors.json sdks/clients/mero-js/src/client/fixtures/stream-vectors.json \
+            || { echo "::error::run python3 scripts/sdks.py generate mero-js: mero-js's stream-vectors differ from crates/client's"; exit 1; }
 
       # mero-py keeps a copy of core's stream vectors (its `generate` refreshes it).
       - name: mero-py stream vectors are the ones core produces
@@ -904,14 +902,12 @@ jobs:
           cmp crates/client/tests/fixtures/stream-vectors.json sdks/clients/mero-py/tests/fixtures/stream-vectors.json \
             || { echo "::error::run python3 scripts/sdks.py generate mero-py: mero-py's stream-vectors differ from crates/client's"; exit 1; }
 
-      # mero-kotlin keeps a copy of the same vectors (its `generate` refreshes them).
+      # mero-kotlin keeps a copy of the stream vectors (its `generate` refreshes it); its receipt tests read core's file in place.
       - name: mero-kotlin vectors are the ones core produces
         if: matrix.client == 'mero-kotlin'
         run: |
-          for name in receipt-vectors stream-vectors; do
-            cmp crates/client/tests/fixtures/$name.json sdks/clients/mero-kotlin/mero-core/src/test/resources/fixtures/$name.json \
-              || { echo "::error::run python3 scripts/sdks.py generate mero-kotlin: mero-kotlin's $name differ from crates/client's"; exit 1; }
-          done
+          cmp crates/client/tests/fixtures/stream-vectors.json sdks/clients/mero-kotlin/mero-core/src/test/resources/fixtures/stream-vectors.json \
+            || { echo "::error::run python3 scripts/sdks.py generate mero-kotlin: mero-kotlin's stream-vectors differ from crates/client's"; exit 1; }
 
       # MERO_JS_REQUIRE_COMPUTE makes the pipeline test fail, not skip, so this job cannot pass vacuously.
       - name: mero-js cluster tests

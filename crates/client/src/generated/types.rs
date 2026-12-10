@@ -1411,6 +1411,15 @@ pub struct OpsStatus {
     pub extra: Map<String, Value>,
 }
 
+/// What `POST /apps/{app}/jobs/{job}/cancel` answers: the job cancelled.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct JobCancelled {
+    pub job: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// What `POST /apps/{app}/pipeline-runs/{run}/cancel` answers: the run cancelled.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PipelineCancelled {
@@ -2071,6 +2080,18 @@ pub struct ServedOrigins {
 /// `GET /apps/{app}/pipeline-runs/{run}/receipt`: a pipeline run's receipt (`calimero_client::receipt::PipelineReceipt`) with the signature of the answering node's receipt key over it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SignedPipelineReceipt {
+    /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
+    pub receipt: Value,
+    pub node: u64,
+    pub signature: String,
+    /// The fields this client does not name, as the node sent them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `GET /apps/{app}/jobs/{job}/receipt`: a job's receipt (`calimero_client::receipt::JobReceipt`) with the signature of the answering node's receipt key over it, under its own signature domain.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SignedJobReceipt {
     /// Free-form JSON: its shape is not this API's (see the description around it for whose it is).
     pub receipt: Value,
     pub node: u64,

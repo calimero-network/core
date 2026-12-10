@@ -1011,6 +1011,41 @@ class AppsFacade internal constructor(
         api(passkey, null, emptySet()).apps.intents(app = app, intentsRequest = IntentsRequest(method = method, args = args, idempotencyKey = idempotencyKey, maxUsage = maxUsage))
 
     /**
+     * A job's receipt
+     *
+     * The app's owner only, in a passkey session; an API key is refused. For a job that has ended with every run of it: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proofs (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out. The submitting app reads the same with `jobs.receipt`.
+     *
+     * **Who:** a passkey session (an API key is refused).
+     *
+     * `GET /apps/{app}/jobs/{job}/receipt` (`job_receipt_receipt`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun jobReceiptReceipt(
+        app: kotlin.String,
+        job: kotlin.String,
+        version: kotlin.Long? = null,
+    ): SignedJobReceipt =
+        api(null, null, emptySet()).apps.jobReceiptReceipt(app = app, job = job, version = version)
+
+    /**
+     * Cancel a job
+     *
+     * The app's owner only; an API key is refused. The job ends `cancelled` and its active runs stop; its pending deliveries still go out. The submitter cancels from the app with `jobs.cancel`.
+     *
+     * **Who:** a passkey session (an API key is refused).
+     *
+     * `POST /apps/{app}/jobs/{job}/cancel` (`jobs_cancel`).
+     *
+     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
+     */
+    suspend fun jobsCancel(
+        app: kotlin.String,
+        job: kotlin.String,
+    ): JobCancelled =
+        api(null, null, emptySet()).apps.jobsCancel(app = app, job = job)
+
+    /**
      * A pipeline run as server-sent events
      *
      * Whoever may read the run. Metadata only; at most 64 streams per app per node, and one lasts an hour.

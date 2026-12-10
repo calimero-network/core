@@ -102,9 +102,3 @@ the JavaScript one:
   the Intel-signed collateral for it, valid on 2025-06-27.
 - `rust-sealed-bundle.json`: an HPKE bundle mero-agent-gate (Rust, the `hpke`
   crate) sealed.
-
-## Receipt vectors (`receipts/`)
-
-`receipt-vectors.json` is core's `crates/client/tests/fixtures/receipt-vectors.json`,
-copied by `scripts/refresh-vectors.sh` (sdk.json's `generate`). Never
-edit it here; `ReceiptTests` runs over it.

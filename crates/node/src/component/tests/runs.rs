@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use super::*;
 use crate::job_wire::{
-    sign_report, FailReason, OutputRef, Report, ReportStatus, ReportUsage, MAX_RUN_LOG_BYTES,
+    assignment_digest, sign_report, Assignment, FailReason, OutputRef, Report, ReportStatus,
+    ReportUsage, RunBudget, RunInput, MAX_RUN_LOG_BYTES,
 };
 
 pub(super) const DIGEST: [u8; 32] = [9; 32];
@@ -70,6 +71,54 @@ impl World {
         self.push(&attempt(run, n, signer, DIGEST))
     }
 
+    /// The next attempt of `run`, committing the digest a leader computes for the assignment it
+    /// builds from the run's record and blobs, as `build_assignment` does; answers it.
+    pub(super) fn assign_as_leader(
+        &mut self,
+        run: &str,
+        signer: &SigningKey,
+    ) -> (Applied, [u8; 32]) {
+        let rec = self.record(run);
+        let n = u32::try_from(rec.attempts.len()).unwrap() + 1;
+        let blobs = &self.r.machine.state.component.blobs.records;
+        let inputs = (rec.inputs.iter())
+            .map(|i| {
+                let file = &blobs[&crate::component::parse_hex32(&i.id).unwrap()].file;
+                RunInput {
+                    id: file.content_id().unwrap(),
+                    size: i.size,
+                    sha256: i.sha256.clone(),
+                    segments: file.segments.clone(),
+                }
+            })
+            .collect();
+        let assignment = Assignment {
+            app: self.r.machine.app_id.to_string(),
+            run: run.to_owned(),
+            attempt: n,
+            method: rec.method.clone(),
+            args: rec.args.0.clone(),
+            bundle: rec
+                .compute_bundle
+                .clone()
+                .unwrap_or_else(|| "00".repeat(32)),
+            caller: rec.caller.clone(),
+            owner: "bob".to_owned(),
+            start_ts_ms: rec.start_ts_ms,
+            budget: RunBudget {
+                fuel: rec.caps.fuel,
+                memory_mib: rec.caps.memory_mib,
+                wall_secs: rec.caps.wall_secs,
+            },
+            inputs,
+            seed: vec![1, 2, 3],
+            token: "ab".repeat(32),
+            signature: String::new(),
+        };
+        let digest = assignment_digest(&assignment).unwrap();
+        (self.push(&attempt(run, n, signer, digest)), digest)
+    }
+
     /// A valid job final of `run`'s latest attempt, to edit.
     pub(super) fn done(&self, run: &str, signer: &SigningKey) -> FinalEntry {
         let n = u32::try_from(self.record(run).attempts.len()).unwrap();
@@ -94,6 +143,7 @@ impl World {
             id_seq: 7,
             origins: Default::default(),
             pins: Vec::new(),
+            charged: 0,
         }
     }
 
@@ -150,7 +200,43 @@ fn attempt(run: &str, n: u32, signer: &SigningKey, digest: [u8; 32]) -> Componen
         assignment_digest: hex::encode(digest),
         ts_ms: 100 + u64::from(n),
         job_attestation: Some(job_doc(signer, u64::from(n) + 40)),
+        owner: "bob".into(),
     }))
+}
+
+#[test]
+fn an_attempts_assignment_names_the_owner_its_entry_recorded() {
+    let mut w = World::new();
+    w.start("r1");
+    let k = job_key(1);
+    let a = w.push(&attempt("r1", 1, &k, DIGEST));
+    assert!(!a.conflict, "{a:?}");
+    let rec = w.r.machine.run_record("r1").unwrap();
+    assert_eq!(rec.owner, "alice", "the owner when the run started");
+    assert_eq!(rec.attempt(1).unwrap().owner, "bob");
+    assert_eq!(
+        rec.owner_of(1, "carol"),
+        "bob",
+        "a new leader builds the same bytes"
+    );
+    assert_eq!(
+        rec.owner_of(2, "carol"),
+        "carol",
+        "the next attempt reads it again"
+    );
+    w.start("r2");
+    let ComponentCmd::ComputeAttempt(mut before) = attempt("r2", 1, &k, DIGEST) else {
+        unreachable!()
+    };
+    before.owner.clear();
+    let a = w.push(&ComponentCmd::ComputeAttempt(before));
+    assert!(!a.conflict, "{a:?}");
+    let rec = w.r.machine.run_record("r2").unwrap();
+    assert_eq!(
+        rec.owner_of(1, "carol"),
+        "alice",
+        "an entry from before names none"
+    );
 }
 
 /// A job node's attestation of `signer`'s key, as a leader would record it.
@@ -456,6 +542,7 @@ fn an_attempt_needs_an_active_run_without_a_cancel_and_hash_spelled_keys() {
             assignment_digest: digest,
             ts_ms: 1,
             job_attestation: None,
+            owner: String::new(),
         }));
         assert_eq!(
             why(&w.push(&bad)),
@@ -1246,7 +1333,7 @@ fn the_entries_have_a_fixed_wire_shape() {
             "op": "computeAttempt", "args": { "run": "r1", "attempt": 1, "node": 41,
             "jobKey": hex::encode(k.verifying_key().to_bytes()),
             "assignmentDigest": hex::encode(DIGEST), "tsMs": 101,
-            "jobAttestation": serde_json::to_value(job_doc(&k, 41)).unwrap() }
+            "jobAttestation": serde_json::to_value(job_doc(&k, 41)).unwrap(), "owner": "bob" }
         })
     );
     let wire = |o| serde_json::to_value(o).unwrap();
@@ -2492,4 +2579,38 @@ fn an_export_row_counts_the_files_its_entry_does_not_name() {
     assert_eq!(owner_cmd(&mut w, &exported).status, Status::Ok);
     let log = w.r.machine.bytes_egress(true).export_rows;
     assert_eq!((log[0].refs.len(), log[0].ref_count), (1, 100_000));
+}
+
+/// What the collect queue gives back for run `run` itself, past its files.
+fn run_dropped(w: &World, run: &str) -> u64 {
+    let queued = &w.r.machine.state.component.head.collect_files;
+    queued
+        .get(&format!("run-drop:{run}"))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// Ends app run `run` done with output `out(1)`, its leader having charged `charged` for it.
+fn done_charged(w: &mut World, run: &str, charged: u64) {
+    w.start(run);
+    let _a = w.assign(run, &job_key(1));
+    let mut entry = w.done(run, &job_key(1));
+    entry.charged = charged;
+    let a = w.finish(entry);
+    assert!(a.status == Status::Ok, "{a:?}");
+}
+
+#[test]
+fn an_output_two_app_runs_both_charged_for_is_kept_once_and_the_other_charge_given_back() {
+    let mut w = World::new();
+    let size = out(1).size;
+    done_charged(&mut w, "r1", size);
+    done_charged(&mut w, "r2", size);
+    assert_eq!((run_dropped(&w, "r1"), run_dropped(&w, "r2")), (0, size));
+    done_charged(&mut w, "r3", 0);
+    assert_eq!(
+        run_dropped(&w, "r3"),
+        0,
+        "staged once the app held the bytes: never charged, nothing back"
+    );
 }

@@ -163,6 +163,13 @@ impl Node {
         }
     }
 
+    /// Skips this node's hand-over command after an app transfer while `lost`, as a leader gone
+    /// before it was proposed would. Tests only.
+    #[cfg(feature = "testing")]
+    pub fn lose_hand_over_commands(&self, lost: bool) {
+        self.probes.hand_over_lost.store(lost, Ordering::SeqCst);
+    }
+
     /// Hold every read-index request this node sends to other groups' leaders in its queue
     /// while `on`, and send the queues as they stand once it is lifted, so a test sees
     /// requests to one leader go together however the runner spaces the access checks out.

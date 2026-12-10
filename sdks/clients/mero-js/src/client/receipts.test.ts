@@ -11,11 +11,19 @@ import { governanceCanonical, receiptKeyBinding } from '../recovery/backup-files
 import binding from '../recovery/rust-binding.json';
 import { CalimeroClient } from './calimero-client.js';
 import {
+  jobAssignmentMessage,
   jobKeyBinding,
+  jobRunAttestation,
   jobScratchBinding,
   reportMessage,
   verifyAppCluster,
+  verifyJobAttestation,
+  verifyJobReceipt,
+  verifyJobReceiptSignature,
+  type JobAssignment,
+  type JobExpect,
   verifyJobReports,
+  verifyJobRuns,
   verifyPipelineReceipt,
   verifyReceiptSignature,
   receiptMessage,
@@ -26,8 +34,7 @@ import {
   type ReportFields,
 } from './receipts.js';
 
-// fixtures/receipt-vectors.json is core's `receipt_vectors` test output (refresh it with
-// `pnpm refresh:vectors`); core's e2e `clients` job fails when this copy differs from its own.
+// core's `receipt_vectors` test output, read where core keeps it (crates/client/tests/fixtures).
 interface Vectors {
   bindings: { receiptKey: string; governance: Governance; governanceCanonical: string; cluster: string; node: number; binding: string }[];
   nonce: string;
@@ -40,14 +47,31 @@ interface Vectors {
   /** Raw JSON of answers signed over params with floats, and with integers past 2^53. */
   floatAnswerText: string;
   bigNumberAnswerText: string;
+  loneSurrogateAnswerText: string;
+  loneSurrogateNodeAnswerText: string;
   reportMessages: (ReportFields & { messageHex: string; sha256: string })[];
+  assignmentMessages: { app: string; run: string; attempt: number; assignment: JobAssignment; messageHex: string; sha256: string }[];
   jobKeyBindings: { transportKey: string; jobKey: string; release: string; cluster: string; node: number; clusterIdentity: string | null; binding: string }[];
   jobScratchBindings: { inner: string; scratch: string; kms: Record<string, unknown> | null; binding: string }[];
   jobReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer };
+  jobRunReceipt: { clusterIdentity: string; jobNonce: string; answer: ReceiptAnswer; handedOnAnswer: ReceiptAnswer; largeFileAnswer: ReceiptAnswer; expect: JobExpect; refused: { what: string; stage: 'signature' | 'runs'; error?: string; expect?: JobExpect; ops: [string, unknown?][] }[] };
 }
 const v = JSON.parse(
-  readFileSync(fileURLToPath(new URL('./fixtures/receipt-vectors.json', import.meta.url)), 'utf8'),
+  readFileSync(fileURLToPath(new URL('../../../../../crates/client/tests/fixtures/receipt-vectors.json', import.meta.url)), 'utf8'),
 ) as Vectors;
+
+/** `base` with the `[pointer, value]` sets and `[pointer]` removals of `ops` applied (the file keeps each refused answer as its edits). */
+function patched<T>(base: T, ops: [string, unknown?][]): T {
+  const out = structuredClone(base) as Record<string, unknown>;
+  for (const [path, ...value] of ops) {
+    const keys = path.split('/').slice(1);
+    const last = keys.pop() as string;
+    const holder = keys.reduce<any>((o, k) => o[k], out);
+    if (value.length === 0) delete holder[last];
+    else holder[last] = value[0];
+  }
+  return out as T;
+}
 
 const MOCK: NodePolicy = { allowMock: true };
 const APP = 'app-1';
@@ -442,6 +466,23 @@ describe("each job's report (core receipt_vectors)", () => {
     }
   });
 
+  it('rebuilds every assignment digest message core hashes', async () => {
+    expect(v.assignmentMessages.length).toBeGreaterThan(0);
+    for (const m of v.assignmentMessages) {
+      const message = jobAssignmentMessage(m.app, m.run, m.attempt, m.assignment);
+      expect(hex(message)).toBe(m.messageHex);
+      expect(hex(new Uint8Array(await crypto.subtle.digest('SHA-256', message)))).toBe(m.sha256);
+    }
+  });
+
+  it('refuses an assignment it cannot write', () => {
+    const { app, run, attempt, assignment: a } = v.assignmentMessages[0];
+    expect(() => jobAssignmentMessage(app, run, attempt, { ...a, caller: 'AB' })).toThrow('lowercase hex');
+    expect(() => jobAssignmentMessage(app, run, attempt, { ...a, caller: 'abc' })).toThrow('lowercase hex');
+    expect(() => jobAssignmentMessage(app, run, attempt, { ...a, startTsMs: '18446744073709551616' })).toThrow('not a decimal integer');
+    expect(() => jobAssignmentMessage(app, run, attempt, { ...a, bundle: 'AB'.repeat(32) })).toThrow('lowercase hex digits');
+  });
+
   it('rebuilds every job key binding core computes', async () => {
     for (const b of v.jobKeyBindings) {
       const identity = b.clusterIdentity === null ? undefined : fromHex(b.clusterIdentity, 'identity', 32);
@@ -826,5 +867,132 @@ describe('the answer and the attestation keep to core schema', () => {
       r.jobAttestations[JOB_KEY][field] = 5;
       await refusedAs(r, `${field} is not an object`);
     }
+  });
+});
+
+describe('a job receipt (core receipt_vectors jobRunReceipt)', () => {
+  const { answer, refused, jobNonce, expect: held } = v.jobRunReceipt;
+
+  it('verifies: its signature, its runs, and each job key attestation', async () => {
+    const receipt = await verifyJobReceiptSignature(answer, keyOf('1'), held);
+    const keys = await verifyJobRuns(receipt);
+    expect(keys.size).toBeGreaterThan(0);
+    for (const [key, node] of keys) {
+      const doc = jobRunAttestation(receipt, receipt.jobAttestations![key].cluster, key, node);
+      expect(doc.nonce).toBe(jobNonce);
+      await verifyJobAttestation(receipt, doc.cluster, key, node, MOCK);
+    }
+  });
+
+  it('is refused at the stage each refused vector names, and not before, for the reason it names', async () => {
+    expect(refused.length).toBeGreaterThan(0);
+    const reason = (e: unknown) => {
+      expect(Object.getPrototypeOf(e)).toBe(Error.prototype); // the verifier's own refusal, not a TypeError
+      return (e as Error).message;
+    };
+    for (const r of refused) {
+      let said = '';
+      const refusedAnswer = patched(answer, r.ops);
+      const heldTo = r.expect ?? held;
+      if (r.stage === 'signature') {
+        said = await verifyJobReceiptSignature(refusedAnswer, keyOf('1'), heldTo).then(
+          () => expect.fail(`${r.what} was not refused`),
+          reason,
+        );
+      } else {
+        const receipt = await verifyJobReceiptSignature(refusedAnswer, keyOf('1'), heldTo);
+        said = await verifyJobRuns(receipt).then(() => expect.fail(`${r.what} was not refused`), reason);
+      }
+      if (r.error) expect(said, r.what).toContain(r.error);
+    }
+  });
+
+  it('refuses a minVersion that is not a positive integer', async () => {
+    for (const minVersion of [null, '2', 0, -1, 1.5, NaN]) {
+      await expect(verifyJobReceiptSignature(answer, keyOf('1'), { ...held, minVersion } as unknown as JobExpect), String(minVersion)).rejects.toThrow('minVersion');
+    }
+  });
+
+  it('is not a pipeline receipt, and a pipeline receipt is not a job receipt', async () => {
+    await expect(verifyJobReceiptSignature(jobAnswer, keyOf('1'), held)).rejects.toThrow('not signed by that key');
+    await expect(verifyReceiptSignature(answer, keyOf('1'))).rejects.toThrow('not signed by that key');
+  });
+
+  it('refuses a run id spelled with a leading zero, a sign or another job', async () => {
+    const receipt = await verifyJobReceiptSignature(answer, keyOf('1'), held);
+    for (const run of ['t00', 't+1', 's0.01', 's0.', 'x0', '']) {
+      const bad = { ...receipt, runs: [{ ...receipt.runs[0], run: `${receipt.job}:${run}` }] };
+      await expect(verifyJobRuns(bad), run).rejects.toThrow('is no run of job');
+    }
+    await expect(verifyJobRuns({ ...receipt, runs: [{ ...receipt.runs[0], run: 'other:t0' }] })).rejects.toThrow('is no run of job');
+  });
+
+  it('refuses a run listed twice and a version 1 receipt', async () => {
+    const receipt = await verifyJobReceiptSignature(answer, keyOf('1'), held);
+    await expect(verifyJobRuns({ ...receipt, runs: [receipt.runs[0], receipt.runs[0]] })).rejects.toThrow('out of start order or twice');
+    await expect(verifyJobRuns({ ...receipt, version: 1 })).rejects.toThrow('only version 2');
+  });
+
+  it('is held to the one-call verifier: strict by default, every refused vector refused', async () => {
+    const ok = await verifyJobReceipt(answer, keyOf('1'), { app: held.app, job: held.job });
+    expect(ok.keys.size).toBeGreaterThan(0);
+    expect(ok.receipt.version).toBe(2);
+    for (const r of refused.filter((r) => r.expect?.minVersion !== 1)) {
+      const refusal = expect(verifyJobReceipt(patched(answer, r.ops), keyOf('1'), r.expect ?? held), r.what).rejects;
+      await (r.error ? refusal.toThrow(r.error) : refusal.toThrow());
+    }
+  });
+
+  it('refuses version 1 by default and at minVersion 1, and accepts it only with skipRuns, with no keys', async () => {
+    const v1 = refused.find((r) => r.what === 'version 1')!;
+    const v1Answer = patched(answer, v1.ops);
+    await expect(verifyJobReceipt(v1Answer, keyOf('1'), { app: held.app, job: held.job })).rejects.toThrow('below the 2 expected');
+    await expect(verifyJobReceipt(v1Answer, keyOf('1'), v1.expect!)).rejects.toThrow('only version 2');
+    expect((await verifyJobReceiptSignature(v1Answer, keyOf('1'), v1.expect!)).version).toBe(1);
+    const accepted = await verifyJobReceipt(v1Answer, keyOf('1'), { ...v1.expect!, skipRuns: true });
+    expect(accepted.receipt.version).toBe(1);
+    expect(accepted.keys.size).toBe(0);
+  });
+
+  it('verifies a receipt whose delivered file is 2^63 bytes, as the plain answer does', async () => {
+    const receipt = await verifyJobReceiptSignature(v.jobRunReceipt.largeFileAnswer, keyOf('1'), held);
+    expect(receipt.deliveries.some((d) => d.file.size >= 2 ** 63)).toBe(true);
+    expect([...(await verifyJobRuns(receipt)).keys()]).toEqual([...(await verifyJobRuns(await verifyJobReceiptSignature(answer, keyOf('1'), held))).keys()]);
+    expect((await verifyJobReceipt(v.jobRunReceipt.largeFileAnswer, keyOf('1'), held)).keys.size).toBeGreaterThan(0);
+  });
+
+  it('refuses a receipt whose runs fail, and accepts it with skipRuns', async () => {
+    const bad = refused.find((r) => r.stage === 'runs')!;
+    const badAnswer = patched(answer, bad.ops);
+    await expect(verifyJobReceipt(badAnswer, keyOf('1'), held)).rejects.toThrow(bad.error ?? '');
+    const skipped = await verifyJobReceipt(badAnswer, keyOf('1'), { ...held, skipRuns: true });
+    expect(skipped.keys.size).toBe(0);
+  });
+
+  it('verifies an answer whose owner is the app\'s former owner, naming the same job key', async () => {
+    const handed = v.jobRunReceipt.handedOnAnswer;
+    const receipt = await verifyJobReceiptSignature(handed, keyOf('1'), held);
+    expect((receipt as { owner?: string }).owner).toBe('former-owner-account');
+    const keys = await verifyJobRuns(receipt);
+    expect([...keys.keys()]).toEqual([...(await verifyJobRuns(await verifyJobReceiptSignature(answer, keyOf('1'), held))).keys()]);
+    expect((await verifyJobReceipt(handed, keyOf('1'), held)).keys).toEqual(keys);
+  });
+
+  describe('a lone surrogate anywhere in the answer', () => {
+    const inReceipt = () => JSON.parse(v.loneSurrogateAnswerText) as ReceiptAnswer;
+    const inNode = () => JSON.parse(v.loneSurrogateNodeAnswerText) as ReceiptAnswer;
+    const inKey = () => ({ ...answer, receipt: { ...(answer.receipt as object), ['k\ud800']: 1 } }) as ReceiptAnswer;
+    const inUnknownField = () => ({ ...answer, node: 1, extra: ['\udc00'] }) as unknown as ReceiptAnswer;
+    for (const [what, make] of Object.entries({ inReceipt, inNode, inKey, inUnknownField })) {
+      it(`is refused before the signature or schema: ${what}`, async () => {
+        await expect(verifyReceiptSignature(make(), keyOf('1'))).rejects.toThrow('lone surrogate');
+        await expect(verifyJobReceiptSignature(make(), keyOf('1'), held)).rejects.toThrow('lone surrogate');
+        await expect(verifyJobReceipt(make(), keyOf('1'), held)).rejects.toThrow('lone surrogate');
+      });
+    }
+
+    it('is refused by the one-call pipeline verifier before the node is looked at', async () => {
+      await expect(verifyPipelineReceipt(cluster([{ node: 1 }]), APP, RUN, inNode(), MOCK)).rejects.toThrow('lone surrogate');
+    });
   });
 });

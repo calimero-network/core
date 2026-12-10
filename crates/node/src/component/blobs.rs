@@ -162,6 +162,9 @@ pub struct BlobRecord {
     pub idle_since_ms: u64,
     /// What opening the file needs beyond the ciphertext.
     pub file: FileSeal,
+    /// A job's copy its submit's entry did not pay for: forgetting it gives back nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncharged: bool,
 }
 
 /// Whether recording a ref that names `sources` would give the file in `records` more origins
@@ -249,6 +252,7 @@ impl BlobRecord {
                 scope: mark.scope.clone(),
                 sources: Vec::new(),
             },
+            uncharged: false,
         };
         Some((id, record))
     }
@@ -496,7 +500,7 @@ impl BlobTable {
         ts_ms: u64,
         sources: &[String],
     ) {
-        self.add_sealed(tx, mark, ts_ms, false, sources, |_| {});
+        let _new = self.add_sealed(tx, mark, ts_ms, false, sources, |_| {});
     }
 
     /// [`Self::add_file`] for a file `uploader` uploaded.
@@ -507,7 +511,7 @@ impl BlobTable {
         ts_ms: u64,
         uploader: Option<String>,
     ) {
-        self.add_sealed(tx, mark, ts_ms, false, &[], |seal| {
+        let _new = self.add_sealed(tx, mark, ts_ms, false, &[], |seal| {
             seal.uploader = uploader;
             seal.sources.clear();
         });
@@ -522,20 +526,21 @@ impl BlobTable {
         uploader: String,
         sources: &[String],
     ) {
-        self.add_sealed(tx, mark, ts_ms, false, sources, |seal| {
+        let _new = self.add_sealed(tx, mark, ts_ms, false, sources, |seal| {
             seal.uploader = Some(uploader);
         });
     }
 
-    /// [`Self::add_file`] for an output of a done compute run: the file may be published.
+    /// [`Self::add_file`] for an output of a done compute run: the file may be published. Whether
+    /// the app had no file of its bytes.
     pub fn add_output(
         &mut self,
         tx: &mut StateTx<'_>,
         mark: &FileMark,
         ts_ms: u64,
         sources: &[String],
-    ) {
-        self.add_sealed(tx, mark, ts_ms, true, sources, |seal| seal.output = true);
+    ) -> bool {
+        self.add_sealed(tx, mark, ts_ms, true, sources, |seal| seal.output = true)
     }
 
     /// Records `record`'s bytes as the job file `key`, a record only its job uses and never an
@@ -610,7 +615,7 @@ impl BlobTable {
         ts_ms: u64,
         sources: &[String],
     ) {
-        self.add_sealed(tx, mark, ts_ms, false, sources, |seal| seal.log = true);
+        let _new = self.add_sealed(tx, mark, ts_ms, false, sources, |seal| seal.log = true);
     }
 
     /// `keep_scope`: the mark's run scope is taken, which only a path that judged it may do.
@@ -622,9 +627,9 @@ impl BlobTable {
         keep_scope: bool,
         sources: &[String],
         tag: impl FnOnce(&mut FileSeal),
-    ) {
+    ) -> bool {
         let Some((id, mut record)) = BlobRecord::sealed(mark, ts_ms) else {
-            return;
+            return false;
         };
         if !keep_scope {
             record.file.scope = None;
@@ -659,12 +664,13 @@ impl BlobTable {
             if kept != *prev {
                 self.put(tx, id, kept);
             }
-            return;
+            return false;
         }
         tag(&mut record.file);
         record.file.sources = sources;
         let _new = self.idle.insert((ts_ms, id));
         self.put(tx, id, record);
+        true
     }
 
     /// Forget a blob; whether the app held it.
@@ -719,7 +725,9 @@ impl BlobTable {
             .collect();
         due.into_iter()
             .filter_map(|(_, id)| {
-                let size = self.records.get(&id).map(|r| r.size);
+                let size = (self.records.get(&id))
+                    .filter(|r| !r.uncharged)
+                    .map(|r| r.size);
                 self.forget(tx, &id).then_some((id, size))
             })
             .collect()

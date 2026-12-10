@@ -69,6 +69,18 @@ mod backend {
     pub fn job_status(_id: &str) -> Result<super::JobStatus, String> {
         core::arch::wasm32::unreachable()
     }
+
+    pub fn cancel_job(_id: &str) -> Result<(), String> {
+        core::arch::wasm32::unreachable()
+    }
+
+    pub fn job_receipt(_id: &str, _evidence: bool) -> Result<String, String> {
+        core::arch::wasm32::unreachable()
+    }
+
+    pub fn release_job(_id: &str) -> Result<(), String> {
+        core::arch::wasm32::unreachable()
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", not(calimero_compute)))]
@@ -117,6 +129,18 @@ mod backend {
             delivered: s.delivered,
         })
     }
+
+    pub fn cancel_job(id: &str) -> Result<(), String> {
+        crate::bindings::calimero::app::jobs::cancel(id)
+    }
+
+    pub fn job_receipt(id: &str, evidence: bool) -> Result<String, String> {
+        crate::bindings::calimero::app::jobs::receipt(id, evidence)
+    }
+
+    pub fn release_job(id: &str) -> Result<(), String> {
+        crate::bindings::calimero::app::jobs::release(id)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -144,6 +168,18 @@ mod backend {
     }
 
     pub fn job_status(_id: &str) -> Result<super::JobStatus, String> {
+        Err("jobs need a node".to_owned())
+    }
+
+    pub fn cancel_job(_id: &str) -> Result<(), String> {
+        Err("jobs need a node".to_owned())
+    }
+
+    pub fn job_receipt(_id: &str, _evidence: bool) -> Result<String, String> {
+        Err("jobs need a node".to_owned())
+    }
+
+    pub fn release_job(_id: &str) -> Result<(), String> {
         Err("jobs need a node".to_owned())
     }
 }
@@ -216,6 +252,23 @@ pub fn submit_job(job: JobSubmit<'_>) -> std::result::Result<String, String> {
 /// Job `id`'s status, or the node's refusal code.
 pub fn job_status(id: &str) -> std::result::Result<JobStatus, String> {
     backend::job_status(id)
+}
+
+/// Cancels job `id`, which the call's caller submitted and is still running; its pending
+/// deliveries still go out. The node's refusal code otherwise.
+pub fn cancel_job(id: &str) -> std::result::Result<(), String> {
+    backend::cancel_job(id)
+}
+
+/// The signed receipt of an ended job as JSON, or the node's refusal code; in a view only.
+pub fn job_receipt(id: &str, evidence: bool) -> std::result::Result<String, String> {
+    backend::job_receipt(id, evidence)
+}
+
+/// Lets go of the caller's ended job: the node frees the files and state a resume needs; its
+/// receipt, status and reason stay 90 days. Only its submitter, in a logged write.
+pub fn release_job(id: &str) -> std::result::Result<(), String> {
+    backend::release_job(id)
 }
 
 /// Asks for an active run to end: its result method then receives a cancelled outcome.

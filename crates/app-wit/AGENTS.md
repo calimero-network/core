@@ -5,7 +5,7 @@ is declared in one WIT file, and this crate tells the engine which of those inte
 component may import.
 
 - **Crate**: `calimero-app-wit` (`publish = false`)
-- **WIT**: `wit/calimero-app.wit` (package `calimero:app@1.0.2`); vendored WASI 0.2.12 in `wit/deps/`
+- **WIT**: `wit/calimero-app.wit` (package `calimero:app@1.0.5`); vendored WASI 0.2.12 in `wit/deps/`
 - **Rust**: `src/lib.rs`, the version constants and the import allow-lists
 - **Spec**: [What the host offers a cloud run](https://calimero-network.github.io/core/protocol/execution/#what-the-host-offers-a-cloud-run), [Kinds of run](https://calimero-network.github.io/core/protocol/execution/#kinds-of-run); the WIT is the authority, the docs explain it
 
@@ -80,7 +80,7 @@ A run cannot start runs: `start` and `cancel` are in `runs`.
 ## How the allow-lists are enforced
 
 `src/lib.rs` exports three lists, spelled the way a component names its imports
-(`calimero:app/storage@1.0.2`, `wasi:io/poll@0.2.12`):
+(`calimero:app/storage@1.0.5`, `wasi:io/poll@0.2.12`):
 
 | Function | Holds |
 | --- | --- |
@@ -112,7 +112,7 @@ is built from them, so a version bump touches one line:
 ```rust
 const COMPUTE_ALLOWED_IMPORTS: &[&str] =
     with_guest_wasi![app!("types"), app!("files"), app!("job")];
-// = ["calimero:app/types@1.0.2", …, "wasi:io/error@0.2.12", …]
+// = ["calimero:app/types@1.0.5", …, "wasi:io/error@0.2.12", …]
 ```
 
 `with_guest_wasi!` appends the WASI set both worlds share, so the two lists cannot drift
@@ -128,6 +128,9 @@ Each patch only adds; nothing existing changes.
 | 1.0.0 | The worlds as core 1.0.0 ships them. The numbering started again at 1.0.0: a component built on any `0.y.z` world (core's release candidates) is refused at install and must be rebuilt with this release's SDK. From here a patch only adds, and an older patch of the same minor keeps linking |
 | 1.0.1 | `search.query-any`: the records holding at least `min-match` of the text's words (full-text search has since moved to Confidential Docs, and every query answers so) |
 | 1.0.2 | `jobs.submit` and `jobs.status`: a logged run submits a job a runner method drives, under the budget its caller stated ([Jobs](https://calimero-network.github.io/core/protocol/compute-actions/#jobs)) |
+| 1.0.3 | `jobs.cancel`: a job's submitter cancels it from a logged write |
+| 1.0.4 | `jobs.receipt`: the signed receipt of an ended job, as JSON; a view only ([Job receipts](https://calimero-network.github.io/core/protocol/compute-actions/#job-receipts)) |
+| 1.0.5 | `jobs.release`: a job's submitter frees its ended job's held files and state; its receipt, status and reason stay 90 days |
 
 `context.linked`, `unit-of` and `grant-scope` are answered by the host's `Directory`
 (`crates/app-host/src/types.rs`), which answers none by default.

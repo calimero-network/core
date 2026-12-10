@@ -18,6 +18,8 @@ use calimero_log::{Bytes, StateTx};
 use serde::{Deserialize, Serialize};
 
 use super::blobs::{add_sources, BlobRecord, Blobs};
+use super::job_receipts::{receipt_source, JobReceiptSource, Unready};
+use super::jobs::kept_by;
 use super::tables::AppTables;
 use super::{host_answer, parse_hex32, Applied, FileMark, Outcome};
 use crate::app::AppMachine;
@@ -38,6 +40,7 @@ pub const DEADLINE_GRACE: Duration = Duration::from_secs(60);
 const NOT_ACTIVE: &str = "run is not active";
 const ALREADY_FINAL: &str = "already final";
 const CANCEL_REQUESTED: &str = "cancel was requested";
+const OWNER_CHANGED: &str = "the app changed hands since the job was submitted";
 const OUT_OF_ORDER: &str = "attempt is not the next one";
 const TOO_MANY_ATTEMPTS: &str = "no attempts left";
 const BAD_ATTEMPT_KEYS: &str = "job key or assignment digest is not a hash";
@@ -157,6 +160,9 @@ pub struct Attempt {
     /// The job node's attestation, as its entry carried it; absent in a record from before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_attestation: Option<AttestationDoc>,
+    /// The app's owner its assignment named, read by the leader when it assigned the attempt.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner: String,
 }
 
 /// How a run ended and what it left.
@@ -248,6 +254,17 @@ impl RunRecord {
     #[must_use]
     pub fn attempt(&self, n: u32) -> Option<&Attempt> {
         self.attempts.get(usize::try_from(n.checked_sub(1)?).ok()?)
+    }
+
+    /// The owner attempt `n`'s assignment names: the one recorded with it (the run's, for an
+    /// entry from before), else `current`.
+    #[must_use]
+    pub fn owner_of(&self, n: u32, current: &str) -> String {
+        match self.attempt(n) {
+            Some(a) if a.owner.is_empty() => self.owner.clone(),
+            Some(a) => a.owner.clone(),
+            None => current.to_owned(),
+        }
     }
 }
 
@@ -390,6 +407,8 @@ pub struct AttemptEntry {
     /// only for a pipeline's run and while every replica runs this release, which keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_attestation: Option<AttestationDoc>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner: String,
 }
 
 /// `computeFinal`: the run ended; `result` is what its result method did.
@@ -421,6 +440,9 @@ pub struct FinalEntry {
     /// A job tick's packages new to the job, as the leader resolved them for its starts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pins: Vec<super::jobs::JobPin>,
+    /// The bytes of `outputs` the leader charged when it staged them.
+    #[serde(default, skip_serializing_if = "super::is_zero")]
+    pub charged: u64,
 }
 
 /// The apps the files a run opened were received from (sorted, once each), and whether egress
@@ -454,7 +476,13 @@ struct NodeRuns {
     tables: AppTables,
     ids: Vec<String>,
     open_jobs: Vec<String>,
+    /// Signs a job's receipt; only a view's provider has one.
+    signer: Option<ReceiptSigner>,
 }
+
+/// Builds and signs the receipt of a job source as JSON, or names the refusal.
+pub type ReceiptSigner =
+    Arc<dyn Fn(&JobReceiptSource, bool) -> Result<String, String> + Send + Sync>;
 
 impl host::Runs for NodeRuns {
     fn active(&self) -> Result<Vec<host::ActiveRun>, String> {
@@ -489,6 +517,7 @@ impl host::Runs for NodeRuns {
         Ok(host::OpenJobs {
             all: self.open_jobs.len(),
             by_account,
+            kept: caller.account().map_or(0, |a| kept_by(&self.tables, a)),
         })
     }
 
@@ -502,19 +531,54 @@ impl host::Runs for NodeRuns {
                 wall_ms: job.budget.used.wall_ms,
             },
             delivered: job.delivered,
+            submitter: job.principal.account().map(str::to_owned),
         }))
+    }
+
+    fn job_receipt(&self, id: &str, evidence: bool) -> Result<Result<String, String>, String> {
+        let source = match receipt_source(&self.tables, id, evidence) {
+            Ok(source) => source,
+            Err(Unready::Unreadable(e)) => return Err(e),
+            Err(why) => return Ok(Err(why.code().to_owned())),
+        };
+        let Some(sign) = &self.signer else {
+            return Ok(Err(host::RECEIPT_VIEW_ONLY.to_owned()));
+        };
+        sign(&source, evidence).map(Ok)
     }
 }
 
 impl Outcome {
-    /// Names the owner of the app for the runs this outcome starts.
-    pub fn name_owner(&mut self, owner: &str) {
+    /// Names the owner of the app for the runs this outcome starts, and its release for the jobs
+    /// it submits, with the owner they were submitted under.
+    pub fn name_app(&mut self, owner: &str, release: &str) {
         for start in &mut self.compute_starts {
             owner.clone_into(&mut start.owner);
         }
         for change in &mut self.job_changes {
-            let super::jobs::JobChange::Submit { owner: named, .. } = change;
-            owner.clone_into(named);
+            if let super::jobs::JobChange::Submit {
+                release: named,
+                owner: named_owner,
+                ..
+            } = change
+            {
+                release.clone_into(named);
+                owner.clone_into(named_owner);
+            }
+        }
+    }
+
+    /// Charges each submit for the job's copies of the files in `records`, with the entry.
+    pub fn charge_job_copies(&mut self, records: &super::blobs::Blobs) {
+        for change in &mut self.job_changes {
+            if let super::jobs::JobChange::Submit {
+                submission,
+                charged,
+                ..
+            } = change
+            {
+                *charged = super::jobs::copy_bytes(records, submission);
+            }
         }
     }
 }
@@ -609,8 +673,19 @@ impl AppMachine {
     /// whose result method this is: it is left out, so its slot is free for what the method starts.
     #[must_use]
     pub fn runs_provider(&self, ending: Option<&str>) -> Arc<dyn host::Runs> {
+        self.runs_provider_signing(ending, None)
+    }
+
+    /// As `runs_provider`, with a signer for job receipts, for a view.
+    #[must_use]
+    pub fn runs_provider_signing(
+        &self,
+        ending: Option<&str>,
+        signer: Option<ReceiptSigner>,
+    ) -> Arc<dyn host::Runs> {
         match self.state.kv.group() {
             Some(_) => Arc::new(NodeRuns {
+                signer,
                 tables: self.state.component.tables.clone(),
                 ids: self
                     .active_runs()
@@ -735,6 +810,9 @@ impl AppMachine {
         if record.cancel_requested {
             return no_op(CANCEL_REQUESTED);
         }
+        if (record.job.as_deref()).is_some_and(|job| !self.job_keeps_owner(job, &entry.owner)) {
+            return no_op(OWNER_CHANGED);
+        }
         if entry.attempt > MAX_ATTEMPTS {
             return no_op(TOO_MANY_ATTEMPTS);
         }
@@ -760,6 +838,7 @@ impl AppMachine {
             assignment_digest: entry.assignment_digest.clone(),
             ts_ms: entry.ts_ms,
             job_attestation: entry.job_attestation.clone(),
+            owner: entry.owner.clone(),
         });
         self.put_run(record);
         host_answer(index, true, "")
@@ -815,9 +894,18 @@ impl AppMachine {
         // Only a signed done report carries outputs (`check_final`), so these are a done run's.
         let taint = &entry.origins.sources;
         if record.job.is_none() {
+            let mut kept = 0;
             for output in &entry.outputs {
                 let blobs = &mut self.state.component.blobs;
-                blobs.add_output(tx, output, entry.ts_ms, taint);
+                if blobs.add_output(tx, output, entry.ts_ms, taint) {
+                    kept += output.size;
+                }
+            }
+            // Another final may have made the same bytes since this one's leader charged them.
+            let unkept = entry.charged.saturating_sub(kept);
+            if unkept > 0 {
+                let drop = format!("run-drop:{}", entry.run);
+                (self.state.component).queue_collect(drop, Some(unkept));
             }
         }
         if let (Some(log), Some(held)) = (log, &record.log) {
@@ -827,7 +915,7 @@ impl AppMachine {
         }
         let result = entry.report.as_ref().map_or(&[][..], |r| &r.result[..]);
         let result = if entry.origins.closed { &[] } else { result };
-        Self::write_step_proof(&self.state.component.tables, &record, entry);
+        self.write_step_proof(&record, entry);
         let tainted = !taint.is_empty();
         self.settle_step_run(tx, &record, &entry.outputs, (result, tainted), entry.ts_ms);
         self.end_job_run(tx, &record, entry);

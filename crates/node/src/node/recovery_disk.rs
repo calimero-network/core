@@ -505,6 +505,7 @@ mod segment_tests {
                 content_type: None,
                 sources: Vec::new(),
             },
+            uncharged: false,
         };
         calimero_log::PortableRow::Hidden {
             tag: rows::CBLOB,

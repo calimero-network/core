@@ -28,16 +28,15 @@ import org.junit.Test
 import java.math.BigInteger
 
 /**
- * mero-js `client/receipts.test.ts`, over core's `receipt_vectors` (`fixtures/receipt-vectors.json`,
- * a copy of `crates/client/tests/fixtures/receipt-vectors.json` made by
- * `scripts/refresh-vectors.sh`).
+ * mero-js `client/receipts.test.ts`, over core's `receipt_vectors`
+ * (`crates/client/tests/fixtures/receipt-vectors.json`, a test resource of this module in place).
  */
 @Suppress("LargeClass", "UNCHECKED_CAST")
 class ReceiptsTest {
     private val v: JsonObject =
         Json
             .parseToJsonElement(
-                checkNotNull(javaClass.classLoader?.getResourceAsStream("fixtures/receipt-vectors.json")).use { it.readBytes().decodeToString() },
+                checkNotNull(javaClass.classLoader?.getResourceAsStream("receipt-vectors.json")).use { it.readBytes().decodeToString() },
             ).jsonObject
 
     private fun s(
@@ -142,12 +141,12 @@ class ReceiptsTest {
                     resultSha256 = job.t("resultSha256"),
                     outputs =
                         proof.l("outputs").mapIndexed { i, o ->
-                            JobOutput(o.t("id"), ((o as Map<String, Any?>)["size"] as JsonPrimitive).long, o.t("sha256"), (segments[i] as List<Any?>).map { (it as JsonPrimitive).content })
+                            JobOutput(o.t("id"), BigInteger(((o as Map<String, Any?>)["size"] as JsonPrimitive).content), o.t("sha256"), (segments[i] as List<Any?>).map { (it as JsonPrimitive).content })
                         },
                     usage = listOf(proof.o("usage").t("cpuMicros"), proof.o("usage").t("gibMicros"), proof.o("usage").t("fuel")),
                     log =
                         (job["log"] as? MutableMap<String, Any?>)?.let { l ->
-                            JobOutput(l.t("id"), (l["size"] as JsonPrimitive).long, l.t("sha256"), l.l("segments").map { (it as JsonPrimitive).content })
+                            JobOutput(l.t("id"), BigInteger((l["size"] as JsonPrimitive).content), l.t("sha256"), l.l("segments").map { (it as JsonPrimitive).content })
                         },
                 ),
             )
@@ -498,7 +497,54 @@ class ReceiptsTest {
         }
     }
 
-    private fun outputOf(o: JsonObject) = JobOutput(s(o, "id"), o.getValue("size").jsonPrimitive.long, s(o, "sha256"), o.getValue("segments").jsonArray.map { it.jsonPrimitive.content })
+    private fun assignmentOf(a: JsonObject) =
+        JobAssignment(
+            method = s(a, "method"),
+            argsSha256 = s(a, "argsSha256"),
+            bundle = s(a, "bundle"),
+            caller = s(a, "caller"),
+            owner = s(a, "owner"),
+            startTsMs = s(a, "startTsMs"),
+            fuel = s(a, "fuel"),
+            memoryMib = a.getValue("memoryMib").jsonPrimitive.long,
+            wallSecs = a.getValue("wallSecs").jsonPrimitive.long,
+            inputs =
+                a.getValue("inputs").jsonArray.map {
+                    FileRef(
+                        s(it.jsonObject, "id"),
+                        BigInteger(
+                            it.jsonObject
+                                .getValue("size")
+                                .jsonPrimitive.content,
+                        ),
+                        s(it.jsonObject, "sha256"),
+                    )
+                },
+        )
+
+    @Test
+    fun `rebuilds every assignment digest message core hashes`() {
+        val all = v.getValue("assignmentMessages").jsonArray.map { it.jsonObject }
+        assertTrue(all.isNotEmpty())
+        for (m in all) {
+            val message = jobAssignmentMessage(s(m, "app"), s(m, "run"), m.getValue("attempt").jsonPrimitive.long, assignmentOf(m.getValue("assignment").jsonObject))
+            assertEquals(s(m, "messageHex"), Hex.encode(message))
+            assertEquals(s(m, "sha256"), Hex.encode(sha256(message)))
+        }
+    }
+
+    @Test
+    fun `refuses an assignment it cannot write`() {
+        val m = v.getValue("assignmentMessages").jsonArray[0].jsonObject
+        val a = assignmentOf(m.getValue("assignment").jsonObject)
+        val write = { x: JobAssignment -> jobAssignmentMessage(s(m, "app"), s(m, "run"), 1, x) }
+        refuses("lowercase hex") { write(a.copy(caller = "AB")) }
+        refuses("lowercase hex") { write(a.copy(caller = "abc")) }
+        refuses("not a decimal integer") { write(a.copy(startTsMs = "18446744073709551616")) }
+        refuses("lowercase hex digits") { write(a.copy(bundle = "AB".repeat(32))) }
+    }
+
+    private fun outputOf(o: JsonObject) = JobOutput(s(o, "id"), BigInteger(o.getValue("size").jsonPrimitive.content), s(o, "sha256"), o.getValue("segments").jsonArray.map { it.jsonPrimitive.content })
 
     private fun fieldsOf(m: JsonObject) =
         ReportFields(
@@ -804,6 +850,195 @@ class ReceiptsTest {
         refusedAs(goodReceipt().also { it["jobAttestations"] = JsonNull }, Regex("jobAttestations is not an object"))
         for (field in listOf("governance", "kms")) {
             refusedAs(goodReceipt().also { it.o("jobAttestations").o(jobKey).set(field, 5) }, "$field is not an object")
+        }
+    }
+
+    // ---------------------------------------------------------------- a job receipt
+
+    private val jobRun = v.getValue("jobRunReceipt").jsonObject
+    private val jobRunAnswer = jobRun.getValue("answer").jsonObject
+    private val jobRunRefused = jobRun.getValue("refused").jsonArray.map { it.jsonObject }
+
+    private fun expectOf(o: JsonObject) = o.getValue("expect").jsonObject.let { JobExpect(s(it, "app"), s(it, "job"), it.getValue("minVersion").jsonPrimitive.long) }
+
+    /** [base] with the `[pointer, value]` sets and `[pointer]` removals of [ops] applied. */
+    private fun patched(
+        base: JsonElement,
+        ops: JsonArray,
+    ): JsonElement =
+        ops.fold(base) { acc, op ->
+            val edit = op.jsonArray
+            edited(
+                acc,
+                edit[0]
+                    .jsonPrimitive.content
+                    .split('/')
+                    .drop(1),
+                edit.getOrNull(1),
+            )
+        }
+
+    private fun edited(
+        node: JsonElement,
+        path: List<String>,
+        value: JsonElement?,
+    ): JsonElement {
+        val key = path.first()
+        val rest = path.drop(1)
+        return when (node) {
+            is JsonObject ->
+                when {
+                    rest.isNotEmpty() -> JsonObject(node + (key to edited(node.getValue(key), rest, value)))
+                    value == null -> JsonObject(node - key)
+                    else -> JsonObject(node + (key to value))
+                }
+            is JsonArray ->
+                JsonArray(
+                    node.mapIndexed { i, item ->
+                        when {
+                            i != key.toInt() -> item
+                            rest.isNotEmpty() -> edited(item, rest, value)
+                            else -> checkNotNull(value)
+                        }
+                    },
+                )
+            else -> error("cannot edit $node")
+        }
+    }
+
+    private val held = expectOf(jobRun)
+
+    @Test
+    fun `verifies a job receipt - its signature, its runs, and each job key attestation`() {
+        val receipt = verifySignedJobReceipt(jobRunAnswer, keyOf("1"), held)
+        val keys = verifyJobRuns(receipt)
+        assertTrue(keys.isNotEmpty())
+        for ((key, node) in keys) {
+            val doc = jobRunAttestation(receipt, receipt.jobAttestations!!.getValue(key).cluster, key, node)
+            assertEquals(s(jobRun, "jobNonce"), doc.nonce)
+            runBlocking { verifyJobQuote(doc, key, mock, http) }
+        }
+    }
+
+    @Test
+    fun `refuses each refused job receipt at the stage it names, and not before, for the reason it names`() {
+        assertTrue(jobRunRefused.isNotEmpty())
+        for (r in jobRunRefused) {
+            val what = s(r, "what")
+            val answer = patched(jobRunAnswer, r.getValue("ops").jsonArray)
+            val held = if (r.containsKey("expect")) expectOf(r) else held
+            val reason = Regex(Regex.escape(r["error"]?.jsonPrimitive?.content.orEmpty()))
+            if (s(r, "stage") == "signature") {
+                refuses(reason) { verifySignedJobReceipt(answer, keyOf("1"), held) }
+            } else {
+                val receipt = verifySignedJobReceipt(answer, keyOf("1"), held)
+                refuses(reason) { verifyJobRuns(receipt) }
+            }
+            assertTrue("$what has no stated reason", r.containsKey("error") || s(r, "stage") == "signature")
+        }
+    }
+
+    @Test
+    fun `a job receipt is not a pipeline receipt, and a pipeline receipt is not a job receipt`() {
+        refuses("not signed by that key") { verifySignedJobReceipt(jobAnswer, keyOf("1"), held) }
+        refuses("not signed by that key") { verifyReceiptSignature(jobRunAnswer, keyOf("1")) }
+    }
+
+    @Test
+    fun `refuses a job run id spelled with a leading zero, a sign or another job, and an unordered or repeated one`() {
+        val receipt = verifySignedJobReceipt(jobRunAnswer, keyOf("1"), held)
+        val first = receipt.runs[0]
+        for (id in listOf("t00", "t+1", "t-0", "s0.01", "s0.", "s0", "x0", "")) {
+            refuses("is no run of job") { verifyJobRuns(receipt.copy(runs = listOf(first.copy(run = "${receipt.job}:$id")))) }
+        }
+        refuses("is no run of job") { verifyJobRuns(receipt.copy(runs = listOf(first.copy(run = "other:t0")))) }
+        refuses("is no run of job") { verifyJobRuns(receipt.copy(runs = listOf(first.copy(run = "${receipt.job}:t4294967296")))) }
+        refuses("out of start order or twice") { verifyJobRuns(receipt.copy(runs = listOf(first, first))) }
+        refuses("is version 1") { verifyJobRuns(receipt.copy(version = 1)) }
+    }
+
+    @Test
+    fun `the one-call verifier needs version 2 unless version 1 is asked for, and checks the runs unless they are skipped`() {
+        val strict = JobExpect(held.app, held.job)
+        val verified = verifyJobReceipt(jobRunAnswer, keyOf("1"), strict)
+        assertTrue(verified.keys.isNotEmpty())
+        assertEquals(verifyJobRuns(verified.receipt), verified.keys)
+
+        val v1 = patched(jobRunAnswer, jobRunRefused.first { s(it, "what") == "version 1" }.getValue("ops").jsonArray)
+        refuses("below the 2 expected") { verifyJobReceipt(v1, keyOf("1"), strict) }
+        refuses("only version 2 carries what each job signed") { verifyJobReceipt(v1, keyOf("1"), strict.copy(minVersion = 1)) }
+        val old = verifyJobReceipt(v1, keyOf("1"), strict.copy(minVersion = 1), skipRuns = true)
+        assertEquals(1L, old.receipt.version)
+        assertTrue(old.keys.isEmpty())
+        assertEquals(1L, verifySignedJobReceipt(v1, keyOf("1"), strict.copy(minVersion = 1)).version)
+
+        val brokenRuns = patched(jobRunAnswer, jobRunRefused.first { s(it, "stage") == "runs" && s(it, "what") != "version 1" }.getValue("ops").jsonArray)
+        refuses(Regex(".")) { verifyJobReceipt(brokenRuns, keyOf("1"), strict) }
+        assertTrue(verifyJobReceipt(brokenRuns, keyOf("1"), strict, skipRuns = true).keys.isEmpty())
+    }
+
+    @Test
+    fun `reads a delivered file of 2^63 bytes, and the one-call verifier accepts it`() {
+        val answer = jobRun.getValue("largeFileAnswer").jsonObject
+        val receipt = verifySignedJobReceipt(answer, keyOf("1"), held)
+        // Read from the canonical bytes, where an f64 spells 2^63 as 9223372036854776000, as core reads it.
+        assertEquals(BigInteger("9223372036854776000"), receipt.deliveries[0].file.size)
+        assertEquals(verifyJobRuns(receipt), verifyJobReceipt(answer, keyOf("1"), JobExpect(held.app, held.job)).keys)
+    }
+
+    @Test
+    fun `refuses a null evidence reference at the signature stage, and a module or method named empty at the runs stage`() {
+        val refused = { what: String -> jobRunRefused.first { s(it, "what").startsWith(what) } }
+        val nulled = patched(jobRunAnswer, refused("a step whose evidence reference is null").getValue("ops").jsonArray)
+        refuses("reference is not a string") { verifySignedJobReceipt(nulled, keyOf("1"), held) }
+        for ((what, reason) in listOf("a module named empty" to "pins a module named empty", "an empty method" to "did not run the method and module")) {
+            val receipt = verifySignedJobReceipt(patched(jobRunAnswer, refused(what).getValue("ops").jsonArray), keyOf("1"), held)
+            refuses(reason) { verifyJobRuns(receipt) }
+        }
+    }
+
+    @Test
+    fun `the one-call verifier refuses every refused job receipt`() {
+        for (r in jobRunRefused) {
+            val answer = patched(jobRunAnswer, r.getValue("ops").jsonArray)
+            val strict = (if (r.containsKey("expect")) expectOf(r) else held).let { JobExpect(it.app, it.job) }
+            refuses(Regex(".")) { verifyJobReceipt(answer, keyOf("1"), strict) }
+        }
+    }
+
+    @Test
+    fun `refuses an answer with a lone surrogate before checking its signature`() {
+        val text = s(v, "loneSurrogateAnswerText")
+        refuses("lone surrogate") { verifyReceiptSignature(Json.parseToJsonElement(text), keyOf("1")) }
+        refuses("lone surrogate") { verifyReceiptSignature(Json.parseToJsonElement(text.replace("\\ud800", "\\udc00")), keyOf("1")) }
+        val key = JsonObject(mapOf("\ud800" to JsonPrimitive(1)))
+        refuses("lone surrogate") { verifyReceiptSignature(JsonObject(mapOf("receipt" to key, "signature" to JsonPrimitive("00"))), keyOf("1")) }
+        val pair = JsonObject(mapOf("receipt" to JsonPrimitive("\ud83d\ude00"), "signature" to JsonPrimitive("00".repeat(64))))
+        refuses("not signed by that key") { verifyReceiptSignature(pair, keyOf("1")) }
+    }
+
+    @Test
+    fun `verifies a receipt of an app handed on after the job was submitted, under its own owner`() {
+        val handed = jobRun.getValue("handedOnAnswer").jsonObject
+        val receipt = verifySignedJobReceipt(handed, keyOf("1"), held)
+        assertEquals("former-owner-account", receipt.owner)
+        val keys = verifyJobRuns(receipt)
+        assertEquals(verifyJobRuns(verifySignedJobReceipt(jobRunAnswer, keyOf("1"), held)).keys, keys.keys)
+        val verified = verifyJobReceipt(handed, keyOf("1"), JobExpect(held.app, held.job))
+        assertEquals(keys, verified.keys)
+    }
+
+    @Test
+    fun `refuses a lone surrogate anywhere in the answer, at every entry point, before the signature or schema`() {
+        val texts = listOf("loneSurrogateAnswerText", "loneSurrogateNodeAnswerText").map { Json.parseToJsonElement(s(v, it)) }
+        val inKey = JsonObject(mapOf("receipt" to JsonObject(mapOf("\ud800" to JsonPrimitive(1))), "signature" to JsonPrimitive("00")))
+        val inNode = JsonObject(jobRunAnswer + ("node" to JsonPrimitive("\ud800")))
+        val inUnknown = JsonObject(jobRunAnswer + ("extra" to JsonArray(listOf(JsonPrimitive("\udc00")))))
+        for (a in texts + inKey + inNode + inUnknown) {
+            refuses("lone surrogate") { verifyReceiptSignature(a, keyOf("1")) }
+            refuses("lone surrogate") { verifySignedJobReceipt(a, keyOf("1"), held) }
+            refuses("lone surrogate") { verifyJobReceipt(a, keyOf("1"), JobExpect(held.app, held.job)) }
+            refuses("lone surrogate") { runBlocking { verifyPipelineReceipt(both, app, run, a, mock, http) } }
         }
     }
 

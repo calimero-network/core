@@ -357,6 +357,7 @@ from .invite_made import InviteMade
 from .invite_redeemed import InviteRedeemed
 from .invite_revoke_response_200 import InviteRevokeResponse200
 from .invite_view import InviteView
+from .job_cancelled import JobCancelled
 from .job_node_verdict_type_0 import JobNodeVerdictType0
 from .job_node_verdict_type_0_state import JobNodeVerdictType0State
 from .job_node_verdict_type_1 import JobNodeVerdictType1
@@ -737,6 +738,7 @@ from .sign_up_public import SignUpPublic
 from .sign_up_set import SignUpSet
 from .sign_up_set_body import SignUpSetBody
 from .sign_up_state import SignUpState
+from .signed_job_receipt import SignedJobReceipt
 from .signed_pipeline_receipt import SignedPipelineReceipt
 from .step_estimate import StepEstimate
 from .system_recovered import SystemRecovered
@@ -1167,6 +1169,7 @@ __all__ = (
     "InviteRedeemed",
     "InviteRevokeResponse200",
     "InviteView",
+    "JobCancelled",
     "JobNodeVerdictType0",
     "JobNodeVerdictType0State",
     "JobNodeVerdictType1",
@@ -1507,6 +1510,7 @@ __all__ = (
     "SessionsRevoked",
     "SessionThenItem",
     "SessionView",
+    "SignedJobReceipt",
     "SignedPipelineReceipt",
     "SignUp",
     "SignUpInvite",

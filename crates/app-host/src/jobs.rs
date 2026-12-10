@@ -8,13 +8,15 @@ use crate::abi::ComputeCaps;
 
 pub const MAX_OPEN_JOBS: usize = 256; // open jobs of one app, a bound on its state
 pub const MAX_OPEN_JOBS_PER_ACCOUNT: usize = 4; // open jobs one account submitted in an app
+pub const MAX_KEPT_JOBS_PER_SUBMITTER: usize = 20_000; // ended jobs one account keeps for their receipts, a bound on the app's state
+pub const MAX_JOB_ENDINGS_PER_CALL: usize = 64; // cancels and releases one call records
 pub const MAX_JOB_ID_BYTES: usize = 64; // a job id has no `.` or `/`, which its runs' ids use
 pub const MAX_JOB_INPUTS: usize = 1_024; // files a submit names beside its yaml
 pub const MAX_MODULE_REF_BYTES: usize = 256; // a runner or a step's method, as written
 pub const MAX_JOB_METHODS: usize = 256; // compute methods a job records the caps of, per module
 pub const MAX_JOB_MODULES: usize = 16; // packages one job pins
 
-/// The soft errors of `jobs.submit` and `jobs.status`, fixed so every engine and SDK matches the
+/// The soft errors of `jobs.submit`, `jobs.status`, `jobs.cancel` and `jobs.release`, fixed so every engine and SDK matches the
 /// same strings.
 pub const MAX_USAGE_REQUIRED: &str = "MAX_USAGE_REQUIRED";
 pub const BAD_MAX_USAGE: &str = "BAD_MAX_USAGE";
@@ -31,6 +33,13 @@ pub const TOO_MANY_COMPUTE_METHODS: &str = "TOO_MANY_COMPUTE_METHODS";
 pub const MODULE_NOT_ALLOWED: &str = "MODULE_NOT_ALLOWED";
 pub const MODULE_UNAVAILABLE: &str = "MODULE_UNAVAILABLE";
 pub const NO_SUCH_JOB: &str = "NO_SUCH_JOB";
+pub const NOT_THE_SUBMITTER: &str = "NOT_THE_SUBMITTER";
+pub const JOB_ENDED: &str = "JOB_ENDED";
+pub const TOO_MANY_JOB_ENDINGS: &str = "TOO_MANY_JOB_ENDINGS"; // a call past its cancels and releases
+pub const JOB_RUNNING: &str = "JOB_RUNNING"; // `jobs.release` of a job that has not ended
+pub const RECEIPT_VIEW_ONLY: &str = "RECEIPT_VIEW_ONLY"; // `jobs.receipt` outside a view
+pub const RECEIPT_TOO_LARGE: &str = "RECEIPT_TOO_LARGE"; // more runs or bytes than one receipt carries
+pub const MAX_RECEIPT_BYTES: usize = 4 << 20; // size of a receipt's JSON; a refusal is charged for it
 pub const JOB_RECORDS_UNREADABLE: &str = "job records are unreadable";
 
 /// Fuel and the job nodes' own wall time.
@@ -62,6 +71,10 @@ pub enum JobChange {
         methods: BTreeMap<String, ComputeCaps>,
         modules: Vec<JobModule>,
     },
+    /// The submitter cancels its running job.
+    Cancel { job: String },
+    /// The submitter lets go of its ended job's held files and state.
+    Release { job: String },
 }
 
 /// A package release a job pins for its life: its compute component and that component's methods.
@@ -96,18 +109,22 @@ pub enum JobState {
 }
 
 /// What `jobs.status` answers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobStatus {
     pub state: JobState,
     pub used: Units,
     pub delivered: u32,
+    /// The account that submitted it: the host's alone, never app code's to read.
+    pub submitter: Option<String>,
 }
 
-/// The app's open jobs: all of them, and those the asking caller's account submitted.
+/// The app's open jobs: all of them, and those the asking caller's account submitted, and its kept ones.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OpenJobs {
     pub all: usize,
     pub by_account: usize,
+    /// Ended jobs the app still keeps for their receipts.
+    pub kept: usize,
 }
 
 /// What `reference` names: `<method>`, or `<package>@<version>:<method>` with an exact semver

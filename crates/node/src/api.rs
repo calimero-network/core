@@ -101,6 +101,8 @@ mod files;
 #[cfg(test)]
 mod golden;
 mod internal;
+pub(crate) mod job_receipt;
+mod jobs;
 mod limits;
 #[cfg(test)]
 mod openapi;

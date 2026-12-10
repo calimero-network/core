@@ -173,6 +173,8 @@ pub(crate) struct Probes {
     pub limits: std::sync::Mutex<crate::node::ComputeLimits>,
     /// While set, a replica counts as running an older release than this node.
     pub replica_behind: std::sync::atomic::AtomicBool,
+    /// While set, this node does not send the hand-over command after an app transfer.
+    pub hand_over_lost: std::sync::atomic::AtomicBool,
     /// While set, this node's system reads fail.
     pub system_outage: std::sync::atomic::AtomicBool,
     /// While set, this node answers `internal/read-index` `404`, as a release before the route.
@@ -263,6 +265,7 @@ impl Default for Probes {
             commit_fault: std::sync::atomic::AtomicU8::new(0),
             limits: std::sync::Mutex::new(crate::node::ComputeLimits::default()),
             replica_behind: std::sync::atomic::AtomicBool::new(false),
+            hand_over_lost: std::sync::atomic::AtomicBool::new(false),
             system_outage: std::sync::atomic::AtomicBool::new(false),
             read_index_route_gone: std::sync::atomic::AtomicBool::new(false),
             leader_indexes_held: std::sync::atomic::AtomicBool::new(false),

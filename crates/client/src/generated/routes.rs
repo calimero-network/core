@@ -350,6 +350,44 @@ impl Apps<'_> {
         route::json(self.client.transport(), req, passkey, None, false).await
     }
 
+    /// A job's receipt.
+    ///
+    /// `GET /apps/{app}/jobs/{job}/receipt` (`job_receipt_receipt`). Who: a passkey session (an API key is refused).
+    pub async fn job_receipt_receipt(
+        self,
+        app: &str,
+        job: &str,
+        version: Option<u64>,
+    ) -> Result<SignedJobReceipt> {
+        let mut req = Request::new(
+            Method::GET,
+            format!(
+                "apps/{}/jobs/{}/receipt",
+                route::segment(app),
+                route::segment(job)
+            ),
+        );
+        if let Some(v) = version {
+            req = req.query("version", v.to_string());
+        }
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
+    /// Cancel a job.
+    ///
+    /// `POST /apps/{app}/jobs/{job}/cancel` (`jobs_cancel`). Who: a passkey session (an API key is refused).
+    pub async fn jobs_cancel(self, app: &str, job: &str) -> Result<JobCancelled> {
+        let req = Request::new(
+            Method::POST,
+            format!(
+                "apps/{}/jobs/{}/cancel",
+                route::segment(app),
+                route::segment(job)
+            ),
+        );
+        route::json(self.client.transport(), req, None, None, false).await
+    }
+
     /// Attach an app to one of an app's references.
     ///
     /// `PUT /apps/{app}/links/{name}` (`app_link`). Who: an account holder (a passkey session not bound to an app's frontend).

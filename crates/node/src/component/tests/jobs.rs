@@ -4,7 +4,7 @@
 use super::runs::{job_key, World, INPUT};
 use super::*;
 use crate::component::budget::Units;
-use crate::component::jobs::{job_file_id, JobChange, JobState, Submission};
+use crate::component::jobs::{copy_bytes, job_file_id, JobChange, JobState, Submission};
 
 pub(super) const BUDGET: Units = Units {
     fuel: 1_000,
@@ -32,10 +32,23 @@ pub(super) fn submit_of(job: &str, submission: Submission) -> JobChange {
         job: job.into(),
         submission,
         methods: methods(),
-        owner: "alice".into(),
+        release: RELEASE.into(),
+        owner: "bob".into(),
         modules: Vec::new(),
+        charged: 0,
     }
 }
+
+/// `change`, a submit, as charged `bytes` by its leader.
+pub(super) fn charging(mut change: JobChange, bytes: u64) -> JobChange {
+    if let JobChange::Submit { charged, .. } = &mut change {
+        *charged = bytes;
+    }
+    change
+}
+
+/// The release the leader names for the jobs a test submits.
+pub(super) const RELEASE: &str = "com.test.app@1.0.0";
 
 /// The caps of the compute methods the leader read off the pinned component.
 pub(super) const RUNNER_CAPS: RunCaps = RunCaps {
@@ -92,6 +105,31 @@ fn call_stating(
     c.caller = caller;
     c.via = via.map(str::to_owned);
     c.max_usage = max_usage;
+    // The entry draws its ids where the job id it submits says, as the host's would.
+    if let Some(JobChange::Submit { job, .. }) = changes.first() {
+        (c.id_term, c.id_seq) = drawn_at(job).unwrap_or((c.id_term, c.id_seq));
+    }
+    c.outcome.job_changes = changes;
+    let a = w.push(&ComponentCmd::Call(c));
+    assert!(!a.conflict, "{a:?}");
+}
+
+/// The (term, seq) a job id `j<term>-<seq>-<n>` was drawn at.
+fn drawn_at(job: &str) -> Option<(u64, u64)> {
+    let mut parts = job.strip_prefix('j')?.split('-').map(str::parse);
+    Some((parts.next()?.ok()?, parts.next()?.ok()?))
+}
+
+/// A person's call that drew its ids at `drawn` and whose outcome carries `changes`.
+fn call_drawing(w: &mut World, drawn: (u64, u64), changes: Vec<JobChange>) {
+    let ComponentCmd::Call(mut c) =
+        crate::component::decode_entry(&super::call(w.last, None, Vec::new())).unwrap()
+    else {
+        unreachable!()
+    };
+    c.caller = person();
+    c.max_usage = Some(BUDGET);
+    (c.id_term, c.id_seq) = drawn;
     c.outcome.job_changes = changes;
     let a = w.push(&ComponentCmd::Call(c));
     assert!(!a.conflict, "{a:?}");
@@ -115,21 +153,33 @@ fn max_of(w: &World, j: &str) -> Option<Units> {
 }
 
 #[test]
+fn a_job_records_the_release_its_submit_names() {
+    let mut w = world();
+    call_with(&mut w, person(), None, vec![submit("j0-1-0", None)]);
+    assert_eq!(w.r.machine.job("j0-1-0").unwrap().release, RELEASE);
+}
+
+#[test]
 fn a_job_records_the_entrys_caller_as_its_submitter_and_its_budget() {
     let mut w = world();
-    call_with(&mut w, person(), None, vec![submit("j1", None)]);
+    call_with(&mut w, person(), None, vec![submit("j0-1-0", None)]);
     let key = Caller::ApiKey {
         key: "k".into(),
         account: "ada".into(),
     };
-    call_with(&mut w, key.clone(), None, vec![submit("j2", Some(BUDGET))]);
+    call_with(
+        &mut w,
+        key.clone(),
+        None,
+        vec![submit("j0-2-0", Some(BUDGET))],
+    );
 
-    let j1 = w.r.machine.job("j1").unwrap();
+    let j1 = w.r.machine.job("j0-1-0").unwrap();
     assert_eq!((j1.principal, j1.via), (person(), None));
     assert_eq!(j1.state, JobState::Running);
-    let j2 = w.r.machine.job("j2").unwrap();
+    let j2 = w.r.machine.job("j0-2-0").unwrap();
     assert_eq!(j2.principal, key);
-    for j in ["j1", "j2"] {
+    for j in ["j0-1-0", "j0-2-0"] {
         assert_eq!(max_of(&w, j), Some(BUDGET), "{j}");
     }
     let open: Vec<&str> =
@@ -141,7 +191,7 @@ fn a_job_records_the_entrys_caller_as_its_submitter_and_its_budget() {
             .iter()
             .map(String::as_str)
             .collect();
-    assert_eq!(open, ["j1", "j2"]);
+    assert_eq!(open, ["j0-1-0", "j0-2-0"]);
 }
 
 #[test]
@@ -159,13 +209,18 @@ fn a_submission_only_lowers_the_budget_the_caller_stated() {
         fuel: 10,
         wall_ms: u64::MAX,
     };
-    call_with(&mut w, person(), None, vec![submit("jlow", Some(lower))]);
-    call_with(&mut w, person(), None, vec![submit("jhigh", Some(higher))]);
-    call_with(&mut w, person(), None, vec![submit("jmix", Some(mixed))]);
-    assert_eq!(max_of(&w, "jlow"), Some(lower));
-    assert_eq!(max_of(&w, "jhigh"), Some(BUDGET));
+    call_with(&mut w, person(), None, vec![submit("j0-11-0", Some(lower))]);
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![submit("j0-12-0", Some(higher))],
+    );
+    call_with(&mut w, person(), None, vec![submit("j0-13-0", Some(mixed))]);
+    assert_eq!(max_of(&w, "j0-11-0"), Some(lower));
+    assert_eq!(max_of(&w, "j0-12-0"), Some(BUDGET));
     assert_eq!(
-        max_of(&w, "jmix"),
+        max_of(&w, "j0-13-0"),
         Some(Units {
             fuel: 10,
             wall_ms: BUDGET.wall_ms
@@ -186,7 +241,7 @@ fn no_job_is_submitted_without_a_budget_its_caller_stated() {
     };
     for (i, caller) in [person(), key, visitor.clone()].into_iter().enumerate() {
         for (j, asked) in [None, Some(BUDGET)].into_iter().enumerate() {
-            let job = format!("j{i}{j}");
+            let job = format!("j0-{}-0", 30 + 2 * i + j);
             call_stating(
                 &mut w,
                 caller.clone(),
@@ -198,11 +253,17 @@ fn no_job_is_submitted_without_a_budget_its_caller_stated() {
         }
     }
     let zero = Units { fuel: 0, ..BUDGET };
-    call_stating(&mut w, person(), None, Some(zero), vec![submit("jz", None)]);
-    assert!(w.r.machine.job("jz").is_none());
-    let tick = tick_with(&mut w, vec![submit("jtick", Some(BUDGET))]);
+    call_stating(
+        &mut w,
+        person(),
+        None,
+        Some(zero),
+        vec![submit("j0-14-0", None)],
+    );
+    assert!(w.r.machine.job("j0-14-0").is_none());
+    let tick = tick_with(&mut w, vec![submit("j0-15-0", Some(BUDGET))]);
     assert!(!tick.conflict, "{tick:?}");
-    assert!(w.r.machine.job("jtick").is_none());
+    assert!(w.r.machine.job("j0-15-0").is_none());
 }
 
 #[test]
@@ -242,25 +303,25 @@ fn a_submit_that_breaks_a_rule_is_dropped_at_apply() {
     };
     let app = Caller::App { app: "a".into() };
     let zero = Units { fuel: 0, ..BUDGET };
-    call_stating(&mut w, key, None, None, vec![submit("jkey", None)]);
-    call_stating(&mut w, app, None, None, vec![submit("japp", None)]);
+    call_stating(&mut w, key, None, None, vec![submit("j7-1-0", None)]);
+    call_stating(&mut w, app, None, None, vec![submit("j7-2-0", None)]);
     call_stating(
         &mut w,
         Caller::System,
         None,
         None,
-        vec![submit("jsys", None)],
+        vec![submit("j7-3-0", None)],
     );
     call_stating(
         &mut w,
         person(),
         Some("other"),
         None,
-        vec![submit("jvia", None)],
+        vec![submit("j7-4-0", None)],
     );
-    call_with(&mut w, person(), None, vec![submit("jzero", Some(zero))]);
+    call_with(&mut w, person(), None, vec![submit("j7-5-0", Some(zero))]);
     call_with(&mut w, person(), None, vec![submit("noj", None)]);
-    for j in ["jkey", "japp", "jsys", "jvia", "jzero", "noj"] {
+    for j in ["j7-1-0", "j7-2-0", "j7-3-0", "j7-4-0", "j7-5-0", "noj"] {
         assert!(w.r.machine.job(j).is_none(), "{j} was submitted");
     }
     assert!(w.r.machine.state.component.head.open_jobs.is_empty());
@@ -269,14 +330,14 @@ fn a_submit_that_breaks_a_rule_is_dropped_at_apply() {
 #[test]
 fn a_known_job_id_is_not_submitted_again() {
     let mut w = world();
-    call_with(&mut w, person(), None, vec![submit("j1", Some(BUDGET))]);
+    call_with(&mut w, person(), None, vec![submit("j0-1-0", Some(BUDGET))]);
     let other = Caller::Account {
         account: "bob".into(),
     };
-    call_with(&mut w, other, None, vec![submit("j1", None)]);
-    let j1 = w.r.machine.job("j1").unwrap();
+    call_with(&mut w, other, None, vec![submit("j0-1-0", None)]);
+    let j1 = w.r.machine.job("j0-1-0").unwrap();
     assert_eq!(j1.principal, person());
-    assert_eq!(max_of(&w, "j1"), Some(BUDGET));
+    assert_eq!(max_of(&w, "j0-1-0"), Some(BUDGET));
 }
 
 #[test]
@@ -286,10 +347,10 @@ fn a_call_submits_at_most_one_job_at_apply() {
         &mut w,
         person(),
         None,
-        vec![submit("ja", None), submit("jb", None)],
+        vec![submit("j0-21-0", None), submit("j0-21-1", None)],
     );
-    assert!(w.r.machine.job("ja").is_some());
-    assert!(w.r.machine.job("jb").is_none());
+    assert!(w.r.machine.job("j0-21-0").is_some());
+    assert!(w.r.machine.job("j0-21-1").is_none());
 }
 
 fn account(n: usize) -> Caller {
@@ -307,17 +368,17 @@ fn an_account_opens_at_most_its_own_limit_at_apply_and_the_app_at_most_its_bound
             &mut w,
             person(),
             None,
-            vec![submit(&format!("jp{i}"), None)],
+            vec![submit(&format!("j2-{i}-0"), None)],
         );
     }
-    assert!(w.r.machine.job(&format!("jp{}", per - 1)).is_some());
+    assert!(w.r.machine.job(&format!("j2-{}-0", per - 1)).is_some());
     assert!(
-        w.r.machine.job(&format!("jp{per}")).is_none(),
+        w.r.machine.job(&format!("j2-{per}-0")).is_none(),
         "past the account's limit"
     );
-    call_with(&mut w, account(0), None, vec![submit("jother", None)]);
+    call_with(&mut w, account(0), None, vec![submit("j7-6-0", None)]);
     assert!(
-        w.r.machine.job("jother").is_some(),
+        w.r.machine.job("j7-6-0").is_some(),
         "another account's limit is its own"
     );
 
@@ -328,22 +389,34 @@ fn an_account_opens_at_most_its_own_limit_at_apply_and_the_app_at_most_its_bound
             &mut w,
             account(n / per),
             None,
-            vec![submit(&format!("j{n}"), None)],
+            vec![submit(&format!("j1-{n}-0"), None)],
         );
     }
     assert_eq!(w.r.machine.state.component.head.open_jobs.len(), all);
-    call_with(&mut w, account(all), None, vec![submit("jlast", None)]);
-    assert!(w.r.machine.job("jlast").is_none(), "past the app's bound");
+    call_with(&mut w, account(all), None, vec![submit("j9-0-0", None)]);
+    assert!(w.r.machine.job("j9-0-0").is_none(), "past the app's bound");
 }
 
 #[test]
 fn a_job_id_with_a_dot_a_slash_a_colon_or_past_its_length_is_not_submitted() {
     let mut w = world();
     let long = format!("j{}", "x".repeat(calimero_app_host::MAX_JOB_ID_BYTES));
-    for id in ["j1.2", "j/x", "j1:s0", long.as_str()] {
+    for id in ["j1.2", "j/x", "j0-1-0:s0", long.as_str()] {
         call_with(&mut w, person(), None, vec![submit(id, None)]);
         assert!(w.r.machine.job(id).is_none(), "{id}");
     }
+}
+
+#[test]
+fn a_job_id_not_drawn_at_its_entrys_own_position_is_not_submitted() {
+    let mut w = world();
+    // The entry drew its ids at (3, 9): only `j3-9-<n>` is one of its own.
+    for id in ["j3-8-0", "j2-9-0", "j3-9-x", "j3-9-01", "j3-9", "j1"] {
+        call_drawing(&mut w, (3, 9), vec![submit(id, None)]);
+        assert!(w.r.machine.job(id).is_none(), "{id}");
+    }
+    call_drawing(&mut w, (3, 9), vec![submit("j3-9-2", None)]);
+    assert!(w.r.machine.job("j3-9-2").is_some());
 }
 
 #[test]
@@ -353,10 +426,10 @@ fn a_result_method_submits_no_job() {
     let k = job_key(1);
     let _a = w.assign("r1", &k);
     let mut done = w.done("r1", &k);
-    done.result.job_changes = vec![submit("j1", Some(BUDGET))];
+    done.result.job_changes = vec![submit("j0-1-0", Some(BUDGET))];
     let a = w.finish(done);
     assert!(!a.conflict, "{a:?}");
-    assert!(w.r.machine.job("j1").is_none());
+    assert!(w.r.machine.job("j0-1-0").is_none());
 }
 
 fn key_of(account: &str, key: &str) -> Caller {
@@ -364,6 +437,19 @@ fn key_of(account: &str, key: &str) -> Caller {
         key: key.into(),
         account: account.into(),
     }
+}
+
+#[test]
+fn a_submit_is_dropped_once_its_submitter_keeps_their_bound_of_ended_jobs() {
+    let mut w = world();
+    let cap = calimero_app_host::MAX_KEPT_JOBS_PER_SUBMITTER as u32;
+    let account = person().account().unwrap().to_owned();
+    let _new = (w.r.machine.state.component.tables.kept_jobs()).insert(account.clone(), cap - 1);
+    call_with(&mut w, person(), None, vec![submit("j1-1-0", None)]);
+    assert!(w.r.machine.job("j1-1-0").is_some(), "one below the bound");
+    let _new = (w.r.machine.state.component.tables.kept_jobs()).insert(account, cap);
+    call_with(&mut w, person(), None, vec![submit("j2-2-0", None)]);
+    assert!(w.r.machine.job("j2-2-0").is_none(), "at the bound");
 }
 
 #[test]
@@ -376,15 +462,20 @@ fn an_accounts_keys_share_its_open_job_limit() {
         _ => key_of("ada", "k2"),
     };
     for i in 0..per {
-        call_with(&mut w, ada(i), None, vec![submit(&format!("ja{i}"), None)]);
+        call_with(
+            &mut w,
+            ada(i),
+            None,
+            vec![submit(&format!("j3-{i}-0"), None)],
+        );
     }
     call_with(
         &mut w,
         key_of("ada", "k3"),
         None,
-        vec![submit("jover", None)],
+        vec![submit("j7-7-0", None)],
     );
-    assert!(w.r.machine.job("jover").is_none(), "a fifth for ada");
+    assert!(w.r.machine.job("j7-7-0").is_none(), "a fifth for ada");
     let seen =
         w.r.machine
             .runs_provider(None)
@@ -405,7 +496,7 @@ fn a_caller_with_no_account_submits_no_job_at_apply() {
     };
     let app = Caller::App { app: "a".into() };
     for (i, caller) in [visitor, Caller::Public, app].into_iter().enumerate() {
-        let j = format!("j{i}");
+        let j = format!("j0-{}-0", 50 + i);
         call_with(&mut w, caller.clone(), None, vec![submit(&j, None)]);
         assert!(w.r.machine.job(&j).is_none(), "{caller:?}");
     }
@@ -414,7 +505,7 @@ fn a_caller_with_no_account_submits_no_job_at_apply() {
 #[test]
 fn a_budget_on_a_delivered_or_synchronous_xcall_entry_submits_no_job() {
     let mut w = world();
-    for (j, delivered) in [("jd", true), ("js", false)] {
+    for (j, delivered) in [("j7-8-0", true), ("j7-9-0", false)] {
         let ComponentCmd::Call(mut c) =
             crate::component::decode_entry(&super::call(w.last, None, Vec::new())).unwrap()
         else {
@@ -447,9 +538,9 @@ fn an_open_job_whose_record_is_missing_refuses_a_submit_at_apply() {
             .component
             .head
             .open_jobs
-            .insert("jghost".into());
-    call_with(&mut w, person(), None, vec![submit("j1", None)]);
-    assert!(w.r.machine.job("j1").is_none());
+            .insert("j7-10-0".into());
+    call_with(&mut w, person(), None, vec![submit("j0-1-0", None)]);
+    assert!(w.r.machine.job("j0-1-0").is_none());
 }
 
 /// Whether the app's record of file `id` is held, and how many references it has.
@@ -463,8 +554,8 @@ pub(super) fn seal_of(w: &World, id: &str) -> (bool, u64) {
 fn a_job_keeps_held_copies_of_its_files_under_its_own_keys_and_the_apps_stay_the_apps() {
     let mut w = world();
     let before = [seal_of(&w, &fid(INPUT)), seal_of(&w, &fid(2))];
-    call_with(&mut w, person(), None, vec![submit("j1", None)]);
-    let job = w.r.machine.job("j1").unwrap();
+    call_with(&mut w, person(), None, vec![submit("j0-1-0", None)]);
+    let job = w.r.machine.job("j0-1-0").unwrap();
     assert_eq!(job.runner, "runner");
     let ids: Vec<&str> = std::iter::once(&job.yaml)
         .chain(&job.inputs)
@@ -472,7 +563,10 @@ fn a_job_keeps_held_copies_of_its_files_under_its_own_keys_and_the_apps_stay_the
         .collect();
     assert_eq!(
         ids,
-        [job_file_id("j1", &fid(INPUT)), job_file_id("j1", &fid(2))]
+        [
+            job_file_id("j0-1-0", &fid(INPUT)),
+            job_file_id("j0-1-0", &fid(2))
+        ]
     );
     // Each copy is pinned by the job; tick 0, which reads the yaml, pins its copy once more.
     assert_eq!(seal_of(&w, ids[0]), (true, 2), "the yaml");
@@ -485,20 +579,23 @@ fn a_job_keeps_held_copies_of_its_files_under_its_own_keys_and_the_apps_stay_the
         before,
         "the app's files are untouched"
     );
-    assert_ne!(job_file_id("j1", &fid(2)), job_file_id("j2", &fid(2)));
+    assert_ne!(
+        job_file_id("j0-1-0", &fid(2)),
+        job_file_id("j0-2-0", &fid(2))
+    );
 }
 
 #[test]
 fn a_submit_whose_files_break_a_rule_is_dropped_at_apply() {
     let mut w = world();
-    call_with(&mut w, person(), None, vec![submit("j0", None)]);
-    let copy = job_file_id("j0", &fid(INPUT));
+    call_with(&mut w, person(), None, vec![submit("j0-0-0", None)]);
+    let copy = job_file_id("j0-0-0", &fid(INPUT));
     let cases = [
-        ("jyaml", fid(9), vec![fid(2)]),
-        ("jinput", fid(INPUT), vec![fid(2), fid(9)]),
-        ("jtwice", fid(INPUT), vec![fid(2), fid(2)]),
-        ("jcopy", fid(INPUT), vec![copy.clone()]),
-        ("jcopyyaml", copy, vec![]),
+        ("j7-11-0", fid(9), vec![fid(2)]),
+        ("j7-12-0", fid(INPUT), vec![fid(2), fid(9)]),
+        ("j7-13-0", fid(INPUT), vec![fid(2), fid(2)]),
+        ("j7-14-0", fid(INPUT), vec![copy.clone()]),
+        ("j7-15-0", copy, vec![]),
     ];
     for (j, yaml, inputs) in cases {
         let s = Submission {
@@ -510,7 +607,7 @@ fn a_submit_whose_files_break_a_rule_is_dropped_at_apply() {
         assert!(w.r.machine.job(j).is_none(), "{j}");
     }
     let open: Vec<&String> = w.r.machine.state.component.head.open_jobs.iter().collect();
-    assert_eq!(open, ["j0"]);
+    assert_eq!(open, ["j0-0-0"]);
 }
 
 #[test]
@@ -525,15 +622,15 @@ fn a_file_that_goes_with_a_pipeline_runs_scope_is_neither_a_jobs_yaml_nor_an_inp
         &mut w,
         person(),
         None,
-        vec![submit_of("jok", with(fid(INPUT), vec![fid(2)]))],
+        vec![submit_of("j7-16-0", with(fid(INPUT), vec![fid(2)]))],
     );
-    assert!(w.r.machine.job("jok").is_some());
+    assert!(w.r.machine.job("j7-16-0").is_some());
     let raw = FileMark::fixture_id(2);
     let blobs = std::sync::Arc::make_mut(&mut w.r.machine.state.component.blobs.records);
     blobs.get_mut(&raw).unwrap().file.scope = Some("run-1".into());
     for (j, yaml, inputs) in [
-        ("jyaml", fid(2), vec![]),
-        ("jinput", fid(INPUT), vec![fid(2)]),
+        ("j7-11-0", fid(2), vec![]),
+        ("j7-12-0", fid(INPUT), vec![fid(2)]),
     ] {
         call_with(
             &mut w,
@@ -549,7 +646,11 @@ fn a_file_that_goes_with_a_pipeline_runs_scope_is_neither_a_jobs_yaml_nor_an_inp
 fn a_runner_that_names_no_method_of_the_app_is_dropped_at_apply() {
     let mut w = world();
     let long = "r".repeat(calimero_app_host::MAX_MODULE_REF_BYTES + 1);
-    for (j, runner) in [("j1", ""), ("j2", "pkg@abc:runner"), ("j3", long.as_str())] {
+    for (j, runner) in [
+        ("j0-1-0", ""),
+        ("j0-2-0", "pkg@abc:runner"),
+        ("j0-3-0", long.as_str()),
+    ] {
         let s = Submission {
             runner: runner.into(),
             ..submission()
@@ -562,15 +663,15 @@ fn a_runner_that_names_no_method_of_the_app_is_dropped_at_apply() {
 #[test]
 fn the_host_reads_a_jobs_status_from_its_record() {
     let mut w = world();
-    call_with(&mut w, person(), None, vec![submit("j1", None)]);
+    call_with(&mut w, person(), None, vec![submit("j0-1-0", None)]);
     let runs = w.r.machine.runs_provider(None);
-    let status = runs.job("j1").unwrap().unwrap();
+    let status = runs.job("j0-1-0").unwrap().unwrap();
     assert_eq!(status.state, calimero_app_host::JobState::Running);
     assert_eq!(
         (status.used.fuel, status.used.wall_ms, status.delivered),
         (0, 0, 0)
     );
-    assert!(runs.job("j2").unwrap().is_none());
+    assert!(runs.job("j0-2-0").unwrap().is_none());
 }
 
 /// Uploads `n` distinct files of one segment each and answers their ids.
@@ -603,27 +704,27 @@ fn a_submit_past_its_input_limit_is_dropped_at_apply() {
     let mut w = world();
     let limit = calimero_app_host::MAX_JOB_INPUTS;
     let ids = upload_many(&mut w, u16::try_from(limit + 1).unwrap());
-    for (j, inputs) in [("jover", &ids[..]), ("jat", &ids[..limit])] {
+    for (j, inputs) in [("j7-7-0", &ids[..]), ("j7-17-0", &ids[..limit])] {
         let s = Submission {
             inputs: inputs.to_vec(),
             ..submission()
         };
         call_with(&mut w, person(), None, vec![submit_of(j, s)]);
     }
-    assert!(w.r.machine.job("jover").is_none());
-    assert_eq!(w.r.machine.job("jat").unwrap().inputs.len(), limit);
+    assert!(w.r.machine.job("j7-7-0").is_none());
+    assert_eq!(w.r.machine.job("j7-17-0").unwrap().inputs.len(), limit);
 }
 
 #[test]
 fn an_unreadable_job_record_makes_the_status_read_fail_closed() {
     let mut w = world();
-    call_with(&mut w, person(), None, vec![submit("j1", None)]);
+    call_with(&mut w, person(), None, vec![submit("j0-1-0", None)]);
     let state = w.r.engine.group_state(5);
     let mut tx = StateTx::new(&state);
-    let key = tables::record_key("jobs", &[KeyPart::Str("j1".into())]);
+    let key = tables::record_key("jobs", &[KeyPart::Str("j0-1-0".into())]);
     tx.put_hidden(rows::TABLES, &key, b"not cbor");
     tx.commit().unwrap();
-    assert!(w.r.machine.runs_provider(None).job("j1").is_err());
+    assert!(w.r.machine.runs_provider(None).job("j0-1-0").is_err());
 }
 
 #[test]
@@ -633,8 +734,8 @@ fn a_file_named_as_the_yaml_and_an_input_is_one_copy_pinned_once() {
         inputs: vec![fid(INPUT), fid(2)],
         ..submission()
     };
-    call_with(&mut w, person(), None, vec![submit_of("j1", s)]);
-    let job = w.r.machine.job("j1").unwrap();
+    call_with(&mut w, person(), None, vec![submit_of("j0-1-0", s)]);
+    let job = w.r.machine.job("j0-1-0").unwrap();
     assert_eq!(job.yaml.id, job.inputs[0].id);
     assert_eq!(
         seal_of(&w, &job.yaml.id),
@@ -647,23 +748,83 @@ fn a_file_named_as_the_yaml_and_an_input_is_one_copy_pinned_once() {
 fn a_submit_whose_pinned_methods_lack_its_runner_or_pass_their_limit_is_dropped_at_apply() {
     let mut w = world();
     let JobChange::Submit {
-        submission, owner, ..
-    } = submit("j1", None);
+        submission,
+        release,
+        ..
+    } = submit("j0-1-0", None)
+    else {
+        unreachable!()
+    };
     let mut lacking = methods();
     let _runner = lacking.remove("runner");
     let too_many = (0..=calimero_app_host::MAX_JOB_METHODS)
         .map(|n| (format!("m{n}"), RUNNER_CAPS))
         .chain(methods())
         .collect();
-    for (j, methods) in [("jl", lacking), ("jm", too_many)] {
+    for (j, methods) in [("j7-18-0", lacking), ("j7-19-0", too_many)] {
         let change = JobChange::Submit {
             job: j.into(),
             submission: submission.clone(),
             methods,
-            owner: owner.clone(),
+            release: release.clone(),
+            owner: String::new(),
             modules: Vec::new(),
+            charged: 0,
         };
         call_with(&mut w, person(), None, vec![change]);
         assert!(w.r.machine.job(j).is_none(), "{j}");
     }
+}
+
+/// What the collect queue gives back for job `job`'s submit.
+fn drop_refund(w: &World, job: &str) -> Option<u64> {
+    let queued = &w.r.machine.state.component.head.collect_files;
+    queued.get(&format!("job-drop:{job}")).copied()
+}
+
+#[test]
+fn a_dropped_submit_gives_back_its_charge_and_a_kept_one_what_no_copy_holds() {
+    let mut w = world();
+    let unknown = Submission {
+        runner: "nope".into(),
+        ..submission()
+    };
+    call_with(
+        &mut w,
+        person(),
+        None,
+        vec![charging(submit_of("j0-1-0", unknown), 30)],
+    );
+    assert!(w.r.machine.job("j0-1-0").is_none());
+    assert_eq!(drop_refund(&w, "j0-1-0"), Some(30));
+    let charged = copy_bytes(&w.r.machine.state.component.blobs.records, &submission());
+    let over = charging(submit_of("j0-2-0", submission()), charged + 5);
+    call_with(&mut w, person(), None, vec![over]);
+    assert!(w.r.machine.job("j0-2-0").is_some());
+    assert_eq!(
+        drop_refund(&w, "j0-2-0"),
+        Some(5),
+        "the leader saw a copy apply did not make"
+    );
+    let exact = charging(submit_of("j0-3-0", submission()), charged);
+    call_with(&mut w, person(), None, vec![exact]);
+    assert_eq!(drop_refund(&w, "j0-3-0"), None);
+}
+
+#[test]
+fn a_submit_charges_each_file_once_though_the_app_holds_it() {
+    let w = world();
+    let records = &w.r.machine.state.component.blobs.records;
+    let size = |n: u8| records[&FileMark::fixture_id(n)].size;
+    let both = size(INPUT) + size(2);
+    assert_eq!(copy_bytes(records, &submission()), both);
+    let twice = Submission {
+        inputs: vec![fid(INPUT), fid(2)],
+        ..submission()
+    };
+    assert_eq!(
+        copy_bytes(records, &twice),
+        both,
+        "the yaml named as an input too"
+    );
 }

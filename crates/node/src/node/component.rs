@@ -26,7 +26,9 @@ pub use self::compute::ComputeLimits;
 pub(super) use self::compute::ComputeLimits;
 pub(super) use self::compute::ComputeState;
 pub use self::compute::JOB_POLL;
-pub(crate) use self::compute::{secret_params_key, shown_params, PIPELINE_VIEW, RUN_VIEW};
+pub(crate) use self::compute::{
+    secret_params_key, shown_params, JOB_RECEIPT_VIEW, PIPELINE_VIEW, RUN_VIEW,
+};
 #[cfg(test)]
 pub(crate) use self::compute::{RunFileView, RunList, RunView};
 #[cfg(feature = "testing")]
@@ -63,12 +65,13 @@ use crate::component::blobs::{
     MAX_UNREFERENCED_PER_SOURCE,
 };
 use crate::component::job_deliveries::{settle, Backoff, Settled, FILE_GONE, NO_DELIVERY_METHOD};
+use crate::component::jobs::JobChange;
 use crate::component::xcall::{
     backoff_ms, delivery_refs, share_budget, Outgoing, XcallFrom, DELIVER_BATCH, XCALL_WINDOW_MS,
 };
 use crate::component::{
     parse_hex32, utc_day, Applied, CallBody, CallEntry, ComponentCmd, DayUsage, Egressed, FileMark,
-    Outcome, RunUsage, Spent, SysDirectory, TickEntry, UsageBook, SWEEP_EVERY_MS,
+    Outcome, RunUsage, Spent, SysDirectory, TickEntry, UsageBook,
 };
 use crate::error::ApiError;
 use crate::metrics::CallPhase;
@@ -481,6 +484,8 @@ fn entry_bytes(cmd: &mut ComponentCmd) -> (Vec<u8>, bool) {
         | ComponentCmd::Restored { .. }
         | ComponentCmd::XcallDone { .. }
         | ComponentCmd::JobDeliveryDone { .. }
+        | ComponentCmd::JobCancel { .. }
+        | ComponentCmd::JobsTransferred { .. }
         | ComponentCmd::ActionEnd { .. }
         | ComponentCmd::UnloggedRun { .. } => {}
     }
@@ -545,14 +550,24 @@ fn unmarked(kept: &[Blob], all: &[Blob]) -> Vec<Blob> {
         .collect()
 }
 
-/// The plaintext bytes `cmd` charges: its new files and its byte body; none when they overflow
-/// a `u64`.
+/// The plaintext bytes `cmd` charges: its new files, its byte body and the copies of the job it
+/// submits; none when they overflow a `u64`.
 fn new_file_bytes(cmd: &ComponentCmd) -> Option<u64> {
     let Some(outcome) = stored_outcome(cmd) else {
         return Some(0);
     };
     let held = entry_held(cmd).into_iter().map(|m| m.size);
-    (outcome.files.iter().map(|f| f.size).chain(held)).try_fold(0u64, u64::checked_add)
+    let copies = (outcome.job_changes.iter()).map(|c| match c {
+        JobChange::Submit { charged, .. } => *charged,
+        JobChange::Cancel { .. } | JobChange::Release { .. } => 0,
+    });
+    (outcome
+        .files
+        .iter()
+        .map(|f| f.size)
+        .chain(held)
+        .chain(copies))
+    .try_fold(0u64, u64::checked_add)
 }
 
 /// The blobs of `blobs` that `cmd` marks: a replaced entry marks fewer than the run made.
@@ -1336,8 +1351,15 @@ impl Node {
             .reading((!open || extras.egress_fenced).then_some(open));
         let pending = files.pending();
         let files = Arc::new(files);
-        let owner = self
-            .sys(|s| s.apps.records.get(app_id).map(|a| a.owner.clone()))
+        let (owner, release) = self
+            .sys(|s| {
+                s.apps.records.get(app_id).map(|a| {
+                    let release = (a.release.as_ref())
+                        .map(|r| format!("{}@{}", r.package, r.version))
+                        .unwrap_or_default();
+                    (a.owner.clone(), release)
+                })
+            })
             .unwrap_or_default();
         let (kind, method) = (invocation.kind, invocation.method.clone());
         match HostCore::new(app_id, state, applied, invocation, directory)
@@ -1380,7 +1402,7 @@ impl Node {
                 let blobs: Vec<Blob> = out.new_files.iter_mut().flat_map(blobs_of).collect();
                 files.forget_made(&blobs);
                 let mut outcome = Outcome::from_host(out);
-                outcome.name_owner(&owner);
+                outcome.name_app(&owner, &release);
                 // An outbox row names the person its run served, and carries its chain's
                 // budget.
                 for x in &mut outcome.xcalls {
@@ -1859,15 +1881,15 @@ impl Node {
         }
     }
 
-    /// Whether `group` was last checked at least [`SWEEP_EVERY_MS`] ago, and notes this check.
-    fn sweep_check_due(&self, group: GroupId) -> bool {
+    /// Whether `group` was last checked at least `every_ms` ago, and notes this check.
+    fn sweep_check_due(&self, group: GroupId, every_ms: u64) -> bool {
         let now = self.clock.now_ms();
         let Ok(mut checked) = self.swept.lock() else {
             return false;
         };
         let due = checked
             .get(&group)
-            .is_none_or(|last| last.saturating_add(SWEEP_EVERY_MS) <= now);
+            .is_none_or(|last| last.saturating_add(every_ms) <= now);
         if due {
             let _prev = checked.insert(group, now);
         }
@@ -1877,11 +1899,12 @@ impl Node {
     /// Collects the bytes of the files the app forgot, which gives their quota back, and logs a
     /// sweep when files are due for release: for every component app, a compute-only one too.
     async fn sweep_files(&self, g: &Group<AppMachine>) {
-        let collect = g.read_local(|m, _| m.state.component.head.collect.clone());
+        let (collect, every_ms) =
+            g.read_local(|m, _| (m.state.component.head.collect.clone(), m.sweep_every_ms()));
         if !collect.is_empty() {
             self.collect_component_blobs(g, collect).await;
         }
-        if !self.sweep_check_due(g.id()) {
+        if !self.sweep_check_due(g.id(), every_ms) {
             return;
         }
         let logged = g
@@ -2227,6 +2250,7 @@ impl Node {
                         })
                         .collect();
                     let new = received.iter().filter(|b| !b.known).count();
+                    let records = Arc::clone(&state.1);
                     let (max_blobs, backlog) = self.received_limits();
                     if new > 0 && over_blob_limit(max_blobs, state.1.len(), new) {
                         refused = Some(ApiError::new(
@@ -2381,7 +2405,8 @@ impl Node {
                         logged: egressed.is_some(),
                         judged: true,
                     };
-                    let outcome = ran.outcome;
+                    let mut outcome = ran.outcome;
+                    outcome.charge_job_copies(&records);
                     // A retryable run (wall clock or node unavailable) is not logged and does not spend the
                     // key.
                     if outcome.is_retryable() {
@@ -3186,6 +3211,9 @@ impl Node {
         if req.method == PIPELINE_VIEW {
             return self.pipeline_view(g, req);
         }
+        if req.method == JOB_RECEIPT_VIEW {
+            return self.job_receipt_view(g, req);
+        }
         if req.method == crate::node::PIPELINE_SETTINGS_VIEW {
             let (days, applied) = g.read_local(|m, applied| (m.result_days(), applied));
             return Ok(ViewAnswer {
@@ -3267,6 +3295,13 @@ impl Node {
         let setup = Instant::now();
         // The state and its blobs as of one applied index; an upgrade
         // applied since the bundle was read runs on its own bundle next time.
+        let signer = self.job_receipt_signer(&req.app_id);
+        let receipt_signer: crate::component::ReceiptSigner = Arc::new(move |source, evidence| {
+            let signed = signer
+                .sign(if evidence { 2 } else { 1 }, source)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_string(&signed).map_err(|e| e.to_string())
+        });
         let (bundle_now, state, applied, ts_ms, last_entry, egress_epoch, runs) =
             g.read_local(|m, applied| {
                 (
@@ -3276,8 +3311,8 @@ impl Node {
                     m.state.component.head.last_ts_ms,
                     m.state.last_index,
                     m.state.component.blobs.egress_epoch(),
-                    // A view starts nothing, but reads a job's status from the records.
-                    m.runs_provider(None),
+                    // A view starts nothing, but reads a job's status and receipt from the records.
+                    m.runs_provider_signing(None, Some(receipt_signer.clone())),
                 )
             });
         if bundle_now.as_deref() != Some(bundle.as_str()) {

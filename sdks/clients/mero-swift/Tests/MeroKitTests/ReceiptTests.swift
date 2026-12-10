@@ -6,10 +6,8 @@ import XCTest
 @testable import MeroKit
 
 /// Pipeline receipts as core's `calimero-client` checks them, over core's own
-/// vectors (`Fixtures/receipts/receipt-vectors.json`, a copy of core's
-/// `crates/client/tests/fixtures/receipt-vectors.json` that
-/// `scripts/refresh-vectors.sh` makes). Port of mero-js
-/// `client/receipts.test.ts`.
+/// vectors (core's `crates/client/tests/fixtures/receipt-vectors.json`, read in
+/// place). Port of mero-js `client/receipts.test.ts`.
 final class ReceiptTests: XCTestCase {
     private var v: JSONValue = .null
     private let mock = CloudPolicy(allowMock: true)
@@ -17,7 +15,9 @@ final class ReceiptTests: XCTestCase {
     private let run = "run-1"
 
     override func setUpWithError() throws {
-        v = try MeroJSON.decode(JSONValue.self, from: try fixture("receipts/receipt-vectors.json"))
+        let vectors = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../../crates/client/tests/fixtures/receipt-vectors.json").standardized
+        v = try MeroJSON.decode(JSONValue.self, from: try Data(contentsOf: vectors))
     }
 
     override func tearDown() {
@@ -462,6 +462,39 @@ final class ReceiptTests: XCTestCase {
         }
     }
 
+    func testRebuildsEveryAssignmentDigestMessageCoreHashes() throws {
+        let messages = v["assignmentMessages"]?.arrayValue ?? []
+        XCTAssertFalse(messages.isEmpty)
+        for m in messages {
+            let a = try MeroJSON.convert(m["assignment"] ?? .null, to: JobAssignment.self)
+            let message = try jobAssignmentMessage(
+                app: m["app"]?.stringValue ?? "", run: m["run"]?.stringValue ?? "",
+                attempt: UInt32(m["attempt"]?.doubleValue ?? 0), a)
+            XCTAssertEqual(Hex.encode(message), m["messageHex"]?.stringValue)
+            XCTAssertEqual(Hex.encode(sha256(message)), m["sha256"]?.stringValue)
+        }
+    }
+
+    func testRefusesAnAssignmentItCannotWrite() throws {
+        let m = v["assignmentMessages"]?.arrayValue?[0] ?? .null
+        let good = try MeroJSON.convert(m["assignment"] ?? .null, to: JobAssignment.self)
+        let app = m["app"]?.stringValue ?? ""
+        let run = m["run"]?.stringValue ?? ""
+        let edits: [(String, (inout JobAssignment) -> Void)] = [
+            ("lowercase hex", { $0.caller = "AB" }),
+            ("lowercase hex", { $0.caller = "abc" }),
+            ("not a decimal integer", { $0.startTsMs = "18446744073709551616" }),
+            ("lowercase hex digits", { $0.bundle = String(repeating: "AB", count: 32) }),
+        ]
+        for (fragment, edit) in edits {
+            var a = good
+            edit(&a)
+            XCTAssertThrowsError(try jobAssignmentMessage(app: app, run: run, attempt: 1, a)) {
+                XCTAssertTrue("\($0)".contains(fragment), "\($0)")
+            }
+        }
+    }
+
     func testRefusesANumberOrAHashItCannotWrite() throws {
         let good = try MeroJSON.convert(v["reportMessages"]?.arrayValue?[0] ?? .null, to: ReportFields.self)
         for usage in [["18446744073709551616", "0", "0"], ["+1", "0", "0"], ["1", "0", ""]] {
@@ -804,6 +837,212 @@ final class ReceiptTests: XCTestCase {
             r[["jobAttestations", k, .key(field)]] = 5
             try await refusedAs(r, "\(field) is not an object")
         }
+    }
+
+    // MARK: - Job receipts
+
+    private var jobRun: JSONValue { v["jobRunReceipt"] ?? .null }
+
+    private func expectOf(_ holder: JSONValue) -> JobExpect {
+        let e = holder["expect"] ?? .null
+        return JobExpect(
+            app: e["app"]?.stringValue ?? "", job: e["job"]?.stringValue ?? "",
+            minVersion: UInt32(e["minVersion"]?.intValue ?? 0))
+    }
+
+    /// `base` with the `[pointer, value]` sets and `[pointer]` removals of `ops` applied.
+    private func patched(_ base: JSONValue, _ ops: [JSONValue]) -> JSONValue {
+        ops.reduce(base) { acc, op in
+            let steps = op.arrayValue ?? []
+            let path = (steps[0].stringValue ?? "").split(separator: "/", omittingEmptySubsequences: false)
+                .dropFirst().map(String.init)
+            return edited(acc, path[...], steps.dropFirst().first)
+        }
+    }
+
+    private func edited(_ node: JSONValue, _ path: ArraySlice<String>, _ value: JSONValue?) -> JSONValue {
+        guard let key = path.first else { return value ?? .null }
+        let rest = path.dropFirst()
+        switch node {
+        case .object(var fields):
+            if !rest.isEmpty {
+                fields[key] = edited(fields[key] ?? .null, rest, value)
+            } else if let value {
+                fields[key] = value
+            } else {
+                fields.removeValue(forKey: key)
+            }
+            return .object(fields)
+        case .array(var items):
+            let at = Int(key) ?? 0
+            items[at] = edited(items[at], rest, value)
+            return .array(items)
+        default:
+            return node
+        }
+    }
+
+    private func goodJobReceipt() throws -> JobReceipt {
+        try verifyJobReceiptSignature(jobRun["answer"] ?? .null, key: keyOf(1), expect: expectOf(jobRun))
+    }
+
+    func testAJobReceiptVerifiesItsSignatureRunsAndAttestation() async throws {
+        let receipt = try goodJobReceipt()
+        let jobKey = receipt.runs[0].jobKey ?? ""
+        XCTAssertEqual(try verifyJobRuns(receipt), [jobKey: 4])
+        try await verifyJobRunAttestation(
+            receipt, cluster: cluster, key: jobKey, node: 4, policy: mock, session: .shared)
+        await refuses(
+            {
+                try await verifyJobRunAttestation(
+                    receipt, cluster: self.cluster, key: jobKey, node: 5, policy: self.mock, session: .shared)
+            }, "not node 5 of eu-shared-1")
+    }
+
+    func testAJobReceiptIsSignedUnderItsOwnDomain() throws {
+        let answer = jobRun["answer"] ?? .null
+        XCTAssertThrowsError(try verifyReceiptSignature(answer, key: keyOf(1))) {
+            XCTAssertTrue("\($0)".contains("not signed by that key"))
+        }
+        let pipeline = v["receiptAnswer"] ?? .null
+        XCTAssertThrowsError(try verifyJobReceiptSignature(pipeline, key: keyOf(1), expect: expectOf(jobRun))) {
+            XCTAssertTrue("\($0)".contains("not signed by that key"))
+        }
+    }
+
+    func testEveryRefusedJobReceiptFailsAtItsStageAndNotBefore() throws {
+        let refused = jobRun["refused"]?.arrayValue ?? []
+        XCTAssertFalse(refused.isEmpty)
+        for entry in refused {
+            let (what, stage) = (entry["what"]?.stringValue ?? "", entry["stage"]?.stringValue)
+            let answer = patched(jobRun["answer"] ?? .null, entry["ops"]?.arrayValue ?? [])
+            let held = entry["expect"] == nil ? expectOf(jobRun) : expectOf(entry)
+            let reason = entry["error"]?.stringValue
+            func said(_ run: () throws -> Void) -> String {
+                do { try run() } catch { return "\(error)" }
+                XCTFail("\(what) was not refused")
+                return ""
+            }
+            if stage == "signature" {
+                let message = said { _ = try verifyJobReceiptSignature(answer, key: keyOf(1), expect: held) }
+                if let reason { XCTAssertTrue(message.contains(reason), "\(what): \(message)") }
+                continue
+            }
+            XCTAssertEqual(stage, "runs", what)
+            XCTAssertNotNil(reason, "\(what) has no stated reason")
+            let receipt = try verifyJobReceiptSignature(answer, key: keyOf(1), expect: held)
+            let message = said { _ = try verifyJobRuns(receipt) }
+            XCTAssertTrue(message.contains(reason ?? "?"), "\(what): \(message)")
+        }
+    }
+
+    func testJobRunsAreEachOfTheJobListedOnceInStartOrderSpelledCanonically() throws {
+        let receipt = try goodJobReceipt()
+        func refused(_ edit: (inout JobReceipt) -> Void, _ needle: String, _ what: String) {
+            var r = receipt
+            edit(&r)
+            XCTAssertThrowsError(try verifyJobRuns(r), what) {
+                XCTAssertTrue("\($0)".contains(needle), "\(what): \($0)")
+            }
+        }
+        refused({ $0.runs.swapAt(1, 2) }, "out of start order or twice", "steps swapped")
+        // The step is checked first and reads its tick's output, which no earlier run made.
+        refused({ $0.runs.swapAt(0, 1) }, "which is no input of the job", "a step before its tick")
+        refused({ $0.runs.insert($0.runs[1], at: 2) }, "out of start order or twice", "a run twice")
+        for spelled in [
+            "j7-3-0:t00", "j7-3-0:t+1", "j7-3-0:t", "j7-3-0:s0.00", "j7-3-0:s+0.1", "j7-3-0:s0", "j7-3-0:x1",
+            "j7-3-0:t4294967296", "other:t5",
+        ] {
+            refused({ $0.runs[3].run = spelled }, "is no run of job", spelled)
+        }
+        refused({ $0.version = 1 }, "the receipt is version 1", "version 1")
+    }
+
+    // A Swift String cannot hold a lone surrogate, so a parsed answer never carries one and the
+    // check is the parse: both vectors (a receipt string, and the unsigned node field) fail to decode.
+    func testALoneSurrogateInAnAnswerIsNotText() {
+        for name in ["loneSurrogateAnswerText", "loneSurrogateNodeAnswerText"] {
+            let text = v[name]?.stringValue ?? ""
+            XCTAssertTrue(text.contains("\\ud800"), name)
+            XCTAssertThrowsError(try MeroJSON.decode(JSONValue.self, from: Data(text.utf8)), name)
+        }
+    }
+
+    func testAHandedOnAppsReceiptVerifiesAgainstItsOwnOwner() throws {
+        let answer = jobRun["handedOnAnswer"] ?? .null
+        XCTAssertEqual(answer["receipt"]?["owner"]?.stringValue, "former-owner-account")
+        let held = expectOf(jobRun)
+        let receipt = try verifyJobReceiptSignature(answer, key: keyOf(1), expect: held)
+        let keys = try verifyJobRuns(receipt)
+        XCTAssertFalse(keys.isEmpty)
+        let (whole, wholeKeys) = try verifyJobReceipt(answer, key: keyOf(1), expect: held)
+        XCTAssertEqual(whole.owner, "former-owner-account")
+        XCTAssertEqual(wholeKeys, keys)
+        XCTAssertEqual(keys, try verifyJobRuns(try goodJobReceipt()))
+    }
+
+    func testTheOneCallJobVerifierIsStrictByDefault() throws {
+        let answer = jobRun["answer"] ?? .null
+        let held = expectOf(jobRun)
+        let (receipt, keys) = try verifyJobReceipt(answer, key: keyOf(1), expect: held)
+        XCTAssertEqual(keys, try verifyJobRuns(receipt))
+        XCTAssertFalse(keys.isEmpty)
+        XCTAssertEqual(JobExpect(app: "a", job: "j").minVersion, 2)
+
+        let entry = (jobRun["refused"]?.arrayValue ?? []).first { $0["what"]?.stringValue == "version 1" }
+        let old = patched(answer, entry?["ops"]?.arrayValue ?? [])
+        let loose = expectOf(entry ?? .null)
+        XCTAssertEqual(loose.minVersion, 1)
+        XCTAssertThrowsError(try verifyJobReceipt(old, key: keyOf(1), expect: JobExpect(app: held.app, job: held.job)))
+        {
+            XCTAssertTrue("\($0)".contains("below the 2 expected"), "\($0)")
+        }
+        XCTAssertThrowsError(try verifyJobReceipt(old, key: keyOf(1), expect: loose)) {
+            XCTAssertTrue("\($0)".contains("only version 2 carries what each job signed"), "\($0)")
+        }
+        let (v1Receipt, v1Keys) = try verifyJobReceipt(old, key: keyOf(1), expect: loose, skipRuns: true)
+        XCTAssertEqual(v1Receipt.version, 1)
+        XCTAssertTrue(v1Keys.isEmpty)
+        XCTAssertEqual(try verifyJobReceiptSignature(old, key: keyOf(1), expect: loose).version, 1)
+    }
+
+    func testADeliveredFileOfTwoToTheSixtyThreeBytesVerifiesFully() throws {
+        let answer = jobRun["largeFileAnswer"] ?? .null
+        let (receipt, keys) = try verifyJobReceipt(answer, key: keyOf(1), expect: expectOf(jobRun))
+        XCTAssertGreaterThanOrEqual(receipt.deliveries[0].file.size, UInt64(1) << 63)
+        XCTAssertEqual(keys, try verifyJobRuns(try goodJobReceipt()))
+    }
+
+    func testTheOneCallJobVerifierRunsTheRunChecksUnlessSkipped() throws {
+        let entry = (jobRun["refused"]?.arrayValue ?? []).first {
+            $0["what"]?.stringValue == "an output the job did not sign"
+        }
+        let answer = patched(jobRun["answer"] ?? .null, entry?["ops"]?.arrayValue ?? [])
+        XCTAssertThrowsError(try verifyJobReceipt(answer, key: keyOf(1), expect: expectOf(jobRun))) {
+            XCTAssertTrue("\($0)".contains("is not that of what the proof says"), "\($0)")
+        }
+        let (receipt, keys) = try verifyJobReceipt(answer, key: keyOf(1), expect: expectOf(jobRun), skipRuns: true)
+        XCTAssertEqual(receipt.version, 2)
+        XCTAssertTrue(keys.isEmpty)
+    }
+
+    func testEveryRefusedJobVectorIsRefusedByTheOneCallVerifier() {
+        var refusedCount = 0
+        for entry in jobRun["refused"]?.arrayValue ?? [] {
+            let what = entry["what"]?.stringValue ?? ""
+            let answer = patched(jobRun["answer"] ?? .null, entry["ops"]?.arrayValue ?? [])
+            let held = entry["expect"] == nil ? expectOf(jobRun) : expectOf(entry)
+            XCTAssertThrowsError(try verifyJobReceipt(answer, key: keyOf(1), expect: held), what)
+            refusedCount += 1
+        }
+        XCTAssertGreaterThan(refusedCount, 30)
+    }
+
+    func testAJobKeyOnTwoNodesIsRefusedInAJobReceipt() throws {
+        var receipt = try goodJobReceipt()
+        receipt.runs[1].node = 5
+        receipt.runs[1].jobKey = receipt.runs[0].jobKey
+        XCTAssertThrowsError(try verifyJobRuns(receipt))
     }
 
     // MARK: - Through the client

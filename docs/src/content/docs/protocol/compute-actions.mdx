@@ -175,14 +175,14 @@ The system group grants it while the organization is under `maxConcurrentRunsPer
 Otherwise the run waits, the organization whose oldest waiting run is oldest first.</li>
 <li>**Attempt.** The leader picks the least-loaded job node (fewest runs, then lowest id; a node that lost an attempt of this run is chosen only if no other is free) and attests it.
 It delivers the run's compute component (never the app component), the assignment (each input's id, size, SHA-256 and segment hashes, the wrapped noise seed, a capability token and the budget, signed with the cluster identity) and the inputs' segments over the job node's attested sealed channel; the job node checks each segment against its hash.
-Only after the node accepts them does the leader commit `computeAttempt` (run, attempt, node, job key, assignment digest) in the app's log, so a busy or unreachable node costs no attempt.</li>
+Only after the node accepts them does the leader commit `computeAttempt` (run, attempt, node, job key, assignment digest, and the app's owner the assignment names, read when the attempt is assigned) in the app's log, so a busy or unreachable node costs no attempt.</li>
 <li>**Noise seed wrap.** The run's noise seed (`HMAC-SHA256(file key, "calimero.compute.seed.v1|" || run)`, the file key being `HMAC-SHA256(K_c, "calimero.files.v1|" || app)`) is wrapped to the job node's attested transport key: an ephemeral X25519 key, HKDF-SHA256 over the key pair, the kind, the app, run, attempt and index, then AES-256-GCM.
 The job node opens it only through its sealed transport, never as a raw Diffie-Hellman oracle.
 The wrapped seed travels only in the assignment, never in the log, and the wrap's ephemeral key and nonce derive from the file key and the app, run, attempt, kind, index and job key, so any leader can rebuild the exact assignment an attempt's digest names.</li>
 <li>**The run.** The job node calls the compute component's `run` export deterministically, with no network, and writes its outputs as new files, cut into segments.</li>
 <li>**Heartbeats by polling.** The leader polls `GET /job/runs/{app}/{run}/{attempt}` every `JOB_POLL` (2 s) with a token any replica can derive.
 The answer is the heartbeat and carries progress (percent and step), which the leader keeps in memory and serves from `GET /apps/{app}/runs/{run}`.</li>
-<li>**Signed report.** When the run ends, the job node signs a report with its job key over the app, run, attempt, status, result hash, every output (id, size, hash, segment hashes), usage and the digest of the assignment it ran.
+<li>**Signed report.** When the run ends, the job node signs a report with its job key over the app, run, attempt, status, result hash, every output (id, size, hash, segment hashes), usage and the digest of the assignment it ran (SHA-256 of `job_assignment_message`: the assignment's fields but its token and wrapped seed).
 The leader checks the signature, then charges the outputs to the file quota (a refusal ends the run as failed with reason `quota`).
 It then fetches each output segment by segment over the attested channel, checks each segment's hash and the file id against the report and the whole against the reported size and hash, and stores the file on a majority of the replicas.</li>
 <li>**Final entry.** The leader runs the result method inside the final entry, as `kind = call` with the system as caller, and proposes `computeFinal` carrying the report, the signature, the outputs, the usage and the result method's outcome in one atomic entry.
@@ -282,6 +282,7 @@ To read a compute method's log lines, run it on your own machine with `meroctl l
 
 A job is a pipeline a runner drives in sealed job nodes, under a usage budget its caller stated.
 App code submits one with `jobs.submit({ runner, yaml, inputs, maxUsage })` in a logged write (a call, a timer, `init` or an xcall delivery), never in a result method (`NOT_IN_RESULT_METHOD`), and gets its id back.
+The id is `j<term>-<seq>-<n>`, drawn at the submitting entry's own position as `unique_id` draws; apply takes no other, so no two entries name one job and a deleted job's id is never taken again.
 The node records who submitted it from the entry: the caller the call ran as, and the app a person's call came through (`via`); the submission cannot name a submitter.
 `runner` names a compute method as a module reference: `<method>`, of the app's own compute component, or `<package>@<version>:<method>`, of an installed package's compute component at an exact semver version (`BAD_RUNNER` for an empty reference, one past 256 bytes or one that is neither; `NOT_A_COMPUTE_METHOD` for any other method; `NO_COMPUTE_COMPONENT` for `<method>` in an app without one).
 The job pins the app's own component at submit, so an upgrade moves none of its runs; it pins a package's release, its compute component's hash and its methods' caps, the first time a reference names it, and keeps that pin for its life.
@@ -297,10 +298,24 @@ A job belongs to an account: a caller without one (an app, the system, the publi
 A call submits at most one job (`ONE_JOB_PER_CALL`), so one stated budget funds one job.
 The submission's `maxUsage` may only lower it: the job's budget is the lower of each figure (`BAD_MAX_USAGE` for a zero one).
 An account, with all its API keys, has at most `MAX_OPEN_JOBS_PER_ACCOUNT` (4) jobs open in an app, and an app at most `MAX_OPEN_JOBS` (256) (`TOO_MANY_JOBS`); a job that finished or failed no longer counts.
+An account that keeps `MAX_KEPT_JOBS_PER_SUBMITTER` (20,000) ended jobs in an app, which stay `JOB_KEEP_MS` for their receipt (a release does not free the place), submits no more until a sweep drops some (`TOO_MANY_JOBS`); another account's submits are not affected.
+A call records at most `MAX_JOB_ENDINGS_PER_CALL` (64) cancels and releases together (`TOO_MANY_JOB_ENDINGS`).
 A job's id is `j` and the call's unique id with `-` for `.`: at most 64 bytes, with no `.` or `/`, which apply checks too.
 Apply judges a submit again from the entry and drops one that breaks a rule, so a job exists on every replica or on none.
 `jobs.status(id)`, from any run of the app, answers the job's state (`running`, `finished`, `failed` or `cancelled`), the units its runs used and the files it delivered, or `NO_SUCH_JOB`; the read is charged.
 Its `used` updates as each of the job's runs ends, so it tells app code how many steps ran and when each ended: an app should show it only to the job's submitter.
+`jobs.release(id)`, in a logged write, frees the files and state a resume of an ended job would need, for the job its caller's account submitted (`NOT_THE_SUBMITTER`, `JOB_RUNNING`): apply judges it again and marks the job released.
+No call drops its receipt, status or reason early.
+A repeat, and a job already gone, answer ok and change nothing.
+`jobs.cancel(id)`, in a logged write, cancels a running job its caller's account submitted (`NOT_THE_SUBMITTER`, `JOB_ENDED`, `NO_SUCH_JOB`); apply judges it again, the job ends `cancelled`, and its pending deliveries still go out.
+The app's owner, in a passkey session, cancels any running job of the app through `POST /apps/{app}/jobs/{job}/cancel` ([Admin API](/operate/admin-api/)); a member, an API key and a visitor are refused.
+However a job ends, each of its runs still active is told to stop, as a cancelled run is.
+A job lives at most 24 hours (`MAX_JOB_LIFE_MS`) from its submit: the first sweep at or past that time ends one still running `failed` with reason `EXPIRED`.
+An app handed to another owner ends its running jobs `cancelled` with reason `APP_TRANSFERRED`; the leader reads the app's current owner when it logs the command, so a late command ends nothing the current owner submitted.
+Once a job has ended and each of its deliveries has gone out or been dead-lettered, sweeps release it, `JOB_RELEASE_STEP` (1,000) rows at most each, a sweep falling due a minute after the last (`RELEASE_EVERY_MS`) while any job is left to release: its ended runs, then the files it copied or made, each let go by the job; its record, slimmed to its state, reason, `used` and deliveries, answers `jobs.status` for `JOB_KEEP_MS`, then goes, and `jobs.status` answers `NO_SUCH_JOB`.
+The record is kept `JOB_KEEP_MS` (90 days) from the sweep that slimmed it, which follows the job's end by its last delivery, released or not; the app's result days do not apply to jobs.
+A job's files count against the app's file quota as files of their own: its submit is charged its yaml and inputs once each, even those the app holds, and each run's outputs the job does not hold yet; a submit apply drops gives its charge back, and only a charged file gives its bytes back once forgotten.
+A final carries what its leader charged for its outputs, and gives back what apply keeps no new file for (two finals that made the same bytes), as does an app run's; outputs staged but never committed give back what they were charged, never more.
 
 **Ticks.** The runner drives the job in ticks, each a compute run `<job>:t<n>` of the runner on a job node, started by the node: tick 0 when the submit applies, each next one when the last ended with nothing to wait on or when the last of its steps ended.
 A tick is granted the runner's caps cut to what the job's budget has left, held while it runs and settled when it ends; a retry holds one more grant only while the budget has it, else the tick ends `timeout`.
@@ -344,6 +359,45 @@ Only a delivery reaches that method: a client's call or view, another app's call
 A delivery that cannot run yet (a timeout, no leader, a refusal before the call runs) is retried with backoff for an hour from when it was queued, as an xcall is.
 It ends once: delivered (counted in `jobs.status`), or dead-lettered in the app's dead letters with its job, its index as `seq`, the method and a fixed code, `APP_REFUSED` (the method itself answered an error or trapped), `NO_DELIVERY_METHOD` (the running release marks no method), `QUOTA_EXCEEDED`, `FILE_GONE` or `TIMEOUT`; `onXcallFailed` is not called, and a delivery never fails its job.
 Each attempt names the method the running release marks as it is made, so a delivery pending across an upgrade that renames the method reaches the new one.
+
+## Job receipts
+
+`GET /apps/{app}/jobs/{job}/receipt` answers, once the job ended and none of its runs is still active, `{ receipt, node, signature }`, signed by the answering node's receipt key over `"calimero.job.receipt.v1\0" ‖ JCS(receipt)`.
+Only the app's owner, signed in with a passkey session, reads it over HTTP (`403 FORBIDDEN` for anyone else who can reach the app, `404 NOT_FOUND` for one who cannot see it); app code reads it with the view-only `jobs.receipt(id, evidence)`, and only for a job its own app submitted.
+`404 NO_SUCH_JOB` names no job, `409 JOB_NOT_ENDED` a job still running, `409 NO_RECEIPT` a job that ended before receipts were sealed, or one whose sealed files are missing (a seal path that finds nothing to keep writes nothing), `413 RECEIPT_TOO_LARGE` a job of over 2000 runs or a receipt of over 4 MiB, which the node stops reading at and the WIT call charges 4 MiB of fuel for (the WIT call answers the same code).
+`?version=1` (the default) leaves out evidence; `?version=2` adds each run's `JobEvidence` and the attestation of every job key that ran a tick or a step, else `400 BAD_VERSION`.
+
+The body names the job, the app and its release, the runner's and each step module's pinned component hash, the content id of the yaml, of each input and of each delivered file (by delivery index and name), one proof per run (ticks and steps, in start order), the total usage, the end state and its reason code.
+A version 2 body also names the job's `submitter` (as a run's assignment encodes its caller, in hex) and the app's `owner` when the job was submitted (the leader names it, as it does the release), so a receipt still verifies once the app is handed on.
+A run's assignment names the owner when it is assigned, and an app's transfer ends each of its running jobs of another owner `cancelled` with reason `APP_TRANSFERRED`, its active runs told to stop, so every run of a job names the owner the job was submitted under (an attempt that names another owner is not assigned and ends its job the same way).
+The job's submitter may resume it as for any cancelled job; the resume is a new job under the new owner.
+A verifier refuses a decimal string with a leading zero, an answer holding a lone surrogate anywhere (which JCS cannot write one way), a `reference` of null, an empty method, a reference with an empty package or method part, and a pinned module named empty; it compares names by code units, so the Kelvin sign is not the letter K, and it builds a run's assignment preimage from the exact integers, so a size of 2^60 bytes does not hash to the digest the job signed.
+Each run's proof is the one a pipeline step has (`StepRunProof`), and a job-signed report in it is checked as a pipeline's is, so a receipt proves what each job node signed, and with the run's `job.assignment` which module and files it ran over.
+The delivered-file list, the content ids and a leader-ended run are the signing replica's word: they are sealed at apply into `jobReceiptFiles` and `jobReceiptProofs`, never read from live records, which a job drops as it settles.
+A job's receipt rows and its pins (cut to their hashes when its record is slimmed) go with that record, `JOB_KEEP_MS` after it slimmed, released or not, so its receipt, state and reason are read for as long as `jobs.status` answers and an app stores nothing.
+No byte quota counts the kept rows: `MAX_KEPT_JOBS_PER_SUBMITTER` bounds the ended jobs an account keeps, the 90-day age bounds each, and a sweep drops at most `JOB_RELEASE_STEP` rows at a time, a job's rows across sweeps if it has more.
+The jobs row of a slimmed job carries its drop time in the `slim` index, so a sweep reads the due ones first, and each account's count of them is a row of `keptJobs`.
+The ended jobs waiting to be released are rows of `jobReleasing`, read a page at a time, the longest waiting first (a job a sweep cannot finish goes behind the rest): a sweep takes at most `JOB_RELEASE_STEP` rows, deleting a job's steps and pins included, and counts a job it slimmed as `JOB_SLIM_ROWS` more.
+A job node's failure message is kept only in `jobReceiptProofs`, because the report's signature covers it; it leaves the node only with `?version=2`, and an export never carries it.
+A client checks it with `calimero_client::receipt::verify_signed_job_receipt` and `verify_job_runs`, and every SDK client has the same verifier, checked against the shared `receipt-vectors.json`.
+Each SDK's one-call verifier (`verifyJobReceipt`, `verify_job_receipt`) takes version 2 and checks every run unless the caller opts out by skipping the runs; a version 1 receipt is taken only with `minVersion` 1 and the runs skipped, since only version 2 carries what each job signed.
+The signature check takes the app and job the caller asked for and the lowest version it accepts, and refuses a receipt of another job or app, of a lower version, or of a version other than 1 or 2, so a receipt of one job is never taken for another's.
+The runs check refuses a proof whose `index` is not the one its run id names (a tick's is its tick number, a step's its place in its tick's starts) and a tick's whose `step` is not empty.
+A step's `step` name is the runner's and is not checked against its run id.
+The runs check also refuses a run with no `job.assignment`, one that does not hash to the digest its report names, one whose method and module are not what the run was started as (`job.reference`: `<method>` or `<package>@<version>:<method>`, the module `self` for the first form) or whose component hash is not that module's in `modules`, one whose caller or owner is not the receipt's `submitter` and `owner`, and one that reads a file it has no right to (the files a run may read are the yaml, the job's inputs and the outputs of runs listed before it).
+
+**What a receipt proves.**
+A run's outputs, usage, attempt and result hash are signed by the job node that ran it, once the job key's attestation is checked.
+So is the assignment it ran: each run's `job.assignment` (version 2) is what its assignment digest hashes, namely the method, the component hash, the files it read (id, size, SHA-256), the budget, the clock, the caller, the owner and the SHA-256 of its arguments.
+The verifier rebuilds the digest from it and refuses the run unless it equals the digest the job node's report names; it also refuses a run whose component is not the one its own module pins in the receipt's `modules`, one that names another method, caller or owner than the job's, and one that reads a file that is neither an input of the job, its yaml, nor an output of an earlier run.
+So the module and the inputs of each run are proven, as far as the job key is.
+The rest is the signing replica's word, and a verifier trusts it exactly as far as it trusts the cluster's leader and its TEE:
+- the end state and its reason, the usage in all, and a run the leader ended (its node and key);
+- `deliveries`, which lists the files the runner queued for delivery, not files the app received;
+- `inputs`, `yaml` and `modules`, which are copied from the job's own record: they name what the job held, and a run is proven to have used them only through its assignment.
+
+The digest leaves out the run token and the wrapped noise seed, which stay with the cluster, and takes each input by its id (the hash of its segment list) and the arguments by hash (`job_assignment_message` in `calimero-client`).
+`answer.node` is unsigned: it names the replica that answered, and only the key a client checks the signature under counts.
 
 ## Pipeline runs
 
@@ -595,6 +649,7 @@ A job node exposes no usage series.
 | Stored file bytes per organization | 50 GB | `Quotas.maxFileBytesPerOrg` |
 | One assignment request | 8 MiB | `MAX_ASSIGNMENT_BYTES` |
 | A finished run kept for its leader | 1 hour | `JOB_RESULT_TTL` |
+| An ended job's record and receipt rows | 90 days | `JOB_KEEP_MS` |
 | A run waiting for its inputs | 10 minutes | `AWAITING_INPUTS_TTL` |
 | Sealed bytes a job node holds | 8 GiB | `MAX_FINISHED_BYTES` |
 | File chunk | 64 KiB plus a 16-byte tag | `CHUNK_BYTES`, `TAG_BYTES` |
@@ -640,6 +695,7 @@ Each row is one decision and the reason for it.
 | CA33 | Install prepares the compute component on the compute engine only and requires its ABI to be the compute world's and to list exactly the app ABI's compute methods with the same caps (`400 BAD_BUNDLE`, `400 COMPUTE_ABI_MISMATCH`). Both come from one signed release. | The two components cannot drift: the app's result methods, caps and the compute methods a job node runs always describe the same methods. |
 | CA34 | A run pins the compute component of the release the app was running when its start was logged (`RunRecord.compute_bundle`, filled by the leader into the entry, never read at apply). An app with no compute component cannot start a run (`no compute component`), so a raw single `.wasm` upload cannot start runs. | Every replica records the same hash, and a restart on another job node, or after an upgrade, runs the same component. |
 | CA35 | The leader sends a job node only the run's compute component as `Assignment.bundle`, and the job node refuses an app component. Billing and the result method stay on the app component, and the compute usage series carry `app`, `org` and `developer`. | A job node never receives code that could reach state, and the organization is billed against the release that started the run. |
+| CA36 | The digest a report binds is the SHA-256 of `job_assignment_message`: the assignment's public fields, the arguments by hash and each input by its id, size and hash, with no token and no wrapped seed. The leader and the job node both build it from the `Assignment`, and each replica rebuilds it from the run's record when it applies the final, to keep it in the job's receipt. | A receipt must show what a run ran without handing out the run's capability token, and the cluster signs the whole assignment (`assignment_message`) apart from the digest, so the job node still refuses an assignment the cluster did not sign. |
 
 ## In `calimero-node`
 
@@ -754,7 +810,7 @@ Each needs the run token in `x-run-token` (constant-time compare), and a wrong t
 - `calimero_app_engine_wasmtime::ending_of` classifies a trap, and `exec::classify` maps it onto `FailReason`; a `Timeout` is a lost attempt.
 - A trap or app-error report carries the text in `Report::message` (signed, at most `MAX_REPORT_MESSAGE_BYTES`).
 - `Report` usage is integers: `cpuMicros` (thread CPU), `gibMicros` (peak memory times wall) and `fuel`.
-- The job key signs `"calimero.compute.report.v1\0"`, the SHA-256 of the assignment message and the length-prefixed fields (`report_message`).
+- The job key signs `"calimero.compute.report.v1\0"`, the assignment digest (`assignment_digest`) and the length-prefixed fields (`report_message`).
 - One encoding only: ids and hashes are lowercase 64 hex, a done report has no reason, and a failed one has a reason and neither result nor outputs.
 - `verify_report(job_key, assignment_digest, report, signature)` is the one check the leader uses.
 - `Assignment`'s `Debug` hides the token and the wrapped seed; the seed lives in `Zeroizing`, except the seed copy in the host core's `Invocation`.
@@ -782,8 +838,9 @@ Code: `component/runs.rs`.
 
 #### `computeAttempt` and `computeFinal`
 
-`computeAttempt { run, attempt, node, jobKey, assignmentDigest, tsMs }` applies to an active run with no cancel requested.
+`computeAttempt { run, attempt, node, jobKey, assignmentDigest, tsMs, owner }` applies to an active run with no cancel requested.
 `attempt` must be the next number and at most `MAX_ATTEMPTS`, and both keys must be 64 lowercase hex; it sets `running`.
+The attempt keeps `owner`, so a new leader rebuilds its assignment the same; a job's later run names whoever owns the app when that run is assigned.
 
 `computeFinal { run, attempt, outcome, report?, signature?, outputs, usage, result, baseIndex, tsMs, idTerm, idSeq }` ends the run.
 The first valid final of the latest attempt (0 before any) wins.

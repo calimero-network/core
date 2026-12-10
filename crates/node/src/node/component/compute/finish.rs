@@ -11,7 +11,11 @@ use tracing::warn;
 
 use super::{stored_of, Blob, Drive, FinalPlan, Stored, Watch};
 use crate::app::AppMachine;
-use crate::component::{Attempt, FailedReason, FileMark, FinalOutcome, RunRecord, RunState};
+use crate::component::blobs::Blobs;
+use crate::component::jobs::job_file_id;
+use crate::component::{
+    parse_hex32, Attempt, FailedReason, FileMark, FinalOutcome, RunRecord, RunState,
+};
 use crate::files::{file_id, SegmentReader, SEGMENT_BYTES};
 use crate::job_wire::{hash_bytes, FailReason, OutputRef, Report, ReportStatus};
 use crate::node::job::busy_here;
@@ -127,7 +131,7 @@ impl Drive<'_> {
             match self.stage(attempt, &report, watch).await {
                 Staging::Ready(outputs) => {
                     self.note_signed(attempt.attempt, &report);
-                    FinalPlan::reported(report, signature, outputs)
+                    FinalPlan::reported(report, signature, outputs, watch.charged)
                 }
                 Staging::Retry => {
                     watch.credit(started.elapsed());
@@ -150,7 +154,7 @@ impl Drive<'_> {
             }
         } else {
             self.note_signed(attempt.attempt, &report);
-            FinalPlan::reported(report, signature, Vec::new())
+            FinalPlan::reported(report, signature, Vec::new(), 0)
         };
         if self.end(&plan, watch).await {
             self.lost(attempt, watch).await;
@@ -169,17 +173,9 @@ impl Drive<'_> {
             return Staging::Lost;
         }
         let (node, app_id) = (self.node, &self.app.app_id);
-        // An output the app holds already is that file (a file is named by its bytes), charged
-        // when it was first made: only the new ones are charged.
-        let total: u64 = self.g.read_local(|m, _| {
-            let records = &m.state.component.blobs.records;
-            (report.outputs.iter())
-                .filter(|o| {
-                    !crate::component::parse_hex32(&o.id)
-                        .is_some_and(|id| records.contains_key(&id))
-                })
-                .map(|o| o.size)
-                .sum()
+        let job = self.rec.job.as_deref();
+        let total = self.g.read_local(|m, _| {
+            new_output_bytes(&m.state.component.blobs.records, job, &report.outputs)
         });
         if total > 0 {
             match i64::try_from(total) {
@@ -216,13 +212,7 @@ impl Drive<'_> {
             match step {
                 Ok(mark) => marks.push(mark),
                 Err(staging) => {
-                    node.discard(
-                        app_id,
-                        Stored {
-                            charged: total,
-                            ..stored_of(&marks)
-                        },
-                    );
+                    node.discard(app_id, stored_of(&marks, total));
                     // The finished outputs were undone; the stored segments of this one stay.
                     watch.fetched.retain(|n, _| *n == i);
                     return staging;
@@ -230,6 +220,7 @@ impl Drive<'_> {
             }
         }
         watch.staged = Some(marks.clone());
+        watch.charged = total;
         Staging::Ready(marks)
     }
 
@@ -306,6 +297,18 @@ impl Drive<'_> {
     }
 }
 
+/// The bytes of `outputs` new to the app, or to `job` (whose files are its own copies): a file is
+/// named by its bytes, so one already held was charged when first made.
+fn new_output_bytes(records: &Blobs, job: Option<&str>, outputs: &[OutputRef]) -> u64 {
+    (outputs.iter())
+        .filter(|o| {
+            let id = job.map_or_else(|| o.id.clone(), |job| job_file_id(job, &o.id));
+            !parse_hex32(&id).is_some_and(|id| records.contains_key(&id))
+        })
+        .map(|o| o.size)
+        .sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,5 +322,40 @@ mod tests {
         assert!(!charge_may_have_landed(&rejected));
         assert!(!charge_may_have_landed(&quota));
         assert!(charge_may_have_landed(&stalled));
+    }
+
+    #[test]
+    fn a_jobs_output_is_charged_once_per_job_though_the_app_holds_the_file() {
+        let output = |n: u8| OutputRef {
+            id: hex::encode([n; 32]),
+            size: u64::from(n) * 10,
+            sha256: "bb".repeat(32),
+            segments: vec!["cc".repeat(32)],
+        };
+        let segment = [0xcd; 32];
+        let mark = FileMark {
+            content_type: None,
+            id: hex::encode(file_id(&[segment])),
+            size: 10,
+            sha256: Bytes(vec![1; 32]),
+            segments: vec![hex::encode(segment)],
+            scope: None,
+        };
+        let (_, record) = crate::component::blobs::BlobRecord::sealed(&mark, 0).unwrap();
+        let jobs = job_file_id("j0-1-0", &hex::encode([2; 32]));
+        let keys = [[1; 32], parse_hex32(&jobs).unwrap()];
+        let records: Blobs =
+            std::sync::Arc::new(keys.into_iter().map(|k| (k, record.clone())).collect());
+        let outputs = [output(1), output(2), output(3)];
+        assert_eq!(
+            new_output_bytes(&records, None, &outputs),
+            50,
+            "the app holds 1"
+        );
+        assert_eq!(
+            new_output_bytes(&records, Some("j0-1-0"), &outputs),
+            40,
+            "the job holds 2; 1 is the app's, not the job's"
+        );
     }
 }

@@ -3,7 +3,8 @@
 //! retains them. The output is the input XOR the run's seeded random stream, so two runs of
 //! one assignment write the same bytes. `spin`, `hog`, `burn` and `peek` each break one
 //! limit of a run. `runner` drives a job through two ticks; `chain` through two steps of
-//! `append`, and `redacting` through a step of the `com.test.redact` package.
+//! `append`, `redacting` through a step of the `com.test.redact` package, and `endless`
+//! through `linger` steps until the job is cancelled.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -268,6 +269,32 @@ impl Compute {
         })
     }
 
+    /// A job's runner that starts a `linger` step on every tick, so its job runs until cancelled.
+    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    pub fn endless(tick: u32, state: bool, steps: Vec<StepEnd>) -> app::Result<Commands> {
+        let _ = (tick, state, steps);
+        let linger = Command::Start {
+            step: "l".into(),
+            method: "linger".into(),
+            args: None,
+            inputs: Vec::new(),
+        };
+        Ok(Commands {
+            v: 1,
+            state: None,
+            commands: vec![linger],
+        })
+    }
+
+    /// Loops until its run is stopped, so a test cancels it while it runs.
+    #[app::compute(fuel = 100_000_000_000, memory_mib = 64, wall_secs = 120, result = "on_done")]
+    pub fn linger() -> app::Result<()> {
+        let mut n = 0u64;
+        loop {
+            n = std::hint::black_box(n.wrapping_add(1));
+        }
+    }
+
     /// Returns its argument, so a pipeline test sees what a step was given.
     #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
     pub fn echo(value: Vec<String>) -> app::Result<Vec<String>> {
@@ -438,6 +465,27 @@ impl Compute {
             |code| format!("refused:{code}"),
             |s| format!("{:?}", s.state).to_lowercase(),
         ))
+    }
+
+    /// Cancels job `job` as its submitter: `ok`, or the refusal's code.
+    pub fn cancel_job(&mut self, job: String) -> app::Result<String> {
+        Ok(compute::cancel_job(&job).map_or_else(|code| code, |()| "ok".to_owned()))
+    }
+
+    /// Releases job `job` as its submitter: `ok`, or the refusal's code.
+    pub fn release_job(&mut self, job: String) -> app::Result<String> {
+        Ok(compute::release_job(&job).map_or_else(|code| code, |()| "ok".to_owned()))
+    }
+
+    /// Job `job`'s signed receipt JSON, or `refused:<code>`.
+    #[app::view]
+    pub fn job_receipt(&self, job: String, evidence: bool) -> app::Result<String> {
+        Ok(compute::job_receipt(&job, evidence).unwrap_or_else(|code| format!("refused:{code}")))
+    }
+
+    /// `job_receipt` asked from a logged call, which refuses it.
+    pub fn job_receipt_in_call(&mut self, job: String) -> app::Result<String> {
+        Ok(compute::job_receipt(&job, false).unwrap_or_else(|code| format!("refused:{code}")))
     }
 
     /// Asks for the active run `run` to end.

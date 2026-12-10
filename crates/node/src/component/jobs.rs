@@ -3,7 +3,7 @@
 //!
 //! A job is submitted by a logged run's outcome (`Outcome::job_changes`). Apply judges every
 //! submit again: the submitter is the caller the entry records, never a field of the change, so a
-//! leader cannot name another; the `owner`, `methods` and module pins the leader records are
+//! leader cannot name another; the `methods` and module pins the leader records are
 //! trusted as its compute starts are, and apply checks only their shape and that a pin is new.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,7 +14,11 @@ use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
 use super::budget::{Budget, Units};
-use super::job_ticks::BAD_COMMANDS;
+use super::job_receipts::drop_some;
+use super::job_ticks::{
+    APP_TRANSFERRED, BAD_COMMANDS, EXPIRED, JOB_KEEP_MS, JOB_RELEASE_STEP, JOB_SLIM_ROWS,
+    MAX_JOB_LIFE_MS,
+};
 use super::runs::{RunCaps, RunInputRef};
 use super::tables::AppTables;
 use crate::app::AppMachine;
@@ -42,6 +46,9 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
     pub created_ts_ms: u64,
+    /// When a sweep ends it `EXPIRED` if it is still running: `MAX_JOB_LIFE_MS` after submit.
+    #[serde(default)]
+    pub expires_ms: u64,
     pub state: JobState,
     /// The budget its caller stated, lowered by the submission.
     pub budget: Budget,
@@ -55,8 +62,11 @@ pub struct Job {
     pub inputs: Vec<RunInputRef>,
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub delivered: u32,
-    /// The account its runs are billed to: the app's owner when it was submitted.
-    #[serde(default)]
+    /// The package release the app ran when it was submitted, as the leader named it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub release: String,
+    /// The app's owner when it was submitted, as the leader named it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub owner: String,
     /// The compute methods of the app's own component, with their caps.
     pub methods: BTreeMap<String, RunCaps>,
@@ -81,9 +91,19 @@ pub struct Job {
     /// How many files the runner delivered, each in `jobDeliveries`, queued for the submitter.
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub delivery_count: u32,
+    /// Deliveries dead-lettered: with `delivered`, how many of `delivery_count` have ended.
+    #[serde(default, skip_serializing_if = "super::is_zero_u32")]
+    pub dead_deliveries: u32,
     /// Why it failed: a node code, or the runner's own reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// When a sweep drops the slimmed row and its receipt rows: `JOB_KEEP_MS` after it slimmed.
+    /// Zero until it slims.
+    #[serde(default, skip_serializing_if = "super::is_zero")]
+    pub slim_until_ms: u64,
+    /// Its submitter released it: the held files and state a resume needs are no longer kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub released: bool,
 }
 
 /// A package release pinned for a job, as the leader resolved it; a refused one names only the
@@ -138,6 +158,11 @@ pub struct Resolved {
 }
 
 impl Job {
+    /// Whether it slimmed and its keep time is over.
+    pub fn slim_due(&self, now_ms: u64) -> bool {
+        self.slim_until_ms != 0 && self.slim_until_ms <= now_ms
+    }
+
     /// What another attempt of its run `run` may hold: a step's leaves the next tick's reserve.
     #[must_use]
     pub fn retry_room(&self, run: &str) -> Units {
@@ -198,6 +223,9 @@ pub struct JobStep {
 #[serde(rename_all = "camelCase")]
 pub struct StepRow {
     pub step: String,
+    /// The method as the tick wrote it: `<method>` or `<package>@<version>:<method>`.
+    #[serde(default)]
+    pub method: String,
     /// Its run's id; a step that never started names the run it would have been.
     pub run: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -250,8 +278,7 @@ pub struct Submission {
 }
 
 /// A change a logged run made to the app's jobs. `methods` are the app's own component's compute
-/// methods, read off its ABI by the leader; `owner` the app's owner, which the leader names;
-/// `modules` the runner's package pin, when it names one.
+/// methods, read off its ABI by the leader; `release` the app's package release, which the leader names; `modules` the runner's package pin, when it names one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum JobChange {
@@ -260,11 +287,21 @@ pub enum JobChange {
         submission: Submission,
         #[serde(default)]
         methods: BTreeMap<String, RunCaps>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        release: String,
+        /// The app's owner, which the leader names.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         owner: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         modules: Vec<JobPin>,
+        /// The bytes of the job's copies the leader charged with the entry ([`copy_bytes`]).
+        #[serde(default, skip_serializing_if = "super::is_zero")]
+        charged: u64,
     },
+    /// The submitter cancels its running job.
+    Cancel { job: String },
+    /// The submitter lets go of its ended job's held files and state.
+    Release { job: String },
 }
 
 impl From<host::JobChange> for JobChange {
@@ -278,6 +315,8 @@ impl From<host::JobChange> for JobChange {
             } => Self::Submit {
                 job,
                 methods: run_caps(methods),
+                charged: 0,
+                release: String::new(),
                 owner: String::new(),
                 modules: (modules.into_iter())
                     .map(|m| JobPin {
@@ -298,6 +337,8 @@ impl From<host::JobChange> for JobChange {
                     }),
                 },
             },
+            host::JobChange::Cancel { job } => Self::Cancel { job },
+            host::JobChange::Release { job } => Self::Release { job },
         }
     }
 }
@@ -325,6 +366,8 @@ pub struct Acting<'a> {
     pub max_usage: Option<Units>,
     /// The run is a compute run's result method.
     pub result_method: bool,
+    /// Where the run's entry drew its ids (`id_term`, `id_seq`); none for the platform's runs.
+    pub drawn: Option<(u64, u64)>,
 }
 
 impl Acting<'static> {
@@ -334,6 +377,7 @@ impl Acting<'static> {
         via: None,
         max_usage: None,
         result_method: false,
+        drawn: None,
     };
 
     /// A compute run's result method.
@@ -342,6 +386,7 @@ impl Acting<'static> {
         via: None,
         max_usage: None,
         result_method: true,
+        drawn: None,
     };
 }
 
@@ -397,19 +442,68 @@ impl AppMachine {
         acting: Acting<'_>,
         changes: &[JobChange],
     ) {
-        // A call submits at most one job; any further submit in the outcome is dropped.
-        let Some(JobChange::Submit {
-            job,
-            submission,
-            methods,
-            owner,
-            modules,
-        }) = changes.first()
-        else {
-            return;
-        };
-        let pinned =
-            methods.len() <= host::MAX_JOB_METHODS && runner_pinned(submission, methods, modules);
+        let mut submitted = false;
+        let mut endings: Vec<&JobChange> = Vec::new();
+        for change in changes {
+            match change {
+                // A call submits at most one job; any further submit in the outcome is dropped.
+                JobChange::Submit { job, charged, .. } if submitted => {
+                    self.refund_job(job, *charged);
+                }
+                JobChange::Submit {
+                    job,
+                    submission,
+                    methods,
+                    release,
+                    owner,
+                    modules,
+                    charged,
+                } => {
+                    submitted = true;
+                    self.submit_job(
+                        tx,
+                        ts_ms,
+                        acting,
+                        job,
+                        (submission, methods, modules, (release, owner)),
+                        *charged,
+                    );
+                }
+                // The host core records each ending once and at most `MAX_JOB_ENDINGS_PER_CALL`;
+                // an entry beyond that is dropped here in the same order.
+                JobChange::Cancel { .. } | JobChange::Release { .. }
+                    if endings.contains(&change)
+                        || endings.len() >= host::MAX_JOB_ENDINGS_PER_CALL => {}
+                JobChange::Cancel { job } => {
+                    endings.push(change);
+                    self.cancel_job(job, acting.caller);
+                }
+                JobChange::Release { job } => {
+                    endings.push(change);
+                    self.release_job(job, acting.caller);
+                }
+            }
+        }
+    }
+
+    /// Applies one submit; one that breaks a rule is dropped.
+    fn submit_job(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        ts_ms: u64,
+        acting: Acting<'_>,
+        job: &str,
+        (submission, methods, modules, (release, owner)): (
+            &Submission,
+            &BTreeMap<String, RunCaps>,
+            &Vec<JobPin>,
+            (&str, &str),
+        ),
+        charged: u64,
+    ) {
+        let pinned = !owner.is_empty()
+            && methods.len() <= host::MAX_JOB_METHODS
+            && runner_pinned(submission, methods, modules);
         let component = &self.state.component;
         let max = submit_budget(
             &component.tables,
@@ -420,23 +514,30 @@ impl AppMachine {
         );
         let files = self.submitted_files(submission);
         let (true, Some(max), Some((yaml, inputs))) = (pinned, max, files) else {
-            return;
+            return self.refund_job(job, charged);
         };
+        let mut left = charged;
+        let yaml = self.job_copy(tx, job, yaml, ts_ms, &mut left);
+        let inputs: Vec<RunInputRef> = (inputs.into_iter())
+            .map(|input| self.job_copy(tx, job, input, ts_ms, &mut left))
+            .collect();
+        self.refund_job(job, left);
+        self.seal_inputs(job, &yaml, &inputs);
         let mut record = Job {
-            id: job.clone(),
+            id: job.to_owned(),
             principal: acting.caller.clone(),
             via: acting.via.map(str::to_owned),
             created_ts_ms: ts_ms,
+            expires_ms: ts_ms.saturating_add(MAX_JOB_LIFE_MS),
             state: JobState::Running,
             budget: Budget::new(max),
             compute_bundle: self.state.component.head.compute_bundle.clone(),
             runner: submission.runner.clone(),
-            yaml: self.job_copy(tx, job, yaml, ts_ms),
-            inputs: (inputs.into_iter())
-                .map(|input| self.job_copy(tx, job, input, ts_ms))
-                .collect(),
+            yaml,
+            inputs,
             delivered: 0,
-            owner: owner.clone(),
+            release: release.to_owned(),
+            owner: owner.to_owned(),
             methods: methods.clone(),
             pin_count: 0,
             ticks: 0,
@@ -445,11 +546,254 @@ impl AppMachine {
             open_steps: 0,
             reserve: Units::default(),
             delivery_count: 0,
+            dead_deliveries: 0,
             reason: None,
+            released: false,
+            slim_until_ms: 0,
         };
         self.add_job_pins(&mut record, modules.clone());
-        let _new = self.state.component.head.open_jobs.insert(job.clone());
+        let _new = self.state.component.head.open_jobs.insert(job.to_owned());
         self.start_tick(tx, ts_ms, record);
+    }
+
+    /// Gives back through the collect queue bytes `job`'s entries were charged and no copy holds.
+    pub(super) fn refund_job(&mut self, job: &str, bytes: u64) {
+        if bytes > 0 {
+            (self.state.component).queue_collect(format!("job-drop:{job}"), Some(bytes));
+        }
+    }
+
+    /// The submitter's cancel of its running `job`: it ends `cancelled`, its runs are told to
+    /// stop, and its pending deliveries still go out. Anyone else's, or an ended job's, is dropped.
+    fn cancel_job(&mut self, job: &str, caller: &Caller) {
+        let Some(record) = self.state.component.tables.jobs().get(job) else {
+            return;
+        };
+        let submitter = record.principal.account();
+        if submitter.is_some() && submitter == caller.account() {
+            let _ended = self.cancel_running(job);
+        }
+    }
+
+    /// The submitter's release of its ended `job`. Anyone else's, a running job's and a repeat
+    /// are dropped; the receipt, state and reason stay until the age sweep.
+    fn release_job(&mut self, job: &str, caller: &Caller) {
+        let Some(mut record) = self.state.component.tables.jobs().get(job) else {
+            return;
+        };
+        let submitter = record.principal.account();
+        if submitter.is_none()
+            || submitter != caller.account()
+            || record.state == JobState::Running
+            || record.released
+        {
+            return;
+        }
+        record.released = true;
+        let _new = self
+            .state
+            .component
+            .tables
+            .jobs()
+            .insert(job.to_owned(), record);
+    }
+
+    /// Whether an open job's life ended by `now_ms`, which makes a sweep due.
+    #[must_use]
+    pub fn job_expiry_due(&self, now_ms: u64) -> bool {
+        let jobs = self.state.component.tables.jobs();
+        (self.state.component.head.open_jobs.iter())
+            .any(|id| jobs.get(id).is_some_and(|j| j.expires_ms <= now_ms))
+    }
+
+    /// Ends `EXPIRED` each open job whose life ended by `now_ms`; its runs are told to stop.
+    pub(super) fn expire_jobs(&mut self, now_ms: u64) {
+        let jobs = self.state.component.tables.jobs();
+        let due: Vec<Job> = (self.state.component.head.open_jobs.iter())
+            .filter_map(|id| jobs.get(id))
+            .filter(|j| j.expires_ms <= now_ms)
+            .collect();
+        for job in due {
+            self.end_job(job, JobState::Failed, Some(EXPIRED));
+        }
+    }
+
+    /// Queues ended `job` for release once none of its deliveries is left pending.
+    pub(super) fn release_when_done(&mut self, job: &Job) {
+        let ended = job.delivered + job.dead_deliveries >= job.delivery_count;
+        if job.state != JobState::Running && ended {
+            let at = self.state.component.head.last_ts_ms;
+            let _new = (self.state.component.tables.job_releasing()).insert(job.id.clone(), at);
+        }
+    }
+
+    /// Whether an ended job is queued for release.
+    pub(super) fn has_releasing(&self) -> bool {
+        let queue = self.state.component.tables.job_releasing();
+        !queue.first_n("queued", &[], 1).is_empty()
+    }
+
+    /// Releases the queued jobs' rows, [`JOB_RELEASE_STEP`] at most, each slimmed job counted as
+    /// [`JOB_SLIM_ROWS`] more: each job's ended runs, then (none left) its files, each unpinned, then its steps and
+    /// pins, then its row slimmed to keep `JOB_KEEP_MS`. Slimmed rows whose time came go too.
+    pub(super) fn release_jobs(&mut self, tx: &mut StateTx<'_>, now_ms: u64) {
+        let mut left = JOB_RELEASE_STEP;
+        // A page of the queue at a time, the longest waiting first; a job passed over is stamped
+        // `now_ms`, which ends the pass at the first one stamped so. Each job read costs a row.
+        let page = u32::try_from(left / JOB_SLIM_ROWS + 1).unwrap_or(u32::MAX);
+        while left > 0 {
+            let queue = self.state.component.tables.job_releasing();
+            let queued: Vec<String> = (queue.first_n("queued", &[], page).into_iter())
+                .take_while(|(_, at)| *at < now_ms)
+                .map(|(job, _)| job)
+                .collect();
+            if queued.is_empty() {
+                break;
+            }
+            for job in queued {
+                if left == 0 {
+                    break;
+                }
+                if self.release_some(tx, &job, &mut left, now_ms) && self.slim_some(&job, &mut left)
+                {
+                    self.slim_job(&job, now_ms);
+                    left = left.saturating_sub(JOB_SLIM_ROWS);
+                } else {
+                    let _new = (self.state.component.tables.job_releasing()).insert(job, now_ms);
+                }
+            }
+        }
+        while left > 0 {
+            let due = self.state.component.tables.jobs().first("slim", &[]);
+            let Some((id, job)) = due.filter(|(_, j)| j.slim_due(now_ms)) else {
+                break;
+            };
+            if self.drop_receipt_rows(&id, &mut left) {
+                let _gone = self.state.component.tables.jobs().remove(&id);
+                self.count_kept(&job, false);
+            }
+        }
+    }
+
+    /// Counts `job` among its submitter's kept jobs, or off them.
+    fn count_kept(&mut self, job: &Job, kept: bool) {
+        let Some(account) = job.principal.account() else {
+            return;
+        };
+        let mut rows = self.state.component.tables.kept_jobs();
+        let n = rows.get(account).unwrap_or(0);
+        match (kept, n) {
+            (true, _) => drop(rows.insert(account.to_owned(), n.saturating_add(1))),
+            (false, 0 | 1) => drop(rows.remove(account)),
+            (false, _) => drop(rows.insert(account.to_owned(), n - 1)),
+        };
+    }
+
+    /// Releases up to `left` of `job`'s rows, counting them off: whether none is left.
+    fn release_some(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        job: &str,
+        left: &mut usize,
+        now_ms: u64,
+    ) -> bool {
+        let at = [KeyPart::Str(job.to_owned())];
+        let mut runs = self.state.component.tables.job_runs();
+        let read = runs.first_n("job", &at, step_of(*left));
+        *left -= read.len();
+        let mut active = false;
+        for (run, record) in &read {
+            active |= record.state.is_active();
+            if !record.state.is_active() {
+                let _gone = runs.remove(run);
+            }
+        }
+        if active || *left == 0 {
+            return false;
+        }
+        let mut files = self.state.component.tables.job_files();
+        let read = files.first_n("job", &at, step_of(*left));
+        *left -= read.len();
+        for (id, _) in &read {
+            let _gone = files.remove(id);
+        }
+        self.pin_files(tx, read.iter().map(|(id, _)| id), -1, now_ms);
+        *left > 0
+    }
+
+    /// Drops up to `left` of `job`'s steps and clears its pins' methods, counting each row off:
+    /// whether none is left, so the row may be slimmed.
+    fn slim_some(&mut self, job: &str, left: &mut usize) -> bool {
+        let tables = &self.state.component.tables;
+        let at = [KeyPart::Str(job.to_owned())];
+        if !drop_some(&mut tables.job_steps(), &at, left) {
+            return false;
+        }
+        let mut pins = tables.job_pins();
+        let todo: Vec<_> = (pins.under(&at).into_iter())
+            .filter(|(_, pin)| !pin.methods.is_empty())
+            .collect();
+        let n = todo.len().min(*left);
+        for (key, mut pin) in todo.iter().take(n).cloned() {
+            pin.methods.clear();
+            let _new = pins.insert(key, pin);
+        }
+        *left -= n;
+        n == todo.len()
+    }
+
+    /// Slims `job`'s row, its steps and pins gone: it keeps `JOB_KEEP_MS`, counted among its
+    /// submitter's kept jobs.
+    fn slim_job(&mut self, job: &str, now_ms: u64) {
+        let c = &mut self.state.component;
+        let _was = c.tables.job_releasing().remove(job);
+        let Some(mut record) = c.tables.jobs().get(job) else {
+            return;
+        };
+        record.methods.clear();
+        record.inputs.clear();
+        record.state_file = None;
+        record.slim_until_ms = now_ms.saturating_add(JOB_KEEP_MS).max(1);
+        let _new = c.tables.jobs().insert(job.to_owned(), record.clone());
+        self.count_kept(&record, true);
+    }
+
+    /// Ends running `job` cancelled; the cancel route's owner check is the API's. Refused with
+    /// the code a caller is told.
+    pub(super) fn cancel_running(&mut self, job: &str) -> Result<(), &'static str> {
+        let record = (self.state.component.tables.jobs().get(job)).ok_or(host::NO_SUCH_JOB)?;
+        if record.state != JobState::Running {
+            return Err(host::JOB_ENDED);
+        }
+        self.end_job(record, JobState::Cancelled, None);
+        Ok(())
+    }
+
+    /// Ends cancelled `APP_TRANSFERRED` each running job submitted under an owner other than
+    /// `owner`, the app's new one; its active runs are told to stop.
+    pub(super) fn end_jobs_of_other_owners(&mut self, owner: &str) {
+        let open: Vec<String> = (self.state.component.head.open_jobs.iter().cloned()).collect();
+        for id in open {
+            let record = self.state.component.tables.jobs().get(&id);
+            if let Some(job) = record.filter(|j| j.state == JobState::Running && j.owner != owner) {
+                self.end_job(job, JobState::Cancelled, Some(APP_TRANSFERRED));
+            }
+        }
+    }
+
+    /// Whether `job` took its submit's owner, `named` by an attempt of one of its runs; if it did
+    /// not (an attempt naming no owner included), the job ends `APP_TRANSFERRED`.
+    pub(super) fn job_keeps_owner(&mut self, job: &str, named: &str) -> bool {
+        let Some(record) = self.state.component.tables.jobs().get(job) else {
+            return true;
+        };
+        if !named.is_empty() && record.owner == named {
+            return true;
+        }
+        if record.state == JobState::Running {
+            self.end_job(record, JobState::Cancelled, Some(APP_TRANSFERRED));
+        }
+        false
     }
 
     /// The refs of a submit's yaml and inputs: each a file the app holds, not a log, that may
@@ -483,19 +827,34 @@ impl AppMachine {
         job: &str,
         input: RunInputRef,
         ts_ms: u64,
+        charged: &mut u64,
     ) -> RunInputRef {
         let id = job_file_id(job, &input.id);
         let blobs = &mut self.state.component.blobs;
         let file = (super::parse_hex32(&input.id)).and_then(|raw| blobs.records.get(&raw).cloned());
         let added = match (file, super::parse_hex32(&id)) {
-            (Some(file), Some(key)) => blobs.add_job_file(tx, key, file, ts_ms),
+            (Some(mut file), Some(key)) => {
+                let paid = *charged >= file.size;
+                file.uncharged = !paid;
+                let added = blobs.add_job_file(tx, key, file.clone(), ts_ms);
+                if added && paid {
+                    *charged -= file.size;
+                }
+                added
+            }
             _ => false,
         };
         if added {
             self.pin_files(tx, [&id], 1, ts_ms);
+            let _new = (self.state.component.tables.job_files()).insert(id.clone(), job.to_owned());
         }
         RunInputRef { id, ..input }
     }
+}
+
+/// How many ended jobs `account` keeps rows of.
+pub(super) fn kept_by(tables: &AppTables, account: &str) -> usize {
+    tables.kept_jobs().get(account).map_or(0, |n| n as usize)
 }
 
 /// The budget a submit gets: what its caller stated, lowered by the submission. None when it
@@ -514,7 +873,9 @@ fn submit_budget(
         && max.wall_ms > 0
         && !acting.result_method
         && job_id_fits(job)
+        && acting.drawn.is_some_and(|at| drawn_at(job, at))
         && open.len() < host::MAX_OPEN_JOBS
+        && kept_by(tables, account) < host::MAX_KEPT_JOBS_PER_SUBMITTER
         && submitted_by(tables, open, account)? < host::MAX_OPEN_JOBS_PER_ACCOUNT
         && !tables.jobs().contains_key(job);
     fits.then_some(max)
@@ -595,12 +956,29 @@ pub fn job_file_id(job: &str, id: &str) -> String {
     ))
 }
 
+/// The bytes of the copies submit `s` makes of the app's files in `records`, each file once: the
+/// job's copy is a file of its own, charged though the app holds the content.
+#[must_use]
+pub fn copy_bytes(records: &super::blobs::Blobs, s: &Submission) -> u64 {
+    let ids: BTreeSet<&String> = std::iter::once(&s.yaml).chain(&s.inputs).collect();
+    (ids.into_iter())
+        .filter_map(|id| records.get(&super::parse_hex32(id)?))
+        .fold(0, |sum, r| sum.saturating_add(r.size))
+}
+
 /// Whether `id` may name a job: `j`, then at most its byte limit with no `.`, `/` or the mark a
 /// job's run ids use.
 fn job_id_fits(id: &str) -> bool {
     id.starts_with('j')
         && id.len() <= host::MAX_JOB_ID_BYTES
         && !id.contains(['.', '/', super::job_ticks::JOB_RUN_MARK])
+}
+
+/// Whether `job` is `j<term>-<seq>-<n>` at the entry's own (`term`, `seq`): no two entries draw at
+/// one, so an id a deleted job had is never submitted again.
+fn drawn_at(job: &str, (term, seq): (u64, u64)) -> bool {
+    (job.strip_prefix(&format!("j{term}-{seq}-")))
+        .is_some_and(|n| n.parse::<u32>().is_ok_and(|v| v.to_string() == n))
 }
 
 /// How many of the `open` jobs `account` submitted; none when a record is missing, which the host
@@ -623,4 +1001,9 @@ impl From<JobState> for host::JobState {
             JobState::Cancelled => Self::Cancelled,
         }
     }
+}
+
+/// `left` rows as a read's limit.
+fn step_of(left: usize) -> u32 {
+    u32::try_from(left).unwrap_or(u32::MAX)
 }

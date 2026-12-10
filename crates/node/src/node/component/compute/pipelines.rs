@@ -1300,7 +1300,52 @@ impl Node {
         self.call(&req).await
     }
 
-    /// The leader's side of `__pipeline_start`, `__pipeline_cancel` and `__pipeline_input`: the
+    /// Logs the owner's cancel of `job` on the app's leader.
+    pub(crate) async fn cancel_job(
+        &self,
+        app: &AppRecord,
+        job: &str,
+        caller: Caller,
+        sys_index: Option<u64>,
+    ) -> Result<crate::app::Applied, ApiError> {
+        let req = crate::node::CallRequest {
+            sys_index,
+            ..crate::node::CallRequest::host(
+                app.app_id.clone(),
+                "__job_cancel",
+                serde_json::json!({ "job": job }),
+                caller,
+            )
+        };
+        let a = self.call(&req).await?;
+        self.kick_runs();
+        Ok(a)
+    }
+
+    /// Logs a hand-over of the app on its leader: each running job of an owner other than the one
+    /// the leader reads then ends, so a late command ends nothing the current owner submitted.
+    pub(crate) async fn end_transferred_jobs(&self, app: &str) {
+        #[cfg(feature = "testing")]
+        if self
+            .probes
+            .hand_over_lost
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let req = crate::node::CallRequest::host(
+            app.to_owned(),
+            "__jobs_transferred",
+            serde_json::json!({}),
+            Caller::System,
+        );
+        if self.call(&req).await.is_ok() {
+            self.kick_runs();
+        }
+    }
+
+    /// The leader's side of `__pipeline_start`, `__pipeline_cancel`, `__pipeline_input` and
+    /// `__job_cancel`: the
     /// entry, stamped.
     pub(in crate::node) async fn component_pipeline_cmd(
         &self,
@@ -1331,6 +1376,12 @@ impl Node {
                         key: None,
                         uploader: Some(b.uploader),
                     }),
+                    "__job_cancel" => serde_json::from_value(req.args["job"].clone())
+                        .map(|job| ComponentCmd::JobCancel { job, ts_ms })
+                        .ok(),
+                    "__jobs_transferred" => self
+                        .sys(|s| s.apps.records.get(&req.app_id).map(|a| a.owner.clone()))
+                        .map(|owner| ComponentCmd::JobsTransferred { owner, ts_ms }),
                     _ => serde_json::from_value::<PipelineCancelEntry>(req.args.clone())
                         .map(|e| {
                             ComponentCmd::PipelineCancel(Box::new(PipelineCancelEntry {

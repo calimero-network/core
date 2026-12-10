@@ -27,6 +27,7 @@ use super::files::{holds_file, Blob, Stored};
 use super::{entry_bytes, LoggedRun, Node, Ran, RunExtras};
 use crate::app::{AppMachine, Status};
 use crate::component::blobs::{files_overflow, taint_of, Blobs};
+use crate::component::job_receipts::{Unready, JOB_NOT_ENDED, NO_RECEIPT, RECEIPT_TOO_LARGE};
 use crate::component::job_ticks::{is_tick, named_packages};
 use crate::component::jobs::{pin_for, JobPin};
 use crate::component::xcall::TOO_MANY_ORIGINS;
@@ -58,6 +59,29 @@ const WALL_FALLBACK_FACTOR: u32 = 10;
 pub const RUN_VIEW: &str = "__run";
 /// The reserved view that answers a pipeline run's record, or a page of them.
 pub const PIPELINE_VIEW: &str = "__pipeline_run";
+/// The refusal that answers a job with no receipt to give.
+pub(crate) fn unready_error(why: Unready) -> ApiError {
+    match why {
+        Unready::NoSuchJob => ApiError::new(404, host::NO_SUCH_JOB, "no such job"),
+        Unready::NotEnded => ApiError::new(
+            409,
+            JOB_NOT_ENDED,
+            "the job or one of its runs is still going; only an ended job has a receipt",
+        ),
+        Unready::NoRecord => {
+            ApiError::new(409, NO_RECEIPT, "the job began before its receipt was kept")
+        }
+        Unready::TooLarge => ApiError::new(
+            413,
+            RECEIPT_TOO_LARGE,
+            "the job has more runs, or its receipt more bytes, than one receipt can carry",
+        ),
+        Unready::Unreadable(e) => ApiError::internal(&e),
+    }
+}
+
+/// The reserved view that answers an ended job's receipt source.
+pub const JOB_RECEIPT_VIEW: &str = "__job_receipt";
 /// How many runs a list answers when the caller names no limit.
 const DEFAULT_RUNS_PAGE: usize = 20;
 /// The most runs a list page holds.
@@ -120,6 +144,7 @@ pub(super) struct Watch {
     progress: Option<(u8, String)>,
     /// The outputs of the attempt's report, stored on the replicas and charged, not yet committed.
     staged: Option<Vec<FileMark>>,
+    charged: u64, // what the staged outputs were charged, the final carries it
     /// How many segments of an output being fetched are stored already, by output index.
     fetched: HashMap<usize, usize>,
     /// The run ended: nothing is kept of it.
@@ -155,6 +180,7 @@ impl Watch {
             sent: false,
             progress: None,
             staged: None,
+            charged: 0,
             fetched: HashMap::new(),
             finished: false,
             refused: None,
@@ -308,7 +334,7 @@ impl ComputeState {
         run: &str,
         term: u64,
         attempt: u32,
-    ) -> (Watch, Option<Vec<FileMark>>) {
+    ) -> (Watch, Option<(Vec<FileMark>, u64)>) {
         let key = (app.to_owned(), run.to_owned());
         let mut watches = locked(&self.watches);
         let Some(old) = watches.get(&key).cloned() else {
@@ -321,10 +347,11 @@ impl ComputeState {
         let mut fresh = Watch::new(term, attempt);
         if old.attempt == attempt {
             fresh.staged = old.staged;
+            fresh.charged = old.charged;
             fresh.fetched = old.fetched;
             (fresh, None)
         } else {
-            (fresh, old.staged)
+            (fresh, old.staged.map(|marks| (marks, old.charged)))
         }
     }
 
@@ -478,6 +505,7 @@ struct FinalPlan {
     signature: Option<String>,
     outputs: Vec<FileMark>,
     usage: ReportUsage,
+    charged: u64,
 }
 
 impl FinalPlan {
@@ -490,6 +518,7 @@ impl FinalPlan {
             signature: None,
             outputs: Vec::new(),
             usage: ReportUsage::default(),
+            charged: 0,
         }
     }
 
@@ -513,8 +542,8 @@ impl FinalPlan {
         }
     }
 
-    /// A job's outcome, as its signed report says.
-    fn reported(report: Report, signature: String, outputs: Vec<FileMark>) -> Self {
+    /// A job's outcome, as its signed report says, its outputs charged `charged`.
+    fn reported(report: Report, signature: String, outputs: Vec<FileMark>, charged: u64) -> Self {
         let outcome = match report.reason {
             None => FinalOutcome::Done,
             Some(reason) => FinalOutcome::Failed {
@@ -528,6 +557,7 @@ impl FinalPlan {
             report: Some(report),
             signature: Some(signature),
             outputs,
+            charged,
         }
     }
 }
@@ -704,10 +734,16 @@ impl Node {
 
     /// Undoes the staged outputs `marks` unless the app holds one as a blob: then a final that did
     /// commit owns them.
-    fn discard_unowned(&self, g: &Group<AppMachine>, app_id: &str, marks: &[FileMark]) {
+    fn discard_unowned(
+        &self,
+        g: &Group<AppMachine>,
+        app_id: &str,
+        marks: &[FileMark],
+        charged: u64,
+    ) {
         let owned = g.read_local(|m, _| marks.iter().any(|f| holds_file(m, &f.id)));
         if !owned {
-            self.discard(app_id, stored_of(marks));
+            self.discard(app_id, stored_of(marks, charged));
         }
     }
 
@@ -729,7 +765,7 @@ impl Node {
             }
             self.compute.forget(&key);
             if let Some(marks) = &watch.staged {
-                self.discard_unowned(&g, app_id, marks);
+                self.discard_unowned(&g, app_id, marks, watch.charged);
             }
         }
     }
@@ -831,8 +867,8 @@ impl Node {
         };
         let attempts = attempts_made(&rec);
         let (mut watch, orphaned) = self.compute.take(&app.app_id, run, term, attempts);
-        if let Some(marks) = orphaned {
-            self.discard_unowned(g, &app.app_id, &marks);
+        if let Some((marks, charged)) = orphaned {
+            self.discard_unowned(g, &app.app_id, &marks, charged);
         }
         watch.tick(Instant::now(), self.sys_fresh().await);
         let drive = Drive {
@@ -878,6 +914,31 @@ impl Node {
                 let queue = self.queue_json(&req.app_id, &r, files);
                 json!(run_json(&r, progress, queue, files))
             }),
+            error: Value::Null,
+            timeout: false,
+            stream: Vec::new(),
+            opened: Vec::new(),
+        })
+    }
+
+    /// The reserved view of an ended job's receipt source; `evidence` adds what each job signed
+    /// and the attestations. Only the node's own routes and host call name it.
+    pub(super) fn job_receipt_view(
+        &self,
+        g: &Group<AppMachine>,
+        req: &ViewRequest,
+    ) -> Result<ViewAnswer, ApiError> {
+        let job = (req.args["job"].as_str())
+            .ok_or_else(|| ApiError::bad_request("BAD_JOB", "name the job"))?;
+        let evidence = req.args["evidence"].as_bool() == Some(true);
+        let (source, applied) =
+            g.read_local(|m, applied| (m.job_receipt_source(job, evidence), applied));
+        let source = source.map_err(unready_error)?;
+        Ok(ViewAnswer {
+            index: applied,
+            status: Status::Ok,
+            result: serde_json::to_value(&source)
+                .map_err(|e| ApiError::internal(&e.to_string()))?,
             error: Value::Null,
             timeout: false,
             stream: Vec::new(),
@@ -1202,7 +1263,10 @@ impl Drive<'_> {
             debug!(app = %self.app.app_id, run = %self.rec.run, node = peer.id, error = %e, "attempt not taken");
             return None;
         }
-        if self.commit_attempt(attempt, peer, &digest).await {
+        if self
+            .commit_attempt(attempt, peer, &digest, &assignment.owner)
+            .await
+        {
             return Some(true);
         }
         self.delete_on(peer, attempt).await;
@@ -1216,14 +1280,18 @@ impl Drive<'_> {
         attempt: u32,
         peer: &crate::node::JobPeer,
         digest: &str,
+        owner: &str,
     ) -> bool {
         let node = self.node;
         let run = &self.rec.run;
-        // Only a pipeline receipt reads it, and a replica on an older release would drop it.
-        let receipt_run = match &self.rec.pipeline {
-            Some(link) if self.node.replicas_take_logs().await => Some(link.run.clone()),
+        // Only a receipt reads it, and a replica on an older release would drop it.
+        let receipt_owner =
+            (self.rec.pipeline.as_ref().map(|l| l.run.clone())).or_else(|| self.rec.job.clone());
+        let receipt_run = match receipt_owner {
+            Some(owner) if self.node.replicas_take_logs().await => Some(owner),
             _ => None,
         };
+        let is_job = self.rec.job.is_some();
         let job_key = hex::encode(peer.job_key);
         // Noted first: an attempt that commits while its answer is lost is still this node's.
         node.compute
@@ -1246,11 +1314,12 @@ impl Drive<'_> {
                     job_key: job_key.clone(),
                     assignment_digest: digest.to_owned(),
                     ts_ms: node.stamp(m),
-                    // Once per pipeline run and job key: an earlier final already kept it.
+                    // Once per pipeline run or job, and job key: an earlier final already kept it.
                     job_attestation: receipt_run
                         .as_deref()
-                        .filter(|r| m.job_attestation(r, &job_key).is_none())
+                        .filter(|r| !m.attestation_kept(is_job, r, &job_key))
                         .map(|_| peer.doc.clone()),
+                    owner: owner.to_owned(),
                 }));
                 Proposal::Append(entry_bytes(&mut cmd).0)
             })
@@ -1566,7 +1635,7 @@ impl Drive<'_> {
         let Some(marks) = watch.staged.take() else {
             return;
         };
-        self.node.discard_unowned(self.g, &self.app.app_id, &marks);
+        (self.node).discard_unowned(self.g, &self.app.app_id, &marks, watch.charged);
     }
 
     async fn after_final(&self, plan: &FinalPlan, watch: &mut Watch) {
@@ -1765,6 +1834,7 @@ impl Drive<'_> {
                             id_seq,
                             origins: origins.clone(),
                             pins: pins.clone(),
+                            charged: plan.charged,
                         };
                         let built = node.logged_entry(
                             app_id,
@@ -1892,10 +1962,10 @@ fn attempts_made(rec: &RunRecord) -> u32 {
 }
 
 /// What a final's staged outputs hold on the replicas and in the quota.
-fn stored_of(marks: &[FileMark]) -> Stored {
+fn stored_of(marks: &[FileMark], charged: u64) -> Stored {
     Stored {
         segments: marks.iter().flat_map(|m| m.segments.clone()).collect(),
-        charged: marks.iter().map(|m| m.size).sum(),
+        charged,
         outputs: true,
         ..Stored::default()
     }
@@ -1913,6 +1983,7 @@ mod tests {
             signature: None,
             outputs: Vec::new(),
             usage: ReportUsage::default(),
+            charged: 0,
         }
     }
 
@@ -1999,14 +2070,26 @@ mod tests {
 
         let mut old = Watch::new(2, 1);
         old.staged = Some(marks.clone());
+        old.charged = 1;
         state.put("app", "run", old);
         let (fresh, orphaned) = state.take("app", "run", 2, 2);
         assert!(fresh.staged.is_none());
         assert_eq!(
             orphaned,
-            Some(marks),
-            "another attempt's outputs are undone"
+            Some((marks, 1)),
+            "another attempt's outputs are undone, with what they were charged"
         );
+    }
+
+    #[test]
+    fn undoing_staged_outputs_gives_back_what_they_were_charged_not_their_size() {
+        let mark = FileMark::fixture(1, 30);
+        assert_eq!(
+            stored_of(std::slice::from_ref(&mark), 0).charged,
+            0,
+            "held already"
+        );
+        assert_eq!(stored_of(&[mark], 12).charged, 12);
     }
 
     fn ended(id: (u64, u64)) -> RunRecord {

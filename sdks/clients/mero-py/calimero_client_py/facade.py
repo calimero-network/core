@@ -97,6 +97,8 @@ from .openapi.api.apps import export_app as _export_app
 from .openapi.api.apps import export_log as _export_log
 from .openapi.api.apps import export_ref as _export_ref
 from .openapi.api.apps import intents as _intents
+from .openapi.api.apps import job_receipt_receipt as _job_receipt_receipt
+from .openapi.api.apps import jobs_cancel as _jobs_cancel
 from .openapi.api.apps import pipeline_receipt_receipt as _pipeline_receipt_receipt
 from .openapi.api.apps import pipelines_add_input as _pipelines_add_input
 from .openapi.api.apps import pipelines_cancel as _pipelines_cancel
@@ -536,6 +538,18 @@ _APP_INVITE_REVOKE = Operation(
     body=ConfirmOnly,
     answer="json",
     confirm=True,
+)
+_JOB_RECEIPT_RECEIPT = Operation(
+    _job_receipt_receipt,
+    "job_receipt_receipt",
+    body="none",
+    answer="json",
+)
+_JOBS_CANCEL = Operation(
+    _jobs_cancel,
+    "jobs_cancel",
+    body="none",
+    answer="json",
 )
 _APP_LINK = Operation(
     _app_link, "app_link", body=AppLinkBody, answer="json", confirm=True
@@ -1230,6 +1244,53 @@ class Apps(Group):
             {},
             {},
             confirm=confirm,
+        )
+
+    def job_receipt_receipt(self, *, app, job, version=UNSET):
+        """A job's receipt (`GET /apps/{app}/jobs/{job}/receipt`, `job_receipt_receipt`).
+
+        The app's owner only, in a passkey session; an API key is refused. For a job that has ended with every run of it: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proofs (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out. The submitting app reads the same with `jobs.receipt`.
+
+        **Who:** a passkey session (an API key is refused).
+
+        Args:
+            app: path
+            job: path
+            version: query
+
+        Returns: SignedJobReceipt
+        """
+        return self._run(
+            _JOB_RECEIPT_RECEIPT,
+            (
+                app,
+                job,
+            ),
+            {"version": version},
+            None,
+        )
+
+    def jobs_cancel(self, *, app, job):
+        """Cancel a job (`POST /apps/{app}/jobs/{job}/cancel`, `jobs_cancel`).
+
+        The app's owner only; an API key is refused. The job ends `cancelled` and its active runs stop; its pending deliveries still go out. The submitter cancels from the app with `jobs.cancel`.
+
+        **Who:** a passkey session (an API key is refused).
+
+        Args:
+            app: path
+            job: path
+
+        Returns: JobCancelled
+        """
+        return self._run(
+            _JOBS_CANCEL,
+            (
+                app,
+                job,
+            ),
+            {},
+            None,
         )
 
     def link(self, *, app, name, body_app, confirm=None):

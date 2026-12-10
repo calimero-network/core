@@ -78,11 +78,11 @@ checked in. They are `sdk.json`'s `generated`. Never hand-edit them.
   (`SWIFT_IMAGE` in `scripts/sdks.py`) and needs Docker instead; the generator
   then builds into `.build/openapi-generator-container`.
 - `scripts/generate-openapi.sh check` fails when the checked-in output is stale.
-- `Tests/MeroKitTests/Fixtures/receipts/receipt-vectors.json` and
-  `streams/stream-vectors.json` are generated too: `scripts/refresh-vectors.sh`
-  (part of `generate`) copies core's `crates/client/tests/fixtures/` vectors,
-  which `ReceiptTests` and `StreamTests` check receipt and stream verification
-  against; `refresh-vectors.sh check` fails when a copy differs. Never edit a copy.
+- `ReceiptTests` reads core's `crates/client/tests/fixtures/receipt-vectors.json` in
+  place. `Tests/MeroKitTests/Fixtures/streams/stream-vectors.json` is generated:
+  `scripts/refresh-vectors.sh` (part of `generate`) copies core's vector, which
+  `StreamTests` checks stream verification against; `refresh-vectors.sh check` fails
+  when the copy differs. Never edit it.
 - A wrong route or type is fixed in core's server (and so its document),
   `scripts/openapi-normalize.py`, `scripts/generate-facade.py` or
   `openapi/openapi-generator-config.yaml`, never in the output.

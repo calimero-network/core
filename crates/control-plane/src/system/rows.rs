@@ -483,6 +483,15 @@ impl Store {
         self.lock().read_range(prefix, &end, usize::MAX)
     }
 
+    /// Up to `max` rows under the encoded `prefix` after the key `after` (from the first when
+    /// none), in key order.
+    #[must_use]
+    pub fn rows_under_page(&self, prefix: &[u8], after: Option<&[u8]>, max: usize) -> RowPairs {
+        let end = [prefix, &[0xFF]].concat();
+        let from = after.map_or_else(|| prefix.to_vec(), |k| [k, &[0]].concat());
+        self.lock().read_range(&from, &end, max)
+    }
+
     /// Every row the store holds.
     #[must_use]
     pub fn all_rows(&self) -> RowPairs {
@@ -1733,13 +1742,18 @@ impl<C: Collection> Rows<C> {
     /// and its record.
     #[must_use]
     pub fn first(&self, index: &str, prefix: &[KeyPart]) -> Option<(C::Key, C::Value)> {
+        self.first_n(index, prefix, 1).into_iter().next()
+    }
+
+    /// The first `n` entries of `index` whose fields start with `prefix`, in index order: a
+    /// read of at most `n` index entries and their records.
+    #[must_use]
+    pub fn first_n(&self, index: &str, prefix: &[KeyPart], n: u32) -> Vec<(C::Key, C::Value)> {
         debug_assert!(led_prefix::<C>(index, prefix), "{}", unled::<C>(index));
-        let opts = FindOpts::default().limit(1);
-        let page = self.failed(self.table.find(index, prefix, opts))?;
-        page.items
-            .into_iter()
-            .next()
-            .map(|row| (row.key, row.value))
+        let opts = FindOpts::default().limit(n);
+        let page = self.failed(self.table.find(index, prefix, opts));
+        let rows = page.map(|p| p.items).unwrap_or_default();
+        rows.into_iter().map(|row| (row.key, row.value)).collect()
     }
 
     /// The entries whose keys start with the parts `prefix`, in key order: a read of that key
@@ -1759,6 +1773,58 @@ impl<C: Collection> Rows<C> {
             }
         }
         out
+    }
+
+    /// [`Rows::under`] a page at a time, until `keep` answers `false`: the rows past the last
+    /// page it asked for are never read.
+    pub fn under_while(&self, prefix: &[KeyPart], mut keep: impl FnMut(C::Key, C::Value) -> bool) {
+        const PAGE: usize = 8;
+        let mut parts = vec![name_part(C::NAME), KeyPart::Str("r".into())];
+        parts.extend(led(C::FAMILY, prefix.to_vec()));
+        let base = encoded(&parts);
+        let mut after: Option<Vec<u8>> = None;
+        loop {
+            let page = self.store.rows_under_page(&base, after.as_deref(), PAGE);
+            let full = page.len() == PAGE;
+            for (k, v) in page {
+                after = Some(k);
+                match value::from_slice::<Row<C>>(&v) {
+                    Ok(row) => {
+                        if !keep(row.key, row.value) {
+                            return;
+                        }
+                    }
+                    Err(_) => self
+                        .store
+                        .fault(format_args!("a row of table {} does not decode", C::NAME)),
+                }
+            }
+            if !full {
+                return;
+            }
+        }
+    }
+
+    /// Whether any entry of `index` under `prefix` satisfies `f`, reading entries only until one
+    /// does.
+    pub fn any(
+        &self,
+        index: &str,
+        prefix: &[KeyPart],
+        mut f: impl FnMut(&C::Value) -> bool,
+    ) -> bool {
+        debug_assert!(led_prefix::<C>(index, prefix), "{}", unled::<C>(index));
+        for r in self.table.find_iter(index, prefix, FindOpts::default()) {
+            match r {
+                Ok(row) if f(&row.value) => return true,
+                Ok(_) => {}
+                Err(e) => {
+                    let _ = self.failed::<()>(Err(e));
+                    return false;
+                }
+            }
+        }
+        false
     }
 
     /// Keep only the entries `f` answers `true` for.

@@ -33,6 +33,7 @@ pub mod blobs;
 pub mod budget;
 mod holds;
 pub mod job_deliveries;
+pub mod job_receipts;
 pub(crate) mod job_ticks;
 pub mod jobs;
 mod pipelines;
@@ -69,13 +70,13 @@ pub use pipelines::{
     Retention, StepDecisionEntry, StepRun, StepState, StepStatus, StepVerdict, Units, UsageCap,
     BUDGET_EXHAUSTED, COST_CAP, DEFAULT_RESULT_DAYS, FINISHED_PIPELINE_RUNS_KEPT, INPUT_NOT_HELD,
     INPUT_RETRY_WINDOW_MS, KEY_TAKEN, MAX_ACTIVE_PIPELINE_RUNS, MAX_STEP_RESULTS_BYTES,
-    MAX_STEP_RESULT_BYTES, MAX_STEP_RUNS, NO_ROOM, RESULT_DAYS_RANGE, SWEEP_EVERY_MS,
-    TOO_MANY_PIPELINE_RUNS,
+    MAX_STEP_RESULT_BYTES, MAX_STEP_RUNS, NO_ROOM, RELEASE_EVERY_MS, RESULT_DAYS_RANGE,
+    SWEEP_EVERY_MS, TOO_MANY_PIPELINE_RUNS,
 };
 pub use runs::{
     Attempt, AttemptEntry, ComputeStart, FailedReason, Final, FinalEntry, FinalOutcome,
-    PipelineLink, RunCaps, RunInputRef, RunOrigins, RunRecord, RunState, DEADLINE_GRACE,
-    FINISHED_RUNS_KEPT, MAX_ATTEMPTS,
+    PipelineLink, ReceiptSigner, RunCaps, RunInputRef, RunOrigins, RunRecord, RunState,
+    DEADLINE_GRACE, FINISHED_RUNS_KEPT, MAX_ATTEMPTS,
 };
 pub use step_cache::{
     cache_key, CacheEntry, CachedRun, CACHE_EXPIRY_STEP, CACHE_TTL_MS, MAX_CACHED_PER_DECISION,
@@ -895,6 +896,13 @@ pub enum ComponentCmd {
         code: String,
         ts_ms: u64,
     },
+    /// The app's owner cancels its running `job` (the node's own command, from the cancel route).
+    #[serde(rename = "componentJobCancel")]
+    JobCancel { job: String, ts_ms: u64 },
+    /// The app was handed to `owner`: each running job submitted under another owner ends
+    /// cancelled `APP_TRANSFERRED` (the node's own command, after the transfer).
+    #[serde(rename = "componentJobsTransferred")]
+    JobsTransferred { owner: String, ts_ms: u64 },
     /// The app's state was just restored from a backup into this group (the
     /// seed's first entry after it, `crate::node::restore`): ids continue past
     /// every term the restored state carries ([`ComponentHead::id_term_base`]).
@@ -1320,13 +1328,16 @@ impl ComponentState {
         }
     }
 
-    /// Queue the forgotten blob `id` for the leader to collect, with the quota bytes it held;
-    /// a file's segments are left to every node's sweep.
-    fn queue_collect(&mut self, id: String, charged: Option<u64>) {
+    /// Queue the forgotten blob `id` for the leader to collect, with the quota bytes it held,
+    /// added to any `id` still queued; a file's segments are left to every node's sweep.
+    pub(super) fn queue_collect(&mut self, id: String, charged: Option<u64>) {
         if let Some(size) = charged {
-            let _prev = self.head.collect_files.insert(id.clone(), size);
+            let held = self.head.collect_files.entry(id.clone()).or_default();
+            *held = held.saturating_add(size);
         }
-        self.head.collect.push(id);
+        if !self.head.collect.contains(&id) {
+            self.head.collect.push(id);
+        }
         let over = self.head.collect.len().saturating_sub(MAX_COLLECT_QUEUE);
         for dropped in self.head.collect.drain(..over) {
             let _gone = self.head.collect_files.remove(&dropped);
@@ -1883,6 +1894,8 @@ impl AppMachine {
                 | ComponentCmd::Sweep { ts_ms }
                 | ComponentCmd::XcallDone { ts_ms, .. }
                 | ComponentCmd::JobDeliveryDone { ts_ms, .. }
+                | ComponentCmd::JobCancel { ts_ms, .. }
+                | ComponentCmd::JobsTransferred { ts_ms, .. }
                 | ComponentCmd::ActionEnd { ts_ms, .. }
                 | ComponentCmd::UnloggedRun { ts_ms, .. },
             ) => Some(*ts_ms),
@@ -2017,6 +2030,7 @@ impl AppMachine {
                                     .max_usage
                                     .filter(|_| call.xcall.is_none() && call.via.is_none()),
                                 result_method: false,
+                                drawn: Some((call.id_term, call.id_seq)),
                             },
                             call.body.as_ref(),
                             &call.received,
@@ -2204,6 +2218,18 @@ impl AppMachine {
                 head.usage.note(ts_ms, &usage);
                 host_answer(index, true, "")
             }
+            Ok(ComponentCmd::JobCancel { job, ts_ms }) => {
+                let head = &mut self.state.component.head;
+                head.last_ts_ms = head.last_ts_ms.max(ts_ms);
+                let refused = self.cancel_running(&job).err();
+                host_answer(index, refused.is_none(), refused.unwrap_or_default())
+            }
+            Ok(ComponentCmd::JobsTransferred { owner, ts_ms }) => {
+                let head = &mut self.state.component.head;
+                head.last_ts_ms = head.last_ts_ms.max(ts_ms);
+                self.end_jobs_of_other_owners(&owner);
+                host_answer(index, true, "")
+            }
             Ok(ComponentCmd::JobDeliveryDone {
                 job,
                 index: delivery,
@@ -2236,6 +2262,8 @@ impl AppMachine {
                 head.last_ts_ms = head.last_ts_ms.max(ts_ms);
                 head.last_sweep_ms = head.last_sweep_ms.max(ts_ms);
                 self.sweep_pipelines(tx, ts_ms);
+                self.expire_jobs(ts_ms);
+                self.release_jobs(tx, ts_ms);
                 host_answer(index, true, "")
             }
             Ok(ComponentCmd::ResultDays { days }) => {
@@ -2674,6 +2702,7 @@ mod tests {
     }
 
     mod job_deliveries;
+    mod job_receipts;
     mod job_ticks;
     mod jobs;
     mod pipelines;
