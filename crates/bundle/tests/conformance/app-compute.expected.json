@@ -1,0 +1,19 @@
+{
+  "verdict": "accept",
+  "package": "com.example.app-compute",
+  "version": "1.0.0",
+  "signerId": "did:key:z6MkghLt1e8m1fmANsdJJco3aCLV8Xnigr5UWwC3u5iZFPd3",
+  "slots": [
+    "wasm",
+    "compute",
+    "pipelines"
+  ],
+  "services": [],
+  "pipelines": [
+    "digest"
+  ],
+  "recipes": [],
+  "computeMethods": [
+    "summarize"
+  ]
+}
