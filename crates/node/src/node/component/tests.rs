@@ -637,3 +637,45 @@ fn an_egress_row_needs_the_logged_version() {
     assert!(require_row_logged(true, true).is_ok());
     assert!(require_row_logged(false, false).is_ok());
 }
+
+#[test]
+fn a_resume_charges_nothing_as_its_files_move_with_their_charge() {
+    let resume = JobChange::Resume {
+        job: "j1-1-0".into(),
+        of: "j0-1-0".into(),
+        max_usage: None,
+        by_owner: false,
+        release: String::new(),
+        owner: String::new(),
+    };
+    let cmd = ComponentCmd::Call(Box::new(crate::component::CallEntry {
+        base_digest: None,
+        body: None,
+        received: Vec::new(),
+        body_hash: None,
+        via: None,
+        max_usage: None,
+        method: "m".into(),
+        args: serde_json::Value::Null,
+        caller: Caller::Account {
+            account: "a".into(),
+        },
+        idempotency_key: None,
+        consent: None,
+        ts_ms: 1,
+        base_index: 0,
+        id_term: 1,
+        id_seq: 1,
+        outcome: Outcome {
+            job_changes: vec![resume],
+            ..Outcome::default()
+        },
+        xcall: None,
+        delivery: None,
+        egressed: None,
+        opened: None,
+        page_key: false,
+        judged: false,
+    }));
+    assert_eq!(new_file_bytes(&cmd), Some(0));
+}

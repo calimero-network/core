@@ -60,14 +60,15 @@ table!(
     Runs, "runs", String, RunRecord
 );
 /// Jobs, open or ended, by job id; its `slim` index lists them by when a sweep drops them, the
-/// first due, the unslimmed last (an index entry exists for a null part too, ahead of the rest).
+/// first due, the unslimmed last (an index entry exists for a null part too, ahead of the rest),
+/// and its `kept` index those whose files are kept for a resume by when that keep runs out.
 pub struct Jobs;
 
 impl Collection for Jobs {
     const NAME: &'static str = "jobs";
     type Key = String;
     type Value = Job;
-    const INDEXES: &'static [FieldSet] = &[("slim", &["slimUntilMs"])];
+    const INDEXES: &'static [FieldSet] = &[("slim", &["slimUntilMs"]), ("kept", &["keptUntilMs"])];
 
     fn field(value: &Job, field: &str) -> KeyPart {
         match field {
@@ -75,6 +76,7 @@ impl Collection for Jobs {
                 0 => i128::from(u64::MAX),
                 at => i128::from(at),
             }),
+            "keptUntilMs" => KeyPart::Int(i128::from(value.kept_until_ms())),
             _ => KeyPart::None,
         }
     }

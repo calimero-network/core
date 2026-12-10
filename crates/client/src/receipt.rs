@@ -207,6 +207,12 @@ pub struct JobReceipt {
     pub modules: BTreeMap<String, String>,
     pub deliveries: Vec<Delivered>,
     pub runs: Vec<StepRunProof>,
+    /// The job it resumed, whose done steps it inherited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_from: Option<String>,
+    /// The proofs of the step runs it inherited from the jobs it resumed, by job then start order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inherited: Vec<StepRunProof>,
     pub usage: JobUsage,
     /// Each job key a proof names, its job node's `purpose=jobs` attestation as the leader
     /// verified it before assigning the run (version 2 only).
@@ -571,39 +577,82 @@ pub fn verify_job_runs(receipt: &JobReceipt) -> eyre::Result<BTreeMap<String, u6
             receipt.version
         );
     }
-    let mut keys = BTreeMap::new();
-    let mut last = None;
-    let mut known: HashSet<&FileRef> = std::iter::once(&receipt.yaml)
-        .chain(&receipt.inputs)
-        .collect();
+    if receipt.resumed_from.is_none() && !receipt.inherited.is_empty() {
+        eyre::bail!(
+            "job {} resumed no job, yet lists inherited runs",
+            receipt.job
+        );
+    }
+    let mut seen = Seen {
+        last: None,
+        known: std::iter::once(&receipt.yaml)
+            .chain(&receipt.inputs)
+            .collect(),
+        keys: BTreeMap::new(),
+    };
+    // Inherited runs ran first: their outputs are files the job's own runs may read.
+    for p in &receipt.inherited {
+        let job = (p.run.split_once(':').map(|(job, _)| job))
+            .filter(|job| *job != receipt.job)
+            .ok_or_else(|| eyre::eyre!("{} is no run of a job {} resumed", p.run, receipt.job))?;
+        if job_run_position(job, &p.run).is_some_and(|at| at.1 == 0) {
+            eyre::bail!("{} is a tick; only steps are inherited", p.run);
+        }
+        let order = drawn(job).ok_or_else(|| eyre::eyre!("{job} is no job id"))?;
+        check_run(receipt, (job, order), p, &mut seen)?;
+    }
+    seen.last = None;
+    let own = (
+        receipt.job.as_str(),
+        drawn(&receipt.job).unwrap_or_default(),
+    );
     for p in &receipt.runs {
-        let at = job_run_position(&receipt.job, &p.run)
-            .ok_or_else(|| eyre::eyre!("{} is no run of job {}", p.run, receipt.job))?;
-        // A tick has no step and its tick number for index; a step's index is its own.
-        let (index, tick) = if at.1 == 0 {
-            (at.0, true)
-        } else {
-            (at.1 - 1, false)
-        };
-        if p.index != index || (tick && !p.step.is_empty()) {
-            eyre::bail!("the proof of {} names the wrong step or index", p.run);
-        }
-        if last.is_some_and(|l| l >= at) {
-            eyre::bail!("{} is listed out of start order or twice", p.run);
-        }
-        last = Some(at);
-        if let Some((key, node)) = check_report(&receipt.app, p)? {
-            check_assignment(receipt, &known, p)?;
-            if *keys.entry(key.clone()).or_insert(node) != node {
-                eyre::bail!("job key {key} is named on two nodes");
-            }
-        }
-        known.extend(&p.outputs);
+        check_run(receipt, own, p, &mut seen)?;
     }
     if receipt.modules.contains_key("") {
         eyre::bail!("the receipt pins a module named empty");
     }
-    Ok(keys)
+    Ok(seen.keys)
+}
+
+/// What [`check_run`] has seen of a receipt's runs so far.
+struct Seen<'a> {
+    last: Option<(Drawn, (u32, u32))>, // the last run checked, by (job drawn, position)
+    known: HashSet<&'a FileRef>,       // the files a run may read
+    keys: BTreeMap<String, u64>,       // each job key's node
+}
+
+/// Checks `p` is a run of `job`, listed after `last`, its report signed for the receipt's app and
+/// its assignment held to the job (`check_assignment`); adds its outputs and job key to `seen`.
+fn check_run<'a>(
+    receipt: &'a JobReceipt,
+    (job, order): (&str, Drawn),
+    p: &'a StepRunProof,
+    seen: &mut Seen<'a>,
+) -> eyre::Result<()> {
+    let at = job_run_position(job, &p.run)
+        .ok_or_else(|| eyre::eyre!("{} is no run of job {job}", p.run))?;
+    // A tick has no step and its tick number for index; a step's index is its own.
+    let (index, tick) = if at.1 == 0 {
+        (at.0, true)
+    } else {
+        (at.1 - 1, false)
+    };
+    if p.index != index || (tick && !p.step.is_empty()) {
+        eyre::bail!("the proof of {} names the wrong step or index", p.run);
+    }
+    if seen.last.is_some_and(|l| l >= (order, at)) {
+        eyre::bail!("{} is listed out of start order or twice", p.run);
+    }
+    seen.last = Some((order, at));
+    if let Some((key, node)) = check_report(&receipt.app, p)? {
+        check_assignment(receipt, &seen.known, p)?;
+        if *seen.keys.entry(key.clone()).or_insert(node) != node {
+            eyre::bail!("job key {key} is named on two nodes");
+        }
+    }
+    seen.known.extend(&p.outputs);
+    Ok(())
 }
 
 /// What a run's job-signed report binds, held to the job: its assignment preimage hashes to the
@@ -650,6 +699,16 @@ fn check_assignment(
         );
     }
     Ok(())
+}
+
+/// The (term, seq, n) a job id was drawn at, which orders a resume chain's jobs.
+type Drawn = (u64, u64, u32);
+
+/// The [`Drawn`] of job id `j<term>-<seq>-<n>`.
+fn drawn(job: &str) -> Option<Drawn> {
+    let mut parts = job.strip_prefix('j')?.split('-');
+    let draw = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    Some((draw.0, draw.1, parts.next()?.parse().ok()?))
 }
 
 /// Where `run` falls in job `job`'s start order, `(tick, 0)` for the tick `<job>:t<tick>` and
@@ -888,6 +947,8 @@ mod tests {
                 signed_proof("j1-3-0:s0.0", 8, 5, None),
                 signed_proof("j1-3-0:t1", 7, 4, None),
             ],
+            resumed_from: None,
+            inherited: Vec::new(),
             usage: JobUsage {
                 fuel: "100".into(),
                 wall_ms: "2000".into(),
@@ -1027,6 +1088,64 @@ mod tests {
             )
         };
         assert_eq!(keys, BTreeMap::from([(key(7), 4), (key(8), 5)]));
+    }
+
+    /// [`job_receipt`] of a job that resumed `j0-9-0`, which had resumed `j0-1-0`.
+    fn resumed_receipt() -> JobReceipt {
+        JobReceipt {
+            resumed_from: Some("j0-9-0".into()),
+            inherited: vec![
+                signed_proof("j0-1-0:s0.0", 9, 6, None),
+                signed_proof("j0-9-0:s3.0", 10, 6, None),
+            ],
+            ..job_receipt()
+        }
+    }
+
+    #[test]
+    fn a_resumed_job_receipts_inherited_runs_verify_beside_its_own() {
+        let keys = verify_job_runs(&resumed_receipt()).unwrap();
+        let key = |seed: u8| {
+            hex::encode(
+                ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
+                    .verifying_key()
+                    .to_bytes(),
+            )
+        };
+        let all = [(key(7), 4), (key(8), 5), (key(9), 6), (key(10), 6)];
+        assert_eq!(keys, BTreeMap::from(all));
+        let json = serde_json::to_value(job_receipt()).unwrap();
+        assert!(json.get("resumedFrom").is_none() && json.get("inherited").is_none());
+    }
+
+    #[test]
+    fn a_receipts_inherited_runs_are_steps_of_the_jobs_it_resumed_each_once_in_order() {
+        type Edit = fn(&mut JobReceipt);
+        let edits: [(&str, Edit); 8] = [
+            ("no job resumed", |r| r.resumed_from = None),
+            ("the job's own run", |r| {
+                r.inherited[1] = signed_proof("j1-3-0:s0.0", 10, 6, None)
+            }),
+            ("a tick", |r| {
+                r.inherited[1] = signed_proof("j0-9-0:t3", 10, 6, None)
+            }),
+            ("out of order", |r| r.inherited.swap(0, 1)),
+            ("listed twice", |r| r.inherited[1] = r.inherited[0].clone()),
+            ("an id that is no run's", |r| {
+                r.inherited[0].run = "j0-1-0".into()
+            }),
+            ("a step with another step's index", |r| {
+                r.inherited[0].index = 1
+            }),
+            ("a key on two nodes", |r| {
+                r.inherited[0] = signed_proof("j0-1-0:s0.0", 7, 6, None)
+            }),
+        ];
+        for (what, edit) in edits {
+            let mut r = resumed_receipt();
+            edit(&mut r);
+            assert!(verify_job_runs(&r).is_err(), "{what}");
+        }
     }
 
     #[test]

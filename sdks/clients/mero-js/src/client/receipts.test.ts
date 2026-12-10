@@ -798,6 +798,20 @@ describe('a job receipt (core receipt_vectors jobRunReceipt)', () => {
     await expect(verifyJobRuns({ ...receipt, runs: [{ ...receipt.runs[0], run: 'other:t0' }] })).rejects.toThrow('is no run of job');
   });
 
+  it('refuses inherited runs without resumedFrom, of its own job, ticks, unreadable ids and out of order', async () => {
+    const receipt = await verifyJobReceiptSignature(answer, keyOf('1'), held);
+    const run = receipt.runs[0];
+    const inherit = (r: string) => ({ ...receipt, resumedFrom: 'j1-1-1', inherited: [{ ...run, run: r }] });
+    await expect(verifyJobRuns({ ...receipt, resumedFrom: undefined, inherited: [run] })).rejects.toThrow('resumed no job');
+    await expect(verifyJobRuns(inherit(`${receipt.job}:s0.0`))).rejects.toThrow('no run of a job');
+    await expect(verifyJobRuns(inherit('j1-1-1:t0'))).rejects.toThrow('is a tick');
+    await expect(verifyJobRuns(inherit('nojob:s0.0'))).rejects.toThrow('is no job id');
+    await expect(verifyJobRuns(inherit('j1-1-1:x'))).rejects.toThrow('is no run of job');
+    const twice = inherit('j1-1-1:s0.0');
+    twice.inherited.push(twice.inherited[0]);
+    await expect(verifyJobRuns(twice)).rejects.toThrow();
+  });
+
   it('refuses a run listed twice and a version 1 receipt', async () => {
     const receipt = await verifyJobReceiptSignature(answer, keyOf('1'), held);
     await expect(verifyJobRuns({ ...receipt, runs: [receipt.runs[0], receipt.runs[0]] })).rejects.toThrow('out of start order or twice');

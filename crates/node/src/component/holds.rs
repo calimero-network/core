@@ -66,6 +66,7 @@ impl AppMachine {
             && (c.blobs.idle_due(now_ms)
                 || self.job_expiry_due(now_ms)
                 || self.has_releasing()
+                || (c.tables.jobs().first("kept", &[])).is_some_and(|(_, j)| j.kept_due(now_ms))
                 || (c.tables.jobs().first("slim", &[])).is_some_and(|(_, j)| j.slim_due(now_ms)))
     }
 }

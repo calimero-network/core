@@ -90,7 +90,7 @@ pub(super) fn call_with(w: &mut World, caller: Caller, via: Option<&str>, change
 }
 
 /// As [`call_with`], with the budget the caller stated recorded as `max_usage`.
-fn call_stating(
+pub(super) fn call_stating(
     w: &mut World,
     caller: Caller,
     via: Option<&str>,
@@ -106,7 +106,7 @@ fn call_stating(
     c.via = via.map(str::to_owned);
     c.max_usage = max_usage;
     // The entry draws its ids where the job id it submits says, as the host's would.
-    if let Some(JobChange::Submit { job, .. }) = changes.first() {
+    if let Some(JobChange::Submit { job, .. } | JobChange::Resume { job, .. }) = changes.first() {
         (c.id_term, c.id_seq) = drawn_at(job).unwrap_or((c.id_term, c.id_seq));
     }
     c.outcome.job_changes = changes;

@@ -552,7 +552,7 @@ fn new_file_bytes(cmd: &ComponentCmd) -> Option<u64> {
     let held = entry_held(cmd).into_iter().map(|m| m.size);
     let copies = (outcome.job_changes.iter()).map(|c| match c {
         JobChange::Submit { charged, .. } => *charged,
-        JobChange::Cancel { .. } | JobChange::Release { .. } => 0,
+        JobChange::Resume { .. } | JobChange::Cancel { .. } | JobChange::Release { .. } => 0,
     });
     (outcome
         .files
@@ -1372,7 +1372,8 @@ impl Node {
                 let host = match extras.runs {
                     Some(runs) => host
                         .with_compute(prepared.abi.clone(), runs)
-                        .with_compute_component(extras.compute_component),
+                        .with_compute_component(extras.compute_component)
+                        .with_release(release.clone()),
                     None => host,
                 };
                 let host = match xcalls {

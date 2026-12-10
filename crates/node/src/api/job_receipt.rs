@@ -82,6 +82,8 @@ pub fn build_job_receipt(
         modules,
         deliveries: source.deliveries.clone(),
         runs: source.runs.clone(),
+        resumed_from: job.resumed_from.clone(),
+        inherited: source.inherited.clone(),
         usage: JobUsage {
             fuel: job.budget.used.fuel.to_string(),
             wall_ms: job.budget.used.wall_ms.to_string(),

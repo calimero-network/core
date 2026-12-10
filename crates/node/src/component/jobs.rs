@@ -13,11 +13,12 @@ use calimero_collections::encoding::key::KeyPart;
 use calimero_log::StateTx;
 use serde::{Deserialize, Serialize};
 
+use super::blobs::BlobRecord;
 use super::budget::{Budget, Units};
 use super::job_receipts::drop_some;
 use super::job_ticks::{
     APP_TRANSFERRED, BAD_COMMANDS, EXPIRED, JOB_KEEP_MS, JOB_RELEASE_STEP, JOB_SLIM_ROWS,
-    MAX_JOB_LIFE_MS,
+    MAX_INHERITED_OUTPUTS, MAX_INHERITED_STEPS, MAX_JOB_LIFE_MS,
 };
 use super::runs::{RunCaps, RunInputRef};
 use super::tables::AppTables;
@@ -101,12 +102,25 @@ pub struct Job {
     /// Zero until it slims.
     #[serde(default, skip_serializing_if = "super::is_zero")]
     pub slim_until_ms: u64,
-    /// Its submitter released it: the held files and state a resume needs are no longer kept.
+    /// Its files are freed or being freed (its submitter released it, its keep ran out, or it was
+    /// resumed): it can no longer be resumed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub released: bool,
+    /// When it ended, from which its files and receipt are kept `JOB_KEEP_MS`.
+    #[serde(default, skip_serializing_if = "super::is_zero")]
+    pub ended_ms: u64,
     /// Output ids its step rows keep, at most `MAX_JOB_KEPT_OUTPUTS`.
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub kept_outputs: u32,
+    /// The ended job it resumed, whose done steps it inherited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_from: Option<String>,
+    /// The job that resumed it: a job is resumed once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_by: Option<String>,
+    /// A resumed job's first tick, whose args name the steps it inherited.
+    #[serde(default, skip_serializing_if = "super::is_zero_u32")]
+    pub resume_tick: u32,
 }
 
 /// A package release pinned for a job, as the leader resolved it; a refused one names only the
@@ -161,6 +175,22 @@ pub struct Resolved {
 }
 
 impl Job {
+    /// When a failed or cancelled job's kept files may no longer be resumed; none once released.
+    #[must_use]
+    pub fn kept_until_ms(&self) -> u64 {
+        let ended = matches!(self.state, JobState::Failed | JobState::Cancelled);
+        if ended && !self.released {
+            self.ended_ms.saturating_add(JOB_KEEP_MS)
+        } else {
+            u64::MAX
+        }
+    }
+
+    /// Whether its files are kept for a resume and that keep is over.
+    pub fn kept_due(&self, now_ms: u64) -> bool {
+        self.kept_until_ms() <= now_ms
+    }
+
     /// Whether it slimmed and its keep time is over.
     pub fn slim_due(&self, now_ms: u64) -> bool {
         self.slim_until_ms != 0 && self.slim_until_ms <= now_ms
@@ -307,6 +337,23 @@ pub enum JobChange {
         #[serde(default, skip_serializing_if = "super::is_zero")]
         charged: u64,
     },
+    /// The ended job `of` resumed as the new job `job`, under the budget the caller stated lowered
+    /// by `max_usage`; `by_owner` is the leader's word that the caller owns the app.
+    Resume {
+        job: String,
+        of: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_usage: Option<Units>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_owner: bool,
+        /// The release the app runs, as the leader named it; the job resumed must have been
+        /// submitted under it.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        release: String,
+        /// The app's owner, which the leader names; the new job is submitted under it.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        owner: String,
+    },
     /// The submitter cancels its running job.
     Cancel { job: String },
     /// The submitter lets go of its ended job's held files and state.
@@ -345,6 +392,22 @@ impl From<host::JobChange> for JobChange {
                         wall_ms: u.wall_ms,
                     }),
                 },
+            },
+            host::JobChange::Resume {
+                job,
+                of,
+                max_usage,
+                by_owner,
+            } => Self::Resume {
+                job,
+                of,
+                max_usage: max_usage.map(|u| Units {
+                    fuel: u.fuel,
+                    wall_ms: u.wall_ms,
+                }),
+                by_owner,
+                release: String::new(),
+                owner: String::new(),
             },
             host::JobChange::Cancel { job } => Self::Cancel { job },
             host::JobChange::Release { job } => Self::Release { job },
@@ -485,6 +548,24 @@ impl AppMachine {
                         charged,
                     );
                 }
+                JobChange::Resume { .. } if submitted => {}
+                JobChange::Resume {
+                    job,
+                    of,
+                    max_usage,
+                    by_owner,
+                    release,
+                    owner,
+                } => {
+                    submitted = true;
+                    let _dropped = self.resume_job(
+                        tx,
+                        ts_ms,
+                        acting,
+                        (job, of, (release, owner)),
+                        (*max_usage, *by_owner),
+                    );
+                }
                 // The host core records each ending once and at most `MAX_JOB_ENDINGS_PER_CALL`;
                 // an entry beyond that is dropped here in the same order.
                 JobChange::Cancel { .. } | JobChange::Release { .. }
@@ -567,6 +648,10 @@ impl AppMachine {
             reason: None,
             released: false,
             slim_until_ms: 0,
+            ended_ms: 0,
+            resumed_from: None,
+            resumed_by: None,
+            resume_tick: 0,
         };
         self.add_job_pins(&mut record, modules.clone());
         let _new = self.state.component.head.open_jobs.insert(job.to_owned());
@@ -612,12 +697,235 @@ impl AppMachine {
             return;
         }
         record.released = true;
+        // A finished job was queued when its deliveries ended; only a kept one waits for this.
+        if record.state != JobState::Finished {
+            self.release_when_done(&record);
+        }
         let _new = self
             .state
             .component
             .tables
             .jobs()
             .insert(job.to_owned(), record);
+    }
+
+    /// Starts the ended job `of` again as the new job `job`: its runner, pins and files, its done
+    /// steps and their outputs inherited, a fresh budget and life, the caller's. Its submitter or
+    /// the app's owner resumes it, once. Err is the code the resume is refused with.
+    pub(super) fn resume_job(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        ts_ms: u64,
+        acting: Acting<'_>,
+        (job, of, (release, owner)): (&str, &str, (&str, &str)),
+        (max_usage, by_owner): (Option<Units>, bool),
+    ) -> Result<(), &'static str> {
+        let c = &self.state.component;
+        let mut old = c.tables.jobs().get(of).ok_or(host::NO_SUCH_JOB)?;
+        let submitter = old.principal.account();
+        // The app's owner is read off the system directory, so apply takes the leader's word.
+        if !by_owner && (submitter.is_none() || submitter != acting.caller.account()) {
+            return Err(host::NOT_THE_SUBMITTER);
+        }
+        if !matches!(old.state, JobState::Failed | JobState::Cancelled) || old.resumed_by.is_some()
+        {
+            return Err(host::JOB_NOT_RESUMABLE);
+        }
+        let files: Vec<RunInputRef> = std::iter::once(&old.yaml)
+            .chain(&old.inputs)
+            .cloned()
+            .collect();
+        if old.released
+            || old.ended_ms.saturating_add(JOB_KEEP_MS) <= c.head.last_ts_ms
+            || c.tables.job_releasing().get(of).is_some()
+            || !self.holds_job_files(of, &files)
+            || !copies_listed(&c.tables, &old)
+        {
+            return Err(host::INPUTS_RELEASED);
+        }
+        // Its inherited runs are bound to the pins of the release it was submitted under.
+        if old.release != release || owner.is_empty() {
+            return Err(host::RELEASE_CHANGED);
+        }
+        let asked = Submission {
+            max_usage,
+            ..Submission::default()
+        };
+        let max = submit_budget(&c.tables, &c.head.open_jobs, acting, job, &asked)
+            .ok_or(host::TOO_MANY_JOBS)?;
+        let rows = self.inheritable(of, MAX_INHERITED_STEPS, MAX_INHERITED_OUTPUTS);
+        let mut moved = Vec::with_capacity(files.len());
+        for file in files {
+            let cid = self.content_id(&file.id).ok_or(host::INPUTS_RELEASED)?;
+            let id = self.move_file(tx, (of, job), &cid, ts_ms);
+            moved.push(RunInputRef { id, ..file });
+        }
+        let yaml = moved.remove(0);
+        let inputs = moved;
+        let kept = self.inherit_rows(tx, (of, job), rows, ts_ms);
+        self.seal_inputs(job, &yaml, &inputs);
+        let pins = self.job_pins(of);
+        let first = old.ticks.saturating_add(1);
+        let mut record = Job {
+            id: job.to_owned(),
+            principal: acting.caller.clone(),
+            via: acting.via.map(str::to_owned),
+            created_ts_ms: ts_ms,
+            expires_ms: ts_ms.saturating_add(MAX_JOB_LIFE_MS),
+            state: JobState::Running,
+            budget: Budget::new(max),
+            compute_bundle: old.compute_bundle.clone(),
+            runner: old.runner.clone(),
+            yaml,
+            inputs,
+            delivered: 0,
+            release: old.release.clone(),
+            owner: owner.to_owned(),
+            methods: old.methods.clone(),
+            pin_count: 0,
+            ticks: first,
+            runs: kept.0,
+            open_steps: 0,
+            reserve: Units::default(),
+            state_file: None,
+            delivery_count: 0,
+            dead_deliveries: 0,
+            reason: None,
+            kept_outputs: kept.1,
+            released: false,
+            slim_until_ms: 0,
+            ended_ms: 0,
+            resumed_from: Some(of.to_owned()),
+            resumed_by: None,
+            resume_tick: first,
+        };
+        self.add_job_pins(&mut record, pins);
+        old.resumed_by = Some(job.to_owned());
+        old.released = true;
+        self.release_when_done(&old);
+        let _new = self
+            .state
+            .component
+            .tables
+            .jobs()
+            .insert(of.to_owned(), old);
+        let _new = self.state.component.head.open_jobs.insert(job.to_owned());
+        self.start_tick(tx, ts_ms, record);
+        Ok(())
+    }
+
+    /// `of`'s done steps whose outputs it still holds, in start order, up to the first that would
+    /// pass `max_steps` steps or `max_outputs` outputs.
+    #[must_use]
+    pub fn inheritable(
+        &self,
+        of: &str,
+        max_steps: usize,
+        max_outputs: usize,
+    ) -> Vec<((String, u32, u32), StepRow)> {
+        let tables = &self.state.component.tables;
+        let listed = tables.job_files();
+        let held = |cid: &String| {
+            self.job_file(of, cid).is_some() && listed.get(&job_file_id(of, cid)).is_some()
+        };
+        let (mut out, mut outputs) = (Vec::new(), 0);
+        for (key, row) in tables.job_steps().under(&[KeyPart::Str(of.to_owned())]) {
+            let Some(end) = row.end.as_ref().filter(|e| e.status == StepStatus::Done) else {
+                continue;
+            };
+            if !end.outputs.iter().all(held) {
+                continue;
+            }
+            outputs += end.outputs.len();
+            if out.len() == max_steps || outputs > max_outputs {
+                break;
+            }
+            out.push((key, row));
+        }
+        out
+    }
+
+    /// Copies `rows` of `of` to `job` under their own keys, with their outputs, run proofs and the
+    /// attestations those name: the runs and outputs `job` starts with.
+    fn inherit_rows(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        (of, job): (&str, &str),
+        rows: Vec<((String, u32, u32), StepRow)>,
+        ts_ms: u64,
+    ) -> (u32, u32) {
+        let (mut runs, mut outputs) = (0u32, 0u32);
+        for ((_, tick, index), row) in rows {
+            for cid in row.end.iter().flat_map(|e| e.outputs.iter()) {
+                let _id = self.move_file(tx, (of, job), cid, ts_ms);
+                outputs += 1;
+            }
+            let tables = &self.state.component.tables;
+            let proof = tables
+                .job_receipt_proofs()
+                .get(&(of.to_owned(), row.run.clone()));
+            if let Some(proof) = proof {
+                let key = proof.job_key.clone();
+                let _new =
+                    (tables.job_receipt_proofs()).insert((job.to_owned(), row.run.clone()), proof);
+                let doc = key.and_then(|k| {
+                    Some((
+                        k.clone(),
+                        tables.job_receipt_keys().get(&(of.to_owned(), k))?,
+                    ))
+                });
+                if let Some((k, doc)) = doc {
+                    let _new = tables.job_receipt_keys().insert((job.to_owned(), k), doc);
+                }
+            }
+            let row = StepRow {
+                job: job.to_owned(),
+                fail_fast: None,
+                ..row
+            };
+            let _new = (tables.job_steps()).insert((job.to_owned(), tick, index), row);
+            runs += 1;
+        }
+        (runs, outputs)
+    }
+
+    /// The content id of file `id`, none when its record is gone.
+    fn content_id(&self, id: &str) -> Option<String> {
+        let record = self
+            .state
+            .component
+            .blobs
+            .records
+            .get(&super::parse_hex32(id)?)?;
+        record.file.content_id()
+    }
+
+    /// Moves `of`'s file of content `cid` to `job` with its charge: the new record keeps the old
+    /// one's, and the old one gives nothing back when it goes. The new file's id.
+    fn move_file(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        (of, job): (&str, &str),
+        cid: &str,
+        ts_ms: u64,
+    ) -> String {
+        let id = job_file_id(job, cid);
+        let (Some(from), Some(key)) = (
+            super::parse_hex32(&job_file_id(of, cid)),
+            super::parse_hex32(&id),
+        ) else {
+            return id;
+        };
+        let blobs = &mut self.state.component.blobs;
+        let Some(file) = blobs.records.get(&from).cloned() else {
+            return id;
+        };
+        if blobs.add_job_file(tx, key, file, ts_ms) {
+            blobs.waive_charge(tx, &from);
+            self.pin_files(tx, [&id], 1, ts_ms);
+            let _new = (self.state.component.tables.job_files()).insert(id.clone(), job.to_owned());
+        }
+        id
     }
 
     /// Whether an open job's life ended by `now_ms`, which makes a sweep due.
@@ -640,10 +948,16 @@ impl AppMachine {
         }
     }
 
-    /// Queues ended `job` for release once none of its deliveries is left pending.
+    /// Queues ended `job`'s files for release once none of its deliveries is left pending. A
+    /// failed or cancelled one keeps them for a resume until it is released or `JOB_KEEP_MS` after
+    /// it ended, in `kept_files`.
     pub(super) fn release_when_done(&mut self, job: &Job) {
         let ended = job.delivered + job.dead_deliveries >= job.delivery_count;
-        if job.state != JobState::Running && ended {
+        if job.state == JobState::Running || !ended {
+            return;
+        }
+        let keeps = matches!(job.state, JobState::Failed | JobState::Cancelled) && !job.released;
+        if !keeps {
             let at = self.state.component.head.last_ts_ms;
             let _new = (self.state.component.tables.job_releasing()).insert(job.id.clone(), at);
         }
@@ -655,11 +969,32 @@ impl AppMachine {
         !queue.first_n("queued", &[], 1).is_empty()
     }
 
+    /// Releases the files of each kept job whose keep ran out by `now_ms`, `left` of them at most:
+    /// it can no longer be resumed.
+    fn end_kept_files(&mut self, now_ms: u64, left: &mut usize) {
+        // Queued a tick before this pass, which takes only jobs queued earlier than it.
+        let queued_at = now_ms.saturating_sub(1);
+        let tables = &self.state.component.tables;
+        while *left > 0 {
+            let Some((id, mut job)) = tables.jobs().first("kept", &[]) else {
+                return;
+            };
+            if job.kept_until_ms() > now_ms {
+                return;
+            }
+            *left -= 1;
+            job.released = true;
+            let _new = tables.jobs().insert(id.clone(), job);
+            let _new = tables.job_releasing().insert(id, queued_at);
+        }
+    }
+
     /// Releases the queued jobs' rows, [`JOB_RELEASE_STEP`] at most, each slimmed job counted as
     /// [`JOB_SLIM_ROWS`] more: each job's ended runs, then (none left) its files, each unpinned, then its steps and
     /// pins, then its row slimmed to keep `JOB_KEEP_MS`. Slimmed rows whose time came go too.
     pub(super) fn release_jobs(&mut self, tx: &mut StateTx<'_>, now_ms: u64) {
         let mut left = JOB_RELEASE_STEP;
+        self.end_kept_files(now_ms, &mut left);
         // A page of the queue at a time, the longest waiting first; a job passed over is stamped
         // `now_ms`, which ends the pass at the first one stamped so. Each job read costs a row.
         let page = u32::try_from(left / JOB_SLIM_ROWS + 1).unwrap_or(u32::MAX);
@@ -790,7 +1125,11 @@ impl AppMachine {
         record.methods.clear();
         record.inputs.clear();
         record.state_file = None;
-        record.slim_until_ms = now_ms.saturating_add(JOB_KEEP_MS).max(1);
+        record.slim_until_ms = record
+            .ended_ms
+            .saturating_add(JOB_KEEP_MS)
+            .max(now_ms)
+            .max(1);
         let _new = c.tables.jobs().insert(job.to_owned(), record.clone());
         self.count_kept(&record, true);
     }
@@ -863,9 +1202,24 @@ impl AppMachine {
         ts_ms: u64,
         charged: &mut u64,
     ) -> RunInputRef {
-        let id = job_file_id(job, &input.id);
-        let blobs = &mut self.state.component.blobs;
+        let blobs = &self.state.component.blobs;
         let file = (super::parse_hex32(&input.id)).and_then(|raw| blobs.records.get(&raw).cloned());
+        let id = self.copy_file(tx, job, &input.id, file, ts_ms, charged);
+        RunInputRef { id, ..input }
+    }
+
+    /// Records `file` as the job's file of content `cid` and pins it; the job file's id.
+    fn copy_file(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        job: &str,
+        cid: &str,
+        file: Option<BlobRecord>,
+        ts_ms: u64,
+        charged: &mut u64,
+    ) -> String {
+        let id = job_file_id(job, cid);
+        let blobs = &mut self.state.component.blobs;
         let added = match (file, super::parse_hex32(&id)) {
             (Some(mut file), Some(key)) => {
                 let paid = *charged >= file.size;
@@ -882,13 +1236,19 @@ impl AppMachine {
             self.pin_files(tx, [&id], 1, ts_ms);
             let _new = (self.state.component.tables.job_files()).insert(id.clone(), job.to_owned());
         }
-        RunInputRef { id, ..input }
+        id
     }
 }
 
 /// How many ended jobs `account` keeps rows of.
 pub(super) fn kept_by(tables: &AppTables, account: &str) -> usize {
     tables.kept_jobs().get(account).map_or(0, |n| n as usize)
+}
+
+/// Whether every copy of `job` is still listed as its file: a release unlists them as it unpins.
+pub(super) fn copies_listed(tables: &AppTables, job: &Job) -> bool {
+    let files = tables.job_files();
+    (std::iter::once(&job.yaml).chain(&job.inputs)).all(|f| files.get(&f.id).is_some())
 }
 
 /// The budget a submit gets: what its caller stated, lowered by the submission. None when it

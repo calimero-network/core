@@ -800,6 +800,13 @@ final class ReceiptTests: XCTestCase {
         try verifyJobReceiptSignature(jobRun["answer"] ?? .null, key: keyOf(1), expect: expectOf(jobRun))
     }
 
+    func testAResumedReceiptVerifiesItsInheritedRunsOfEarlierJobs() throws {
+        let receipt = try goodJobReceipt()
+        XCTAssertEqual(receipt.resumedFrom, "j7-10-0")
+        XCTAssertEqual((receipt.inherited ?? []).map(\.run), ["j7-9-0:s0.0", "j7-10-0:s3.1"])
+        XCTAssertFalse(try verifyJobRuns(receipt).isEmpty)
+    }
+
     func testAJobReceiptVerifiesItsSignatureRunsAndAttestation() async throws {
         let receipt = try goodJobReceipt()
         let jobKey = receipt.runs[0].jobKey ?? ""
