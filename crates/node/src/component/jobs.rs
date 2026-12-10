@@ -1,0 +1,282 @@
+//! Jobs in a component app's state: a pipeline a runner method drives in sealed job nodes, under
+//! the budget its caller stated ([jobs](https://calimero-network.github.io/core/protocol/compute-actions/#jobs)).
+//!
+//! A job is submitted by a logged run's outcome (`Outcome::job_changes`). Apply judges every
+//! submit again from the entry alone: the submitter is the caller the entry records, never a field
+//! of the change, so a leader cannot name another.
+
+use std::collections::BTreeSet;
+
+use calimero_app_host as host;
+use calimero_log::StateTx;
+use serde::{Deserialize, Serialize};
+
+use super::budget::{Budget, Units};
+use super::runs::RunInputRef;
+use super::tables::AppTables;
+use crate::app::AppMachine;
+use crate::types::Caller;
+
+/// Where a job is in its life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JobState {
+    Running,
+    Finished,
+    Failed,
+    Cancelled,
+}
+
+/// The record of one job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Job {
+    pub id: String,
+    /// Who submitted it, as the submitting entry recorded its caller.
+    pub principal: Caller,
+    /// The app a person's call came through, when another app submitted it as them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    pub created_ts_ms: u64,
+    pub state: JobState,
+    /// The budget its caller stated, lowered by the submission.
+    pub budget: Budget,
+    /// The compute component its runs execute, fixed at submit so an upgrade moves none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compute_bundle: Option<String>,
+    pub runner: String,
+    /// The job's own copies of the files it was submitted with.
+    pub yaml: RunInputRef,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<RunInputRef>,
+    #[serde(default, skip_serializing_if = "super::is_zero_u32")]
+    pub delivered: u32,
+}
+
+/// What a submit named, as the outcome carries it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Submission {
+    pub runner: String,
+    pub yaml: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_usage: Option<Units>,
+}
+
+/// A change a logged run made to the app's jobs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum JobChange {
+    Submit { job: String, submission: Submission },
+}
+
+impl From<host::JobChange> for JobChange {
+    fn from(change: host::JobChange) -> Self {
+        match change {
+            host::JobChange::Submit { job, submission: s } => Self::Submit {
+                job,
+                submission: Submission {
+                    runner: s.runner,
+                    yaml: s.yaml,
+                    inputs: s.inputs,
+                    max_usage: s.max_usage.map(|u| Units {
+                        fuel: u.fuel,
+                        wall_ms: u.wall_ms,
+                    }),
+                },
+            },
+        }
+    }
+}
+
+/// Who a logged run acted for, as its entry records it.
+#[derive(Clone, Copy, Debug)]
+pub struct Acting<'a> {
+    pub caller: &'a Caller,
+    /// The app a person's call came through.
+    pub via: Option<&'a str>,
+    /// The budget the caller stated (`CallEntry::max_usage`); a timer's or result method's none.
+    pub max_usage: Option<Units>,
+    /// The run is a compute run's result method.
+    pub result_method: bool,
+}
+
+impl Acting<'static> {
+    /// The platform's own runs: timers, `init` and upgrades.
+    pub const SYSTEM: Self = Self {
+        caller: &Caller::System,
+        via: None,
+        max_usage: None,
+        result_method: false,
+    };
+
+    /// A compute run's result method.
+    pub const RESULT_METHOD: Self = Self {
+        caller: &Caller::System,
+        via: None,
+        max_usage: None,
+        result_method: true,
+    };
+}
+
+impl AppMachine {
+    /// The record of job `id`.
+    #[must_use]
+    pub fn job(&self, id: &str) -> Option<Job> {
+        self.state.component.tables.jobs().get(id)
+    }
+
+    /// Applies the job changes of a run that ended `Ok`; a submit that breaks a rule is dropped.
+    pub(super) fn apply_job_changes(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        ts_ms: u64,
+        acting: Acting<'_>,
+        changes: &[JobChange],
+    ) {
+        // A call submits at most one job; any further submit in the outcome is dropped.
+        let Some(JobChange::Submit { job, submission }) = changes.first() else {
+            return;
+        };
+        let component = &self.state.component;
+        let max = submit_budget(
+            &component.tables,
+            &component.head.open_jobs,
+            acting,
+            job,
+            submission,
+        );
+        let (Some(max), Some((yaml, inputs))) = (max, self.submitted_files(submission)) else {
+            return;
+        };
+        let record = Job {
+            id: job.clone(),
+            principal: acting.caller.clone(),
+            via: acting.via.map(str::to_owned),
+            created_ts_ms: ts_ms,
+            state: JobState::Running,
+            budget: Budget::new(max),
+            compute_bundle: self.state.component.head.compute_bundle.clone(),
+            runner: submission.runner.clone(),
+            yaml: self.job_copy(tx, job, yaml, ts_ms),
+            inputs: (inputs.into_iter())
+                .map(|input| self.job_copy(tx, job, input, ts_ms))
+                .collect(),
+            delivered: 0,
+        };
+        let _new = self
+            .state
+            .component
+            .tables
+            .jobs()
+            .insert(job.clone(), record);
+        let _new = self.state.component.head.open_jobs.insert(job.clone());
+    }
+
+    /// The refs of a submit's yaml and inputs: each a file the app holds, not a log, that may
+    /// leave and goes with no run's scope; each input named once and at most `MAX_JOB_INPUTS`.
+    /// None drops the submit.
+    fn submitted_files(&self, s: &Submission) -> Option<(RunInputRef, Vec<RunInputRef>)> {
+        let mut seen = BTreeSet::new();
+        let fits =
+            s.inputs.len() <= host::MAX_JOB_INPUTS && s.inputs.iter().all(|i| seen.insert(i));
+        let blobs = &self.state.component.blobs.records;
+        let leaves = |id: &String| {
+            (super::parse_hex32(id)).is_some_and(|raw| {
+                blobs
+                    .get(&raw)
+                    .is_some_and(|r| r.file.leaves() && r.file.scope.is_none())
+            })
+        };
+        if !fits || !std::iter::once(&s.yaml).chain(&s.inputs).all(leaves) {
+            return None;
+        }
+        let mut refs = self.file_refs(std::iter::once(&s.yaml).chain(&s.inputs))?;
+        let yaml = refs.remove(0);
+        Some((yaml, refs))
+    }
+
+    /// The job's own copy of the app's file `input`, under the job's key and pinned while the job
+    /// keeps it: the app's file stays the app's, never held or marked for the job.
+    fn job_copy(
+        &mut self,
+        tx: &mut StateTx<'_>,
+        job: &str,
+        input: RunInputRef,
+        ts_ms: u64,
+    ) -> RunInputRef {
+        let id = job_file_id(job, &input.id);
+        let blobs = &mut self.state.component.blobs;
+        let file = (super::parse_hex32(&input.id)).and_then(|raw| blobs.records.get(&raw).cloned());
+        let added = match (file, super::parse_hex32(&id)) {
+            (Some(file), Some(key)) => blobs.add_job_file(tx, key, file, ts_ms),
+            _ => false,
+        };
+        if added {
+            self.pin_files(tx, [&id], 1, ts_ms);
+        }
+        RunInputRef { id, ..input }
+    }
+}
+
+/// The budget a submit gets: what its caller stated, lowered by the submission. None when it
+/// breaks a host core rule, judged again on the entry and the app's records.
+fn submit_budget(
+    tables: &AppTables,
+    open: &BTreeSet<String>,
+    acting: Acting<'_>,
+    job: &str,
+    s: &Submission,
+) -> Option<Units> {
+    let stated = acting.max_usage?;
+    let account = acting.caller.account()?;
+    let max = s.max_usage.map_or(stated, |p| p.min(stated));
+    let fits = max.fuel > 0
+        && max.wall_ms > 0
+        && !acting.result_method
+        && job_id_fits(job)
+        && host::runner_method(&s.runner).is_some()
+        && open.len() < host::MAX_OPEN_JOBS
+        && submitted_by(tables, open, account)? < host::MAX_OPEN_JOBS_PER_ACCOUNT
+        && !tables.jobs().contains_key(job);
+    fits.then_some(max)
+}
+
+/// The key of a job's own record of file `id`: never an app file's, so nothing the job does to
+/// it reaches the app's file with the same bytes.
+#[must_use]
+pub fn job_file_id(job: &str, id: &str) -> String {
+    hex::encode(calimero_identity::sha256(
+        format!("calimero.job-file\0{job}\0{id}").as_bytes(),
+    ))
+}
+
+/// Whether `id` may name a job: `j`, then at most its byte limit with no `.` or `/`, which a job's
+/// run ids use.
+fn job_id_fits(id: &str) -> bool {
+    id.starts_with('j') && id.len() <= host::MAX_JOB_ID_BYTES && !id.contains(['.', '/'])
+}
+
+/// How many of the `open` jobs `account` submitted; none when a record is missing, which the host
+/// refuses too.
+fn submitted_by(tables: &AppTables, open: &BTreeSet<String>, account: &str) -> Option<usize> {
+    let jobs = tables.jobs();
+    let mut count = 0;
+    for id in open {
+        count += usize::from(jobs.get(id)?.principal.account() == Some(account));
+    }
+    Some(count)
+}
+
+impl From<JobState> for host::JobState {
+    fn from(state: JobState) -> Self {
+        match state {
+            JobState::Running => Self::Running,
+            JobState::Finished => Self::Finished,
+            JobState::Failed => Self::Failed,
+            JobState::Cancelled => Self::Cancelled,
+        }
+    }
+}

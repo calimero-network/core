@@ -311,6 +311,7 @@ async fn anyone_means_any_signed_in_account() {
                     Some(json!({ "key": "k", "value": "v" })),
                     None,
                     None,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -943,6 +944,7 @@ async fn a_call_costs_one_system_read_round() {
             Some(json!({ "key": "k", "value": "0" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -958,6 +960,7 @@ async fn a_call_costs_one_system_read_round() {
                     &app,
                     "set",
                     Some(json!({ "key": "k", "value": n.to_string() })),
+                    None,
                     None,
                     None,
                 )
@@ -1270,6 +1273,7 @@ async fn an_undo_counts_lost_writes_from_a_majority_where_the_restore_points_nod
             &app,
             "set",
             Some(json!({ "key": "k", "value": "after" })),
+            None,
             None,
             None,
         )

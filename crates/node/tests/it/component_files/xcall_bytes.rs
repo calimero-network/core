@@ -284,7 +284,7 @@ impl World {
         let args = json!({ "app": to, "method": method, "ids": ids });
         self.alice
             .apps()
-            .call(from, "sendBytes", Some(args), None, None)
+            .call(from, "sendBytes", Some(args), None, None, None)
             .await
     }
 
@@ -437,7 +437,7 @@ async fn an_app_sends_a_ref_to_an_app_it_uses_and_the_receiver_holds_it_as_its_o
     let _ok = w
         .alice
         .apps()
-        .call(&w.sender, "forgetFile", Some(forgot), None, None)
+        .call(&w.sender, "forgetFile", Some(forgot), None, None, None)
         .await
         .unwrap();
     assert_eq!(w.streamed(&w.peer, &w.id).await, w.bytes);
@@ -716,7 +716,10 @@ async fn a_non_members_call_of_a_received_ref_is_withheld_when_its_origin_closes
     };
     hold(true);
     let args = Some(json!({ "id": id }));
-    let call = w.carol.apps().call(&peer, "touchFile", args, None, None);
+    let call = w
+        .carol
+        .apps()
+        .call(&peer, "touchFile", args, None, None, None);
     let close_after_the_run = async {
         let parked = || {
             (w.c.configs.iter())
@@ -876,7 +879,7 @@ async fn an_action_a_member_on_the_receivers_page_starts_is_withheld_when_a_rece
         async move {
             let args = json!({ "id": id, "method": "call" });
             let _ok = (page.apps())
-                .call(peer, "startReadNoted", Some(args), None, None)
+                .call(peer, "startReadNoted", Some(args), None, None, None)
                 .await
                 .unwrap();
         }
@@ -1218,7 +1221,7 @@ async fn a_sender_that_drops_its_file_before_the_delivery_does_not_stop_it() {
         .unwrap();
     let forgot = json!({ "id": id });
     let _ok = (w.alice.apps())
-        .call(&w.sender, "forgetFile", Some(forgot), None, None)
+        .call(&w.sender, "forgetFile", Some(forgot), None, None, None)
         .await
         .unwrap();
     for dir in &dirs {
@@ -1244,13 +1247,13 @@ async fn a_send_whose_file_is_gone_by_the_delivery_moves_no_bytes() {
         .unwrap();
     let forgot = json!({ "id": id });
     let _ok = (w.alice.apps())
-        .call(&sender, "forgetFile", Some(forgot), None, None)
+        .call(&sender, "forgetFile", Some(forgot), None, None, None)
         .await
         .unwrap();
     w.c.advance_all(PAST_HOUR_MS);
     let unkept = json!({ "len": "8", "seed": "123" });
     let _ok = (w.alice.apps())
-        .call(&sender, "putUnkept", Some(unkept), None, None)
+        .call(&sender, "putUnkept", Some(unkept), None, None, None)
         .await
         .unwrap();
     until(EVENTUALLY, "the sender's file is collected", || {
@@ -1338,7 +1341,7 @@ async fn a_sender_cannot_fill_the_receiver_with_refs_it_never_references() {
     assert!(own.is_ok());
     let kept = json!({ "id": id });
     let _ok = (w.alice.apps())
-        .call(&peer, "keepFile", Some(kept), None, None)
+        .call(&peer, "keepFile", Some(kept), None, None, None)
         .await
         .unwrap();
     let _sent = w.send(&peer, "dropBytes", ids).await.unwrap();
@@ -1367,14 +1370,14 @@ async fn collecting_the_senders_file_keeps_the_segments_the_receiver_holds() {
     for file in [&id, &alone] {
         let forgot = json!({ "id": file });
         let _ok = (w.alice.apps())
-            .call(&sender, "forgetFile", Some(forgot), None, None)
+            .call(&sender, "forgetFile", Some(forgot), None, None, None)
             .await
             .unwrap();
     }
     w.c.advance_all(PAST_HOUR_MS);
     let unkept = json!({ "len": "8", "seed": "123" });
     let _ok = (w.alice.apps())
-        .call(&sender, "putUnkept", Some(unkept), None, None)
+        .call(&sender, "putUnkept", Some(unkept), None, None, None)
         .await
         .unwrap();
     let held = |hashes: &[String]| {
@@ -1413,7 +1416,7 @@ impl World {
     async fn run(&self, method: &str, ids: &[String]) -> Value {
         let args = json!({ "inputs": ids });
         let run = (self.alice.apps())
-            .call(&self.peer, method, Some(args), None, None)
+            .call(&self.peer, method, Some(args), None, None, None)
             .await
             .unwrap();
         let run = run.result.as_str().expect("a run id").to_owned();
@@ -1543,7 +1546,7 @@ async fn a_result_method_whose_file_would_pass_the_origin_cap_is_denied_and_the_
     let dirs: Vec<_> = w.c.configs.iter().map(|c| c.data_dir.clone()).collect();
     let args = json!({ "inputs": [id] });
     let started = (w.alice.apps())
-        .call(&peer, "startMake", Some(args), None, None)
+        .call(&peer, "startMake", Some(args), None, None, None)
         .await
         .unwrap();
     // After the start, which needs to see the input; the run takes longer than this to end.

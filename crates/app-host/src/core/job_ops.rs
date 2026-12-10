@@ -1,0 +1,99 @@
+//! Jobs from app code: `jobs.submit` from a logged write, recorded on the outcome and judged again
+//! at apply, where the node records the caller as the job's submitter; `jobs.status` from any run.
+
+use std::collections::BTreeSet;
+
+use super::HostCore;
+use crate::abi::MethodKind;
+use crate::fuel::FUEL_STATE_ACCESS;
+use crate::jobs::{
+    runner_method, JobChange, JobStatus, Submission, BAD_MAX_USAGE, BAD_RUNNER, JOB_FILE_MISSING,
+    JOB_FILE_SCOPED, JOB_INPUT_TWICE, JOB_RECORDS_UNREADABLE, JOB_SUBMITTER_UNKNOWN,
+    MAX_JOB_INPUTS, MAX_OPEN_JOBS, MAX_OPEN_JOBS_PER_ACCOUNT, MAX_USAGE_REQUIRED,
+    NOT_IN_RESULT_METHOD, NO_SUCH_JOB, ONE_JOB_PER_CALL, TOO_MANY_JOBS, TOO_MANY_JOB_INPUTS,
+};
+use crate::runs::{NOT_A_COMPUTE_METHOD, NO_COMPUTE_COMPONENT};
+use crate::types::{Caller, HostDenied, InvocationKind};
+
+impl HostCore {
+    /// Submits a job and answers its id; the node records the caller as its submitter. A call
+    /// submits at most one, under the budget its own caller stated, which `max_usage` may only
+    /// lower and no xcall carries on. Logged writes only.
+    pub fn job_submit(&mut self, s: Submission) -> Result<Result<String, String>, HostDenied> {
+        let named = (s.inputs.iter()).fold(s.runner.len() + s.yaml.len(), |n, i| n + i.len());
+        self.burn_bytes(named);
+        if !self.is_logged_write() {
+            return Err(self.denied("jobs.submit"));
+        }
+        if let Some(refused) = self.unfit_submit(&s)? {
+            return Ok(Err(refused.to_owned()));
+        }
+        // A job's runs are `<job>.t<n>` and `<job>.s<n>.<step>`, so a job id has no dot.
+        let job = format!("j{}", self.unique_id()?.replace('.', "-"));
+        self.job_changes.push(JobChange::Submit {
+            job: job.clone(),
+            submission: s,
+        });
+        Ok(Ok(job))
+    }
+
+    /// Job `id`'s state, the units its runs used and the files it delivered. Any run of the app;
+    /// the record read is charged.
+    pub fn job_status(&mut self, id: &str) -> Result<Result<JobStatus, String>, HostDenied> {
+        self.burn_call(FUEL_STATE_ACCESS, id.len());
+        let status = (self.runs.job(id)).map_err(|_| HostDenied::new(JOB_RECORDS_UNREADABLE))?;
+        Ok(status.ok_or_else(|| NO_SUCH_JOB.to_owned()))
+    }
+
+    /// Why `s` cannot be submitted, in a fixed order so every node answers the same. Each file
+    /// looked up is charged, a refused submit's too.
+    fn unfit_submit(&self, s: &Submission) -> Result<Option<&'static str>, HostDenied> {
+        if self.inv.kind == InvocationKind::Call && self.inv.caller == Caller::System {
+            return Ok(Some(NOT_IN_RESULT_METHOD));
+        }
+        if !self.job_changes.is_empty() {
+            return Ok(Some(ONE_JOB_PER_CALL));
+        }
+        if self.inv.caller.account().is_none() {
+            return Ok(Some(JOB_SUBMITTER_UNKNOWN));
+        }
+        if self.max_usage.is_none() {
+            return Ok(Some(MAX_USAGE_REQUIRED));
+        }
+        if s.max_usage.is_some_and(|u| u.fuel == 0 || u.wall_ms == 0) {
+            return Ok(Some(BAD_MAX_USAGE));
+        }
+        if !self.compute_component {
+            return Ok(Some(NO_COMPUTE_COMPONENT));
+        }
+        let Some(method) = runner_method(&s.runner) else {
+            return Ok(Some(BAD_RUNNER));
+        };
+        let kind = self.abi.methods.get(method).map(|m| &m.kind);
+        if !matches!(kind, Some(MethodKind::Compute(_))) {
+            return Ok(Some(NOT_A_COMPUTE_METHOD));
+        }
+        if s.inputs.len() > MAX_JOB_INPUTS {
+            return Ok(Some(TOO_MANY_JOB_INPUTS));
+        }
+        let mut seen = BTreeSet::new();
+        if !s.inputs.iter().all(|id| seen.insert(id)) {
+            return Ok(Some(JOB_INPUT_TWICE));
+        }
+        for id in std::iter::once(&s.yaml).chain(&s.inputs) {
+            self.burn(FUEL_STATE_ACCESS);
+            if self.provider.info(id).is_none() {
+                return Ok(Some(JOB_FILE_MISSING));
+            }
+            if self.provider.scoped(id) {
+                return Ok(Some(JOB_FILE_SCOPED));
+            }
+        }
+        let open = (self.runs.open_jobs(&self.inv.caller))
+            .map_err(|_| HostDenied::new(JOB_RECORDS_UNREADABLE))?;
+        if open.all >= MAX_OPEN_JOBS || open.by_account >= MAX_OPEN_JOBS_PER_ACCOUNT {
+            return Ok(Some(TOO_MANY_JOBS));
+        }
+        Ok(None)
+    }
+}

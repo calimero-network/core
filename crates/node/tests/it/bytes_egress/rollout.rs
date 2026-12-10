@@ -31,7 +31,7 @@ async fn forget_call(
     let args = Some(json!({ "id": w.file }));
     let got = client
         .apps()
-        .call(&w.app, "forgetFile", args, key, None)
+        .call(&w.app, "forgetFile", args, key, None, None)
         .await;
     got.map(|v| v.result)
 }
@@ -98,7 +98,7 @@ async fn a_page_sessions_key_is_prefixed_only_once_the_cluster_version_brings_it
         let args = Some(json!({ "id": w.file }));
         let _ok = page
             .apps()
-            .call(&w.app, "forgetFile", args, Some(key), None)
+            .call(&w.app, "forgetFile", args, Some(key), None, None)
             .await
             .unwrap();
         let until = expiry(kept).unwrap_or_else(|| panic!("{kept} is not kept"));
@@ -214,7 +214,7 @@ async fn a_page_sessions_retry_across_the_cluster_version_is_not_run_twice() {
     let call = || async {
         let args = Some(json!({ "id": w.file }));
         page.apps()
-            .call(&w.app, "forgetFile", args, Some("k"), None)
+            .call(&w.app, "forgetFile", args, Some("k"), None, None)
             .await
     };
     let _first = call().await.unwrap();

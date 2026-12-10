@@ -34,6 +34,7 @@ async fn a_delivered_xcall_starts_an_action_whose_failure_its_target_hears() {
             Some(json!({ "app": target, "method": "explode" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -90,6 +91,7 @@ async fn component_xcalls_are_delivered_in_order_or_dead_lettered() {
                 Some(json!({ "app": target, "key": "k", "value": format!("{i}") })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -123,6 +125,7 @@ async fn component_xcalls_are_delivered_in_order_or_dead_lettered() {
             Some(json!({ "app": target, "key": "z", "value": "1" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -135,6 +138,7 @@ async fn component_xcalls_are_delivered_in_order_or_dead_lettered() {
             Some(json!({ "app": "no-such-app", "key": "a", "value": "1" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -144,6 +148,7 @@ async fn component_xcalls_are_delivered_in_order_or_dead_lettered() {
             &source,
             "relay",
             Some(json!({ "app": bobs, "key": "b", "value": "1" })),
+            None,
             None,
             None,
         )
@@ -240,7 +245,14 @@ async fn an_app_that_xcalls_itself_stops_at_the_chain_budget() {
             .unwrap();
         let _r = alice
             .apps()
-            .call(&app, "hop", Some(json!({ "fanout": fanout })), None, None)
+            .call(
+                &app,
+                "hop",
+                Some(json!({ "fanout": fanout })),
+                None,
+                None,
+                None,
+            )
             .await
             .unwrap();
         let dead = crate::harness::poll::eventually(
@@ -302,6 +314,7 @@ async fn xcalls_sent_from_on_xcall_failed_share_the_chain_budget() {
             &app,
             "bounce",
             Some(json!({ "app": "no-such-app" })),
+            None,
             None,
             None,
         )
@@ -504,7 +517,7 @@ async fn an_app_calls_another_as_the_person_only_with_their_grant() {
 async fn who_call(client: &Client, app: &str, method: &str, args: Value) -> Value {
     client
         .apps()
-        .call(app, method, Some(args), None, None)
+        .call(app, method, Some(args), None, None, None)
         .await
         .unwrap()
         .result
@@ -536,6 +549,7 @@ async fn dead_letters_move_with_the_app_and_any_node_lists_them() {
             &source,
             "relay",
             Some(json!({ "app": "no-such-app", "key": "a", "value": "1" })),
+            None,
             None,
             None,
         )
@@ -650,7 +664,7 @@ async fn a_call_verifies_a_captcha_with_another_app_in_the_same_request() {
 
     let puzzle = alice
         .apps()
-        .call(&captcha, "challenge", Some(json!({})), None, None)
+        .call(&captcha, "challenge", Some(json!({})), None, None, None)
         .await
         .unwrap()
         .result;
@@ -668,6 +682,7 @@ async fn a_call_verifies_a_captcha_with_another_app_in_the_same_request() {
             Some(json!({ "id": id, "answer": answer })),
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -676,7 +691,14 @@ async fn a_call_verifies_a_captcha_with_another_app_in_the_same_request() {
     // The forms app's call verifies in the captcha app, then writes, in one request.
     let _r = alice
         .apps()
-        .call(&forms, "setHuman", Some(human("v", &answer)), None, None)
+        .call(
+            &forms,
+            "setHuman",
+            Some(human("v", &answer)),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -702,7 +724,14 @@ async fn a_call_verifies_a_captcha_with_another_app_in_the_same_request() {
     // A spent challenge does not pass again, and nothing is written.
     let e = alice
         .apps()
-        .call(&forms, "setHuman", Some(human("v2", &answer)), None, None)
+        .call(
+            &forms,
+            "setHuman",
+            Some(human("v2", &answer)),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap_err();
     assert_eq!(e.details().unwrap()["code"], "CaptchaFailed", "{e}");
@@ -727,7 +756,14 @@ async fn a_call_verifies_a_captcha_with_another_app_in_the_same_request() {
         .unwrap();
     let e = bob
         .apps()
-        .call(&bobs, "setHuman", Some(human("x", &answer)), None, None)
+        .call(
+            &bobs,
+            "setHuman",
+            Some(human("x", &answer)),
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap_err();
     assert_eq!(e.details().unwrap()["code"], "XcallFailed", "{e}");
@@ -793,6 +829,7 @@ async fn joined_sync_calls_run_at_once_and_a_rerun_replays_them() {
                     Some(json!({ "key": "calibrate", "spins": spins })),
                     None,
                     None,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -817,7 +854,7 @@ async fn joined_sync_calls_run_at_once_and_a_rerun_replays_them() {
             let started = std::time::Instant::now();
             let answer = alice
                 .apps()
-                .call(&source, "bumpBoth", Some(args), idem.as_deref(), None)
+                .call(&source, "bumpBoth", Some(args), idem.as_deref(), None, None)
                 .await;
             (answer, started.elapsed())
         }
@@ -947,6 +984,7 @@ async fn a_run_waiting_in_a_host_call_ends_at_its_own_deadline() {
                 Some(json!({ "key": "warm", "value": "1" })),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -1072,6 +1110,7 @@ async fn a_call_checks_a_turnstile_token_through_a_captcha_service() {
             Some(human("v", "tok-0")),
             Some("k-0"),
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -1099,6 +1138,7 @@ async fn a_call_checks_a_turnstile_token_through_a_captcha_service() {
             Some(human("v", "tok-1")),
             Some("k-1"),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1115,6 +1155,7 @@ async fn a_call_checks_a_turnstile_token_through_a_captcha_service() {
             Some(human("v", "tok-1")),
             Some("k-1"),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1127,6 +1168,7 @@ async fn a_call_checks_a_turnstile_token_through_a_captcha_service() {
             "setHumanTurnstile",
             Some(human("v2", "tok-1")),
             Some("k-2"),
+            None,
             None,
         )
         .await

@@ -77,6 +77,7 @@ async fn oversized_entry_is_host_denied() {
             Some(json!({ "key": "a", "value": "1" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -90,6 +91,7 @@ async fn oversized_entry_is_host_denied() {
             &app,
             "fill",
             Some(json!({ "n": 1000, "size": 1000 })),
+            None,
             None,
             None,
         )
@@ -108,6 +110,7 @@ async fn oversized_entry_is_host_denied() {
             Some(json!({ "n": 1, "size": 900 * 1024 })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -118,6 +121,7 @@ async fn oversized_entry_is_host_denied() {
             &app,
             "fillQuiet",
             Some(json!({ "n": 10_001, "size": 1 })),
+            None,
             None,
             None,
         )
@@ -150,6 +154,7 @@ async fn oversized_entry_is_host_denied() {
             Some(json!({ "key": "b", "value": "2" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -175,7 +180,7 @@ async fn oversized_args_are_refused_before_running() {
     let first = id_parts(
         &alice
             .apps()
-            .call(&app, "newId", Some(json!({})), None, None)
+            .call(&app, "newId", Some(json!({})), None, None, None)
             .await
             .unwrap()
             .result,
@@ -199,6 +204,7 @@ async fn oversized_args_are_refused_before_running() {
             Some(json!({ "key": "big", "value": "x".repeat(600 * 1024) })),
             Some("big-1"),
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -208,7 +214,7 @@ async fn oversized_args_are_refused_before_running() {
     let next = id_parts(
         &alice
             .apps()
-            .call(&app, "newId", Some(json!({})), None, None)
+            .call(&app, "newId", Some(json!({})), None, None, None)
             .await
             .unwrap()
             .result,
@@ -267,7 +273,7 @@ async fn oversized_view_args_are_refused_before_running() {
     refused(
         alice
             .apps()
-            .call(&app, "linked", Some(big.clone()), None, None)
+            .call(&app, "linked", Some(big.clone()), None, None, None)
             .await
             .unwrap_err(),
     );
@@ -355,6 +361,7 @@ async fn large_args_whose_entry_overflows_are_host_denied() {
             Some(json!({ "key": "big", "value": "x".repeat(524_200) })),
             None,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -367,6 +374,7 @@ async fn large_args_whose_entry_overflows_are_host_denied() {
             &app,
             "set",
             Some(json!({ "key": "a", "value": "1" })),
+            None,
             None,
             None,
         )
@@ -386,7 +394,7 @@ async fn a_large_json_body_is_refused_before_it_is_parsed() {
     let zeros = vec![0_u8; calimero_node::api::MAX_JSON_BODY_BYTES / 2 + 1];
     let e = anon
         .apps()
-        .call("no-such-app", "m", Some(json!(zeros)), None, None)
+        .call("no-such-app", "m", Some(json!(zeros)), None, None, None)
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("TOO_LARGE"), "{e}");
@@ -399,7 +407,7 @@ async fn a_large_json_body_is_refused_before_it_is_parsed() {
     // Within the cap, the same request reaches its handler.
     let e = anon
         .apps()
-        .call("no-such-app", "m", Some(json!([0])), None, None)
+        .call("no-such-app", "m", Some(json!([0])), None, None, None)
         .await
         .unwrap_err();
     assert_ne!(e.code(), Some("TOO_LARGE"), "{e}");

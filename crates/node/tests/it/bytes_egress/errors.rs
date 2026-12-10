@@ -17,7 +17,7 @@ async fn a_non_members_app_error_that_carries_file_data_is_logged() {
     let args = Some(json!({ "id": w.file }));
     let got = w.carol[0]
         .apps()
-        .call(&w.app, "leakFile", args, None, None)
+        .call(&w.app, "leakFile", args, None, None, None)
         .await;
     let seen = leaked(got.map(|a| a.result));
     assert!(

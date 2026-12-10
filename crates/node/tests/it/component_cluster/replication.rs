@@ -27,6 +27,7 @@ async fn backups_are_encrypted_and_restorable() {
             Some(json!({ "key": "secret", "value": "plaintext-value" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -119,6 +120,7 @@ async fn large_entries_reach_every_replica() {
             Some(json!({ "key": "k", "value": "v" })),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -148,6 +150,7 @@ async fn ops_moves_an_app_and_points_followers_at_the_leader() {
             &app,
             "set",
             Some(json!({ "key": "a", "value": "1" })),
+            None,
             None,
             None,
         )
@@ -231,6 +234,7 @@ async fn ops_moves_an_app_and_points_followers_at_the_leader() {
             &app,
             "set",
             Some(json!({ "key": "b", "value": "2" })),
+            None,
             None,
             None,
         )

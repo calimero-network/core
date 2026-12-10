@@ -14,7 +14,7 @@ fn abi(methods: Value) -> AppAbi {
 fn abi_with(methods: Value, errors: Value, events: Value, state: Value) -> AppAbi {
     AppAbi::from_json(&json!({
         "abiVersion": 1,
-        "world": "calimero:app@1.0.1",
+        "world": "calimero:app@1.0.2",
         "methods": methods,
         "errors": errors,
         "events": events,
@@ -307,7 +307,7 @@ fn state_without_a_version_bump_is_an_error() {
 fn world_patch_is_compatible_minor_breaks() {
     let mut a = abi(json!({}));
     let mut b = a.clone();
-    b.world = Some("calimero:app@1.0.1".into());
+    b.world = Some("calimero:app@1.0.2".into());
     assert!(!diff(&a, &b).is_breaking());
     a.world = Some("calimero:app@0.8.0".into());
     assert!(diff(&b, &a).is_breaking());
