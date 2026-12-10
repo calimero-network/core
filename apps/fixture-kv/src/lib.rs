@@ -1,8 +1,6 @@
 //! The cluster tests' key-value fixture (v1's `apps/kv-store`, cut to what the
 //! cluster tests call). Method names and arguments are the ABI's camelCase ones.
 
-#![allow(deprecated, reason = "the fixture exercises full-text search")]
-
 use calimero_sdk::files;
 use calimero_sdk::pipeline as pipeline_runs;
 use calimero_sdk::prelude::*;
@@ -15,9 +13,9 @@ pub struct Entry {
     pub value: String,
 }
 
-/// A note, full-text searchable by title and body.
+/// A note.
 #[derive(Record)]
-#[table(key = "id", search = ["title", "body"])]
+#[table(key = "id")]
 pub struct Note {
     pub id: String,
     pub title: String,
@@ -967,29 +965,6 @@ impl Kv {
     pub fn note(&mut self, id: String, title: String, body: String) -> app::Result<()> {
         self.notes.upsert(Note { id, title, body })?;
         Ok(())
-    }
-
-    /// Removes note `id`.
-    pub fn drop_note(&mut self, id: String) -> app::Result<bool> {
-        Ok(self.notes.remove(&id)?)
-    }
-
-    /// The ids of the notes matching `text`, best first.
-    #[app::view]
-    pub fn find_notes(&self, text: String) -> app::Result<Vec<String>> {
-        let found = self.notes.search(&text, SearchOpts::default().limit(50))?;
-        Ok(found.items.into_iter().map(|f| f.record.id).collect())
-    }
-
-    /// The ids of the notes holding at least `min_match` of the words of `text` (any one of
-    /// them for 0 or 1), best first.
-    #[app::view]
-    pub fn find_any_notes(&self, text: String, min_match: u32) -> app::Result<Vec<String>> {
-        let opts = SearchOpts::default()
-            .mode(SearchMode::Any { min_match })
-            .limit(50);
-        let found = self.notes.search(&text, opts)?;
-        Ok(found.items.into_iter().map(|f| f.record.id).collect())
     }
 
     /// The value of `key`, or `null`. Watches of it run at most every 250 ms.

@@ -39,10 +39,10 @@ pub mod store;
 pub mod table;
 pub mod xcall;
 
-// The storage encoding and the search types are `calimero-collections`', named here as the
-// SDK's own modules; `commons` holds the helpers the collections defined here share with it.
+// The storage encoding is `calimero-collections`', named here as the SDK's own module;
+// `commons` holds the helpers the collections defined here share with it.
 use calimero_collections::commons;
-pub use calimero_collections::{encoding, search};
+pub use calimero_collections::encoding;
 
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 pub mod testing;
@@ -93,8 +93,6 @@ pub use encoding::key::{FromKey, FromKeyPart, KeyPart, ToKey, ToKeyPart};
 pub use env::{Audience, Caller, OrgRole};
 pub use error::{AppError, Result, RunLimit, StorageError, TableError};
 pub use json::Bytes;
-#[allow(deprecated)]
-pub use search::{Found, SearchMode, SearchOpts, SearchResults};
 pub use store::{MemStore, RangeCursor, Store};
 pub use table::{FindOpts, Iter, Page, Progress, Record, Table};
 
@@ -106,11 +104,9 @@ pub use calimero_sdk_macros::{AbiType, Record};
 /// Everything an app module needs: `use calimero_sdk::prelude::*;`.
 pub mod prelude {
     pub use crate::app::{self, AppEvent, AppState};
-    #[allow(deprecated)]
     pub use crate::{
         env, guards, AbiType, ActionCtx, AppError, Audience, BlobRef, Caller, Cell, ContentHash,
-        Counter, FindOpts, Found, FromKey, FromKeyPart, Frozen, KeyPart, List, Page, PerUser,
-        Record, RichText, SearchMode, SearchOpts, Set, Span, Table, Text, ToKey, ToKeyPart,
-        UnorderedMap, Vector,
+        Counter, FindOpts, FromKey, FromKeyPart, Frozen, KeyPart, List, Page, PerUser, Record,
+        RichText, Set, Span, Table, Text, ToKey, ToKeyPart, UnorderedMap, Vector,
     };
 }

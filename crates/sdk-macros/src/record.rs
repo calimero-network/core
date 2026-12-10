@@ -1,4 +1,4 @@
-//! `#[derive(Record)]` with `#[table(key = .., unique(..), index(..), count(..), search = [..])]`.
+//! `#[derive(Record)]` with `#[table(key = .., unique(..), index(..), count(..))]`.
 //!
 //! The derive implements `calimero_sdk::Record` and serde for the struct: field names are
 //! camelCase in both CBOR (stored values) and JSON (results); `u64`/`i64` fields are integers
@@ -7,7 +7,7 @@
 //! `types`.
 
 use proc_macro2::{Span, TokenStream};
-use quote::{format_ident, quote, quote_spanned};
+use quote::{format_ident, quote};
 use syn::meta::ParseNestedMeta;
 use syn::punctuated::Punctuated;
 use syn::{DeriveInput, Fields, Ident, LitStr, Token};
@@ -26,8 +26,6 @@ struct TableAttr {
     unique: Vec<FieldSet>,
     index: Vec<FieldSet>,
     count: Vec<FieldSet>,
-    /// Text fields the host indexes for full-text search.
-    search: Vec<LitStr>,
 }
 
 /// `"a"` or `["a", "b"]`.
@@ -75,12 +73,13 @@ fn parse_table(input: &DeriveInput) -> syn::Result<TableAttr> {
             } else if meta.path.is_ident("count") {
                 field_sets(&meta, &mut table.count)
             } else if meta.path.is_ident("search") {
-                table.search = field_list(&meta)?;
-                Ok(())
+                Err(meta.error(
+                    "full-text search moved to Confidential Docs: query its `$text` / `$search` instead",
+                ))
             } else if meta.path.is_ident("partition") {
                 Err(meta.error("partition is reserved: an app keeps one log for all its keys"))
             } else {
-                Err(meta.error("expected `key`, `unique`, `index`, `count` or `search`"))
+                Err(meta.error("expected `key`, `unique`, `index` or `count`"))
             }
         })?;
     }
@@ -153,26 +152,6 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
         Ok(quote! { &[#(#out),*] })
     };
-    let search = table
-        .search
-        .iter()
-        .map(resolve)
-        .collect::<syn::Result<Vec<_>>>()?;
-    // The same list as JSON, for the state ABI's `search` (joined at compile time).
-    let search_json = format!(
-        "[{}]",
-        search
-            .iter()
-            .map(|f| format!("\"{f}\""))
-            .collect::<Vec<_>>()
-            .join(",")
-    );
-    // Spelled at the attribute's span: a lint ignores code a derive expands under its own span.
-    let search_warning = table.search.first().map(|field| {
-        let span = field.span();
-        let krate = Ident::new(&crate::sdk::name(), span);
-        quote_spanned! { span => const _: () = ::#krate::search::TABLE_SEARCH; }
-    });
     let unique = sets(&table.unique)?;
     let index = sets(&table.index)?;
     let count = sets(&table.count)?;
@@ -248,8 +227,6 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             const UNIQUE: &'static [#sdk::table::FieldSet] = #unique;
             const INDEXES: &'static [#sdk::table::FieldSet] = #index;
             const COUNTS: &'static [#sdk::table::FieldSet] = #count;
-            const SEARCH: &'static [&'static str] = &[#(#search),*];
-            const SEARCH_JSON: &'static str = #search_json;
 
             fn key_parts(&self, fields: &[&str]) -> ::std::vec::Vec<#sdk::KeyPart> {
                 fields
@@ -265,8 +242,6 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
 
         #abi_type_impl
-
-        #search_warning
 
         const _: () = {
             use #sdk::__private::serde;

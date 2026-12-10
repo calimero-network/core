@@ -4,7 +4,6 @@ use crate::bindings::calimero::app::action;
 use crate::bindings::calimero::app::context;
 use crate::bindings::calimero::app::crypto;
 use crate::bindings::calimero::app::events;
-use crate::bindings::calimero::app::search;
 use crate::bindings::calimero::app::types;
 use crate::bindings::calimero::app::xcall;
 use crate::env::{Audience, Caller, OrgRole};
@@ -112,44 +111,6 @@ pub fn crypto_sign(data: &[u8]) -> std::result::Result<Vec<u8>, String> {
 
 pub fn crypto_verify(data: &[u8], tag: &[u8]) -> std::result::Result<bool, String> {
     crypto::verify(data, tag)
-}
-
-#[allow(deprecated)]
-pub fn search_query(
-    table: &str,
-    text: &str,
-    mode: crate::SearchMode,
-    cursor: u32,
-    limit: u32,
-) -> std::result::Result<crate::search::RawPage, String> {
-    let mode = match mode {
-        crate::SearchMode::Words => search::SearchMode::Words,
-        crate::SearchMode::Prefix => search::SearchMode::Prefix,
-        crate::SearchMode::Substring => search::SearchMode::Substring,
-        crate::SearchMode::Fuzzy => search::SearchMode::Fuzzy,
-        crate::SearchMode::Any { min_match } => {
-            return Ok(page_of(search::query_any(
-                table, text, min_match, cursor, limit,
-            )?));
-        }
-    };
-    Ok(page_of(search::query(table, text, mode, cursor, limit)?))
-}
-
-fn page_of(page: search::SearchPage) -> crate::search::RawPage {
-    crate::search::RawPage {
-        hits: page
-            .hits
-            .into_iter()
-            .map(|h| crate::search::RawHit {
-                key: h.key,
-                score: h.score,
-                snippet: h.snippet,
-            })
-            .collect(),
-        next: page.next,
-        total: page.total,
-    }
 }
 
 pub fn xcall(app: &str, method: &str, args: &[u8]) -> std::result::Result<(), String> {

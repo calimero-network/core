@@ -1,0 +1,5 @@
+error: full-text search moved to Confidential Docs: query its `$text` / `$search` instead
+ --> tests/ui/search.rs:4:21
+  |
+4 | #[table(key = "id", search = ["title"])]
+  |                     ^^^^^^

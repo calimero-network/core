@@ -2,8 +2,6 @@
 //! (`calimero_sdk::HostStore`), the system group's in the node, [`MemStore`] in tests.
 
 use crate::error::StorageError;
-#[allow(deprecated)]
-use crate::search::{RawPage, SearchMode};
 
 mod mem;
 
@@ -50,24 +48,6 @@ pub trait Store {
     fn add(&mut self, k: &[u8], delta: i64) -> Result<(), StorageError>;
     /// Open a cursor over `[start, end)`, newest-first when `reverse`.
     fn range(&self, start: &[u8], end: &[u8], reverse: bool) -> Self::Range;
-
-    /// A page of the host's full-text index of the state field `table` (the
-    /// `calimero:app/search` interface, [`crate::Table::search`]). A store with no index
-    /// answers that the table declares no search fields.
-    ///
-    /// # Errors
-    /// The host's refusal, as its message.
-    #[allow(deprecated)]
-    fn search(
-        &self,
-        table: &str,
-        _text: &str,
-        _mode: SearchMode,
-        _cursor: u32,
-        _limit: u32,
-    ) -> Result<RawPage, String> {
-        Err(format!("table {table:?} declares no search fields"))
-    }
 }
 
 /// Refuse a key over [`MAX_SDK_KEY_BYTES`], with a clear error before the host call.

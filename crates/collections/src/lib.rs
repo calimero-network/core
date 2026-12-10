@@ -13,8 +13,6 @@ pub mod collections;
 pub mod commons;
 pub mod encoding;
 pub mod error;
-#[allow(deprecated)]
-pub mod search;
 pub mod store;
 pub mod table;
 #[cfg(test)]
@@ -26,7 +24,5 @@ pub use collections::{
 };
 pub use encoding::key::{FromKey, FromKeyPart, KeyPart, ToKey, ToKeyPart};
 pub use error::{RunLimit, StorageError, TableError};
-#[allow(deprecated)]
-pub use search::{Found, SearchMode, SearchOpts, SearchResults};
 pub use store::{MemStore, RangeCursor, Store};
 pub use table::{FindOpts, Iter, Page, Progress, Record, Table};
