@@ -1,6 +1,8 @@
 //! The cluster tests' key-value fixture (v1's `apps/kv-store`, cut to what the
 //! cluster tests call). Method names and arguments are the ABI's camelCase ones.
 
+#![allow(deprecated, reason = "the fixture exercises full-text search")]
+
 use calimero_sdk::files;
 use calimero_sdk::pipeline as pipeline_runs;
 use calimero_sdk::prelude::*;

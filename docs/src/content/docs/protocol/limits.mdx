@@ -87,6 +87,7 @@ synchronous xcall's target runs on its own fuel budget, but shares its caller's
 search budget: one request makes at most `MAX_SEARCHES_PER_RUN` (32) searches
 across its run and every view its xcalls reach (a view forwarded to another
 node takes the request's remaining searches with it).
+The search limits belong to core's deprecated full-text search, which moves to Confidential Docs (`$text` / `$search`).
 
 A run its wall clock stops (kind `Timeout` from the engine's epoch deadline) or
 a compute run its cancel stops (kind `Cancelled`) counts its **whole fuel

@@ -8,6 +8,11 @@ sidebar:
 **Task:** find records by the words in them — notes that mention "invoice",
 titles that start with "roa" — without reading every record in the app.
 
+:::caution[Deprecated]
+Core's full-text search is deprecated and keeps working unchanged.
+Full-text search moves to Confidential Docs (`$text` / `$search`); core keeps only the primitives it is built on.
+:::
+
 Each node that holds a replica of the app keeps a full-text index
 ([tantivy](https://github.com/quickwit-oss/tantivy)) of the tables that declare
 search fields, built from the state it holds. The index is derived data: it is

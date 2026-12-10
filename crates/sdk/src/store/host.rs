@@ -52,6 +52,7 @@ impl Store for HostStore {
         HostCursor(storage::range(start, end, reverse))
     }
 
+    #[allow(deprecated)]
     fn search(
         &self,
         table: &str,

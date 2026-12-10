@@ -28,6 +28,7 @@ use crate::commons::{
 use crate::encoding::key::{self, KeyPart, ToKey};
 use crate::encoding::value;
 use crate::error::{StorageError, TableError};
+#[allow(deprecated)]
 use crate::search::{Found, SearchOpts, SearchResults, DEFAULT_SEARCH_LIMIT};
 use crate::store::{DefaultStore, RangeCursor, Store, MAX_RANGE_BATCH};
 
@@ -493,6 +494,10 @@ impl<T: Record, S: Store> Table<T, S> {
     ///
     /// `Search` when the table declares no search fields or the query is refused (over 256
     /// bytes, a limit over 100); decoding errors as for `get`.
+    #[deprecated(
+        note = "full-text search moves to Confidential Docs: use its `$text` / `$search` query"
+    )]
+    #[allow(deprecated)]
     pub fn search(&self, text: &str, opts: SearchOpts) -> Result<SearchResults<T>, StorageError> {
         if self.name.is_nested() {
             // The host indexes the tables the state declares, by name; a nested one is not.

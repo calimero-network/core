@@ -5,6 +5,9 @@
 //! A view queries it with [`crate::Table::search`]; calls and timers cannot (`HostDenied`).
 
 /// How the query text is matched.
+#[deprecated(
+    note = "full-text search moves to Confidential Docs: use its `$text` / `$search` query"
+)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SearchMode {
     /// Every word must occur, ranked by relevance.
@@ -27,6 +30,9 @@ pub enum SearchMode {
 }
 
 /// Options of [`crate::Table::search`].
+#[deprecated(
+    note = "full-text search moves to Confidential Docs: use its `$text` / `$search` query"
+)]
 #[derive(Clone, Debug, Default)]
 pub struct SearchOpts {
     /// How to match.
@@ -37,6 +43,7 @@ pub struct SearchOpts {
     pub limit: Option<u32>,
 }
 
+#[allow(deprecated)]
 impl SearchOpts {
     /// Match with `mode`.
     #[must_use]
@@ -64,6 +71,9 @@ impl SearchOpts {
 pub const DEFAULT_SEARCH_LIMIT: u32 = 20;
 
 /// One record found, best first.
+#[deprecated(
+    note = "full-text search moves to Confidential Docs: use its `$text` / `$search` query"
+)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found<T> {
     /// The record as it is now.
@@ -75,6 +85,9 @@ pub struct Found<T> {
 }
 
 /// A page of [`Found`] records.
+#[deprecated(
+    note = "full-text search moves to Confidential Docs: use its `$text` / `$search` query"
+)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchResults<T> {
     /// This page.
@@ -106,3 +119,10 @@ pub struct RawPage {
     /// Matches in all.
     pub total: u64,
 }
+
+/// Referenced by `#[table(search = ..)]` so the attribute warns at its own span.
+#[doc(hidden)]
+#[deprecated(
+    note = "full-text search moves to Confidential Docs: use its `$text` / `$search` query"
+)]
+pub const TABLE_SEARCH: () = ();

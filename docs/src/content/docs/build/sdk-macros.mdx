@@ -256,7 +256,7 @@ A table row. The derive writes the serde impls itself, so do not also derive
 | `unique(name = ["f", ..])` | A unique constraint; an insert that breaks it fails. |
 | `index(name = ["f", ..])` | An index, read with `Table::find`. |
 | `count(name = ["f", ..])` | A count kept on every write, read with `Table::count`. |
-| `search = ["f", ..]` | Fields indexed for [full-text search](/build/guides/search/). |
+| `search = ["f", ..]` | Deprecated: fields indexed for [full-text search](/build/guides/search/), which moves to Confidential Docs. |
 
 Index, count and unique names are used in camelCase (`by_room` → `"byRoom"`).
 The fields a key, unique constraint, index or count names must be key types

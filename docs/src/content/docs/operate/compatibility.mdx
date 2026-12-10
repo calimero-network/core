@@ -77,6 +77,10 @@ is a bug, and the CI checks below fail it.
 
 `crates/node/api-deprecations.toml` deprecates nothing now.
 
+Core's full-text search is deprecated and still works: `#[table(search = [..])]`, `Table::search`, `SearchOpts`, `SearchMode`, `Found`, `SearchResults`, `env::search_query` and the WIT `search` interface.
+The SDK items carry `#[deprecated]`, and the attribute warns at compile time; the file records routes and fields, so it does not list them.
+Full-text search moves to Confidential Docs (`$text` / `$search`).
+
 **1.0.0: a hard cutover from every release candidate.** Every stored format
 starts again at 1 under a new marker: the store's sealed node row is
 `store-format` (the release candidates' was `format`), a snapshot or backup
