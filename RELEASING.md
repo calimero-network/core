@@ -237,7 +237,7 @@ it: `release.yml` dispatched from the candidate's tag with `promote`
 
 - **Checks** (`Promote - check the candidate`, `scripts/release-cut.py promotion`):
   the run's ref is a candidate tag that its commit carries; the commit is on master
-  or a `release/X.Y` branch (the head or behind it); the candidate's GitHub
+  (the head or behind it); the candidate's GitHub
   pre-release exists with its `SHA256SUMS`; and `X.Y.Z` is not tagged on another
   commit. Any failure stops it before anything is written.
 - **What it writes**, in the `release-promotion` environment (its required reviewers

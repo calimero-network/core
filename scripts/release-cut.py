@@ -24,7 +24,7 @@ under a lock, so two cuts never take the same number.
         carry it (--here), and makes the final X.Y.Z; `latest` is whether X.Y.Z
         is the highest final of all (--tags), so a hotfix of an older line never
         takes `latest`. Exit 2 when REF is not a candidate tag on its commit.
-        The caller checks that the commit is on master or a release/X.Y branch.
+        The caller checks that the commit is on master.
 
     release-cut.py stamp NAME
         Writes NAME into the root Cargo.toml's release version and, through
