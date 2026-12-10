@@ -18,6 +18,14 @@ under a lock, so two cuts never take the same number.
         Exit 2 when the push is a cut that cannot be named (the title names
         another release, or the branch is not master).
 
+    release-cut.py promotion --ref REF --tags FILE --here FILE
+        Prints `candidate=`, `final=` and `latest=` lines for $GITHUB_OUTPUT: a
+        promotion runs from the candidate tag X.Y.Z-rc.N (REF), whose commit must
+        carry it (--here), and makes the final X.Y.Z; `latest` is whether X.Y.Z
+        is the highest final of all (--tags), so a hotfix of an older line never
+        takes `latest`. Exit 2 when REF is not a candidate tag on its commit.
+        The caller checks that the commit is on master.
+
     release-cut.py stamp NAME
         Writes NAME into the root Cargo.toml's release version and, through
         scripts/sdks.py version-sync, into VERSION and every SDK, in a throwaway
@@ -99,6 +107,24 @@ def plan(version: str, ref: str, subject: str, tags: list[str], here: list[str])
     return {"cut": "true", "name": f"{release}-rc.{next_counter(tags)}", "reused": "false"}
 
 
+FINAL_TAG_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+
+
+def promotion(ref: str, tags: list[str], here: list[str]) -> dict[str, str]:
+    """What a promotion run from `ref` makes: the final of the candidate it names."""
+    candidate = ref[len("refs/tags/") :] if ref.startswith("refs/tags/") else ""
+    m = CANDIDATE_TAG_RE.match(candidate)
+    if not m:
+        raise CutError(f"a promotion runs from a candidate tag like refs/tags/1.0.0-rc.45, not {ref}")
+    if candidate not in {t.strip() for t in here}:
+        raise CutError(f"the commit this run checked out does not carry the candidate tag {candidate}")
+    final = m.group(1)
+    key = tuple(int(x) for x in final.split("."))
+    finals = [tuple(int(x) for x in f.groups()) for t in tags if (f := FINAL_TAG_RE.match(t.strip()))]
+    latest = all(key >= f for f in finals if f[0] >= FIRST_COUNTED_MAJOR)
+    return {"candidate": candidate, "final": final, "latest": "true" if latest else "false"}
+
+
 def stamp_cargo(text: str, name: str) -> str:
     """Cargo.toml's text with `version` under [workspace.metadata.workspaces] set to `name`."""
     section = re.search(r"^\[workspace\.metadata\.workspaces\][^\n]*\n", text, re.M)
@@ -150,12 +176,19 @@ def main(argv: list[str]) -> int:
     p.add_argument("--subject", required=True)
     p.add_argument("--tags", required=True)
     p.add_argument("--here", required=True)
+    pr = sub.add_parser("promotion")
+    pr.add_argument("--ref", required=True)
+    pr.add_argument("--tags", required=True)
+    pr.add_argument("--here", required=True)
     s = sub.add_parser("stamp")
     s.add_argument("name")
     args = ap.parse_args(argv)
     try:
-        if args.command == "plan":
-            out = plan(args.version, args.ref, args.subject, _lines(args.tags), _lines(args.here))
+        if args.command in ("plan", "promotion"):
+            if args.command == "plan":
+                out = plan(args.version, args.ref, args.subject, _lines(args.tags), _lines(args.here))
+            else:
+                out = promotion(args.ref, _lines(args.tags), _lines(args.here))
             for key, value in out.items():
                 print(f"{key}={value}")
         else:

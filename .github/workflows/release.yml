@@ -15,7 +15,9 @@ name: Release
 # Cuts run from master only. Any other push builds nothing: `prepare` decides in seconds. PRs and the merge
 # queue build no release: ci-checks tests every crate, and e2e.yml runs a release
 # merod in the queue. `workflow_dispatch` builds and tests a release on any branch
-# and publishes nothing.
+# and publishes nothing, except a promotion: dispatched from a candidate tag with
+# `promote`, it gives that candidate's files the final tag X.Y.Z, a GitHub release
+# and the image tag X.Y.Z, and builds nothing (the `promote-*` jobs below).
 on:
   # No `paths:` filter: a cut is decided by its commit's title, and its pull request
   # may change no code at all.
@@ -23,6 +25,12 @@ on:
     branches:
       - master
   workflow_dispatch:
+    inputs:
+      promote:
+        description: "Promote the candidate this runs from (Use workflow from: its tag, X.Y.Z-rc.N) to the final X.Y.Z; builds nothing"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -74,7 +82,7 @@ jobs:
       prerelease: ${{ steps.version_info.outputs.prerelease }}
       build_matrix: ${{ steps.build_matrix.outputs.matrix }}
       # Whether this run builds: a release cut, or a run by hand (which publishes nothing).
-      build: ${{ github.event_name == 'workflow_dispatch' || steps.version_info.outputs.binary_release == 'true' }}
+      build: ${{ (github.event_name == 'workflow_dispatch' && !inputs.promote) || steps.version_info.outputs.binary_release == 'true' }}
       target_commit: ${{ steps.version_info.outputs.target_commit }}
       # Whether this push is a release cut, and whether its name was already given to
       # this commit by an earlier attempt (a re-run reuses it).
@@ -974,3 +982,142 @@ jobs:
       version: ${{ needs.prepare.outputs.version }}
     secrets:
       ACTIONS_APP_PRIVATE_KEY: ${{ secrets.ACTIONS_APP_PRIVATE_KEY }}
+
+  # A promotion: the candidate X.Y.Z-rc.N, already cut and tested, becomes the final
+  # X.Y.Z. Dispatched from the candidate's tag (`gh workflow run release.yml --ref
+  # X.Y.Z-rc.N -f promote=true`); the release process's promotion job is to dispatch
+  # it the same way. Nothing is rebuilt: the final release carries the candidate's
+  # very files (its SHA256SUMS and their provenance attestation hold), and the image
+  # tag X.Y.Z points at the candidate image's digest. The SDKs' clean rebuild, the
+  # Homebrew formula and the apps' promotion bump come later in the release process,
+  # not from here.
+  promote-check:
+    name: Promote - check the candidate
+    if: github.event_name == 'workflow_dispatch' && inputs.promote
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      candidate: ${{ steps.check.outputs.candidate }}
+      final: ${{ steps.check.outputs.final }}
+      latest: ${{ steps.check.outputs.latest }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Runs only from a candidate tag its commit carries, on master, whose
+      # pre-release a cut published.
+      - name: The tag is a published candidate on master
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" > "$RUNNER_TEMP/tags.ls"
+          sed -E 's#^[0-9a-f]+[[:space:]]+refs/tags/##; s#\^\{\}$##' "$RUNNER_TEMP/tags.ls" | sort -u > "$RUNNER_TEMP/tags"
+          awk -v sha="$GITHUB_SHA" '$1 == sha { sub("^refs/tags/", "", $2); sub("\\^\\{\\}$", "", $2); print $2 }' \
+            "$RUNNER_TEMP/tags.ls" | sort -u > "$RUNNER_TEMP/here"
+          plan=$(python3 scripts/release-cut.py promotion --ref "$GITHUB_REF" \
+            --tags "$RUNNER_TEMP/tags" --here "$RUNNER_TEMP/here")
+          echo "$plan"
+          candidate=$(sed -n 's/^candidate=//p' <<<"$plan")
+          final=$(sed -n 's/^final=//p' <<<"$plan")
+
+          # On master: master's head, or behind it.
+          status=$(gh api "repos/${GITHUB_REPOSITORY}/compare/master...${GITHUB_SHA}" --jq .status 2>/dev/null || true)
+          if [ "$status" != "identical" ] && [ "$status" != "behind" ]; then
+            echo "::error::$candidate ($GITHUB_SHA) is not on master"
+            exit 1
+          fi
+          echo "$candidate is on master"
+
+          # Published by a cut: its pre-release exists, with the checksums release.yml wrote.
+          if ! gh release view "$candidate" --repo "$GITHUB_REPOSITORY" --json assets \
+              --jq '.assets[].name' | grep -qx SHA256SUMS; then
+            echo "::error::$candidate has no GitHub release with SHA256SUMS: only a published cut is promoted"
+            exit 1
+          fi
+
+          # The final tag is new, or already on this commit (a re-run). A final never moves.
+          if grep -qx "$final" "$RUNNER_TEMP/tags" && ! grep -qx "$final" "$RUNNER_TEMP/here"; then
+            echo "::error::$final is already tagged on another commit"
+            exit 1
+          fi
+          echo "$plan" >> "$GITHUB_OUTPUT"
+
+  # The final tag and GitHub release, with the candidate's assets. Idempotent: a re-run
+  # skips what exists and uploads again what is missing.
+  promote-release:
+    name: Promote - tag and release
+    needs: promote-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Set in the repository's settings before the first promotion: required reviewers
+    # (the release owners) and a deployment policy admitting only the candidate tags.
+    environment: release-promotion
+    permissions:
+      contents: write
+    steps:
+      - name: Tag and release the final
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ needs.promote-check.outputs.candidate }}
+          FINAL: ${{ needs.promote-check.outputs.final }}
+          LATEST: ${{ needs.promote-check.outputs.latest }}
+        run: |
+          set -euo pipefail
+          if ! gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${FINAL}" --silent 2>/dev/null; then
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f "ref=refs/tags/${FINAL}" -f "sha=${GITHUB_SHA}" --silent
+          fi
+          tagged=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${FINAL}" --jq .object.sha)
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::$FINAL points at $tagged, not $GITHUB_SHA"
+            exit 1
+          fi
+          if ! gh release view "$FINAL" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$FINAL" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$FINAL" \
+              --latest="$LATEST" \
+              --notes "$FINAL is the candidate $CANDIDATE promoted unchanged: the same binaries (\`--version\` prints ${FINAL}+${CANDIDATE#"${FINAL}"-}), checksums and image. Its changes are in the notes of the candidates up to $CANDIDATE."
+          fi
+          mkdir -p assets
+          gh release download "$CANDIDATE" --repo "$GITHUB_REPOSITORY" --dir assets --clobber
+          (cd assets && sha256sum --check --ignore-missing --strict SHA256SUMS)
+          gh release upload "$FINAL" --repo "$GITHUB_REPOSITORY" --clobber assets/*
+
+  # The final image tag on the candidate image's digest (amd64 and arm64), and
+  # `latest` when the final is the highest. Nothing is rebuilt.
+  promote-image:
+    name: Promote - image
+    needs: [promote-check, promote-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release-promotion
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag the candidate image as the final
+        env:
+          CANDIDATE: ${{ needs.promote-check.outputs.candidate }}
+          FINAL: ${{ needs.promote-check.outputs.final }}
+          LATEST: ${{ needs.promote-check.outputs.latest }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER}/merod"
+          digest=$(docker buildx imagetools inspect "$image:$CANDIDATE" --format '{{json .Manifest}}' | jq -r .digest)
+          tags=(-t "$image:$FINAL")
+          if [ "$LATEST" = "true" ]; then
+            tags+=(-t "$image:latest")
+          fi
+          docker buildx imagetools create "${tags[@]}" "$image@$digest"
+          docker buildx imagetools inspect "$image:$FINAL"
