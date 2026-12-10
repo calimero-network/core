@@ -186,6 +186,14 @@ impl Fixture {
         Ok(json!({ "size": bytes.len().to_string(), "sha256": sha256_hex(&bytes) }))
     }
 
+    /// Waits until every node applied entry `index`: a peer serves a segment only once its
+    /// applied state lists it, so a lagging one is no source for the pass.
+    async fn applied_everywhere(&self, index: u64) {
+        for i in 0..self.c.nodes.len() {
+            applied_on(self, i, index).await;
+        }
+    }
+
     fn node(&self, i: usize) -> &calimero_node::Node {
         &self.c.nodes[i].as_ref().unwrap().node
     }
@@ -1877,6 +1885,7 @@ async fn a_peer_that_stalls_does_not_keep_the_pass_from_asking_the_next() {
     let r = (f.leader() + 1) % 3;
     let (id, _sha, index) = f.put(200_000, 26).await;
     f.read_on(r, &id, index).await.unwrap();
+    f.applied_everywhere(index).await;
     // Either peer may be asked first: each takes a turn at stalling.
     for stalled in (0..3).filter(|i| *i != r) {
         forget_segments(&f, r, &id);
@@ -1897,6 +1906,7 @@ async fn a_peer_that_answers_the_wrong_bytes_is_skipped_for_the_next() {
     let r = (f.leader() + 1) % 3;
     let (id, _sha, index) = f.put(200_000, 27).await;
     f.read_on(r, &id, index).await.unwrap();
+    f.applied_everywhere(index).await;
     for wrong in (0..3).filter(|i| *i != r) {
         forget_segments(&f, r, &id);
         f.node(wrong).set_peer_blobs(PeerBlobs::ServeWrong);
