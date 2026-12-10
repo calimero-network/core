@@ -1,0 +1,79 @@
+# What this release line promises about compatibility (RELEASING.md, "compat.yaml").
+#
+# Read by scripts/release/compat.py, and through it by:
+#   - CI: `compat.py check` on every change to this file, the release records or the
+#     workspace version (release-records.yml); the upgrade path from every build in
+#     `upgrade_from` on a release-cut PR (ci-checks.yml, `Upgrade range`);
+#   - the flag-day check on releases/production.yaml: a promotion across a
+#     `hard-cutover` break needs two approvers and a fresh backup;
+#   - mdma, which reads this file at a release's tag: it offers a cluster only a jump
+#     listed in `upgrade_from`, and takes the hard cutovers from `breaks`.
+#
+# Versions order on the clean version, then the build counter: 1.0.0-rc.41 and
+# 1.0.0+rc.41 are the same build.
+schema: 1
+
+# The X.Y.Z this line releases: the workspace version without its -rc.N.
+version: "1.0.0"
+
+# The last promoted release this line moves from (1.0.0 for 1.0.1 or 1.1.0).
+# null before the first promoted release. A break declared after it moves the major.
+baseline: null
+
+# Days a promoted release is supported; `upgrade_from` covers every release inside it.
+support_window_days: 90
+
+# Every build a cluster may roll forward from onto this release, in place. CI runs the
+# upgrade path from each; .github/upgrade-from names one of them (or declares a cutover,
+# and then this list is empty). For 1.0.0 the release owners write here, at freeze,
+# every rc production clusters run, read from mdma.
+upgrade_from:
+  - "1.0.0-rc.42"
+
+# N-1 for the downgrade test (phase 3). null until that test exists.
+downgrade_to: null
+
+# Every declared break, oldest first, kept as history.
+#   since: the first build that carries it
+#   kind:  hard-cutover   existing clusters cannot roll onto it in place: recreated,
+#                         or after 1.0 a flag day with a data migration
+#          client-visible a client or SDK must change
+#          deprecation    a warning; removal comes no sooner than 30 days and one
+#                         promoted release later
+breaks:
+  - since: "1.0.0-rc.4"
+    kind: hard-cutover
+    ref: ""
+    why: "No interop with earlier nodes, tokens or log entries."
+  - since: "1.0.0-rc.20"
+    kind: hard-cutover
+    ref: ""
+    why: "Every app is in an organization; data holding apps outside one is not read."
+  - since: "1.0.0-rc.25"
+    kind: hard-cutover
+    ref: "core#5102"
+    why: "rc.31 drops the sealed channel's v2 paths, the only ones nodes up to rc.24 use; the epoch starts at rc.25."
+  - since: "1.0.0-rc.33"
+    kind: hard-cutover
+    ref: "core#5194"
+    why: "An instance's access is its list of grants; access an earlier release wrote is not read."
+  - since: "1.0.0-rc.37"
+    kind: hard-cutover
+    ref: "core#5352"
+    why: "Secrets are credential bindings; releases and records in the earlier secrets shape are not read."
+  - since: "1.0.0-rc.39"
+    kind: hard-cutover
+    ref: "core#5426 core#5440"
+    why: "Releases record their connectors and apply reads them; an earlier node drops them."
+  - since: "1.0.0-rc.40"
+    kind: hard-cutover
+    ref: "core#5583 core#5685"
+    why: "The system group is sharded by organization and every stored value is CBOR."
+  - since: "1.0.0-rc.41"
+    kind: hard-cutover
+    ref: "core#5691 core#5720 core#5688"
+    why: "openraft 0.10: an rc.40 node shares no group with a later one; files are stored as their bytes."
+  - since: "1.0.0-rc.42"
+    kind: hard-cutover
+    ref: "core#5896 core#5918"
+    why: "Store, snapshot and entry formats and the app WIT restart at 1 for the stable line."

@@ -180,11 +180,12 @@ jobs:
 
   # The check to require: passes when every e2e job passed or was skipped by `plan`. The
   # latest release's suites are in it, so a release cut waits for them; the flamegraph
-  # too, so a red weekly run is reported.
+  # too, so a red weekly run is reported; and on a cut, the upgrade from every build in
+  # compat.yaml's range.
   result:
     name: E2E result
     if: ${{ !cancelled() }}
-    needs: [plan, build-release, build-scenarios, scenarios, process-suite, compute-e2e, clients, clients-swift, consent-page, release-image, release-fixtures, release-scenarios, release-process-suite, flamegraph]
+    needs: [plan, build-release, build-scenarios, scenarios, process-suite, compute-e2e, clients, clients-swift, consent-page, release-image, release-fixtures, release-scenarios, release-process-suite, flamegraph, upgrade-range-plan, upgrade-range]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -193,6 +194,75 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           jq -e '.plan.result == "success" and (to_entries | all(.value.result == "success" or .value.result == "skipped"))' <<<"$NEEDS"
+
+  # A release cut rolls a cluster forward from every build compat.yaml's `upgrade_from`
+  # lists (every version still inside the support window), not only from the one in
+  # .github/upgrade-from that ci-checks.yml's `Upgrade path` runs on every PR. Each is
+  # fetched by its recorded build tag; a tag that does not exist yet is reported and not
+  # run (scripts/upgrade-path.sh). An empty range (a declared cutover) runs nothing.
+  upgrade-range-plan:
+    name: Upgrade range (plan)
+    needs: [plan]
+    if: needs.plan.outputs.release_cut == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      from: ${{ steps.range.outputs.from }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Read compat.yaml
+        id: range
+        run: |
+          python3 scripts/release/compat.py check
+          echo "from=$(python3 scripts/release/compat.py upgrade-from --json)" >> "$GITHUB_OUTPUT"
+
+  upgrade-range:
+    name: Upgrade range (from ${{ matrix.from }})
+    needs: [upgrade-range-plan]
+    if: needs.upgrade-range-plan.outputs.from != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        from: ${{ fromJSON(needs.upgrade-range-plan.outputs.from) }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Setup Rust CI
+        uses: ./.github/actions/setup-rust-ci
+        with:
+          targets: wasm32-wasip2
+          shared-key: upgrade-path
+          save-if: false
+
+      - name: Upgrade path
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          FROM: ${{ matrix.from }}
+          NODES: "3"
+        run: scripts/upgrade-path.sh
+
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upgrade-range-${{ matrix.from }}
+          path: |
+            target/upgrade-path.json
+            target/upgrade-path
+          if-no-files-found: ignore
+          retention-days: 14
 
   # Master's push runs what the queue does not, and the nightly what a push does not (the
   # clients, the soak; weekly, the latest release's suites): a red run opens an issue,
