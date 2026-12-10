@@ -194,10 +194,76 @@ and each cut of it is numbered by CI; the rules above still apply to every title
   states without publishing.
 - **The upgrade path pin.** Once the release's assets are up, a follow-up pull
   request (`chore(release): upgrade path from X`) sets `.github/upgrade-from` to
-  `X`, at the latest in the next release pull request. Hard cutovers set it to
+  `X`, at the latest in the next release pull request, and adds `X` to
+  `upgrade_from` in `compat.yaml` (below). Hard cutovers set it to
   `hard-cutover: ...` instead. See
   [CONTRIBUTING.md, "Cutting a release"](CONTRIBUTING.md#cutting-a-release) and
   [Compatibility](docs/src/content/docs/operate/compatibility.mdx).
+
+### compat.yaml
+
+`compat.yaml` at the root declares what this release line promises, and
+`scripts/release/compat.py` is its only reader in this repository:
+
+- `version`: the line's `X.Y.Z` (the workspace version without `-rc.N`).
+- `baseline`: the last promoted release the line moves from; `null` before 1.0.0.
+- `upgrade_from`: every build a cluster may roll forward from in place, which is
+  every release still inside `support_window_days`. For 1.0.0, the release owners
+  write here, at freeze, every rc production clusters run (read from mdma).
+  `.github/upgrade-from` names one of them, or declares a cutover and the list is empty.
+- `breaks`: every declared break, oldest first (`since` its first build; `kind`
+  `hard-cutover`, `client-visible` or `deprecation`). A deprecation is declared here
+  at least 30 days, and one promoted release, before the removal.
+
+Who reads it:
+
+- `Release records` (`release-records.yml`, every PR): `compat.py check` fails unless
+  `version` is the workspace's, `.github/upgrade-from` is in the range, and a
+  `hard-cutover` or `client-visible` break after `baseline` moves the major exactly
+  once (and nothing else moves it). Which part moves is `compat.py part`.
+- `E2E` on a release-cut PR: `Upgrade range` runs the upgrade path from every build in
+  `upgrade_from`, besides `Upgrade path` from `.github/upgrade-from` on every PR.
+- The promotion of `releases/production.yaml`: a move across a `hard-cutover` break is
+  a flag day (`compat.py cutovers FROM TO` exits 4), which needs two approvers and a
+  fresh backup; `compat.py notes FROM TO` lists the breaks for the PR body.
+- mdma reads it at a release's tag: it offers a cluster only a jump `upgrade_from`
+  lists, and takes the hard cutovers from `breaks` (this replaces its hand-written
+  `CUTOVERS` list).
+
+Versions order on the clean version, then the build counter: `1.0.0-rc.41` and
+`1.0.0+rc.41` are one build.
+
+### Flag day (a release with a hard cutover)
+
+After 1.0, a hard cutover ships only on a planned flag day, at most two a year, each
+announced 60 to 90 days ahead with its data-migration path; a flag day without one
+does not ship. mdma refuses an in-place rollout across a cutover, so a flag day
+recreates clusters instead of rolling them. The release owners run it, on-call watches
+it, and the product owner handles customer communication.
+
+1. **Declare.** The PR that introduces the cutover adds a `hard-cutover` break to
+   `compat.yaml`, empties `upgrade_from`, sets `.github/upgrade-from` to
+   `hard-cutover: <PR> <why>`, and is titled with `!`. The version moves the major.
+2. **Rehearse.** Run this exact procedure on the staging production-line pair first.
+3. **Notice and consent.** Customers get the notice the commitments set. Each app's
+   approver consents to the recreate of that app. A cluster's old nodes stay live
+   until its last app has switched over.
+4. **Promote.** The promotion PR on `releases/production.yaml` fails its flag-day
+   check until two people other than the author approve it and a backup succeeded in
+   the last 24 hours.
+5. **KMS first.** The new release's KMS is created and probed before any cluster is
+   recreated.
+6. **Recreate, ring by ring, Calimero's clusters first.** For each cluster: hand its
+   data from the old cluster to the new one only TEE-to-TEE, re-encrypted between the
+   old and the new KMS; create the new cluster; import and verify the data; switch
+   over. Until it switches, the old cluster stays live and untouched: that is its
+   rollback point.
+7. **Abort.** If ring 0 fails verification, stop: the remaining clusters keep running
+   the old release. Keep the old KMS until every cluster has been verified.
+
+Not built yet: the TEE-to-TEE handoff and the store migrations. 2.0.0, the first flag
+day, ships them (store format 5, app-entry format 3); until then a cutover recreates
+clusters with no data carried over, and the 1.0.0 notice names the customers affected.
 
 ### What a release publishes
 
