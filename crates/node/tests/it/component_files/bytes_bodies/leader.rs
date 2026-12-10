@@ -45,7 +45,6 @@ async fn the_leader_judges_a_forwarded_body_itself() {
         size: 10,
         sha256: calimero_log::Bytes(vec![1; 32]),
         segments: vec![hex::encode(segment)],
-        scope: None,
         content_type: None,
     };
     // A method without the flag: the leader refuses a body the receiving node let through.

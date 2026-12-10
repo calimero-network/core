@@ -480,42 +480,6 @@ class AppsFacade internal constructor(
         api(null, null, emptySet()).apps.appOutboundLog(app = app)
 
     /**
-     * An app's pipeline settings
-     *
-     * `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `GET /apps/{app}/pipeline-settings` (`app_pipeline_settings`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun pipelineSettings(
-        app: kotlin.String,
-    ): PipelineSettings =
-        api(null, null, emptySet()).apps.appPipelineSettings(app = app)
-
-    /**
-     * Set how long an app's pipeline results are kept
-     *
-     * Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90;
-     *
-     * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-     *
-     * `PUT /apps/{app}/pipeline-settings` (`app_pipeline_settings_set`).
-     *
-     * Answers `412 CONFIRM_REQUIRED` first: approved with [passkey], else the client's ([CalimeroClient.passkey]); with neither, [com.calimero.mero.ConfirmRequired] reaches the caller.
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun pipelineSettingsSet(
-        app: kotlin.String,
-        resultDays: kotlin.Long,
-        passkey: PasskeyProvider? = null,
-    ): PipelineSettingsSet =
-        api(passkey, null, emptySet()).apps.appPipelineSettingsSet(app = app, appPipelineSettingsSetRequest = AppPipelineSettingsSetRequest(resultDays = resultDays))
-
-    /**
      * The update policy an app follows
      *
      * For whoever may read the app. Its own policy where an owner or admin set one, else its organization's, else the defaults: nothing updates on its own, one approval applies an update.
@@ -938,7 +902,7 @@ class AppsFacade internal constructor(
     /**
      * Export the whole app
      *
-     * The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do, or when the file it is sending becomes run-scoped.
+     * The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
      *
      * **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
      *
@@ -973,7 +937,7 @@ class AppsFacade internal constructor(
     /**
      * Export one file of the app
      *
-     * The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: an API key made for pipelines reaches only the files of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
+     * The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
      *
      * **Who:** signed in (a session or an API key).
      *
@@ -1044,189 +1008,6 @@ class AppsFacade internal constructor(
         job: kotlin.String,
     ): JobCancelled =
         api(null, null, emptySet()).apps.jobsCancel(app = app, job = job)
-
-    /**
-     * A pipeline run as server-sent events
-     *
-     * Whoever may read the run. Metadata only; at most 64 streams per app per node, and one lasts an hour.
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `GET /apps/{app}/pipeline-runs/{run}/events` (`pipeline_events_events`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun pipelineEventsEvents(
-        app: kotlin.String,
-        run: kotlin.String,
-    ): kotlin.String =
-        api(null, null, emptySet()).apps.pipelineEventsEvents(app = app, run = run)
-
-    /**
-     * A pipeline run's receipt
-     *
-     * The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `GET /apps/{app}/pipeline-runs/{run}/receipt` (`pipeline_receipt_receipt`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun pipelineReceiptReceipt(
-        app: kotlin.String,
-        run: kotlin.String,
-        version: kotlin.Long? = null,
-    ): SignedPipelineReceipt =
-        api(null, null, emptySet()).apps.pipelineReceiptReceipt(app = app, run = run, version = version)
-
-    /**
-     * Add a pipeline input
-     *
-     * Who may start a run of the pipeline (a pipeline key only one it names). The body, up to 16 MiB, becomes a file of the app with the request's content type, charged to the app's payer, on a majority of its replicas; `id` is what a start names in `inputs`. It is held an hour unless a run takes it in, and counts toward the unused-body caps of `POST /apps/{app}/methods/{method}` until then.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `POST /apps/{app}/pipelines/{name}/inputs` (`pipelines_add_input`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun pipelinesAddInput(
-        app: kotlin.String,
-        name: kotlin.String,
-        body: kotlin.ByteArray,
-    ): PipelineInput =
-        api(null, null, emptySet()).apps.pipelinesAddInput(app = app, name = name, body = body)
-
-    /**
-     * Cancel a pipeline run
-     *
-     * The owner and the organization's members. Its pending steps end cancelled and its running steps' runs stop.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `POST /apps/{app}/pipeline-runs/{run}/cancel` (`pipelines_cancel`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun pipelinesCancel(
-        app: kotlin.String,
-        run: kotlin.String,
-    ): PipelineCancelled =
-        api(null, null, emptySet()).apps.pipelinesCancel(app = app, run = run)
-
-    /**
-     * Estimate a pipeline run
-     *
-     * The owner and the organization's members. Runs, fuel and cost of a run of a pipeline the app's release registers, for `inputs` (file ids, only counted) or `counts`, not both; numbers as decimal strings.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `POST /apps/{app}/pipelines/{name}/estimate` (`pipelines_estimate_run`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun pipelinesEstimateRun(
-        app: kotlin.String,
-        name: kotlin.String,
-        inputs: kotlin.collections.Map<kotlin.String, kotlin.collections.List<kotlin.String>>? = null,
-        counts: kotlin.collections.Map<kotlin.String, kotlin.Long>? = null,
-        params: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonElement?>? = null,
-    ): RunEstimate =
-        api(null, null, emptySet()).apps.pipelinesEstimateRun(app = app, name = name, pipelinesEstimateRunRequest = PipelinesEstimateRunRequest(inputs = inputs, counts = counts, params = params))
-
-    /**
-     * One pipeline run
-     *
-     * Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `GET /apps/{app}/pipeline-runs/{run}` (`pipelines_get`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun pipelinesGet(
-        app: kotlin.String,
-        run: kotlin.String,
-    ): PipelineRunView =
-        api(null, null, emptySet()).apps.pipelinesGet(app = app, run = run)
-
-    /**
-     * An app's pipeline runs
-     *
-     * The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.
-     *
-     * **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-     *
-     * `GET /apps/{app}/pipeline-runs` (`pipelines_list`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun pipelinesList(
-        app: kotlin.String,
-        limit: kotlin.String? = null,
-    ): PipelineRunList =
-        api(null, null, emptySet()).apps.pipelinesList(app = app, limit = limit)
-
-    /**
-     * Retry a pipeline run
-     *
-     * The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `POST /apps/{app}/pipeline-runs/{run}/retry` (`pipelines_retry`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun pipelinesRetry(
-        app: kotlin.String,
-        run: kotlin.String,
-        limits: kotlin.collections.Map<kotlin.String, PipelinesRetryRequestLimitsValue>? = null,
-        maxUsage: PipelinesRetryRequestMaxUsage? = null,
-        idempotencyKey: kotlin.String? = null,
-    ): PipelineStarted =
-        api(null, null, emptySet()).apps.pipelinesRetry(app = app, run = run, pipelinesRetryRequest = PipelinesRetryRequest(limits = limits, maxUsage = maxUsage, idempotencyKey = idempotencyKey))
-
-    /**
-     * Start a pipeline run
-     *
-     * The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `POST /apps/{app}/pipelines/{name}/runs` (`pipelines_start`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun pipelinesStart(
-        app: kotlin.String,
-        name: kotlin.String,
-        inputs: kotlin.collections.Map<kotlin.String, kotlin.collections.List<kotlin.String>>? = null,
-        params: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonElement>? = null,
-        maxUsage: PipelinesStartRequestMaxUsage? = null,
-        idempotencyKey: kotlin.String? = null,
-    ): PipelineStarted =
-        api(null, null, emptySet()).apps.pipelinesStart(app = app, name = name, pipelinesStartRequest = PipelinesStartRequest(inputs = inputs, params = params, maxUsage = maxUsage, idempotencyKey = idempotencyKey))
-
-    /**
-     * Validate a pipeline
-     *
-     * Every problem of `source`; with `package` and `version` (both, a release the caller sees) also against that release's methods, modules and the cluster's pools. Writes nothing.
-     *
-     * **Who:** signed in (a session or an API key).
-     *
-     * `POST /pipelines/validate` (`pipelines_validate`).
-     *
-     * @throws com.calimero.mero.CalimeroError the node's refusal, typed by [com.calimero.mero.errorFrom].
-     */
-    suspend fun pipelinesValidate(
-        source: kotlin.String,
-        `package`: kotlin.String? = null,
-        version: kotlin.String? = null,
-    ): PipelineValidation =
-        api(null, null, emptySet()).apps.pipelinesValidate(pipelinesValidateRequest = PipelinesValidateRequest(source = source, `package` = `package`, version = version))
 
     /**
      * Who is present

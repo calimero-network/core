@@ -656,7 +656,7 @@ pub(crate) async fn auto_upgrade(
                 .get(&to.version)?;
             Some(Target {
                 bundle: v.app_parts().get(&service).cloned()?,
-                compute_bundle: v.app_compute().get(&service).cloned(),
+                compute_bundle: v.compute.get(&service).cloned(),
                 release: Some(to.clone()),
             })
         })
@@ -818,7 +818,7 @@ fn target_bundle(
         let bundle = v.app_parts().get(&service).cloned()?;
         Some(Target {
             bundle,
-            compute_bundle: v.app_compute().get(&service).cloned(),
+            compute_bundle: v.compute.get(&service).cloned(),
             release: Some(release),
         })
     })
@@ -1418,7 +1418,7 @@ async fn ops_upgrade(
                 let v = upgrade_release(s, &release, &app, crate::system::OPERATOR, true, false)?;
                 Some(Target {
                     bundle: v.app_parts().get(&service).cloned()?,
-                    compute_bundle: v.app_compute().get(&service).cloned(),
+                    compute_bundle: v.compute.get(&service).cloned(),
                     release: Some(release),
                 })
             })

@@ -228,7 +228,6 @@ fn a_final_is_charged_for_its_result_methods_files_only() {
         size,
         sha256: calimero_log::Bytes(vec![1; 32]),
         segments: vec!["cd".repeat(32)],
-        scope: None,
     };
     let entry = FinalEntry {
         run: "r".into(),
@@ -269,7 +268,6 @@ fn big_final(result_bytes: usize, outputs: usize) -> ComponentCmd {
         size: 10,
         sha256: calimero_log::Bytes(vec![1; 32]),
         segments: vec!["cd".repeat(32)],
-        scope: None,
     };
     ComponentCmd::ComputeFinal(Box::new(FinalEntry {
         run: "r".into(),

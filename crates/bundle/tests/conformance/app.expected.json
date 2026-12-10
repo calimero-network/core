@@ -7,7 +7,6 @@
     "wasm"
   ],
   "services": [],
-  "pipelines": [],
   "recipes": [],
   "computeMethods": []
 }

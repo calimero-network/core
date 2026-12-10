@@ -17,10 +17,9 @@ use calimero_client::attest::{
     AttestationDoc, Governance, KmsKeys, Policy, Release, MOCK_QUOTE_HEADER,
 };
 use calimero_client::receipt::{
-    job_assignment_message, job_receipt_message, job_run_attestation, receipt_message,
-    report_message, verify_job_reports, verify_job_runs, verify_pipeline_receipt,
-    verify_signed_job_receipt, FileRef, JobAssignment, JobExpect, JobOutput, ReceiptAnswer,
-    ReportFields,
+    job_assignment_message, job_receipt_message, job_run_attestation, report_message,
+    verify_job_runs, verify_signed_job_receipt, FileRef, JobAssignment, JobExpect, JobOutput,
+    ReceiptAnswer, ReportFields,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};
@@ -135,55 +134,6 @@ fn bindings() -> Vec<Value> {
         }
     }
     out
-}
-
-fn sign(receipt: &Value, node: u64, seed: u8) -> ReceiptAnswer {
-    let signature = key(seed).sign(&receipt_message(receipt));
-    ReceiptAnswer {
-        receipt: receipt.clone(),
-        node,
-        signature: hx(signature.to_bytes()),
-    }
-}
-
-/// A version 1 receipt whose `params` is the given JSON text, signed by node 1 as the node
-/// would send it; answers the text of the whole answer.
-fn answer_text(params: &str) -> String {
-    let base = serde_json::to_string(&v1_receipt(json!(0))).unwrap();
-    let text = base.replace("\"params\":0", &format!("\"params\":{params}"));
-    let receipt: Value = serde_json::from_str(&text).unwrap();
-    let signature = key(NODE_1_SEED).sign(&receipt_message(&receipt));
-    format!(
-        "{{\"receipt\":{text},\"node\":1,\"signature\":\"{}\"}}",
-        hx(signature.to_bytes())
-    )
-}
-
-fn v1_receipt(params: Value) -> Value {
-    json!({
-        "version": 1,
-        "cluster": hx([0xab; 32]),
-        "app": "app-1",
-        "run": "run-1",
-        "pipeline": "etl",
-        "release": "1.0.0",
-        "pipelineHash": hx([0xcd; 32]),
-        "modules": {"load": hx([0xef; 32]), "self": hx([0x12; 32])},
-        "inputs": {"data": [{"id": hx([1; 32]), "size": 7, "sha256": hx([2; 32])}]},
-        "params": params,
-        "state": "succeeded",
-        "startTsMs": 1_700_000_000_000u64,
-        "endTsMs": 1_700_000_005_000u64,
-        "steps": {"load": {"status": "succeeded", "runs": [
-            {
-                "run": "run-1.load.0", "step": "load", "index": 0, "outcome": "done", "attempt": 1,
-                "node": 4, "jobKey": hx([3; 32]), "assignmentDigest": hx([4; 32]),
-                "reportSha256": hx([5; 32]), "signature": hx([6; 64]), "outputs": [],
-                "usage": {"cpuMicros": "1", "gibMicros": "2", "fuel": "3"}
-            },
-            {"index": 1, "cached": true, "cacheKey": hx([7; 32])}
-        ]}},
-    })
 }
 
 fn output(tag: &str, size: u64, segments: usize) -> JobOutput {
@@ -451,106 +401,6 @@ fn job_doc(job: [u8; 32], identity: [u8; 32], node: u64) -> AttestationDoc {
     }
 }
 
-/// The version 2 receipt: a done run signed by a job node, a cached run, and a run the leader
-/// ended as lost.
-fn job_receipt() -> Value {
-    let identity = [0x21; 32];
-    let job_seed = 0x41;
-    let job_key = public(job_seed);
-    let node = 4;
-    let outputs = vec![output("load-a", 2048, 2), output("load-b", 9, 1)];
-    let log = output("load-log", 120, 1);
-    let report = Report {
-        assignment: digest("load.assignment"),
-        app: "app-1",
-        run: "run-1.load.0",
-        attempt: 1,
-        reason: None,
-        message: "",
-        result_sha256: digest("load.result"),
-        outputs: outputs.clone(),
-        usage: [1_500, 2_500, 3_500],
-        log: Some(log.clone()),
-    };
-    let message = report.message_bytes();
-    let signature = key(job_seed).sign(&message);
-    // An attempt that ran to its wall cap: the leader's `timeout` carries its signed report.
-    let spin = Report {
-        assignment: digest("spin.assignment"),
-        app: "app-1",
-        run: "run-1.spin.0",
-        attempt: 1,
-        reason: Some("timeout"),
-        message: "",
-        result_sha256: digest(""),
-        outputs: Vec::new(),
-        usage: [2_000_000, 125_000, 4_000_000_000],
-        log: None,
-    };
-    let spin_message = spin.message_bytes();
-    let spin_signature = key(job_seed).sign(&spin_message);
-    let file = |o: &JobOutput| json!({"id": o.id, "size": o.size, "sha256": o.sha256});
-    let doc = job_doc(job_key, identity, node);
-    json!({
-        "version": 2,
-        "cluster": hx(identity),
-        "app": "app-1",
-        "run": "run-1",
-        "pipeline": "etl",
-        "release": "1.0.0",
-        "pipelineHash": hx([0xcd; 32]),
-        "modules": {
-            "load": hx([0xef; 32]), "merge": hx([0xee; 32]), "self": hx([0x12; 32]),
-            "spin": hx([0xed; 32]),
-        },
-        "inputs": {"data": [{"id": hx([1; 32]), "size": 7, "sha256": hx([2; 32])}]},
-        "params": {},
-        "state": "failed",
-        "startTsMs": 1_700_000_000_000u64,
-        "endTsMs": 1_700_000_005_000u64,
-        "steps": {
-            "load": {"status": "succeeded", "runs": [
-                {
-                    "run": "run-1.load.0", "step": "load", "index": 0, "outcome": "done",
-                    "attempt": 1, "node": node, "jobKey": hx(job_key),
-                    "assignmentDigest": hx(report.assignment),
-                    "reportSha256": hx(Sha256::digest(&message)),
-                    "signature": hx(signature.to_bytes()),
-                    "outputs": outputs.iter().map(file).collect::<Vec<_>>(),
-                    "usage": {"cpuMicros": "1500", "gibMicros": "2500", "fuel": "3500"},
-                    "job": {
-                        "resultSha256": hx(report.result_sha256),
-                        "segments": outputs.iter().map(|o| o.segments.clone()).collect::<Vec<_>>(),
-                        "log": log,
-                    }
-                },
-                {"index": 1, "cached": true, "cacheKey": hx([7; 32])}
-            ]},
-            "merge": {"status": "failed", "reason": "lost", "runs": [
-                {
-                    "run": "run-1.merge.0", "step": "merge", "index": 0,
-                    "outcome": "failed:lost", "attempt": 1, "node": 5, "jobKey": hx(public(0x42)),
-                    "outputs": [],
-                    "usage": {"cpuMicros": "0", "gibMicros": "0", "fuel": "0"}
-                }
-            ]},
-            "spin": {"status": "failed", "reason": "timeout", "runs": [
-                {
-                    "run": "run-1.spin.0", "step": "spin", "index": 0,
-                    "outcome": "failed:timeout", "attempt": 1, "node": node,
-                    "jobKey": hx(job_key), "assignmentDigest": hx(spin.assignment),
-                    "reportSha256": hx(Sha256::digest(&spin_message)),
-                    "signature": hx(spin_signature.to_bytes()),
-                    "outputs": [],
-                    "usage": {"cpuMicros": "2000000", "gibMicros": "125000", "fuel": "4000000000"},
-                    "job": {"resultSha256": hx(spin.result_sha256), "segments": []}
-                }
-            ]}
-        },
-        "jobAttestations": {hx(job_key): doc},
-    })
-}
-
 fn sign_job(receipt: &Value, node: u64, seed: u8) -> ReceiptAnswer {
     let signature = key(seed).sign(&job_receipt_message(receipt));
     ReceiptAnswer {
@@ -791,7 +641,9 @@ fn job_run_refusals(receipt: &Value, answer: &ReceiptAnswer) -> Vec<Value> {
         NODE_1_SEED,
     );
     let mut cross = answer.clone();
-    cross.signature = hx(key(NODE_1_SEED).sign(&receipt_message(receipt)).to_bytes());
+    cross.signature = hx(key(NODE_1_SEED)
+        .sign(&serde_json_canonicalizer::to_vec(receipt).unwrap())
+        .to_bytes());
     let spelled = |text: &str| {
         let what = format!("a run id spelled {text:?}");
         let text = format!("j7-3-0:{text}");
@@ -809,7 +661,7 @@ fn job_run_refusals(receipt: &Value, answer: &ReceiptAnswer) -> Vec<Value> {
             r["modules"]["self"] = json!(hx([0; 32]))
         }),
         forged("an input", &|r| r["inputs"][1]["id"] = json!(hx([0; 32]))),
-        json!({"what": "a pipeline receipt's signature", "stage": "signature", "expect": expect, "answer": cross}),
+        json!({"what": "a signature without the domain", "stage": "signature", "expect": expect, "answer": cross}),
         resigned_signed("an unknown top-level field", &|r| r["extra"] = json!(1)),
         resigned_signed("version 3", &|r| r["version"] = json!(3)),
         held_to(
@@ -967,7 +819,7 @@ const ERROR_FRAGMENTS: &[(&str, &str)] = &[
     ("a delivered file", "not signed by that key"),
     ("a module hash", "not signed by that key"),
     ("an input", "not signed by that key"),
-    ("a pipeline receipt's signature", "not signed by that key"),
+    ("a signature without the domain", "not signed by that key"),
     ("an unknown top-level field", "is not a known field"),
     ("version 3", "is not a job receipt version"),
     ("another job", "not job"),
@@ -1155,50 +1007,22 @@ async fn build() -> Value {
         .await
         .is_err());
 
-    let answer = sign(
-        &v1_receipt(json!({
-            "n": 3,
-            "zeta": [true, null, "caf\u{e9}"],
-            "alpha": {"b": "x\u{1f600}y", "a": 0},
-        })),
-        1,
-        NODE_1_SEED,
-    );
-    verify_pipeline_receipt(&answer, &node1).unwrap();
-    assert!(verify_pipeline_receipt(&answer, &public(NODE_2_SEED)).is_err());
-
-    let float_text = answer_text(
-        r#"{"a":0.1,"b":1e+21,"c":-0.0,"d":5e-324,"e":1.5,"f":1.7976931348623157e+308,"g":[1e-7,123456789.125,100.0,1e+22]}"#,
-    );
-    let big_text = answer_text(
-        r#"{"a":9007199254740993,"b":5000000000000000000,"c":-9223372036854775808,"d":1e+19,"e":10000000000000000000,"f":18446744073709551615}"#,
-    );
-    for text in [&float_text, &big_text] {
-        let a: ReceiptAnswer = serde_json::from_str(text).unwrap();
-        verify_pipeline_receipt(&a, &node1).unwrap();
-    }
-
     // A string with a lone surrogate is not text: Rust fails to parse it, so every SDK refuses it.
-    let surrogate_text = answer_text(r#""\ufffd""#).replace("\\ufffd", "\\ud800");
+    let answer_text = |owner: &str| {
+        let answer = sign_job(&job_run_receipt_of(owner), 1, NODE_1_SEED);
+        serde_json::to_string(&answer).unwrap()
+    };
+    let surrogate_text = answer_text("\u{fffd}").replace('\u{fffd}', "\\ud800");
     assert!(surrogate_text.contains("\\ud800"));
     assert!(serde_json::from_str::<ReceiptAnswer>(&surrogate_text).is_err());
 
-    let surrogate_node_text = answer_text("0").replace("\"node\":1", "\"node\":\"\\ud800\"");
+    let surrogate_node_text = answer_text("owner").replace("\"node\":1", "\"node\":\"\\ud800\"");
     assert!(surrogate_node_text.contains("\\ud800"));
     assert!(serde_json::from_str::<ReceiptAnswer>(&surrogate_node_text).is_err());
 
     let reports: Vec<Value> = reports().iter().map(Report::vector).collect();
 
-    let receipt = job_receipt();
-    let job_answer = sign(&receipt, 1, NODE_1_SEED);
-    let parsed = verify_pipeline_receipt(&job_answer, &node1).unwrap();
-    let keys = verify_job_reports(&parsed).unwrap();
     let job_key = hx(public(0x41));
-    assert_eq!(keys.get(&job_key), Some(&4));
-    assert_eq!(keys.len(), 1);
-    let job_doc: &AttestationDoc = &parsed.job_attestations[&job_key];
-    let (_, got) = verify_job_key(job_doc, &JOB_NONCE, &mock).await.unwrap();
-    assert_eq!(hx(got), job_key);
 
     let run_receipt = job_run_receipt();
     let run_answer = sign_job(&run_receipt, 1, NODE_1_SEED);
@@ -1263,20 +1087,12 @@ async fn build() -> Value {
         "nodes": {"1": hx(public(NODE_1_SEED)), "2": hx(public(NODE_2_SEED))},
         "mockDoc": doc,
         "unboundMockDoc": unbound,
-        "receiptAnswer": answer,
-        "floatAnswerText": float_text,
-        "bigNumberAnswerText": big_text,
         "loneSurrogateAnswerText": surrogate_text,
         "loneSurrogateNodeAnswerText": surrogate_node_text,
         "reportMessages": reports,
         "assignmentMessages": assignment_messages(),
         "jobKeyBindings": job_binding_vectors(),
         "jobScratchBindings": job_scratch_vectors(),
-        "jobReceipt": {
-            "clusterIdentity": hx([0x21; 32]),
-            "jobNonce": hx(JOB_NONCE),
-            "answer": job_answer,
-        },
         "jobRunReceipt": {
             "clusterIdentity": hx([0x21; 32]),
             "jobNonce": hx(JOB_NONCE),

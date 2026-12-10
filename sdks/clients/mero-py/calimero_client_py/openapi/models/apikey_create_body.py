@@ -25,7 +25,6 @@ class ApikeyCreateBody:
         label (Union[Unset, str]):
         apps (Union[Unset, list[str]]):
         methods (Union[Unset, list[str]]):
-        pipelines (Union[Unset, list[str]]):
         read_only (Union[Unset, bool]):
         allow_confirm (Union[Unset, bool]):
         ttl_secs (Union[Unset, int]):
@@ -38,7 +37,6 @@ class ApikeyCreateBody:
     label: Union[Unset, str] = UNSET
     apps: Union[Unset, list[str]] = UNSET
     methods: Union[Unset, list[str]] = UNSET
-    pipelines: Union[Unset, list[str]] = UNSET
     read_only: Union[Unset, bool] = UNSET
     allow_confirm: Union[Unset, bool] = UNSET
     ttl_secs: Union[Unset, int] = UNSET
@@ -61,10 +59,6 @@ class ApikeyCreateBody:
         methods: Union[Unset, list[str]] = UNSET
         if not isinstance(self.methods, Unset):
             methods = self.methods
-
-        pipelines: Union[Unset, list[str]] = UNSET
-        if not isinstance(self.pipelines, Unset):
-            pipelines = self.pipelines
 
         read_only = self.read_only
 
@@ -96,8 +90,6 @@ class ApikeyCreateBody:
             field_dict["apps"] = apps
         if methods is not UNSET:
             field_dict["methods"] = methods
-        if pipelines is not UNSET:
-            field_dict["pipelines"] = pipelines
         if read_only is not UNSET:
             field_dict["readOnly"] = read_only
         if allow_confirm is not UNSET:
@@ -125,8 +117,6 @@ class ApikeyCreateBody:
         apps = cast(list[str], d.pop("apps", UNSET))
 
         methods = cast(list[str], d.pop("methods", UNSET))
-
-        pipelines = cast(list[str], d.pop("pipelines", UNSET))
 
         read_only = d.pop("readOnly", UNSET)
 
@@ -159,7 +149,6 @@ class ApikeyCreateBody:
             label=label,
             apps=apps,
             methods=methods,
-            pipelines=pipelines,
             read_only=read_only,
             allow_confirm=allow_confirm,
             ttl_secs=ttl_secs,

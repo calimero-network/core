@@ -258,26 +258,6 @@ async fn package_get(
     .ok_or_else(|| ApiError::not_found("no such package"))
 }
 
-/// A release's registered pipelines: name to hash, worst-case fuel and canonical JSON.
-async fn package_pipelines(
-    State(node): State<Arc<Node>>,
-    headers: HeaderMap,
-    Path((package, version)): Path<(String, String)>,
-) -> ApiResult {
-    let principal = signed_in(&node, &headers).await?;
-    let account = principal.account()?;
-    let frontend = principal.bound_app() == Some(package.as_str());
-    node.sys_fresh_from(principal.sys_index).await;
-    let refs = node
-        .sys(|s| {
-            s.releases_used(&package, &account, frontend)
-                .find(|v| v.version == version)
-                .map(|v| v.pipelines.clone())
-        })
-        .ok_or_else(|| ApiError::not_found("no such package version"))?;
-    Ok(Json(json!(node.release_pipelines(&refs).await?)))
-}
-
 /// A release's recipes: name to source and hash, read from the signed package.
 async fn package_recipes(
     State(node): State<Arc<Node>>,
@@ -674,10 +654,6 @@ pub(super) fn routes() -> Router<Arc<Node>> {
         .route(
             "/packages/{package}/{version}",
             delete(package_version_uninstall),
-        )
-        .route(
-            "/packages/{package}/{version}/pipelines",
-            get(package_pipelines),
         )
         .route(
             "/packages/{package}/{version}/recipes",

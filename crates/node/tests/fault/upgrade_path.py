@@ -12,7 +12,7 @@ directory and reads everything again.
 
     python3 -I crates/node/tests/fault/upgrade_path.py --from-dir target/upgrade-from \\
         --to-merod target/release/merod --to-meroctl target/release/meroctl \\
-        --kv-next dist/upgrade-path/kv-next.mpk --pipelines-mpk dist/upgrade-path/pipelines.mpk
+        --kv-next dist/upgrade-path/kv-next.mpk
 
 **Cases.** What is written and checked lives in cases (`upgrade_cases/NN_*.py`,
 loaded in file-name order), each a `Case` with four steps the runner calls:
@@ -290,7 +290,7 @@ class World:
 
     def this_tree(self):
         """Block until this tree's build has ended: the seed phase runs while it builds, so a case
-        that seeds from one of its artifacts (`fixtures["pipelines"]`) calls this first."""
+        that seeds from one of its artifacts (`fixtures["kv_next"]`) calls this first."""
         with self._build_lock:
             if self._build:
                 self._build()
@@ -517,9 +517,6 @@ def main(argv=None):
     ap.add_argument("--to-meroctl", default=str(TARGET / "release" / "meroctl"))
     ap.add_argument("--kv-next", required=True,
                     help="kv built from this tree, signed as a later release of the kv package (the app upgrade)")
-    ap.add_argument("--pipelines-mpk", required=True,
-                    help="the compute fixture built from this tree with its pipeline, as a compute-only package "
-                         "(pipeline cases seed it after the roll)")
     ap.add_argument("--build-status", help="a file that holds the exit status of this tree's build once it ends: "
                     "the roll waits for it, so the build can run while the old cluster seeds; without it the "
                     "binaries must exist already")
@@ -545,12 +542,11 @@ def main(argv=None):
         "kv_from": frm / "kv-store-test-fixture.mpk",
         "compute_from": frm / "compute.mpk",
         "kv_next": Path(args.kv_next).resolve(),
-        "pipelines": Path(args.pipelines_mpk).resolve(),
     }
     old_merod, old_meroctl = str(frm / "merod"), str(frm / "meroctl")
     new_merod, new_meroctl = str(Path(args.to_merod).resolve()), str(Path(args.to_meroctl).resolve())
     from_side = [old_merod, old_meroctl, fixtures["kv_from"], fixtures["compute_from"]]
-    this_tree = [new_merod, new_meroctl, fixtures["kv_next"], fixtures["pipelines"]]
+    this_tree = [new_merod, new_meroctl, fixtures["kv_next"]]
     for p in from_side + ([] if args.build_status else this_tree):
         if not Path(p).exists():
             raise SystemExit(f"missing {p}")

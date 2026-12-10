@@ -139,10 +139,9 @@ def sync_detailed(
     (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had
     (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the
     manifest's order; a segment that cannot be had after the manifest was sent ends the body with an
-    error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped
-    files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`;
-    so does one that cannot show the caller still manages the app, and a stream already going stops when
-    they no longer do, or when the file it is sending becomes run-scoped.
+    error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a
+    run holds. A node that does not host the app answers `503`; so does one that cannot show the caller
+    still manages the app, and a stream already going stops when they no longer do.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -195,10 +194,9 @@ def sync(
     (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had
     (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the
     manifest's order; a segment that cannot be had after the manifest was sent ends the body with an
-    error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped
-    files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`;
-    so does one that cannot show the caller still manages the app, and a stream already going stops when
-    they no longer do, or when the file it is sending becomes run-scoped.
+    error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a
+    run holds. A node that does not host the app answers `503`; so does one that cannot show the caller
+    still manages the app, and a stream already going stops when they no longer do.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -246,10 +244,9 @@ async def asyncio_detailed(
     (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had
     (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the
     manifest's order; a segment that cannot be had after the manifest was sent ends the body with an
-    error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped
-    files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`;
-    so does one that cannot show the caller still manages the app, and a stream already going stops when
-    they no longer do, or when the file it is sending becomes run-scoped.
+    error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a
+    run holds. A node that does not host the app answers `503`; so does one that cannot show the caller
+    still manages the app, and a stream already going stops when they no longer do.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over
@@ -300,10 +297,9 @@ async def asyncio(
     (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had
     (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the
     manifest's order; a segment that cannot be had after the manifest was sent ends the body with an
-    error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped
-    files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`;
-    so does one that cannot show the caller still manages the app, and a stream already going stops when
-    they no longer do, or when the file it is sending becomes run-scoped.
+    error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a
+    run holds. A node that does not host the app answers `503`; so does one that cannot show the caller
+    still manages the app, and a stream already going stops when they no longer do.
 
     **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers
     `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over

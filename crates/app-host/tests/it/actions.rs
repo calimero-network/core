@@ -129,7 +129,7 @@ fn actions_send_http_and_calls_record_what_they_send() {
         Ok(Ok(b"\"company\"".to_vec()))
     );
     // The node's reserved views and commands are never an action's, and reach no host.
-    for reserved in ["__secrets", "__run", "__pipeline_run"] {
+    for reserved in ["__secrets", "__run"] {
         assert_eq!(
             action.action_view(reserved, b"{}"),
             Ok(Err(calimero_app_host::ACTION_RESERVED_METHOD.to_owned()))

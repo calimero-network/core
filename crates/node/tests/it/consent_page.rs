@@ -109,7 +109,6 @@ fn release_of(
         guests: None,
         lineage: None,
         services: None,
-        pipelines: Vec::new(),
         files: None,
         bytes: None,
         recipes: Vec::new(),

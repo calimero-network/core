@@ -24,7 +24,7 @@ beside it) has its commands and detail. The same index, for agents, is
 
 | Crate | Package | What it is | Spec |
 | --- | --- | --- | --- |
-| `crates/node` | `calimero-node` | The node: the system group's machine in the log, app groups, executor glue, routing, the HTTP API and Ops API, packages, follow-ups, blobs, files, compute and pipeline runs, the job node, the consent page, presence, app frontends, backups and the recovery disk, the storage key. | [Protocol overview](/protocol/overview/), [Architecture](/contribute/architecture/) |
+| `crates/node` | `calimero-node` | The node: the system group's machine in the log, app groups, executor glue, routing, the HTTP API and Ops API, packages, follow-ups, blobs, files, compute runs, the job node, the consent page, presence, app frontends, backups and the recovery disk, the storage key. | [Protocol overview](/protocol/overview/), [Architecture](/contribute/architecture/) |
 | `crates/control-plane` | `calimero-control-plane` | The control plane: the system group's state as tables, its commands, `authorize`, `apply`, `prejudge`, effects, cluster versions, shards, records and proofs; no clock, network or log engine. The node runs its machine in the log; its tests, property tests and the `system_apply` fuzz target run on an in-memory group. | [System group](/protocol/system-group/), [The system group's tables](/protocol/storage/#the-system-groups-tables) |
 | `crates/log` | `calimero-log` | Multi-group Raft (openraft) over one sealed RocksDB per node; snapshots; the `log.redb` migration. | [Replication](/protocol/replication/), [Storage](/protocol/storage/) |
 | `crates/sealed` | `calimero-sealed` | The sealed HTTP transport (wire format v2), server middleware and client; byte-compatible with mero-js. | [The sealed channel](/protocol/networking/#the-sealed-channel), [Encryption in transit](/protocol/encryption/#in-transit) |
@@ -45,7 +45,6 @@ beside it) has its commands and detail. The same index, for agents, is
 | Crate | Package | What it is | Spec |
 | --- | --- | --- | --- |
 | `crates/bundle` | `calimero-bundle` | The `.mpk` manifest, JCS canonicalization and Ed25519 signatures; shared with `meroctl-sign`. | [What a release carries](/protocol/applications/#what-a-release-carries), [Packaging & signing](/build/packaging-signing/) |
-| `crates/pipeline` | `calimero-pipeline` | The pipeline YAML language: compile, canonical JSON, apply-time checks, worst-case fuel, prices and estimates. | [Pipeline runs](/protocol/compute-actions/#pipeline-runs), [Files and pipelines](/build/guides/files-and-pipelines/) |
 | `crates/app-downloader` | `calimero-app-downloader` | Fetching signed releases from a package registry (`HttpRegistry`). | [Installing a release](/protocol/applications/#installing-a-release) |
 
 ## The app runtime

@@ -58,18 +58,6 @@ fn ranges_alternating_between_two_segments_are_charged_for_every_load() {
 }
 
 #[test]
-fn a_segment_of_a_scoped_file_is_cut_when_its_scope_is_gone_and_others_are_not() {
-    let seal: FileSeal = serde_json::from_value(serde_json::json!({
-        "sha256": "", "segments": ["aa"], "scope": "run"
-    }))
-    .unwrap();
-    let scoped = Scoped::from([("aa".to_owned(), Arc::new(seal))]);
-    assert!(scope_cut(&scoped, "aa", |_| true));
-    assert!(!scope_cut(&scoped, "aa", |_| false));
-    assert!(!scope_cut(&scoped, "bb", |_| true), "a file with no scope");
-}
-
-#[test]
 fn no_stream_holds_its_slot_longer_than_the_cap_however_large_it_is() {
     assert_eq!(deadline_for(0), DEADLINE_FLOOR);
     assert_eq!(

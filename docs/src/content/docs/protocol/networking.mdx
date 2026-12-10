@@ -150,8 +150,7 @@ envelope:
 | `/auth/*` | People and API keys | Passkey sign-up and sign-in, devices, sessions, API keys, aliases, recovery codes, backup key, account proofs, activity, usage |
 | `/sign-up*`, `/deployers*`, `/deployments*`, `/releases`, `/publishers/*` | Anyone signed in, or the cluster's owner | The sign-up policy and invites, deployer grants, deployments, release deadlines, publisher bindings |
 | `/packages*`, `/package-origins/*`, `/bundles` | Installers, package managers | Install, list and remove releases; registered web origins; raw WASM in development |
-| `/apps*` | Callers the app admits | Create, list, call, view, events, upgrade, access, transfer, move, metadata, export, runs and pipeline runs, presence, storage, ABI, attestation |
-| `/pipelines/validate` | Anyone signed in | Check a pipeline before it ships |
+| `/apps*` | Callers the app admits | Create, list, call, view, events, upgrade, access, transfer, move, metadata, export, runs, presence, storage, ABI, attestation |
 | `/orgs*`, `/invites/{token}/redeem` | Members | Organizations, teams, members, capabilities, invites, approvals, upgrade runs, backup key, recovery |
 | `/recover/holder` | A holder's own device | Bring an organization's or account's apps onto this cluster from a recovery disk |
 | `/internal/*` | Peers only | Raft RPCs, system writes and read index, forwarded calls and views, blobs, presence, events, storage stats, the cluster key |

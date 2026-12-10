@@ -19,7 +19,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use calimero_bundle::sign_manifest_json;
 use serde_json::{json, Value};
-use sha2::Digest;
 
 type Files = BTreeMap<String, Vec<u8>>;
 
@@ -189,7 +188,6 @@ fn vectors() -> BTreeMap<&'static str, Vec<u8>> {
         &component(&[("put", "call"), ("summarize", "compute")]),
     );
     p.put("job.wasm", &component(&[("summarize", "compute")]));
-    p.put("digest.yaml", b"name: digest\n");
     p.put("recipe.yaml", b"name: summarize-notes\n");
     p.put("dist/index.html", b"<!doctype html><title>app</title>");
     p.put("svc-a.wasm", &component(&[("put", "call")]));
@@ -198,14 +196,7 @@ fn vectors() -> BTreeMap<&'static str, Vec<u8>> {
     let app = p.pack("com.example.app", &["--wasm", "app.wasm"]);
     let app_compute = p.pack(
         "com.example.app-compute",
-        &[
-            "--wasm",
-            "app-job.wasm",
-            "--compute",
-            "job.wasm",
-            "--pipeline",
-            "digest.yaml",
-        ],
+        &["--wasm", "app-job.wasm", "--compute", "job.wasm"],
     );
     let module = p.pack(
         "com.example.module",
@@ -233,16 +224,9 @@ fn vectors() -> BTreeMap<&'static str, Vec<u8>> {
     let _prev = v.insert("app-compute", retar(&app_compute));
     let _prev = v.insert(
         "own-module",
-        retar(&p.pack(
-            "com.example.own-module",
-            &["--compute", "job.wasm", "--pipeline", "digest.yaml"],
-        )),
+        retar(&p.pack("com.example.own-module", &["--compute", "job.wasm"])),
     );
     let _prev = v.insert("module", retar(&module));
-    let _prev = v.insert(
-        "pipelines-only",
-        retar(&p.pack("com.example.pipelines", &["--pipeline", "digest.yaml"])),
-    );
     let _prev = v.insert("app-frontend", retar(&frontend));
     let _prev = v.insert(
         "app-multi-service",
@@ -290,28 +274,6 @@ fn vectors() -> BTreeMap<&'static str, Vec<u8>> {
         "refuse-bad-recipe-path",
         resigned(renamed, |m| {
             m["recipes"][0]["path"] = json!("recipes/Bad Name.yaml")
-        }),
-    );
-    let mut many = p.pack("com.example.many", &["--pipeline", "digest.yaml"]);
-    let extra: Vec<(String, Vec<u8>)> = (0..16)
-        .map(|i| {
-            (
-                format!("pipelines/p{i}.yaml"),
-                format!("name: p{i}\n").into_bytes(),
-            )
-        })
-        .collect();
-    let declared: Vec<Value> = extra
-        .iter()
-        .map(|(path, data)| {
-            json!({ "path": path, "hash": hex::encode(sha2::Sha256::digest(data)), "size": data.len() })
-        })
-        .collect();
-    many.extend(extra);
-    let _prev = v.insert(
-        "refuse-too-many-pipelines",
-        resigned(many, |m| {
-            m["pipelines"].as_array_mut().unwrap().extend(declared)
         }),
     );
     v
@@ -371,10 +333,6 @@ fn facts(pkg: &calimero_node::packages::VerifiedPackage) -> Value {
         ),
         ("abi", manifest.abi.is_some()),
         ("compute", services.iter().any(|s| s.compute.is_some())),
-        (
-            "pipelines",
-            services.iter().any(|s| !s.pipelines.is_empty()),
-        ),
         ("recipes", !recipes.is_empty()),
         ("frontend", manifest.frontend.is_some()),
     ];
@@ -409,7 +367,6 @@ fn facts(pkg: &calimero_node::packages::VerifiedPackage) -> Value {
         "signerId": bundle.signer_id(),
         "slots": slots,
         "services": manifest.service_names(),
-        "pipelines": services.iter().flat_map(|s| s.pipelines.iter().map(|(p, _)| stem(p))).collect::<Vec<_>>(),
         "recipes": recipes.iter().map(|(p, _)| stem(p)).collect::<Vec<_>>(),
         "computeMethods": compute_methods,
     })
@@ -448,5 +405,5 @@ async fn every_vector_reads_as_its_expected_file() {
             }
         }
     }
-    assert!(seen >= 17, "the vectors are missing: {seen}");
+    assert!(seen >= 15, "the vectors are missing: {seen}");
 }

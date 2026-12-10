@@ -77,7 +77,6 @@ fn mpk_using(
         secrets: None,
         uses: serde_json::from_value(uses).unwrap(),
         services: None,
-        pipelines: Vec::new(),
         recipes: Vec::new(),
         signature: None,
     };

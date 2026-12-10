@@ -112,47 +112,6 @@ async fn a_replayed_key_charges_and_records_nothing_for_the_body_it_came_with() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_keys_of_one_account_share_one_body_budget() {
-    let f = start().await;
-    let leader = f.leader();
-    let account = f.account().await;
-    let app = f.node(leader).sys(|s| s.apps.records[&f.app].clone());
-    let mut held = Vec::new();
-    for (key, seed) in [("k1", 110), ("k2", 111)] {
-        let who = format!("{account}#{key}");
-        let body = axum::body::Bytes::from(stream(10_000, seed));
-        held.push(
-            f.node(leader)
-                .store_body(&app, body, &who, None)
-                .await
-                .unwrap(),
-        );
-    }
-    let who = format!("{account}#k3");
-    let body = axum::body::Bytes::from(stream(10_000, 112));
-    let e = f
-        .node(leader)
-        .store_body(&app, body, &who, None)
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(e.code, "TOO_MANY_BODIES", "{e}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_key_body_must_be_recorded_under_the_name_its_upload_path_gives_that_key() {
-    let f = start().await;
-    let refused = |r: Result<calimero_node::component::Applied, calimero_node::error::ApiError>| {
-        r.unwrap_err().code
-    };
-    // A pipeline key's uploads are `account#key`; a plain key's are the account.
-    assert_eq!(refused(key_body_call(&f, true, true).await), "BAD_BODY");
-    assert_eq!(refused(key_body_call(&f, false, false).await), "BAD_BODY");
-    key_body_call(&f, true, false).await.unwrap();
-    key_body_call(&f, false, true).await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn identical_bodies_one_after_the_other_are_charged_once_and_released_once() {
     let f = start().await;
     let bytes = stream(20_000, 31);

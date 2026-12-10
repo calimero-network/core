@@ -89,9 +89,6 @@ Events are delivered once the entry commits. See [Events](/build/guides/events/)
 A failed `xcall_call`/`xcall_view` is `AppError` `XcallFailed` carrying the
 target's error. See [Cross-app calls](/build/guides/cross-context/).
 
-`calimero_sdk::pipeline` (`start`, `get`, `cancel`) are such calls to a linked pipeline app
-([Start a run from another app](/build/guides/files-and-pipelines/#start-a-run-from-another-app)).
-
 ## Outbound HTTP and actions
 
 `env::fetch(&Request)` makes an HTTP request from a call, timer or delivery,

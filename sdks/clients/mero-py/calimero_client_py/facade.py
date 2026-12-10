@@ -69,8 +69,6 @@ from .openapi.api.apps import app_origin_add as _app_origin_add
 from .openapi.api.apps import app_origin_remove as _app_origin_remove
 from .openapi.api.apps import app_origins as _app_origins
 from .openapi.api.apps import app_outbound_log as _app_outbound_log
-from .openapi.api.apps import app_pipeline_settings as _app_pipeline_settings
-from .openapi.api.apps import app_pipeline_settings_set as _app_pipeline_settings_set
 from .openapi.api.apps import app_policy as _app_policy
 from .openapi.api.apps import app_policy_set as _app_policy_set
 from .openapi.api.apps import app_run as _app_run
@@ -99,15 +97,6 @@ from .openapi.api.apps import export_ref as _export_ref
 from .openapi.api.apps import intents as _intents
 from .openapi.api.apps import job_receipt_receipt as _job_receipt_receipt
 from .openapi.api.apps import jobs_cancel as _jobs_cancel
-from .openapi.api.apps import pipeline_receipt_receipt as _pipeline_receipt_receipt
-from .openapi.api.apps import pipelines_add_input as _pipelines_add_input
-from .openapi.api.apps import pipelines_cancel as _pipelines_cancel
-from .openapi.api.apps import pipelines_estimate_run as _pipelines_estimate_run
-from .openapi.api.apps import pipelines_get as _pipelines_get
-from .openapi.api.apps import pipelines_list as _pipelines_list
-from .openapi.api.apps import pipelines_retry as _pipelines_retry
-from .openapi.api.apps import pipelines_start as _pipelines_start
-from .openapi.api.apps import pipelines_validate as _pipelines_validate
 from .openapi.api.apps import presence_get as _presence_get
 from .openapi.api.apps import presence_publish as _presence_publish
 from .openapi.api.apps import public_link_create as _public_link_create
@@ -236,7 +225,6 @@ from .openapi.api.packages import package_frontend as _package_frontend
 from .openapi.api.packages import package_get as _package_get
 from .openapi.api.packages import package_install as _package_install
 from .openapi.api.packages import package_list as _package_list
-from .openapi.api.packages import package_pipelines as _package_pipelines
 from .openapi.api.packages import package_recipes as _package_recipes
 from .openapi.api.packages import package_uninstall as _package_uninstall
 from .openapi.api.packages import package_upload as _package_upload
@@ -306,7 +294,6 @@ from .openapi.models import AppMethodJsonBody
 from .openapi.models import AppMoveBody
 from .openapi.models import AppOriginAddBody
 from .openapi.models import AppOriginRemoveBody
-from .openapi.models import AppPipelineSettingsSetBody
 from .openapi.models import AppSecretSetBody
 from .openapi.models import AppSetEgressBody
 from .openapi.models import AppTransferBody
@@ -388,10 +375,6 @@ from .openapi.models import OriginsRemoveBody
 from .openapi.models import PackageInstallBody
 from .openapi.models import PasskeyAddFinishBody
 from .openapi.models import PasskeyLabelBody
-from .openapi.models import PipelinesEstimateRunBody
-from .openapi.models import PipelinesRetryBody
-from .openapi.models import PipelinesStartBody
-from .openapi.models import PipelinesValidateBody
 from .openapi.models import PresencePublishBody
 from .openapi.models import ProofOnly
 from .openapi.models import PublicLinkCreateBody
@@ -613,75 +596,6 @@ _APP_OUTBOUND_LOG = Operation(
     _app_outbound_log,
     "app_outbound_log",
     body="none",
-    answer="json",
-)
-_PIPELINE_RECEIPT_RECEIPT = Operation(
-    _pipeline_receipt_receipt,
-    "pipeline_receipt_receipt",
-    body="none",
-    answer="json",
-)
-_APP_PIPELINE_SETTINGS = Operation(
-    _app_pipeline_settings,
-    "app_pipeline_settings",
-    body="none",
-    answer="json",
-)
-_APP_PIPELINE_SETTINGS_SET = Operation(
-    _app_pipeline_settings_set,
-    "app_pipeline_settings_set",
-    body=AppPipelineSettingsSetBody,
-    answer="json",
-    confirm=True,
-)
-_PIPELINES_ADD_INPUT = Operation(
-    _pipelines_add_input,
-    "pipelines_add_input",
-    body="bytes",
-    answer="json",
-)
-_PIPELINES_CANCEL = Operation(
-    _pipelines_cancel,
-    "pipelines_cancel",
-    body="none",
-    answer="json",
-)
-_PIPELINES_ESTIMATE_RUN = Operation(
-    _pipelines_estimate_run,
-    "pipelines_estimate_run",
-    body=PipelinesEstimateRunBody,
-    answer="json",
-)
-_PIPELINES_GET = Operation(
-    _pipelines_get,
-    "pipelines_get",
-    body="none",
-    answer="json",
-)
-_PIPELINES_LIST = Operation(
-    _pipelines_list,
-    "pipelines_list",
-    body="none",
-    answer="json",
-)
-_PIPELINES_RETRY = Operation(
-    _pipelines_retry,
-    "pipelines_retry",
-    body=PipelinesRetryBody,
-    answer="json",
-    retry_requires="idempotencyKey",
-)
-_PIPELINES_START = Operation(
-    _pipelines_start,
-    "pipelines_start",
-    body=PipelinesStartBody,
-    answer="json",
-    retry_requires="idempotencyKey",
-)
-_PIPELINES_VALIDATE = Operation(
-    _pipelines_validate,
-    "pipelines_validate",
-    body=PipelinesValidateBody,
     answer="json",
 )
 _APP_POLICY = Operation(
@@ -1118,7 +1032,7 @@ class Apps(Group):
     def export_app(self, *, app, confirm=None):
         """Export the whole app (`POST /apps/{app}/export`, `export_app`).
 
-        The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, run scopes, run-scoped files, a run's logs and files a pipeline run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do, or when the file it is sending becomes run-scoped.
+        The app's owner or an admin of its organization, with a passkey over this export (`412` first; the retry's body adds `confirm`), and never an API key (`403`, whatever its scope). Anyone else is refused as `GET /apps/{app}/egress/bytes/log` refuses them. 30 a minute per account, one at a time per app (`503 BUSY`), and at most `maxExportStreamsPerNode` exports at once on a node, 32 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`). An app of more than 200,000 files, 8 GiB of state or whose state takes over ten minutes to read is `413 TOO_LARGE`. The step-up is checked last, so a refusal above (`429`, or `503` from a node that does not host the app) leaves the passkey approval unused. No app code runs, and the egress switch does not apply. Answers `Content-Type: application/vnd.calimero.stream` as a streamed view does (its record, the bytes, the SHA-256 trailer), and the record also carries `manifest`: `{ app, index, atMs, state, refs, missing, complete }`, the log index the export is taken at, the app's state as a file of rows (`state`: id, size, SHA-256, segments), each file the app holds that may leave and whose segments could be had (`refs`: id, size, SHA-256, `contentType`, segments), the files whose segments could not be had (`missing`), and `complete`: `missing` is empty. The bytes are the state, then each ref in the manifest's order; a segment that cannot be had after the manifest was sent ends the body with an error, so a cut stream never looks whole. Never in the export: secrets, a run's logs and the files a run holds. A node that does not host the app answers `503`; so does one that cannot show the caller still manages the app, and a stream already going stops when they no longer do.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -1147,7 +1061,7 @@ class Apps(Group):
     def export_ref(self, *, app, reference):
         """Export one file of the app (`POST /apps/{app}/export/{reference}`, `export_ref`).
 
-        The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: an API key made for pipelines reaches only the files of its pipelines (`404` for another), and a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app, a run-scoped one and one that may not leave are `404`. The stream stops when the caller stops being a member, or when the file becomes run-scoped. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
+        The owner and the organization's members, 30 a minute per account (shared with the whole-app export), held to the files routes' reach rules: a key scoped to methods without `__blob` is `403`. One file the app holds, as a streamed view sends it: no app code, no egress switch. A file the app does not hold, one held by another app and one that may not leave are `404`. The stream stops when the caller stops being a member. A node streams at most `maxRefExportStreamsPerNode` single-file exports at once, 24 unless an operator sets it (`429 RATE_LIMITED`, with `Retry-After`).
 
         **Who:** signed in (a session or an API key).
 
@@ -1515,273 +1429,6 @@ class Apps(Group):
         Returns: OutboundLog
         """
         return self._run(_APP_OUTBOUND_LOG, (app,), {}, None)
-
-    def pipeline_receipt_receipt(self, *, app, run, version=UNSET):
-        """A pipeline run's receipt (`GET /apps/{app}/pipeline-runs/{run}/receipt`, `pipeline_receipt_receipt`).
-
-        The owner and the organization's members. For an ended run: the receipt, the answering node and its signature over it, by the node's receipt key. `version=2` adds what each job's report signs to its proof (`job`) and each job node's attestation (`jobAttestations`); the default, `1`, leaves them out.
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            app: path
-            run: path
-            version: query
-
-        Returns: SignedPipelineReceipt
-        """
-        return self._run(
-            _PIPELINE_RECEIPT_RECEIPT,
-            (
-                app,
-                run,
-            ),
-            {"version": version},
-            None,
-        )
-
-    def pipeline_settings(self, *, app):
-        """An app's pipeline settings (`GET /apps/{app}/pipeline-settings`, `app_pipeline_settings`).
-
-        `resultDays`: how many days after a pipeline run ends its final outputs (the files its pipeline names in `outputs`) are kept, from 1 to 90, 7 until set. It holds for every pipeline of the app, and the sweep reads the value current when it runs. The owner, or whoever manages the organization's apps.
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            app: path
-
-        Returns: PipelineSettings
-        """
-        return self._run(_APP_PIPELINE_SETTINGS, (app,), {}, None)
-
-    def pipeline_settings_set(self, *, app, result_days, confirm=None):
-        """Set how long an app's pipeline results are kept (`PUT /apps/{app}/pipeline-settings`, `app_pipeline_settings_set`).
-
-        Shortening it also releases results already older than the new value, at the next sweep; lengthening it keeps results not yet released. Input files keep their fixed 24 hours. The owner, or whoever manages the organization's apps, with a step-up over `{ resultDays }`. `400 BAD_RESULT_DAYS` outside 1 to 90;
-
-        **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
-
-        Args:
-            app: path
-            result_days: body `resultDays`
-            confirm: a passkey for the step-up, a ready `confirm`, or False
-
-        Returns: PipelineSettingsSet
-        """
-        return self._run(
-            _APP_PIPELINE_SETTINGS_SET,
-            (app,),
-            {},
-            {"resultDays": result_days},
-            confirm=confirm,
-        )
-
-    def pipelines_add_input(self, *, app, name, body):
-        """Add a pipeline input (`POST /apps/{app}/pipelines/{name}/inputs`, `pipelines_add_input`).
-
-        Who may start a run of the pipeline (a pipeline key only one it names). The body, up to 16 MiB, becomes a file of the app with the request's content type, charged to the app's payer, on a majority of its replicas; `id` is what a start names in `inputs`. It is held an hour unless a run takes it in, and counts toward the unused-body caps of `POST /apps/{app}/methods/{method}` until then.
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            app: path
-            name: path
-            body: the raw bytes
-
-        Returns: PipelineInput
-        """
-        return self._run(
-            _PIPELINES_ADD_INPUT,
-            (
-                app,
-                name,
-            ),
-            {},
-            body,
-        )
-
-    def pipelines_cancel(self, *, app, run):
-        """Cancel a pipeline run (`POST /apps/{app}/pipeline-runs/{run}/cancel`, `pipelines_cancel`).
-
-        The owner and the organization's members. Its pending steps end cancelled and its running steps' runs stop.
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            app: path
-            run: path
-
-        Returns: PipelineCancelled
-        """
-        return self._run(
-            _PIPELINES_CANCEL,
-            (
-                app,
-                run,
-            ),
-            {},
-            None,
-        )
-
-    def pipelines_estimate_run(
-        self, *, app, name, inputs=UNSET, counts=UNSET, params=UNSET
-    ):
-        """Estimate a pipeline run (`POST /apps/{app}/pipelines/{name}/estimate`, `pipelines_estimate_run`).
-
-        The owner and the organization's members. Runs, fuel and cost of a run of a pipeline the app's release registers, for `inputs` (file ids, only counted) or `counts`, not both; numbers as decimal strings.
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            app: path
-            name: path
-            inputs: body `inputs`
-            counts: body `counts`
-            params: body `params`
-
-        Returns: RunEstimate
-        """
-        return self._run(
-            _PIPELINES_ESTIMATE_RUN,
-            (
-                app,
-                name,
-            ),
-            {},
-            {"inputs": inputs, "counts": counts, "params": params},
-        )
-
-    def pipelines_get(self, *, app, run):
-        """One pipeline run (`GET /apps/{app}/pipeline-runs/{run}`, `pipelines_get`).
-
-        Its record: `state`, `version`, `hash`, `computeBundle`, `inputs`, `params`, per-step `status`, `runs`, `outputs`, `result`, `reason` and `cost` (`usage` and `usageSoFar` for a run with a budget; `cost` and `costSoFar` for a run with a cost cap that started before usage budgets). Sizes, hashes and results only for callers who may list the app's files.
-
-        **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-
-        Args:
-            app: path
-            run: path
-
-        Returns: PipelineRunView
-        """
-        return self._run(
-            _PIPELINES_GET,
-            (
-                app,
-                run,
-            ),
-            {},
-            None,
-        )
-
-    def pipelines_list(self, *, app, limit=UNSET):
-        """An app's pipeline runs (`GET /apps/{app}/pipeline-runs`, `pipelines_list`).
-
-        The recent runs, newest first, as `{ runs }`; `limit` 1 to 100. Sizes, hashes and results only for callers who may list the app's files. A pipeline key lists the runs of its pipelines.
-
-        **Who:** whoever the app's grants admit (`anyone`: any signed-in account).
-
-        Args:
-            app: path
-            limit: query
-
-        Returns: PipelineRunList
-        """
-        return self._run(_PIPELINES_LIST, (app,), {"limit": limit}, None)
-
-    def pipelines_retry(
-        self, *, app, run, limits=UNSET, max_usage=UNSET, idempotency_key=UNSET
-    ):
-        """Retry a pipeline run (`POST /apps/{app}/pipeline-runs/{run}/retry`, `pipelines_retry`).
-
-        The owner and the organization's members. A new run of an ended run's pipeline at the same release, hash and compute component, with the same inputs and params, the `limits` applied and `retryOf` set. `maxUsage` and `idempotencyKey` as on a start.
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            app: path
-            run: path
-            limits: body `limits`
-            max_usage: body `maxUsage`
-            idempotency_key: body `idempotencyKey`
-
-        Returns: PipelineStarted
-        """
-        return self._run(
-            _PIPELINES_RETRY,
-            (
-                app,
-                run,
-            ),
-            {},
-            {
-                "limits": limits,
-                "maxUsage": max_usage,
-                "idempotencyKey": idempotency_key,
-            },
-        )
-
-    def pipelines_start(
-        self,
-        *,
-        app,
-        name,
-        inputs=UNSET,
-        params=UNSET,
-        max_usage=UNSET,
-        idempotency_key=UNSET,
-    ):
-        """Start a pipeline run (`POST /apps/{app}/pipelines/{name}/runs`, `pipelines_start`).
-
-        The owner and the organization's members. Starts a run of a pipeline the app's release registers. `maxUsage` (`{ fuel, wallMs }`, each a decimal string above zero) is a budget for all the run's jobs together: each job is granted what is left of it, and `worstCase` answers what the pipeline could use at its caps. An API key or an app must give it (`400 MAX_USAGE_REQUIRED`), and it waits for the cluster version that carries it (`409 FEATURE_NOT_ACTIVE`). With an `idempotencyKey` a repeat by the same caller answers the run it started while the app keeps it, and the same key with another body is `409 IDEMPOTENCY_KEY_REUSED`; a key is 1 to 256 bytes (`400 BAD_IDEMPOTENCY_KEY`).
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            app: path
-            name: path
-            inputs: body `inputs`
-            params: body `params`
-            max_usage: body `maxUsage`
-            idempotency_key: body `idempotencyKey`
-
-        Returns: PipelineStarted
-        """
-        return self._run(
-            _PIPELINES_START,
-            (
-                app,
-                name,
-            ),
-            {},
-            {
-                "inputs": inputs,
-                "params": params,
-                "maxUsage": max_usage,
-                "idempotencyKey": idempotency_key,
-            },
-        )
-
-    def pipelines_validate(self, *, source, package=UNSET, version=UNSET):
-        """Validate a pipeline (`POST /pipelines/validate`, `pipelines_validate`).
-
-        Every problem of `source`; with `package` and `version` (both, a release the caller sees) also against that release's methods, modules and the cluster's pools. Writes nothing.
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            source: body `source`
-            package: body `package`
-            version: body `version`
-
-        Returns: PipelineValidation
-        """
-        return self._run(
-            _PIPELINES_VALIDATE,
-            (),
-            {},
-            {"source": source, "package": package, "version": version},
-        )
 
     def policy(self, *, app):
         """The update policy an app follows (`GET /apps/{app}/upgrade-policy`, `app_policy`).
@@ -2687,7 +2334,6 @@ class Auth(Group):
         label=UNSET,
         apps=UNSET,
         methods=UNSET,
-        pipelines=UNSET,
         read_only=UNSET,
         allow_confirm=UNSET,
         ttl_secs=UNSET,
@@ -2697,7 +2343,7 @@ class Auth(Group):
     ):
         """Make an API key (`POST /auth/apikeys`, `apikey_create`).
 
-        Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `pipelines` (1 to 64 names, with `apps`: `400 BAD_PIPELINE_SCOPE`) makes a pipeline key, which runs those pipelines of those apps, calls no app method (`methods` may name only `__blob`, to upload the files a run takes in, at most 1000 files and 1 GiB per key, `429 KEY_UPLOAD_LIMIT`: it then reads only the files its pipelines' runs took in or made or that it uploaded, starts a run only over those, and deletes none) and is `403 PIPELINE_KEY_ONLY` off the pipeline and method routes; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
+        Scoped to `apps` and `methods`, read-only or not, for `ttlSecs`; `upgrades` makes an upgrade key, which signs upgrades of one app in place of a passkey; only an owner or admin of the app's organization makes one (`403 FORBIDDEN`), and its upgrades are judged by that rule again where they apply. `then` (at most 4, 64 KiB as JSON; not with `upgrades`) names confirm call methods of the key's own `apps` that the same passkey approves, each naming the new key: every string argument exactly `key:$key` is written `key:<keyId>` (a follow-up without one is `400 BAD_FOLLOW_UP`), the consent and the system log state each call's arguments only by hash (`argsHash`: SHA-256 of a 16-byte salt, then the arguments as the `412` echoes them, keys sorted by UTF-8 bytes, in compact JSON), the `412` details list them so (`then`), and the retry runs them in order before making the key; the first that fails answers `422 FOLLOW_UP_FAILED` (`details: { index, app, method, error, applied }`) and no key is made. A key write that fails after follow-ups ran adds `applied` and `keyWrite` (`refused`, or `unknown` when it may still land: list the keys and revoke it if unwanted) to its error's `details`. `412` first. The key is shown once.
 
         **Who:** an account holder (a passkey session not bound to an app's frontend). **Step-up:** answers `412 CONFIRM_REQUIRED` first; send the same request again with `confirm`, a passkey assertion over `details.challenge`.
 
@@ -2705,7 +2351,6 @@ class Auth(Group):
             label: body `label`
             apps: body `apps`
             methods: body `methods`
-            pipelines: body `pipelines`
             read_only: body `readOnly`
             allow_confirm: body `allowConfirm`
             ttl_secs: body `ttlSecs`
@@ -2723,7 +2368,6 @@ class Auth(Group):
                 "label": label,
                 "apps": apps,
                 "methods": methods,
-                "pipelines": pipelines,
                 "readOnly": read_only,
                 "allowConfirm": allow_confirm,
                 "ttlSecs": ttl_secs,
@@ -6301,12 +5945,6 @@ _ORIGINS_REMOVE = Operation(
     answer="json",
     confirm=True,
 )
-_PACKAGE_PIPELINES = Operation(
-    _package_pipelines,
-    "package_pipelines",
-    body="none",
-    answer="json",
-)
 _PACKAGE_RECIPES = Operation(
     _package_recipes,
     "package_recipes",
@@ -6495,29 +6133,6 @@ class Packages(Group):
         """
         return self._run(
             _ORIGINS_REMOVE, (package,), {}, {"origin": origin}, confirm=confirm
-        )
-
-    def pipelines(self, *, package, version):
-        """A release's pipelines (`GET /packages/{package}/{version}/pipelines`, `package_pipelines`).
-
-        The pipelines the release registers, by name: `hash`, `worstCaseFuel` (a decimal string), the `modules` they pin and the canonical `pipeline`. `404` for a release the caller may not see.
-
-        **Who:** signed in (a session or an API key).
-
-        Args:
-            package: path
-            version: path
-
-        Returns: ReleasePipelines
-        """
-        return self._run(
-            _PACKAGE_PIPELINES,
-            (
-                package,
-                version,
-            ),
-            {},
-            None,
         )
 
     def recipes(self, *, package, version):
