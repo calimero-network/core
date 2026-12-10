@@ -602,6 +602,8 @@ enum Action {
     BytesEgress {
         app: String,
         on: bool,
+        /// The organization the sheet named.
+        org: String,
     },
     /// The first of two approvals of a red update (`secondApprover`): `app` to `version`,
     /// with `unit` its members too.
@@ -3647,8 +3649,14 @@ fn still_current(node: &Node, req: &ConsentRequest) -> Result<(), ApiError> {
         | Action::CreateOrg { .. }
         | Action::CreateInvite { .. }
         | Action::AcceptInvite { .. }
-        | Action::PublicLink(_)
-        | Action::BytesEgress { .. } => Ok(()),
+        | Action::PublicLink(_) => Ok(()),
+        Action::BytesEgress { app, org, .. } => {
+            let now = node.sys(|s| s.apps.records.get(app).map(|a| a.org.clone()));
+            if now.as_ref() != Some(org) {
+                return Err(stale("the app's organization"));
+            }
+            Ok(())
+        }
         Action::Org(a) => orgs::still_current(node, a),
         Action::Updates { .. } => Ok(()),
         Action::Install { install, mpk } => {
@@ -3855,7 +3863,7 @@ async fn act(
     let Json(v) = match &req.action {
         Action::Org(a) => return orgs::act(node, &p, a, confirm).await,
         Action::PublicLink(a) => return public_links::act(node, &p, a, confirm).await,
-        Action::BytesEgress { app, on } => {
+        Action::BytesEgress { app, on, .. } => {
             return bytes_egress::act(node, &p, app, *on, confirm).await
         }
         Action::Updates { org } => {

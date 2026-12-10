@@ -109,12 +109,17 @@ impl World {
             .to_owned();
         let _r = console.orgs().invite_redeem(&token).await.unwrap();
         let id = account_of(&console).await;
-        let (page, _) = self.on_page(&key).await;
+        let (page, page_key) = self.on_page(&key).await;
         let _ = get_until(&page, &format!("apps/{}", self.app), |a| {
             a["appId"] == json!(self.app)
         })
         .await;
-        Who { id, console, page }
+        Who {
+            id,
+            console,
+            page,
+            page_key,
+        }
     }
 }
 
@@ -122,9 +127,10 @@ struct Who {
     id: String,
     console: calimero_client::Client,
     page: calimero_client::Client,
+    page_key: SoftAuthenticator,
 }
 
-/// The package-bound session reads its own instance's switch with `canChange` set for who
+/// The package-bound session reads its package's instances' switch with `canChange` set for who
 /// manages the app (owner, admin) and not for a member; the console session says the same; a
 /// session of another package gets nothing of this instance.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -213,10 +219,14 @@ async fn an_apps_page_asks_the_owner_or_an_admin_to_turn_public_links_on_and_off
     let page = Page::new(made["url"].as_str().unwrap());
     let model = page.model().await;
     assert_eq!(model["kind"], "setBytesEgress", "{model}");
-    assert!(
-        model["points"].to_string().contains("without signing in"),
-        "{model}"
-    );
+    let sheet = format!("{} {} {}", model["points"], model["before"], model["after"]);
+    for phrase in [
+        "views design marks as public, without signing in",
+        "outside the workspace can download its files",
+        "code can read the contents of files",
+    ] {
+        assert!(sheet.contains(phrase), "{phrase}: {model}");
+    }
     let mut here = SoftAuthenticator::with_key(
         &alice_page_key,
         "localhost",
@@ -238,10 +248,15 @@ async fn an_apps_page_asks_the_owner_or_an_admin_to_turn_public_links_on_and_off
         &mut here,
     )
     .await;
-    assert!(
-        model["points"].to_string().contains("stops working"),
-        "{model}"
-    );
+    let sheet = format!("{} {} {}", model["points"], model["before"], model["after"]);
+    for phrase in [
+        "public views of design stop answering",
+        "can no longer download its files",
+        "code can no longer read the contents of files",
+        "members and callers an access grant admits keep streaming files",
+    ] {
+        assert!(sheet.contains(phrase), "{phrase}: {model}");
+    }
     assert_eq!(args["on"], json!(false), "{args}");
     let _ = get_until(&alice_page, &path, |r| r["on"] == json!(false)).await;
 
@@ -285,4 +300,168 @@ async fn an_apps_page_cannot_ask_for_public_links_its_release_does_not_declare()
         .await,
         409
     );
+}
+
+/// An admin who is removed from the organization, or leaves it, between asking and approving
+/// is refused, as a lowered admin is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_admin_who_was_removed_or_left_before_approving_is_refused() {
+    let mut w = world(true).await;
+    let erin = w.member("erin", "admin").await;
+    let gus = w.member("gus", "admin").await;
+    let on = json!({ "app": w.app, "on": true });
+    let back = w.back();
+    let kicked = ask(&erin.page, &back, "setBytesEgress", on.clone())
+        .await
+        .unwrap();
+    let left = ask(&gus.page, &back, "setBytesEgress", on).await.unwrap();
+
+    let _ = w
+        .alice
+        .orgs()
+        .remove_member(&w.org, &erin.id, Some(&mut w.alice_key))
+        .await
+        .unwrap();
+    let mut gus_key = SoftAuthenticator::with_key(&gus.page_key, "localhost", ORIGIN);
+    let _ = gus
+        .console
+        .orgs()
+        .remove_member(&w.org, &gus.id, Some(&mut gus_key))
+        .await
+        .unwrap();
+
+    for (who, made) in [("removed", kicked), ("left", left)] {
+        let (code, done) = Page::new(made["url"].as_str().unwrap())
+            .post("approve", json!({}))
+            .await;
+        assert_eq!(code, 404, "{who}: {done}");
+    }
+    let (alice_page, _) = w.on_page(&w.alice_key).await;
+    let read = get(&alice_page, &format!("apps/{}/egress/bytes", w.app))
+        .await
+        .unwrap();
+    assert_eq!(read["on"], json!(false), "{read}");
+}
+
+/// A request is refused with 400 for an empty `app`, one over 128 bytes and a key the subject
+/// does not have.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_malformed_set_bytes_egress_subject_is_refused() {
+    let w = world(true).await;
+    let (page, _) = w.on_page(&w.alice_key).await;
+    for (what, subject) in [
+        ("empty app", json!({ "app": "", "on": true })),
+        ("long app", json!({ "app": "a".repeat(129), "on": true })),
+        (
+            "unknown key",
+            json!({ "app": w.app, "on": true, "extra": 1 }),
+        ),
+    ] {
+        assert_eq!(
+            refused(&page, &w.back(), "setBytesEgress", subject).await,
+            400,
+            "{what}"
+        );
+    }
+}
+
+/// An instance that moved to another organization since the request is not approved on the
+/// sheet that named the old one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_moved_instance_is_not_approved_on_the_old_organizations_sheet() {
+    let w = world(true).await;
+    let (page, page_key) = w.on_page(&w.alice_key).await;
+    let mut console_key = SoftAuthenticator::with_key(&page_key, "localhost", ORIGIN);
+    let made = ask(
+        &page,
+        &w.back(),
+        "setBytesEgress",
+        json!({ "app": w.app, "on": true }),
+    )
+    .await
+    .unwrap();
+    let target = w
+        .alice
+        .orgs()
+        .create("Target", None, None)
+        .await
+        .map(wire)
+        .unwrap()["orgId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ = w
+        .alice
+        .apps()
+        .app_move(&w.app, &target, Some(false), Some(&mut console_key))
+        .await
+        .unwrap();
+    let (code, done) = Page::new(made["url"].as_str().unwrap())
+        .post("approve", json!({}))
+        .await;
+    assert_eq!(
+        (code, done["error"].as_str()),
+        (409, Some("CONSENT_STALE")),
+        "{done}"
+    );
+}
+
+/// Turning off needs no declaration, and the declaration is judged again at approval: a
+/// request to turn on made while the release declared egress is refused once a release that
+/// does not takes over, while a request to turn off then still goes through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_release_that_stops_declaring_egress_refuses_turning_on_and_allows_turning_off() {
+    let w = world(true).await;
+    let (page, page_key) = w.on_page(&w.alice_key).await;
+    let mut console_key = SoftAuthenticator::with_key(&page_key, "localhost", ORIGIN);
+    let back = w.back();
+    let made_on = ask(
+        &page,
+        &back,
+        "setBytesEgress",
+        json!({ "app": w.app, "on": true }),
+    )
+    .await
+    .unwrap();
+
+    let publisher = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
+    let (v2, _) = release("2.0.0", &kv_wasm(), &publisher, &Declares::default());
+    let _ = w.alice.packages().upload(v2, None).await.unwrap();
+    let up = w
+        .alice
+        .apps()
+        .upgrade(
+            &w.app,
+            typed(json!({ "version": "2.0.0" })),
+            Some(&mut console_key),
+        )
+        .await
+        .map(wire)
+        .unwrap();
+    assert_eq!(up["status"], "ok", "{up}");
+
+    let (code, done) = Page::new(made_on["url"].as_str().unwrap())
+        .post("approve", json!({}))
+        .await;
+    assert_eq!(
+        (code, done["error"].as_str()),
+        (409, Some("BYTES_EGRESS_NOT_DECLARED")),
+        "{done}"
+    );
+
+    let mut here = SoftAuthenticator::with_key(
+        &console_key,
+        "localhost",
+        &origin(made_on["url"].as_str().unwrap()),
+    );
+    let (_, args, _) = approved(
+        &w.c,
+        &page,
+        &back,
+        "setBytesEgress",
+        json!({ "app": w.app, "on": false }),
+        &mut here,
+    )
+    .await;
+    assert_eq!(args["on"], json!(false), "{args}");
 }

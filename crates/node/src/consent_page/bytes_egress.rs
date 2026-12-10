@@ -1,6 +1,6 @@
 //! The consent page's `setBytesEgress` kind: what an app's frontend, refused
 //! `POST /apps/{app}/egress/bytes` (a package-bound session), asks the owner or an admin to
-//! approve for its own instance.
+//! approve for an instance of its package.
 //!
 //! It is judged at request time with the route's own rule
 //! ([`crate::api::may_set_bytes_egress`]), so nobody approves what the route would refuse;
@@ -40,22 +40,31 @@ pub(super) async fn request(
         (
             format!("Allow public file links of {name}"),
             [
-                format!("Anyone with a share link from {name} can view what was shared, without signing in."),
+                format!("Anyone can read the views {name} marks as public, without signing in."),
+                "People outside the workspace can download its files, such as visitors of a public link."
+                    .to_owned(),
+                "The app's own code can read the contents of files, which it cannot while this is off."
+                    .to_owned(),
                 "You, or an admin of the organization, can turn it off again.".to_owned(),
             ],
-            "Until you approve, share links of this workspace do not open.".to_owned(),
-            "Once you approve, anyone with a share link can view what was shared.".to_owned(),
+            "Until you approve, callers outside the workspace get no public views or files, and the app's code cannot read file contents."
+                .to_owned(),
+            "Once you approve, they do, and the app's code can read file contents.".to_owned(),
         )
     } else {
         (
             format!("Stop public file links of {name}"),
             [
-                "Every share link from this workspace stops working, from the next request."
+                format!("The public views of {name} stop answering, from the next request."),
+                "Visitors of a public link and other people outside the workspace can no longer download its files."
                     .to_owned(),
-                "People inside the workspace keep their own access.".to_owned(),
+                "The app's own code can no longer read the contents of files, for anyone.".to_owned(),
+                "The owner, members and callers an access grant admits keep streaming files."
+                    .to_owned(),
             ],
-            "Until you approve, share links of this workspace keep opening.".to_owned(),
-            "Once you approve, no share link of this workspace opens.".to_owned(),
+            "Until you approve, callers outside the workspace still get public views and files, and the app's code can read file contents."
+                .to_owned(),
+            "Once you approve, they do not, and the app's code cannot read file contents.".to_owned(),
         )
     };
     let model = json!({
@@ -73,6 +82,7 @@ pub(super) async fn request(
         Action::BytesEgress {
             app: app.app_id,
             on,
+            org: app.org,
         },
         model,
     ))
