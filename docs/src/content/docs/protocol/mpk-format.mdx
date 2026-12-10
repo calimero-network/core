@@ -75,6 +75,7 @@ The signature covers the manifest, and the manifest covers every file by hash, s
 
 A reader refuses a manifest without a signature, an algorithm other than `ed25519`, a signature that does not verify and a file whose SHA-256 differs from its listed `hash`.
 A package signed with the public development key is refused by a node that does not take development packages (`403 DEV_SIGNED_PACKAGE`).
+A version its signer's signed deny-list names is refused (`409 VERSION_DENIED`; [Denied versions](/protocol/applications/#denied-versions)).
 
 ## Conformance vectors
 

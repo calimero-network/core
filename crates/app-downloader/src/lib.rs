@@ -9,6 +9,9 @@
 //!     -> Ok(Some(bytes))             200, body at most MAX_ARTIFACT_BYTES
 //!     -> Ok(None)                    404, not published there
 //!     -> Err(RegistryStatus | ..)    any other status, unreachable, too large, bad coordinates
+//!   .deny_lists()                    GET {base}/api/deny-list
+//!     -> Ok(lists)                   2xx {"lists": [...]}, each signed document unverified
+//!     -> Err(RegistryStatus | ..)    any other status (404 too), unreachable, another shape
 //! ```
 //!
 //! Spec: [Installing a release](https://calimero-network.github.io/core/protocol/applications/#installing-a-release).

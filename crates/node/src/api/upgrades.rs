@@ -443,6 +443,8 @@ async fn run_upgrade(
     // Judged once, before the migration runs; `UpgradeApp` carries this time
     // so `apply` judges the deadline at the same moment and never refuses
     // the record of an upgrade the app's group already ran.
+    // An app is never moved to a release its signer never promoted (`deny_list.rs`).
+    node.refuse_denied_release(release.as_ref()).await?;
     let begun = crate::types::update_now();
     let has_compute = compute_bundle.is_some();
     let class = run_class(node, &app_id, release.as_ref(), who.run.as_deref()).await;
@@ -1021,23 +1023,30 @@ async fn run_one(
             // frontend-only one) may differ, which the directory
             // records; `UpgradeApp` judges who may as for any upgrade,
             // and a refusal is noted on the app and the run.
+            // Never to a release its signer never promoted (`deny_list.rs`), noted as any
+            // refusal is.
+            let denied = node.refuse_denied_release(t.release.as_ref()).await;
             let class = run_class(&node, &app.app_id, t.release.as_ref(), who.run.as_deref()).await;
-            let written = node
-                .sys_write(&SystemCmd::UpgradeApp {
-                    app_id: app.app_id.clone(),
-                    bundle: t.bundle.clone(),
-                    compute_bundle: t.compute_bundle,
-                    by_operator: who.by_operator,
-                    actor: who.actor.clone(),
-                    at: now_secs(),
-                    run: who.run.clone(),
-                    consent: who.consent.clone(),
-                    release: t.release.clone(),
-                    class,
-                    auto: false,
-                    restore_point: Some(crate::types::TakenRestorePoint::default()),
-                })
-                .await;
+            let written = match denied {
+                Err(e) => Err(e),
+                Ok(()) => node
+                    .sys_write(&SystemCmd::UpgradeApp {
+                        app_id: app.app_id.clone(),
+                        bundle: t.bundle.clone(),
+                        compute_bundle: t.compute_bundle,
+                        by_operator: who.by_operator,
+                        actor: who.actor.clone(),
+                        at: now_secs(),
+                        run: who.run.clone(),
+                        consent: who.consent.clone(),
+                        release: t.release.clone(),
+                        class,
+                        auto: false,
+                        restore_point: Some(crate::types::TakenRestorePoint::default()),
+                    })
+                    .await
+                    .map(drop),
+            };
             if let Err(e) = written {
                 let error = json!({ "code": e.code, "message": e.message });
                 note_failed_upgrade(

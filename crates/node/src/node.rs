@@ -773,6 +773,8 @@ pub struct Node {
     pinned_segments: segments::Pinned,
     /// What the segment sweep saw at its earlier runs.
     segment_sweep: Mutex<segments::Sweep>,
+    /// The signed deny-lists this node accepted (`deny_list.rs`).
+    pub(crate) deny_lists: crate::deny_list::DenyLists,
     /// The body sessions this node holds as an app leader.
     uploads: component::Uploads,
     /// Pins on blobs an entry stored but did not commit, and deletions in flight.
@@ -1441,6 +1443,7 @@ impl Node {
             )),
             pinned_segments: Arc::default(),
             segment_sweep: Mutex::default(),
+            deny_lists: crate::deny_list::DenyLists::load(&engine),
             uploads: component::Uploads::default(),
             blob_guards: Arc::default(),
             api_limits: crate::api::ApiLimits::new(sign_up_limit),

@@ -260,6 +260,18 @@ impl<V> PerNode<V> {
     }
 }
 
+/// Deny-list signers nodes take besides the compiled-in ones (`deny_list::TRUSTED_SIGNERS`).
+pub(crate) static DENY_LIST_SIGNERS: PerNode<Vec<String>> = PerNode::new();
+
+/// Make the node whose data directory is `data_dir` take deny-lists signed by `signer` (a
+/// did:key), as it takes the compiled-in signers'. Set it in `Cluster::start_with`'s
+/// `configure`.
+pub fn trust_deny_list_signer(data_dir: &std::path::Path, signer: &str) {
+    let mut signers = DENY_LIST_SIGNERS.get(data_dir).unwrap_or_default();
+    signers.push(signer.to_owned());
+    DENY_LIST_SIGNERS.set(data_dir, signers);
+}
+
 /// The `(idle, deadline)` of the view streams of nodes that cut them sooner.
 pub(crate) static VIEW_STREAM_LIMITS: PerNode<(Duration, Duration)> = PerNode::new();
 

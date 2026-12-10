@@ -99,6 +99,8 @@ the request verifies the release (`Node::verify_release`):
    needs](/protocol/upgrades/#the-runtime-a-release-needs)).
 3. The package's **pinned signer**: the first release of a package pins its
    publisher key (`did:key`); a release signed by any other key is refused.
+   Then the signer's **deny-list** ([Denied versions](#denied-versions)): a
+   version it names is refused `409 VERSION_DENIED`.
 4. Each service's WASM compiles, imports nothing outside the `calimero:app`
    world ([What the host offers](/protocol/execution/#what-the-host-offers-a-cloud-run)),
    and carries an ABI of a supported `abiVersion`; otherwise `400 BAD_BUNDLE`.
@@ -122,6 +124,41 @@ the first release's key means nobody but that publisher can ship a later
 "version" of it into the cluster, and it is what outbound approvals are granted
 to: `(package, signer)`.
 :::
+
+### Denied versions
+
+A release is signed once and published to the staging registry; a version
+that is never promoted to production is yanked and added to its signer's
+**deny-list**. The registry serves every signer's list at
+`GET {--registry-url}/api/deny-list` (`{ "lists": [...] }`), each exactly as
+signed: Ed25519 over `sha256("calimero.registry.deny-list.v1\0" || RFC 8785
+JSON of the list without its signature)`, with a `sequence` that rises with
+every change (`calimero_bundle::verify_deny_list`).
+
+A node (`crates/node/src/deny_list.rs`):
+
+- takes lists only from the signers compiled into it
+  (`deny_list::TRUSTED_SIGNERS`, the key that signs Calimero's apps), and a
+  list only judges releases its own signer signed;
+- keeps, per signer, the list with the highest sequence it accepted, in its
+  own store (row `deny-lists`), and refuses an older one, or another one under
+  the same sequence, so a registry cannot strip an entry by serving an older
+  list;
+- refuses to install (`Node::verify_release`), to create an app from, or to
+  upgrade an app to a version its signer's list names: `409 VERSION_DENIED`,
+  with `details.{package, version, signer, sequence, reason}`. Apps already
+  running such a version keep running.
+
+An install fetches the lists again; a create or upgrade reuses them for up to
+five minutes. When the registry cannot be reached, answers no list (`404`), or
+answers one that does not verify, the node keeps judging by the last list it
+verified. Only a node that has **never** verified a list from a trusted signer
+fails closed for that signer's releases (`503 DENY_LIST_UNAVAILABLE`) until it
+does. A node with no registry configured has nowhere to fetch one and judges
+uploads only by a list it already holds.
+
+The check is the node's own, at the node that takes the request; `apply` does
+not repeat it, since nodes may hold different sequences for a moment.
 
 ## Where the bytes live
 

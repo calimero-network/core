@@ -606,6 +606,8 @@ async fn create_instance(
     if body.deployment.is_none() {
         outside_offers(node, &owner, release.as_ref(), now).await?;
     }
+    // A release its signer never promoted makes no new app (`deny_list.rs`).
+    node.refuse_denied_release(release.as_ref()).await?;
     // The executor is decided once, here, from the WASM the bundle names (a
     // package's service, or the raw upload), and recorded with the app. A core
     // module (an SDK 0.12 app) makes no app.
