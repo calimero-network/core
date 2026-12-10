@@ -1534,6 +1534,13 @@ impl AppMachine {
             let deltas = (!outcome.joins.is_empty()).then(|| diff_deltas(&c.kv, &outcome.diff));
             let starts = outcome.compute_starts.iter().flat_map(|s| &s.inputs);
             let mut used: Vec<&str> = starts.map(|i| i.id.as_str()).collect();
+            used.extend(
+                outcome
+                    .xcalls
+                    .iter()
+                    .flat_map(|x| &x.refs)
+                    .map(String::as_str),
+            );
             for change in &outcome.job_changes {
                 if let jobs::JobChange::Submit { submission: s, .. } = change {
                     used.extend(s.inputs.iter().chain([&s.yaml]).map(String::as_str));

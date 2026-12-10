@@ -213,6 +213,13 @@ fn files_with(held: bool, final_refs: u32) -> (NodeFiles, String) {
 }
 
 #[test]
+fn a_join_without_parts_is_refused() {
+    let (files, _id) = files_with(false, 0);
+    let refused = files.join(&[]);
+    assert!(matches!(refused, Err(FileError::Failed(m)) if m == calimero_app_host::JOIN_NO_PARTS));
+}
+
+#[test]
 fn a_part_goes_into_one_join_of_a_call() {
     let (files, id) = files_with(false, 0);
     let _first = files.join(std::slice::from_ref(&id));

@@ -2798,3 +2798,26 @@ fn a_join_with_no_parts_or_a_part_that_is_not_whole_segments_is_refused() {
     let a = w.push_bytes(&join_call(w.last, 3, &[1, 2]));
     assert!(a.conflict, "a non-final part of 5 bytes: {a:?}");
 }
+
+#[test]
+fn a_join_of_a_part_an_xcall_of_the_same_call_carries_is_refused() {
+    let mut w = World::new();
+    let made = file_call(w.last, 1, Status::Ok, part_marks(&[1, 2]), vec![]);
+    let _ = w.push_bytes(&made);
+    let mut cmd: ComponentCmd = decode_entry(&join_call(w.last, 2, &[1, 2])).unwrap();
+    if let ComponentCmd::Call(c) = &mut cmd {
+        c.outcome.xcalls = vec![crate::component::xcall::XcallOut {
+            app: "b".into(),
+            method: "m".into(),
+            args: serde_json::Value::Null,
+            on_behalf_of: None,
+            budget: None,
+            refs: vec![fid(1)],
+        }];
+    }
+    let before = held(&w.r);
+    let a = w.push_bytes(&encode_entry(&cmd));
+    assert!(a.conflict, "{a:?}");
+    assert_eq!(held(&w.r), before, "nothing written");
+    assert!(w.r.machine.outgoing(0).is_none());
+}

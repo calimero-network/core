@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use calimero_app_host::{
     parse_blob_id, FileError, FileInfo, FileRead, FileWrite, Files, InvocationKind, NewFile,
-    NewSegment, ReadError, FILE_CORRUPT, FILE_FAILED, JOIN_BAD_PART, NO_SUCH_FILE,
+    NewSegment, ReadError, FILE_CORRUPT, FILE_FAILED, JOIN_BAD_PART, JOIN_NO_PARTS, NO_SUCH_FILE,
 };
 use calimero_log::NodeId;
 use ring::digest::{Context, SHA256};
@@ -561,6 +561,9 @@ impl SegmentSource {
 
 impl Files for NodeFiles {
     fn join(&self, parts: &[String]) -> Result<NewFile, FileError> {
+        if parts.is_empty() {
+            return Err(FileError::Failed(JOIN_NO_PARTS.to_owned()));
+        }
         let records: Vec<&BlobRecord> = parts
             .iter()
             .map(|id| self.joinable(id))
