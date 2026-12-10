@@ -39,7 +39,7 @@ use calimero_sdk::prelude::*;
 | `#[app::compute_result]` | method | The logged call the node runs with a compute run's outcome. |
 | `#[app::error]` | enum | The app's errors: variant name = error code. |
 | `#[app::event]` | enum | The app's events: variant name = event name. |
-| `#[derive(Record)]` + `#[table(..)]` | struct | A table row: key, unique constraints, indexes, counts, search. |
+| `#[derive(Record)]` + `#[table(..)]` | struct | A table row: key, unique constraints, indexes, counts. |
 | `#[derive(AbiType)]` | serde struct or enum | Its JSON shape in the ABI's `types`, so typed clients get its fields. |
 | `app::bail!(err)` | expression | Return early with an app error. |
 
@@ -256,7 +256,7 @@ A table row. The derive writes the serde impls itself, so do not also derive
 | `unique(name = ["f", ..])` | A unique constraint; an insert that breaks it fails. |
 | `index(name = ["f", ..])` | An index, read with `Table::find`. |
 | `count(name = ["f", ..])` | A count kept on every write, read with `Table::count`. |
-| `search = ["f", ..]` | Deprecated: fields indexed for [full-text search](/build/guides/search/), which moves to Confidential Docs. |
+| `search = ["f", ..]` | Refused: full-text search moved to Confidential Docs. |
 
 Index, count and unique names are used in camelCase (`by_room` → `"byRoom"`).
 The fields a key, unique constraint, index or count names must be key types

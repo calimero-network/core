@@ -67,9 +67,6 @@ cut after the last key the scan returned. Write views that read little:
 - **Do not call other apps.** A view that calls another app's view
   (`env::xcall_view`, or a typed client of a `uses` app) cannot be watched,
   since the node cannot see what that app read.
-- **Search reads the whole table.** A view that calls `Table::search` is re-run
-  by any write to that table's records, since any record may now match. Watch
-  a search only on a table that changes rarely.
 - **The clock re-runs on every entry.** A view that reads `env::time_now()` or
   another clock is re-run by every entry the app applies.
 - **Org reads follow the org.** A view that reads `env::org_role`,

@@ -65,13 +65,11 @@ The short list. Each item links to the page that explains it.
   app error ([Error handling](/build/error-handling/)).
 - `env::xcall` only queues a message: it is delivered after the entry commits,
   and only if the run succeeds ([Cross-app calls](/build/guides/cross-context/)).
-- Only views may search; a call that searches traps
-  ([Search](/build/guides/search/)).
 - Do not read a view again on a timer to keep a screen current: mark it
   `#[app::view(subscribable)]` and let clients watch it. A watched view that
   calls another app's view, or reads more than 4,096 keys or 64 ranges, is
-  refused (`422 READ_SET_UNBOUNDED`); one that searches re-runs on any write to
-  the table, and one that reads the clock on every entry
+  refused (`422 READ_SET_UNBOUNDED`); one that reads the clock re-runs on every
+  entry
   ([Keep a view live](/build/guides/live-views/)).
 - `env::fetch`, actions and cross-app calls answer an error on the host target;
   test them with `TestApp` ([Testing](/build/testing/)).

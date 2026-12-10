@@ -114,7 +114,6 @@ export default defineConfig({
                 'build/guides/presence',
                 'build/guides/cross-context',
                 'build/guides/blobs',
-                'build/guides/search',
                 'build/guides/outbound',
                 'build/guides/connectors',
                 'build/guides/timers-and-actions',

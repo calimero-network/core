@@ -32,9 +32,6 @@ crates/node/src/node/segments.rs | "segment not deleted" | io errors of the segm
 crates/node/src/node/component/files.rs | "file bytes not deleted" | io errors of the segment store; the segment is named by its hash
 crates/node/src/node.rs | "blob not deleted" | io errors of the blob store; the blob is named by its hash
 crates/node/src/node/restore_points.rs | "could not drop a restore point" | io errors; the file name is the node's (app id and index)
-crates/node/src/component/search.rs | "a search writer not released" | tantivy's index-writer and io errors; no document text
-crates/node/src/component/search.rs | "component search not brought up to date" | TODO(F6): tantivy errors are of the index, but a reindex error could quote a field it failed on; map to a kind
-crates/node/src/component/search.rs | "search indexes not removed from disk" | io errors under the node's index directory
 crates/node/src/rollback.rs | "rollback checkpoint failed: {e:#}" | mero-kms's counter API, an attested node service; its errors carry epochs and marks
 crates/node/src/rollback.rs | "--accept-rollback: starting on a store mero-kms had seen newer ({why})" | the node's own rollback verdict: epochs and marks
 

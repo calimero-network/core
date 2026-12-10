@@ -21,7 +21,6 @@ and the docs.
 | Functions | App methods in Rust, plus compute jobs, timers and pipelines |
 | Realtime | Live events and presence streamed to every client |
 | Storage | Sealed file storage |
-| Search | Full-text search over your app's data |
 | Hosting | Your frontend served from the same verified nodes |
 | Typed clients | TypeScript, Python, Swift and Kotlin, generated from your app |
 

@@ -120,7 +120,6 @@ def main(argv=None) -> int:
             ("alice", "GET", "auth/usage", None),
             ("alice", "POST", f"apps/{app}/views", view("entries")),
             ("bob", "POST", f"apps/{app}/views", view("len")),
-            ("bob", "POST", f"apps/{app}/views", view("findNotes", {"text": "replay"})),
             ("alice", "POST", f"apps/{app}/views", view("file", {"name": "doc"})),
             ("ro", "POST", f"apps/{app}/views", view("get", {"key": "k1"})),
             ("ro", "POST", f"apps/{app}/intents", view("set", {"key": "x", "value": "y"})),

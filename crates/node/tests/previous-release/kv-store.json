@@ -5,7 +5,7 @@
     "Run only by ci-checks' `Apps of the previous release` job (SCENARIO_FILES), which fetches the release's",
     "kv-store-test-fixture.mpk and its app.wasm into PREVIOUS_RELEASE_DIR (scripts/fetch-release-app.py);",
     "discovery never finds this file, so no other job needs the release.",
-    "Only methods the fixture has had since 1.0.0-rc.14 (set, get, len, entries, remove, note, findNotes):",
+    "Only methods the fixture has had since 1.0.0-rc.14 (set, get, len, entries, remove, note):",
     "a method added later would fail here for the fixture's history, not for compatibility."
   ],
   "cluster": { "nodes": 3 },
@@ -25,7 +25,6 @@
     { "name": "Both writes count", "type": "view", "account": "alice", "app": "{{pkg_app}}", "method": "len", "expect": 2 },
     { "name": "A removal answers the value it removed", "type": "call", "account": "alice", "app": "{{pkg_app}}", "method": "remove", "args": { "key": "b" }, "expect": "2" },
     { "name": "A note is written", "type": "call", "account": "bob", "app": "{{pkg_app}}", "method": "note", "args": { "id": "n1", "title": "Release notes", "body": "carried across releases" } },
-    { "name": "Search finds it", "type": "view", "account": "alice", "app": "{{pkg_app}}", "method": "findNotes", "args": { "text": "releases" }, "expect": ["n1"], "retry_for": 10 },
 
     { "name": "The release's component uploads as a raw bundle", "type": "deploy", "account": "alice", "wasm": "{{env.PREVIOUS_RELEASE_DIR}}/kv.wasm",
       "app_name": "kv-raw", "org": "{{org}}", "outputs": { "raw_app": "appId" } },
