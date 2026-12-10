@@ -436,6 +436,10 @@ impl files::Host for StoreData {
             .map_err(denied)?;
         Ok(writer.map(|id| Resource::new_own(id.0)))
     }
+
+    fn join(&mut self, parts: Vec<String>) -> Result<std::result::Result<String, String>> {
+        self.host.files_join(&parts).map_err(denied)
+    }
 }
 
 impl files::HostWriter for StoreData {
@@ -853,6 +857,9 @@ pub(crate) fn charge_files(linker: &mut Linker<StoreData>) -> Result<()> {
     charged!(i, "create", |d| files::Host::create(d));
     charged!(i, "open", |d, id: String| files::Host::open(d, id));
     charged!(i, "info", |d, id: String| files::Host::info(d, id));
+    charged!(i, "join", |d, parts: Vec<String>| files::Host::join(
+        d, parts
+    ));
     charged!(
         i,
         "[method]writer.write",

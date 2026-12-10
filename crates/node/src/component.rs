@@ -107,6 +107,10 @@ pub struct Outcome {
     /// The files the run finished: their marks only, the ciphertext never enters the log.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileMark>,
+    /// The files among `files` made by `files.join`: each lists its parts' segments, and applying
+    /// it forgets the parts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joins: Vec<JoinMark>,
     /// What the run cost, as the leader measured it; an entry that carries none cost
     /// nothing.
     #[serde(default)]
@@ -134,6 +138,16 @@ pub struct Outcome {
     /// started). Never in the entry: only the node that ran it bills it.
     #[serde(skip)]
     pub peak_memory: Option<u64>,
+}
+
+/// A file `files.join` made and the files it consumed, in order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinMark {
+    /// Hex id of the joined file.
+    pub id: String,
+    /// Hex ids of its parts.
+    pub parts: Vec<String>,
 }
 
 /// One outbound request of a logged run and its response, as the entry records it:
@@ -380,6 +394,7 @@ impl Outcome {
         let measured = out.usage;
         let http = out.http.into_iter().map(HttpRecord::from).collect();
         let files = out.new_files;
+        let joined = out.joined;
         let stream = out.stream;
         let (starts, cancels) = (out.compute_starts, out.compute_cancels);
         let job_changes = out.job_changes;
@@ -398,6 +413,12 @@ impl Outcome {
         outcome.http = http;
         if outcome.status == Status::Ok {
             outcome.files = files.into_iter().map(FileMark::from).collect();
+            outcome.joins = (joined.into_iter())
+                .map(|j| JoinMark {
+                    id: j.id,
+                    parts: j.parts,
+                })
+                .collect();
             outcome.compute_starts = starts.into_iter().map(ComputeStart::from).collect();
             outcome.compute_cancels = cancels;
             outcome.job_changes = job_changes.into_iter().map(Into::into).collect();
@@ -514,6 +535,7 @@ impl Outcome {
             actions: started,
             http: Vec::new(),
             files: Vec::new(),
+            joins: Vec::new(),
             stream: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
@@ -1512,7 +1534,14 @@ impl AppMachine {
         if outcome.status == Status::Ok {
             // Files first, so the references this entry's diff stores to them are counted.
             for mark in &outcome.files {
-                c.blobs.add_file(tx, mark, ts_ms, taint);
+                match outcome.joins.iter().find(|j| j.id == mark.id) {
+                    Some(j) => {
+                        let sources = c.blobs.join_sources(&j.parts, taint);
+                        c.blobs.add_file(tx, mark, ts_ms, &sources);
+                        c.blobs.consume_parts(tx, &j.id, &j.parts);
+                    }
+                    None => c.blobs.add_file(tx, mark, ts_ms, taint),
+                }
             }
             if let Some(held) = body {
                 let by = Some(held.uploader.clone());
@@ -2717,6 +2746,7 @@ mod tests {
             logs: Vec::new(),
             http: vec![exchange(true), exchange(false)],
             new_files: Vec::new(),
+            joined: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             job_changes: Vec::new(),
@@ -2960,6 +2990,7 @@ mod tests {
             logs: Vec::new(),
             http: vec![host::HttpExchange::record(&request, &response)],
             new_files: Vec::new(),
+            joined: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             job_changes: Vec::new(),
@@ -3003,6 +3034,7 @@ mod tests {
                     bytes: vec![3; 21],
                 }],
             }],
+            joined: Vec::new(),
             usage: host::Usage::default(),
             read_set: None,
         };
@@ -3034,6 +3066,7 @@ mod tests {
             logs: vec![LINE.to_owned()],
             http: Vec::new(),
             new_files: Vec::new(),
+            joined: Vec::new(),
             compute_starts: Vec::new(),
             compute_cancels: Vec::new(),
             job_changes: Vec::new(),
@@ -3743,6 +3776,142 @@ mod tests {
         let stale = file_call(1, 1, Status::Ok, vec![mark(4)], vec![]);
         assert!(r.apply(4, &stale).conflict);
         assert_eq!(held(&r), sorted(vec![fid(1), fid(2)]));
+    }
+
+    /// A call that joins the files `parts` into one, stored as a ref under key `k`.
+    fn join_call(base: u64, ts_ms: u64, parts: &[u8]) -> Vec<u8> {
+        let (joined, mark) = joined_mark(parts);
+        let mut cmd: ComponentCmd =
+            decode_entry(&call(base, None, vec![store_blob("k", joined)])).unwrap();
+        if let ComponentCmd::Call(c) = &mut cmd {
+            c.ts_ms = ts_ms;
+            c.outcome.files = vec![mark.clone()];
+            c.outcome.joins = vec![JoinMark {
+                id: mark.id,
+                parts: parts.iter().map(|n| fid(*n)).collect(),
+            }];
+        }
+        encode_entry(&cmd)
+    }
+
+    /// The id and mark of the file that lists the single segments of files `parts`.
+    fn joined_mark(parts: &[u8]) -> ([u8; 32], FileMark) {
+        let segments: Vec<[u8; 32]> = parts.iter().map(|n| [*n; 32]).collect();
+        let id = crate::files::file_id(&segments);
+        let mark = FileMark {
+            id: hex::encode(id),
+            size: 5 * parts.len() as u64,
+            sha256: Bytes(vec![9; 32]),
+            segments: segments.iter().map(hex::encode).collect(),
+            content_type: None,
+        };
+        (id, mark)
+    }
+
+    #[test]
+    fn a_join_replaces_its_parts_with_a_file_that_lists_their_segments() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let made = file_call(
+            1,
+            1,
+            Status::Ok,
+            vec![mark(1), mark(2)],
+            vec![store_ref("a", 1), store_ref("b", 2)],
+        );
+        let _a = r.apply(2, &made);
+        let (joined, mark) = joined_mark(&[2, 1]);
+        let _j = r.apply(3, &join_call(2, 2, &[2, 1]));
+        assert_eq!(
+            held(&r),
+            std::slice::from_ref(&mark.id),
+            "the parts are gone"
+        );
+        let blobs = &r.machine.state.component.blobs;
+        assert_eq!(blobs.records[&joined].size, 10);
+        assert!(blobs.holds_segment(&seg(1)) && blobs.holds_segment(&seg(2)));
+        assert_eq!(
+            blobs.records[&joined].file.segments,
+            vec![seg(2), seg(1)],
+            "in order"
+        );
+        assert!(
+            queued(&r).is_empty(),
+            "their quota is the joined file's, not refunded"
+        );
+        assert_eq!(
+            r.machine.storage_stats().blob_bytes,
+            10,
+            "the bytes are counted once"
+        );
+    }
+
+    #[test]
+    fn a_join_applied_again_changes_nothing() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(
+            2,
+            &file_call(1, 1, Status::Ok, vec![mark(1), mark(2)], vec![]),
+        );
+        let join = join_call(2, 2, &[1, 2]);
+        assert!(!r.apply(3, &join).conflict);
+        let after = held(&r);
+        assert!(
+            r.apply(4, &join).conflict,
+            "built on a state that has moved"
+        );
+        assert_eq!(held(&r), after);
+        assert!(queued(&r).is_empty());
+    }
+
+    #[test]
+    fn a_failed_run_joins_nothing() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(
+            2,
+            &file_call(1, 1, Status::Ok, vec![mark(1), mark(2)], vec![]),
+        );
+        let ComponentCmd::Call(mut c) = decode_entry(&join_call(2, 2, &[1, 2])).unwrap() else {
+            panic!("not a call");
+        };
+        c.outcome.status = Status::AppError;
+        let _j = r.apply(3, &enc(&ComponentCmd::Call(c)).unwrap());
+        assert_eq!(held(&r), sorted(vec![fid(1), fid(2)]));
+    }
+
+    #[test]
+    fn a_join_of_files_received_from_apps_names_those_apps_as_origins() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(
+            2,
+            &file_call(1, 1, Status::Ok, vec![mark(1), mark(2)], vec![]),
+        );
+        let b = &mut r.machine.state.component.blobs;
+        let mut seal = |n: u8, from: &str| {
+            let mut record = b.records[&FileMark::fixture_id(n)].clone();
+            record.file.sources = vec![from.to_owned()];
+            let _ = Arc::make_mut(&mut b.records).insert(FileMark::fixture_id(n), record);
+        };
+        seal(1, "app-b");
+        seal(2, "app-a");
+        let (joined, _) = joined_mark(&[1, 2]);
+        let _j = r.apply(3, &join_call(2, 2, &[1, 2]));
+        let sources = &r.machine.state.component.blobs.records[&joined]
+            .file
+            .sources;
+        assert_eq!(sources, &["app-a", "app-b"]);
+    }
+
+    #[test]
+    fn a_join_that_is_one_of_its_parts_keeps_it() {
+        let mut r = Rig::new();
+        let _i = r.apply(1, &init(0));
+        let _a = r.apply(2, &file_call(1, 1, Status::Ok, vec![mark(1)], vec![]));
+        let _j = r.apply(3, &join_call(2, 2, &[1]));
+        assert_eq!(held(&r), [fid(1)]);
     }
 
     #[test]

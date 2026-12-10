@@ -6,14 +6,17 @@ use calimero_app_host::{
     Abi, FileError, FileInfo, FileRead, FileWrite, Files, HostCore, HostDenied, Invocation,
     InvocationKind, MemoryFiles, NewFile, NoRuns, ReadError, ReaderId, Status, StreamPart,
     TrapKind, WriterId, EGRESS_OFF, FILES_DISABLED, FILE_CORRUPT, FILE_FAILED, FILE_FINISHED,
-    FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, MAX_NEW_FILES, MAX_OPEN_FILES,
-    MAX_READ_CHUNK, MAX_RUN_FILE_BYTES, MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, MAX_XCALL_REFS,
-    NO_SUCH_FILE, READ_TOO_LARGE, RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE,
-    STREAM_NO_PARTS, STREAM_TOO_MANY_PARTS, STREAM_TWICE, XCALL_BYTES_REFUSED, XCALL_DUPLICATE_REF,
+    FILE_TOO_MANY_NEW, FILE_TOO_MANY_OPEN, FILE_UNAVAILABLE, JOIN_DUPLICATE, JOIN_NO_PARTS,
+    JOIN_TOO_MANY_PARTS, MAX_JOIN_PARTS, MAX_NEW_FILES, MAX_OPEN_FILES, MAX_READ_CHUNK,
+    MAX_RUN_FILE_BYTES, MAX_RUN_READ_BYTES, MAX_STREAM_PARTS, MAX_XCALL_REFS, NO_SUCH_FILE,
+    READ_TOO_LARGE, RUN_READ_TOO_MUCH, RUN_WROTE_TOO_MUCH, STREAM_BAD_RANGE, STREAM_NO_PARTS,
+    STREAM_TOO_MANY_PARTS, STREAM_TWICE, XCALL_BYTES_REFUSED, XCALL_DUPLICATE_REF,
     XCALL_TOO_MANY_REFS,
 };
 
-use crate::common::{blob_ref_to, compute_inv, compute_run, denied, empty_host, finish, inv};
+use crate::common::{
+    blob_ref_to, compute_inv, compute_run, denied, empty_host, finish, finish_ok, inv,
+};
 
 /// A provider whose writers count bytes and keep none, so the size limits can be hit.
 struct CountingFiles;
@@ -1165,4 +1168,110 @@ fn the_ref_a_job_delivered_is_known_to_the_call_of_the_job_delivery_method_only(
     };
     assert_eq!(call_of("onDelivered").bytes_received(), vec![id]);
     assert!(call_of("plain").bytes_received().is_empty());
+}
+
+fn join_host(files: &MemoryFiles) -> HostCore {
+    call_host(files)
+}
+
+#[test]
+fn a_join_makes_one_file_of_the_parts_in_order_and_consumes_them() {
+    let files = MemoryFiles::default();
+    let (a, b, c) = (
+        files.insert(b"hello "),
+        files.insert(b"big "),
+        files.insert(b"world"),
+    );
+    let mut h = join_host(&files);
+    let id = h
+        .files_join(&[c.clone(), a.clone(), b.clone()])
+        .unwrap()
+        .unwrap();
+    let info = h.files_info(&id).unwrap().unwrap();
+    assert_eq!(info.size, 15);
+    let out = finish_ok(h);
+    files.apply(&out.new_files);
+    files.consume(&out.joined);
+    assert_eq!(files.get(&id).unwrap(), b"worldhello big ");
+    assert!([&a, &b, &c].iter().all(|part| files.get(part).is_none()));
+    assert_eq!(out.new_files.len(), 1);
+    assert_eq!(out.joined.len(), 1);
+    assert_eq!(out.joined[0].id, id);
+    assert_eq!(out.joined[0].parts, vec![c, a, b]);
+}
+
+#[test]
+fn a_join_a_failed_run_made_leaves_nothing() {
+    let files = MemoryFiles::default();
+    let a = files.insert(b"x");
+    let mut h = join_host(&files);
+    h.files_join(&[a]).unwrap().unwrap();
+    let failed = Status::AppError {
+        code: "x".to_owned(),
+        message: String::new(),
+    };
+    let out = finish(h, failed);
+    assert!(out.new_files.is_empty() && out.joined.is_empty());
+}
+
+#[test]
+fn a_join_of_a_file_not_held_no_parts_too_many_or_a_repeat_is_a_soft_error() {
+    let files = MemoryFiles::default();
+    let a = files.insert(b"x");
+    let soft = |parts: Vec<String>, want: &str| {
+        let mut h = join_host(&files);
+        assert_eq!(
+            h.files_join(&parts).unwrap(),
+            Err(want.to_owned()),
+            "{want}"
+        );
+        let out = finish_ok(h);
+        assert!(out.new_files.is_empty() && out.joined.is_empty(), "{want}");
+    };
+    soft(Vec::new(), JOIN_NO_PARTS);
+    soft(vec![a.clone(), "0".repeat(64)], NO_SUCH_FILE);
+    soft(vec![a.clone(), a.clone()], JOIN_DUPLICATE);
+    soft(vec![a.clone(); MAX_JOIN_PARTS + 1], JOIN_TOO_MANY_PARTS);
+    files.set_scoped(&a);
+    soft(vec![a], NO_SUCH_FILE);
+}
+
+#[test]
+fn a_join_of_the_most_parts_works() {
+    let files = MemoryFiles::default();
+    let parts: Vec<String> = (0..MAX_JOIN_PARTS)
+        .map(|i| files.insert(format!("part {i}").as_bytes()))
+        .collect();
+    let mut h = join_host(&files);
+    assert!(h.files_join(&parts).unwrap().is_ok());
+}
+
+#[test]
+fn only_a_logged_write_joins() {
+    let files = MemoryFiles::default();
+    let a = files.insert(b"x");
+    for kind in [InvocationKind::View, InvocationKind::Action] {
+        denied(host(inv(kind), Arc::new(files.clone())).files_join(std::slice::from_ref(&a)));
+    }
+    denied(run_host(Arc::new(files.clone()), &[&a]).files_join(std::slice::from_ref(&a)));
+    for kind in [
+        InvocationKind::Call,
+        InvocationKind::Init,
+        InvocationKind::XcallDeliver,
+    ] {
+        let mut h = host(inv(kind), Arc::new(files.clone()));
+        assert!(
+            h.files_join(std::slice::from_ref(&a)).unwrap().is_ok(),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn a_part_joined_once_in_a_run_cannot_be_joined_again() {
+    let files = MemoryFiles::default();
+    let (a, b) = (files.insert(b"a"), files.insert(b"b"));
+    let mut h = join_host(&files);
+    h.files_join(&[a.clone(), b]).unwrap().unwrap();
+    assert_eq!(h.files_join(&[a]).unwrap(), Err(NO_SUCH_FILE.to_owned()));
 }

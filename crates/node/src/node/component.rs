@@ -555,9 +555,12 @@ fn new_file_bytes(cmd: &ComponentCmd) -> Option<u64> {
         JobChange::Submit { charged, .. } => *charged,
         JobChange::Resume { .. } | JobChange::Cancel { .. } | JobChange::Release { .. } => 0,
     });
+    // A joined file's bytes were charged as its parts.
+    let joined = |f: &FileMark| outcome.joins.iter().any(|j| j.id == f.id);
     (outcome
         .files
         .iter()
+        .filter(|f| !joined(f))
         .map(|f| f.size)
         .chain(held)
         .chain(copies))
@@ -1394,7 +1397,12 @@ impl Node {
                 let read_set = out.read_set.take();
                 let (opened, from) = (files.opened(), files.opened_from());
                 print_app_logs(app_id, kind, &method, &out.logs);
-                let blobs: Vec<Blob> = out.new_files.iter_mut().flat_map(blobs_of).collect();
+                // A joined file lists segments the app holds already: nothing to store.
+                let joined: Vec<&str> = out.joined.iter().map(|j| j.id.as_str()).collect();
+                let blobs: Vec<Blob> = (out.new_files.iter_mut())
+                    .filter(|f| !joined.contains(&f.id.as_str()))
+                    .flat_map(blobs_of)
+                    .collect();
                 files.forget_made(&blobs);
                 let mut outcome = Outcome::from_host(out);
                 outcome.name_app(&owner, &release);

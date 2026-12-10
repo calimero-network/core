@@ -162,10 +162,7 @@ impl Compute {
         let mut writer = calimero_sdk::files::create()?;
         let mut total = 0u64;
         for id in compute::inputs() {
-            let mut bytes = Vec::new();
-            calimero_sdk::files::open(&id)?.read_to_end(&mut bytes)?;
-            writer.write_all(&bytes)?;
-            total += bytes.len() as u64;
+            total += std::io::copy(&mut calimero_sdk::files::open(&id)?, &mut writer)?;
         }
         writer.write_all(b"!")?;
         writer.finish()?;
@@ -219,6 +216,37 @@ impl Compute {
                 Command::Deliver {
                     file: made,
                     name: "out.txt".into(),
+                },
+                Command::Finish {},
+            ],
+            _ => app::bail!(Error::Failed),
+        };
+        let _ = state;
+        Ok(Commands {
+            v: 1,
+            state: None,
+            commands,
+        })
+    }
+
+    /// A job's runner over one step: `append` the file whose id the yaml holds, deliver what it made.
+    #[app::compute(fuel = 20_000_000_000, memory_mib = 64, wall_secs = 30, result = "on_done")]
+    pub fn through(tick: u32, state: bool, steps: Vec<StepEnd>) -> app::Result<Commands> {
+        let commands = match (tick, done_output(&steps)) {
+            (0, None) if steps.is_empty() => {
+                let mut yaml = String::new();
+                calimero_sdk::files::open(&compute::inputs()[0])?.read_to_string(&mut yaml)?;
+                vec![Command::Start {
+                    step: "a".into(),
+                    method: "append".into(),
+                    args: None,
+                    inputs: vec![yaml.trim().to_owned()],
+                }]
+            }
+            (1, Some(made)) => vec![
+                Command::Deliver {
+                    file: made,
+                    name: "out.bin".into(),
                 },
                 Command::Finish {},
             ],
@@ -395,6 +423,13 @@ impl Compute {
     /// Starts an `append` run over `inputs`.
     pub fn start_append(&mut self, inputs: Vec<BlobRef>) -> app::Result<RunId> {
         compute::start("append", &(), &inputs)
+    }
+
+    /// Makes one file of the files `ids` the app holds, in this order, and keeps it.
+    pub fn join_files(&mut self, ids: Vec<BlobRef>) -> app::Result<String> {
+        let joined = calimero_sdk::files::join(&ids)?;
+        self.kept.insert(&joined.to_string(), &joined)?;
+        Ok(joined.to_string())
     }
 
     /// Keeps the byte body of the call and answers its id; none when the call carried no body.

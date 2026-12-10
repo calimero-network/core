@@ -1,6 +1,6 @@
 {
   "abiVersion": 1,
-  "world": "calimero:app@1.0.7",
+  "world": "calimero:app@1.0.8",
   "state": {
     "fields": { "items": "table", "tags": "unorderedMap", "hits": "counter", "owner": "cell" },
     "version": 2

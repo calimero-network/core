@@ -245,6 +245,9 @@ pub struct Outcome {
     pub http: Vec<crate::action::HttpExchange>,
     /// Files the run finished; empty unless the status is `Ok`.
     pub new_files: Vec<NewFile>,
+    /// The files among `new_files` made by `files.join`, and the files each consumed; empty
+    /// unless the status is `Ok`.
+    pub joined: Vec<crate::files::Joined>,
     /// The parts a view answered as a stream; empty unless the status is `Ok`.
     pub stream: Vec<crate::files::StreamPart>,
     /// The runs the run started and the active ones it asked to cancel; empty unless the status
@@ -270,6 +273,7 @@ impl fmt::Debug for Outcome {
             .field("logs", &self.logs.len())
             .field("http", &self.http)
             .field("new_files", &self.new_files)
+            .field("joined", &self.joined)
             .field("stream", &self.stream)
             .field("compute_starts", &self.compute_starts)
             .field("compute_cancels", &self.compute_cancels)

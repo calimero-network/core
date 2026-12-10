@@ -27,6 +27,8 @@ pub const MAX_CONTENT_TYPE_BYTES: usize = 127;
 pub const MAX_RUN_READ_BYTES: u64 = 64 * 1024 * 1024;
 /// Parts one streamed answer may name.
 pub const MAX_STREAM_PARTS: usize = 1_024;
+/// Files one `files.join` may name.
+pub const MAX_JOIN_PARTS: usize = 1_024;
 
 /// The soft errors of the `files` interface (the WIT `result<_, string>`), fixed so every
 /// engine and SDK returns and matches the same strings.
@@ -58,6 +60,11 @@ pub const STREAM_NO_PARTS: &str = "a stream needs at least one part";
 pub const STREAM_TOO_MANY_PARTS: &str = "too many stream parts";
 pub const STREAM_BAD_RANGE: &str = "a stream range is empty, inverted or past the file";
 pub const STREAM_TWICE: &str = "a view streams once";
+pub const JOIN_NO_PARTS: &str = "a join needs at least one part";
+pub const JOIN_TOO_MANY_PARTS: &str = "too many join parts";
+pub const JOIN_DUPLICATE: &str = "a file may be joined once";
+/// A part that is not whole segments (every part but the last must be), or is empty.
+pub const JOIN_BAD_PART: &str = "a join part must be whole segments, the last one excepted";
 /// `files.create-typed` with an empty content type, one over [`MAX_CONTENT_TYPE_BYTES`], or
 /// one that is not printable ASCII.
 pub const BAD_CONTENT_TYPE: &str = "malformed content type";
@@ -108,6 +115,13 @@ pub struct NewFile {
     pub content_type: Option<String>,
 }
 
+/// A file made by `files.join`: the new file's id and the files it consumed, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Joined {
+    pub id: String,
+    pub parts: Vec<String>,
+}
+
 /// Why a file could not be opened or created.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileError {
@@ -153,6 +167,12 @@ pub trait Files: Send + Sync {
     fn open(&self, id: &str) -> Result<Box<dyn FileRead>, FileError>;
     fn info(&self, id: &str) -> Option<FileInfo>;
     fn create(&self) -> Result<Box<dyn FileWrite>, FileError>;
+    /// One new file made of the app's files `parts` (distinct, in order), reading no byte
+    /// into the guest. The file is [`NewFile`] with no segment bytes: it lists the parts'
+    /// segments, which stay where they are.
+    fn join(&self, _parts: &[String]) -> Result<NewFile, FileError> {
+        Err(FileError::Failed(FILES_DISABLED.to_owned()))
+    }
     /// Whether a call, view or timer may read the content of file `id` through `bytes.open`;
     /// `Unavailable` when that cannot be told now (a logged run is then aborted and retried).
     fn bytes_readable(&self, _id: &str) -> Result<bool, FileError> {

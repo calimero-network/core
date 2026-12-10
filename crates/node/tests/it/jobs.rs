@@ -26,7 +26,8 @@ use crate::common;
 use crate::component_cluster::{join_org, new_org};
 use common::UploadBytes as _;
 use common::{
-    code, home_org, mpk_parts, mpk_with, sha256_hex, signed_up, typed, wire, Cluster, PUBLISHER,
+    code, home_org, mpk_parts, mpk_with, sha256_hex, signed_up, stream, typed, wire, Cluster,
+    PUBLISHER,
 };
 
 async fn cluster_with_app() -> (Cluster, Client, String) {
@@ -1423,4 +1424,93 @@ async fn the_app_reads_its_jobs_signed_receipt_in_a_view_and_never_in_a_call() {
         .await
         .unwrap_err();
     assert_eq!(direct.code(), Some("RESERVED_METHOD"), "{direct}");
+}
+
+/// A job reads, on a job node, a file joined of two uploaded parts, the first a whole 16 MiB segment:
+/// every byte arrives, and the receipt and the run's assignment name the joined file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_reads_a_file_joined_of_uploaded_parts_whole_and_its_receipt_names_it() {
+    const MIB: usize = 1024 * 1024;
+    let (c, owner, app) = cluster_with_app().await;
+    let _job_node = with_job_node(&c).await;
+    let (first, second) = (stream(16 * MIB, 1), stream(5 * MIB + 123, 2));
+    let mut parts = Vec::new();
+    for bytes in [&first, &second] {
+        let up = owner.upload_bytes(&app, bytes.clone()).await.unwrap();
+        parts.push(up["id"].as_str().unwrap().to_owned());
+    }
+    let joined = intent(
+        &owner,
+        &app,
+        json!({ "method": "joinFiles", "args": { "ids": parts } }),
+    )
+    .await
+    .unwrap();
+    let joined = joined["result"].as_str().unwrap().to_owned();
+    let yaml = owner
+        .upload_bytes(&app, joined.clone().into_bytes())
+        .await
+        .unwrap();
+    let args = json!({ "runner": "through", "yaml": yaml["id"], "inputs": [joined] });
+    let stated = json!({ "fuel": "100000000000", "wallMs": "900000" });
+    let body = json!({ "method": "submitJob", "args": args, "maxUsage": stated });
+    let answer = intent(&owner, &app, body).await.unwrap();
+    let job = answer["result"].as_str().unwrap().to_owned();
+    let node: &Node = &c.nodes[c.app_leader(&app).unwrap()].as_ref().unwrap().node;
+    let read = || job_of(node, &app, &job);
+    crate::harness::poll::until(WAIT, "the job ended", || read().state != JobState::Running).await;
+    let record = read();
+    let step = format!(
+        "{:?}",
+        node.hosted(&app)
+            .unwrap()
+            .read_local(|m, _| m.run_record(&format!("{job}:s0.0")))
+    );
+    assert_eq!(
+        (record.state, record.reason.as_deref()),
+        (JobState::Finished, None),
+        "{step}"
+    );
+
+    let delivered = delivered_to(&owner, node, &app, &job).await;
+    let want = [&first[..], &second[..], b"!"].concat();
+    assert_eq!(
+        own_file(node, &app, &delivered["files"][0]).0,
+        sha256_hex(&want),
+        "the job read every byte of both parts, in order"
+    );
+
+    let total = (first.len() + second.len()) as u64;
+    let v2 = receipt_as(&owner, &app, &job, Some(2)).await.unwrap();
+    let r2 = verify_signed_job_receipt(
+        &v2,
+        &receipt_key(&c, v2.node).await,
+        &JobExpect {
+            app: &app,
+            job: &job,
+            min_version: 1,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (r2.inputs[0].id.as_str(), r2.inputs[0].size),
+        (&*joined, total)
+    );
+    let step = r2.runs.iter().find(|r| r.step == "a").unwrap();
+    let assigned = step
+        .job
+        .as_ref()
+        .and_then(|j| j.assignment.as_ref())
+        .unwrap();
+    assert_eq!(
+        (assigned.inputs[0].id.as_str(), assigned.inputs[0].size),
+        (&*joined, total),
+        "the assignment names the joined file"
+    );
+    assert_eq!(
+        step.outputs[0].size,
+        total + 1,
+        "the step made the joined file and one byte"
+    );
+    verify_job_runs(&r2).unwrap();
 }

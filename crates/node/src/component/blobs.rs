@@ -668,6 +668,26 @@ impl BlobTable {
         true
     }
 
+    /// The apps the bytes of the files `parts` were received from, with `taint`, each once.
+    #[must_use]
+    pub fn join_sources(&self, parts: &[String], taint: &[String]) -> Vec<String> {
+        let held = (parts.iter())
+            .filter_map(|p| self.records.get(&parse_hex32(p)?))
+            .flat_map(|r| r.file.sources.iter());
+        let all: BTreeSet<&String> = held.chain(taint).collect();
+        all.into_iter().cloned().collect()
+    }
+
+    /// Forgets the `parts` a join of file `id` consumed. Their quota is the joined file's now
+    /// and their segments stay, listed by it; a part that is `id` itself stays.
+    pub fn consume_parts(&mut self, tx: &mut StateTx<'_>, id: &str, parts: &[String]) {
+        for part in parts.iter().filter(|p| *p != id) {
+            if let Some(raw) = parse_hex32(part) {
+                let _held = self.forget(tx, &raw);
+            }
+        }
+    }
+
     /// Change the reference counts by `deltas` (from one applied diff). References to a blob
     /// the app does not hold change nothing; a count reaching zero starts the idle time.
     pub fn count(&mut self, tx: &mut StateTx<'_>, deltas: &BTreeMap<[u8; 32], i64>, ts_ms: u64) {

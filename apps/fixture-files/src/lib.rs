@@ -193,6 +193,19 @@ impl Files {
         })
     }
 
+    /// Makes one file of the kept files `ids`, in this order, forgets them and keeps it.
+    pub fn join_files(&mut self, ids: Vec<String>) -> app::Result<String> {
+        let parts: Vec<BlobRef> = (ids.iter())
+            .map(|id| BlobRef::parse(id).ok_or(Error::Failed))
+            .collect::<Result<_, _>>()?;
+        let joined = calimero_sdk::files::join(&parts)?;
+        for id in &ids {
+            let _gone = self.kept.remove(id)?;
+        }
+        self.kept.insert(&joined.to_string(), &joined)?;
+        Ok(joined.to_string())
+    }
+
     /// Writes `len` bytes of `seed`'s stream as a file of `content_type` and keeps it.
     pub fn put_typed(&mut self, content_type: String, len: u64, seed: u64) -> app::Result<PutOut> {
         self.puts.add(1)?;

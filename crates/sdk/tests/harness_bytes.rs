@@ -508,3 +508,37 @@ fn a_method_needing_consent_takes_no_body_before_consent_is_asked() {
         .call_with_body("confirmedNoop", json!({}), b"b");
     assert_eq!(r, Err(refused(404, "NOT_FOUND")), "the caller first");
 }
+
+fn join(t: &mut TestApp, parts: &[&BlobRef]) -> Result<Value, Failure> {
+    let ids: Vec<String> = parts.iter().map(|p| p.to_string()).collect();
+    t.as_("ada").call("joinFiles", json!({ "ids": ids }))
+}
+
+#[test]
+fn a_join_makes_one_file_of_the_parts_in_order_and_consumes_them() {
+    let mut t = app();
+    t.set_bytes_egress(true);
+    let (a, abytes, b, bbytes) = two_files(&t);
+    let joined = id_of(join(&mut t, &[&b, &a]));
+    let want = [bbytes.as_slice(), abytes.as_slice()].concat();
+    assert_eq!(t.file(&joined), Some(want.clone()));
+    assert_eq!((t.file(&a), t.file(&b)), (None, None), "consumed");
+    let info = t
+        .as_("ada")
+        .view("readFile", json!({ "id": joined.to_string() }));
+    assert_eq!(
+        info,
+        Ok(json!({ "size": want.len().to_string(), "sha256": sha_hex(&want) }))
+    );
+}
+
+#[test]
+fn a_join_of_a_foreign_file_a_repeat_or_nothing_is_refused_and_leaves_the_parts() {
+    let mut t = app();
+    let (a, _, b, _) = two_files(&t);
+    let ghost = BlobRef::from_sha256([9; 32]);
+    for parts in [vec![&a, &ghost], vec![&a, &b, &a], vec![]] {
+        assert!(join(&mut t, &parts).is_err());
+    }
+    assert!(t.file(&a).is_some() && t.file(&b).is_some());
+}

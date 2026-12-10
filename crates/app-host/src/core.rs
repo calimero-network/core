@@ -403,10 +403,10 @@ impl HostCore {
         } else {
             Vec::new()
         };
-        let new_files = if ok {
+        let (new_files, joined) = if ok {
             self.files.into_outputs()
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         Outcome {
             status,
@@ -418,6 +418,7 @@ impl HostCore {
             logs: self.logs,
             http: self.http_log,
             new_files,
+            joined,
             stream,
             compute_starts: kept(ok, self.starts),
             compute_cancels: kept(ok, self.cancels),

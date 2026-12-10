@@ -259,6 +259,55 @@ fn a_final_is_charged_for_its_result_methods_files_only() {
     assert_eq!(new_file_bytes(&attempt), Some(0));
 }
 
+#[test]
+fn a_joined_file_is_charged_as_the_parts_it_consumes_were() {
+    use crate::component::{FileMark, FinalEntry, FinalOutcome, JoinMark};
+    use crate::job_wire::ReportUsage;
+    let file = |id: &str, size| FileMark {
+        content_type: None,
+        id: id.repeat(32),
+        size,
+        sha256: calimero_log::Bytes(vec![1; 32]),
+        segments: vec!["cd".repeat(32)],
+    };
+    let result = |joins| Outcome {
+        files: vec![file("ab", 30), file("ef", 4)],
+        joins,
+        ..Outcome::default()
+    };
+    let charged = |joins| {
+        let entry = FinalEntry {
+            run: "r".into(),
+            attempt: 1,
+            outcome: FinalOutcome::Done,
+            report: None,
+            signature: None,
+            outputs: Vec::new(),
+            log: None,
+            usage: ReportUsage::default(),
+            result: result(joins),
+            base_index: 0,
+            ts_ms: 0,
+            id_term: 0,
+            id_seq: 0,
+            origins: Default::default(),
+            pins: Vec::new(),
+            charged: 0,
+        };
+        new_file_bytes(&ComponentCmd::ComputeFinal(Box::new(entry)))
+    };
+    assert_eq!(charged(Vec::new()), Some(34));
+    let join = JoinMark {
+        id: "ab".repeat(32),
+        parts: vec!["01".repeat(32), "02".repeat(32)],
+    };
+    assert_eq!(
+        charged(vec![join]),
+        Some(4),
+        "the 30 are the parts' already"
+    );
+}
+
 fn big_final(result_bytes: usize, outputs: usize) -> ComponentCmd {
     use crate::component::{FileMark, FinalEntry, FinalOutcome};
     use crate::job_wire::ReportUsage;

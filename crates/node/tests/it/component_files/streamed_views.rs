@@ -16,7 +16,7 @@ const SMALL_FILE: usize = 100_000; // bytes of a file whose one segment is that 
 
 /// What a stream of `parts` of the view `streamParts` delivered to a client, and what reached
 /// its writer on the way.
-async fn streamed(
+pub(super) async fn streamed(
     client: &Client,
     app: &str,
     parts: Value,
@@ -35,17 +35,17 @@ async fn streamed(
     (got, out)
 }
 
-fn whole(id: &str) -> Value {
+pub(super) fn whole(id: &str) -> Value {
     json!({ "id": id })
 }
 
-fn ranged(id: &str, start: u64, end: u64) -> Value {
+pub(super) fn ranged(id: &str, start: u64, end: u64) -> Value {
     json!({ "id": id, "start": start.to_string(), "end": end.to_string() })
 }
 
 impl Fixture {
     /// Keeps `len` bytes of `seed`'s stream as a file, sent as a call's byte body.
-    async fn kept_body(&self, len: usize, seed: u64) -> (String, u64) {
+    pub(super) async fn kept_body(&self, len: usize, seed: u64) -> (String, u64) {
         let r = self
             .body_call(0, "putBody", None, stream(len, seed))
             .await
@@ -53,7 +53,7 @@ impl Fixture {
         (r.result.as_str().unwrap().to_owned(), r.index)
     }
 
-    async fn node_applied(&self, i: usize, index: u64) {
+    pub(super) async fn node_applied(&self, i: usize, index: u64) {
         applied_on(self, i, index).await;
     }
 }

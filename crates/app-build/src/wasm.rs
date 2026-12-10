@@ -33,7 +33,7 @@ const SECTION_MODULE: u8 = 1;
 /// A component's nested component.
 const SECTION_COMPONENT: u8 = 4;
 
-/// The component's top-level imports, fully qualified (`calimero:app/storage@1.0.7`).
+/// The component's top-level imports, fully qualified (`calimero:app/storage@1.0.8`).
 pub fn imports_of(component: &[u8]) -> EyreResult<Vec<String>> {
     let mut imports = Vec::new();
     for payload in Parser::new(0).parse_all(component) {
