@@ -1124,6 +1124,13 @@ export function createRoutes(api: RouteClient) {
       deployerRevokePost: (args: operations['ops_deployer_revoke_post']['parameters']['path'] & Partial<NonNullable<operations['ops_deployer_revoke_post']['requestBody']>['content']['application/json']>, options?: MethodOptions): Promise<operations['ops_deployer_revoke_post']['responses'][200]['content']['application/json']> =>
         route(api, {"method":"POST","path":"/ops/deployers/{key}/revoke","pathParams":["key"],"query":[],"body":"fields","optionalBody":true,"reply":"json","operator":true}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_deployer_revoke_post']['responses'][200]['content']['application/json']>,
       /**
+       * Whose deployment it is.
+       *
+       * `GET /ops/deployments/{id}` (`ops_deployment`). **Who:** the ops token.
+       */
+      deployment: (args: operations['ops_deployment']['parameters']['path'], options?: MethodOptions): Promise<operations['ops_deployment']['responses'][200]['content']['application/json']> =>
+        route(api, {"method":"GET","path":"/ops/deployments/{id}","pathParams":["id"],"query":[],"body":"none","optionalBody":false,"reply":"json"}, args as unknown as Record<string, unknown>, options) as Promise<operations['ops_deployment']['responses'][200]['content']['application/json']>,
+      /**
        * Require deployer grants.
        *
        * `POST /ops/deployments/granted` (`ops_deployments_granted`). **Who:** the ops token.

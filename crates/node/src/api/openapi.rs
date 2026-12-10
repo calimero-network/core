@@ -1048,6 +1048,12 @@ fn components() -> Vec<Component> {
         )
         .of::<super::ops::OpsOrgs>(),
         component(
+            "OpsDeployment",
+            "`GET /ops/deployments/{id}`: a deployment and its owner's id.",
+            "{ id: string, owner: { kind: \"account\" | \"org\", id: string } }",
+        )
+        .of::<super::deployments::OpsDeployment>(),
+        component(
             "OpsGroups",
             "`GET /ops/groups`: a page of the control-plane groups node `node` hosts, by group id.",
             "{ node: uint, groups: { family: string, key: string, group: uint, role: string, leader: uint | null, term: uint, lastLog: uint | null, applied: uint, lag: uint, voters: uint[], learners: uint[], stateBytes: uint | null, stopped: bool }[], next: string | null }",
@@ -3427,6 +3433,10 @@ fn operations() -> Vec<Op> {
             .proof_body()
             .ok("#DeployerRevoked")
             .operator(),
+        get("/ops/deployments/{id}", "ops_deployment", Ops, "Whose deployment it is")
+            .about("The owner usage from the deployment's instances is billed to: an organization's id, or an account's id (`kind: account`).")
+            .ok("#OpsDeployment")
+            .errors(&[(404, "NOT_FOUND")]),
         post("/ops/deployments/granted", "ops_deployments_granted", Ops, "Require deployer grants")
             .about("From now on only granted deployers install; once.")
             .proof_body()

@@ -410,6 +410,9 @@ from .operator_secret_view import OperatorSecretView
 from .operator_signature_required import OperatorSignatureRequired
 from .ops_apps import OpsApps
 from .ops_cluster_owner_body import OpsClusterOwnerBody
+from .ops_deployment import OpsDeployment
+from .ops_deployment_owner import OpsDeploymentOwner
+from .ops_deployment_owner_kind import OpsDeploymentOwnerKind
 from .ops_groups import OpsGroups
 from .ops_groups_groups_item import OpsGroupsGroupsItem
 from .ops_managed_package_set_body import OpsManagedPackageSetBody
@@ -1211,6 +1214,9 @@ __all__ = (
     "OperatorSignatureRequired",
     "OpsApps",
     "OpsClusterOwnerBody",
+    "OpsDeployment",
+    "OpsDeploymentOwner",
+    "OpsDeploymentOwnerKind",
     "OpsGroups",
     "OpsGroupsGroupsItem",
     "OpsManagedPackageSetBody",
