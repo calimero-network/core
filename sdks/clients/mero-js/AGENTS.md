@@ -15,6 +15,7 @@ calls apps. See [README.md](README.md) and its guides on core's docs site (`docs
 
 - `src/runtime/`: attestation, directory, passkey and transport.
 - `src/sealed/`: the sealed channel (Noise) and release checks.
+- `src/mpk/`: the `./mpk` entry, the node's package check as wasm (`crates/bundle-wasm`, built into `src/mpk/verify.wasm` by `scripts/build-mpk-wasm.mjs`, which `pnpm build` runs and which needs the `wasm32-unknown-unknown` target); only that entry carries the wasm, and `src/mpk/entries.test.ts` fails if a main bundle does.
 - `src/package/`: building and signing a compute-only `.mpk` (golden vectors in `fixtures/` come from core's `calimero-bundle`).
 - `src/routes/`: the route client the generated methods call through.
 - `src/client/`: `CalimeroClient` and its helpers. `receipts.ts` mirrors core's `calimero-client` receipt checks; its vectors, `fixtures/receipt-vectors.json`, are a copy of core's `crates/client/tests/fixtures/receipt-vectors.json` made by `pnpm generate`, never hand-edited. `view-stream.ts` and `sealed/stream.ts` mirror the Rust client's `view_stream_to` and `StreamReader` the same way, against `fixtures/stream-vectors.json` (built by `crates/client/tests/stream_vectors.rs`).

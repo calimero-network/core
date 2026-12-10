@@ -60,6 +60,12 @@ jobs:
         working-directory: sdks
         run: pnpm install --frozen-lockfile
 
+      # mero-js's build compiles its ./mpk wasm.
+      - name: Install the pinned Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+        with:
+          targets: wasm32-unknown-unknown
+
       # mero-react resolves @calimero-network/mero-js through its built dist/.
       - name: Build mero-js
         working-directory: sdks
@@ -115,6 +121,11 @@ jobs:
       - name: Install the JS workspace
         working-directory: sdks
         run: pnpm install --frozen-lockfile
+
+      - name: Install the pinned Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+        with:
+          targets: wasm32-unknown-unknown
 
       - name: Build mero-js
         working-directory: sdks

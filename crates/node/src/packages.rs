@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use calimero_app_downloader::{HttpRegistry, RegistryStatus};
 use calimero_app_host::{Abi, MethodKind};
-use calimero_bundle::VerifiedBundle;
+use calimero_bundle::{verify_package, VerifiedBundle};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -158,17 +158,8 @@ fn verify_sync(mpk: &Arc<[u8]>) -> Result<VerifiedPackage, ApiError> {
             &format!("a package is limited to {} MiB", MAX_MPK_BYTES >> 20),
         ));
     }
-    let bundle = VerifiedBundle::open(Arc::clone(mpk), &runtime_version())
+    let (bundle, contents) = verify_package(Arc::clone(mpk), &runtime_version())
         .map_err(|e| ApiError::bad_request("BAD_PACKAGE", &format!("{e:#}")))?;
-    let contents = bundle
-        .contents()
-        .map_err(|e| ApiError::bad_request("BAD_PACKAGE", &format!("{e:#}")))?;
-    if contents.wasm.is_empty() {
-        return Err(ApiError::bad_request(
-            "BAD_PACKAGE",
-            "the package ships no WASM",
-        ));
-    }
     let wasm = contents
         .wasm
         .into_iter()

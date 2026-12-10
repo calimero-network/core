@@ -107,3 +107,6 @@ A reader in any language is correct when, for every vector, it gives the verdict
 
 The vectors are rebuilt by `meroctl app pack` and core's signing code in `crates/meroctl/tests/mpk_conformance.rs`, which fails when a committed file differs, and the same test reads each one through the node's `packages::verify`.
 After a deliberate format change, `CONFORMANCE_REGENERATE=1 cargo test -p meroctl --test mpk_conformance` rewrites them.
+
+The same check ships to JavaScript as `verifyPackage` in `@calimero-network/mero-js/mpk`, compiled from `calimero-bundle`, so a registry can refuse at upload what a node refuses.
+The vectors above are its tests too (`sdks/clients/mero-js/src/mpk/index.test.ts`).
