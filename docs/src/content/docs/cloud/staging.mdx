@@ -6,8 +6,10 @@ sidebar:
   order: 4
 ---
 
-Staging is Calimero's pre-production cloud. It has its own console, its own
-app registry and its own shared cluster, and it runs the release before
+Staging is Calimero's pre-production cloud, for the Calimero team only:
+sign-in admits `calimero.network` accounts, and its nodes run the `debug`
+TEE image so they can be inspected. It has its own console, its own app
+registry and its own shared cluster, and it runs the release before
 production does. `meroctl --profile staging` (or `CALIMERO_PROFILE=staging`)
 points meroctl at it:
 
