@@ -236,13 +236,25 @@ def code(e):
     raise e
 
 
+class Decision(str):
+    """A decision, equal to its code, that keeps the refusal's body for a failure to show."""
+
+    detail = None
+
+    def __new__(cls, text, detail=None):
+        d = super().__new__(cls, text)
+        d.detail = detail
+        return d
+
+
 def decision(f):
     """What a request is answered: `ok`, or the refusal's code."""
     try:
         f()
         return "ok"
     except (HttpError, CliError) as e:
-        return code(e)
+        detail = e.body if isinstance(e, HttpError) else e.stderr.strip()[-300:]
+        return Decision(code(e), detail)
 
 
 def decisions(table: dict) -> dict:
@@ -250,7 +262,11 @@ def decisions(table: dict) -> dict:
 
 
 def same_decisions(got: dict, want: dict, what: str):
-    diff = {k: f"now {got.get(k)}, was {v}" for k, v in want.items() if got.get(k) != v}
+    diff = {
+        k: f"now {got.get(k)}, was {v}" + (f" ({got[k].detail})" if getattr(got.get(k), "detail", None) else "")
+        for k, v in want.items()
+        if got.get(k) != v
+    }
     check(not diff, f"{what}: {diff}")
 
 
