@@ -26,7 +26,7 @@ on:
         default: false
         type: boolean
       mode:
-        description: "cut (a release candidate: apps gets it in pins/staging/) or promotion (apps' main pins move to it)"
+        description: "cut (a release candidate: apps gets it in pins/staging/, the mobile SDKs too) or promotion (apps' main pins move to it)"
         required: false
         default: "cut"
         type: string
@@ -56,7 +56,7 @@ on:
         default: true
         type: boolean
       mode:
-        description: "cut (a release candidate: apps gets it in pins/staging/) or promotion (apps' main pins move to it)"
+        description: "cut (a release candidate: apps gets it in pins/staging/, the mobile SDKs too) or promotion (apps' main pins move to it)"
         required: false
         default: "cut"
         type: choice
@@ -254,9 +254,10 @@ jobs:
           done
 
       # `mode` matters only for a repository with a candidate pin set
-      # (pins/staging/, the apps repository): a cut writes the release there and
-      # leaves main's pins at production's; promotion moves main's pins. Every
-      # other repository is rewritten the same in both (bump-fleet.sh, --mode).
+      # (pins/staging/, the apps repository): a cut writes the release there
+      # (pins.toml and its lockfiles; the mobile SDKs in mobile.toml) and leaves
+      # main's pins at production's; promotion moves main's pins. Every other
+      # repository is rewritten the same in both (bump-fleet.sh, --mode).
       - name: Rewrite the pins
         id: bump
         env:
@@ -301,9 +302,13 @@ jobs:
           echo "staged=$staged" >> "$GITHUB_OUTPUT"
           # Promoted: the staged set was copied onto main (bump-fleet.sh routes a
           # promotion of a checkout with pins/staging/ to fleet-pins.py).
+          # The mobile surface's staged set is pins/staging/mobile.toml.
           promoted=false
-          if [ "$code" = 0 ] && [ "$MODE" = promotion ] && [ "$SURFACE" = cargo ] && [ -f consumer/pins/staging/pins.toml ]; then
-            promoted=true
+          if [ "$code" = 0 ] && [ "$MODE" = promotion ] && [ -f consumer/pins/staging/pins.toml ]; then
+            case "$SURFACE" in
+              cargo) promoted=true ;;
+              mobile) [ -f consumer/pins/staging/mobile.toml ] && promoted=true ;;
+            esac
           fi
           echo "promoted=$promoted" >> "$GITHUB_OUTPUT"
           # A major is crossed, never skipped: the pull request says so instead.
@@ -379,9 +384,13 @@ jobs:
             branch="${branch/chore\/core-/chore/core-staging-}"
             if [ "$SURFACE" = "npm" ]; then
               title="chore(pins): stage the Calimero JavaScript SDKs $VERSION as the candidate pins"
+            elif [ "$SURFACE" = "mobile" ]; then
+              title="chore(pins): stage the Calimero mobile SDKs $VERSION as the candidate pins"
             else
               title="chore(pins): stage the Calimero SDK $VERSION as the candidate pins"
             fi
+          elif [ "$PROMOTED" = "true" ] && [ "$SURFACE" = "mobile" ]; then
+            title="chore(pins): promote core $VERSION: the mobile apps take the staged SDK pins"
           elif [ "$PROMOTED" = "true" ]; then
             title="chore(pins): promote core $VERSION: main takes the staged pins and lockfiles"
           fi

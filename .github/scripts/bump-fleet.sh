@@ -34,9 +34,11 @@
 # promoted version and not older than production, then regenerates the ABIs and
 # clients against them, putting everything back if any step fails. An
 # apps-shaped checkout without pins/staging/ (before the release line landed)
-# gets the rewrite below in both modes, with a warning. Every other repository,
-# and the mobile surface (apps' pin set does not cover it), is rewritten the
-# same in both modes.
+# gets the rewrite below in both modes, with a warning. The mobile surface there
+# has a staged set of its own, pins/staging/mobile.toml (apps' pins.toml does
+# not cover the native files): a cut writes the release into it and leaves the
+# native pins alone; a promotion moves them to that version, refusing any other.
+# Every other repository is rewritten the same in both modes.
 #
 # Portability: this runs on the macOS bash 3.2 a developer has and on the
 # ubuntu-latest bash a runner has. No mapfile, no associative arrays, no GNU-only
@@ -2071,6 +2073,82 @@ EOF
   fi
 }
 
+# The apps release line's mobile set: pins/staging/mobile.toml, one version, the
+# candidate the native apps take next (apps' scripts/pins.py leaves the native
+# files out of pins.toml, so they have this file instead). A cut writes the
+# release there and leaves the native pins at production's; a promotion refuses
+# unless the file names the promoted version, then rewrites the native pins to it
+# as bump_mobile does. A version older than a native pin is refused: a rollback
+# is a revert pull request.
+MOBILE_STAGE="pins/staging/mobile.toml"
+
+staged_mobile_version() {
+  [ -f "$DIR/$MOBILE_STAGE" ] || return 0
+  sed -n 's/^version *= *"\([^"]*\)".*$/\1/p' "$DIR/$MOBILE_STAGE" | head -1
+}
+
+# The unheld core pins of every native manifest, `<file>:<line>\t<version>` per
+# line (a Package.resolved follows its manifest, so it is not read here).
+mobile_manifest_pins() {
+  local f kind
+  for f in $(mobile_files); do
+    kind=$(mobile_kind "$f")
+    [ "$kind" != resolved ] || continue
+    NEW="$VERSION" FOLLOW="" mobile_scan "$kind" "$DIR/$f" \
+      | awk -F'\t' -v f="$f" '$3 != "hold" { print f ":" $1 "\t" $2 }'
+  done
+}
+
+stage_mobile() {
+  local pins staged
+  pins=$(mobile_manifest_pins)
+  [ -n "$pins" ] || { note "no native project here pins core's Swift or Kotlin SDK (or every pin is held)"; exit 3; }
+  staged=$(staged_mobile_version)
+  head_note "mobile (pins/staging): ${staged:-nothing staged} -> $VERSION"
+  if [ "$staged" = "$VERSION" ]; then
+    note "$MOBILE_STAGE already stages $VERSION"
+    exit 4
+  fi
+  [ -z "$staged" ] || record_major "$MOBILE_STAGE version" "$staged"
+  note "the native pins stay at production's; $MOBILE_STAGE takes $VERSION"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    note "--dry-run: $MOBILE_STAGE would read version = \"$VERSION\""
+    return 0
+  fi
+  if [ -n "$staged" ]; then
+    NEW="$VERSION" perl -pi -e 's/^(version\s*=\s*")[^"]*(")/$1$ENV{NEW}$2/' "$DIR/$MOBILE_STAGE"
+  else
+    mkdir -p "$(dirname "$DIR/$MOBILE_STAGE")"
+    {
+      echo "# The core release the native apps (Swift and Kotlin SDK pins) take next: the"
+      echo "# candidate staging tests. core's fleet-bump writes it on a cut; main's native"
+      echo "# pins move to it only at promotion (bump-fleet.sh --mode promotion --surface"
+      echo "# mobile), so a store build never takes a candidate."
+      echo "version = \"$VERSION\""
+    } > "$DIR/$MOBILE_STAGE"
+  fi
+  [ "$(staged_mobile_version)" = "$VERSION" ] || die "$MOBILE_STAGE does not read back as $VERSION"
+  record_change "$MOBILE_STAGE"
+}
+
+promote_mobile() {
+  local staged row cur
+  staged=$(staged_mobile_version)
+  [ -n "$staged" ] || die "--mode promotion: $MOBILE_STAGE is missing, so no mobile candidate is staged; nothing written"
+  [ "$staged" = "$VERSION" ] \
+    || die "--mode promotion: $MOBILE_STAGE stages $staged, not $VERSION; only the staged candidate is promoted; nothing written"
+  while IFS="$(printf '\t')" read -r row cur; do
+    [ -n "$row" ] || continue
+    if version_after "$cur" "$VERSION"; then
+      die "--mode promotion: $row pins core $cur, newer than $VERSION; a promotion only moves forward (a rollback is a revert pull request); nothing written"
+    fi
+  done <<PINS
+$(mobile_manifest_pins)
+PINS
+  head_note "mobile promotion: the native pins take the staged $VERSION"
+  bump_mobile
+}
+
 # The apps release line: a checkout with pins/staging/pins.toml. A cut moves the
 # candidate set there, not main's pins; a promotion copies that set onto main
 # as staging tested it, then regenerates what is generated from it. Before the
@@ -2191,7 +2269,11 @@ case "$SURFACE" in
     ;;
   mobile)
     [ -n "$VERSION" ] || die "--surface mobile needs --version"
-    bump_mobile
+    if [ -f "$DIR/pins/staging/pins.toml" ]; then
+      if [ "$MODE" = cut ]; then stage_mobile; else promote_mobile; fi
+    else
+      bump_mobile
+    fi
     ;;
   *) die "--surface must be cargo, npm, tee or mobile (got '$SURFACE')" ;;
 esac

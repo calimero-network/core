@@ -313,6 +313,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/tests/release-cut-test.py
 
+      # A promotion uploads a package only when its rebuild matches the candidate.
+      - name: Test release-diff
+        if: ${{ !cancelled() }}
+        run: python3 scripts/tests/release-diff-test.py
+
   # Clippy builds in check mode, which the test build's cache does not hold, so lint
   # keeps a group of its own, saved by a push to master (the one push job that lints).
   rust-lint:
